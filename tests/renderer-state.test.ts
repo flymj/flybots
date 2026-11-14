@@ -230,7 +230,7 @@ describe("app state", () => {
   })
 })
 
-const status = (over: Partial<AppStatus> & { sidecar: AppStatus["sidecar"] }): AppStatus => ({ login: "ok", consoleAvailable: true, dataDir: null, versions: { app: "0", sdk: "1.3.1", apiMajor: 1, apiRevision: 3 }, ...over })
+const status = (over: Partial<AppStatus> & { sidecar: AppStatus["sidecar"] }): AppStatus => ({ login: "ok", consoleAvailable: true, dataDir: null, shortcut: { accelerator: "CommandOrControl+Shift+Space", state: "registered" }, versions: { app: "0", sdk: "1.3.1", apiMajor: 1, apiRevision: 3 }, ...over })
 
 describe("status line", () => {
   test("not installed says so, where it looked, and offers Retry", () => {

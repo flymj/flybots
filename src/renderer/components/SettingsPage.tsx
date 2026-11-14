@@ -1,0 +1,50 @@
+import { useEffect, useState } from "react"
+import type { AppStatus, SettingsView } from "../../shared/model.ts"
+import { shortcutNote } from "../state/status-text.ts"
+
+export function SettingsPage({ status }: { status: AppStatus | null }) {
+  const [view, setView] = useState<SettingsView | null>(null)
+  const [shortcut, setShortcut] = useState("")
+  const [bin, setBin] = useState("")
+  const [dataDir, setDataDir] = useState("")
+  const [message, setMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = (value: SettingsView): void => { setView(value); setShortcut(value.shortcut.accelerator); setBin(value.voxloomBin ?? ""); setDataDir(value.dataDir ?? "") }
+  useEffect(() => { void window.flybots.getSettings().then((r) => { if (r.ok) load(r.value); else setMessage({ tone: "warn", text: r.error.message }) }) }, [])
+
+  const save = async (patch: Parameters<typeof window.flybots.updateSettings>[0], done: string): Promise<void> => {
+    setBusy(true); setMessage(null)
+    const r = await window.flybots.updateSettings(patch)
+    setBusy(false)
+    if (r.ok) { load(r.value); setMessage({ tone: "ok", text: done }) } else setMessage({ tone: "warn", text: r.error.message })
+  }
+
+  const note = shortcutNote(status)
+  return (
+    <div className="page">
+      <h1>Settings</h1>
+      {note !== null && <p className="note warn" role="alert">{note}</p>}
+      {message !== null && <p className={`note ${message.tone === "warn" ? "warn" : ""}`} role={message.tone === "warn" ? "alert" : "status"}>{message.text}</p>}
+      {view === null ? <p className="muted">Loading…</p> : (
+        <>
+          <form className="card form" onSubmit={(event) => { event.preventDefault(); void save({ shortcut: shortcut.trim() }, shortcut.trim() === "" ? "The global shortcut is off." : "The shortcut is active.") }} aria-label="Quick-ask shortcut">
+            <p className="card-title">Quick-ask shortcut</p>
+            <label>Shortcut<input type="text" value={shortcut} placeholder={view.defaultShortcut} autoComplete="off" spellCheck={false} onChange={(event) => setShortcut(event.target.value)} /></label>
+            <p className="muted">Modifiers and a key joined by +, for example {view.defaultShortcut}. Leave it empty to turn the global shortcut off. Applies immediately; if another application owns it, you are told here and in the status line.</p>
+            <p className="muted">Now: {view.shortcut.state === "registered" ? `${view.shortcut.accelerator} is active.` : view.shortcut.state === "failed" ? `${view.shortcut.accelerator} is not active.` : "off."}</p>
+            <div className="choices"><button type="submit" className="primary" disabled={busy}>Save shortcut</button><button type="button" disabled={busy} onClick={() => setShortcut(view.defaultShortcut)}>Use the default</button></div>
+          </form>
+          <form className="card form" onSubmit={(event) => { event.preventDefault(); void save({ voxloomBin: bin.trim() === "" ? null : bin.trim(), dataDir: dataDir.trim() === "" ? null : dataDir.trim() }, "Saved. This applies after you restart Flybots.") }} aria-label="VoxLoom">
+            <p className="card-title">VoxLoom</p>
+            <label>voxloom binary<input type="text" value={bin} placeholder="voxloom (looked up on PATH)" autoComplete="off" spellCheck={false} onChange={(event) => setBin(event.target.value)} /></label>
+            <label>Data directory<input type="text" value={dataDir} placeholder="VoxLoom's default" autoComplete="off" spellCheck={false} onChange={(event) => setDataDir(event.target.value)} /></label>
+            <p className="muted">A path or a command name; the data directory must be absolute. Changing the binary asks you to confirm in a system dialog. <strong>Applies after restart.</strong> The environment variables FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR are used when a field is empty.</p>
+            <div className="choices"><button type="submit" className="primary" disabled={busy}>Save</button></div>
+          </form>
+          <p className="muted">Keys of added bots: {view.keyStorage === "available" ? "stored encrypted by the system." : "this session has no secure storage, so keys cannot be saved."}</p>
+        </>
+      )}
+    </div>
+  )
+}

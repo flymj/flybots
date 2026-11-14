@@ -9,7 +9,7 @@
 //  - a stream nobody listens to stops: when the last sink is gone, or when nobody attached within a grace period
 //    after `start()`;
 //  - the renderer is untrusted and may vanish: a sink whose `send` reports false is dropped, and the stream with it.
-import type { AgentBackend, AgentRef, LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { runChannel } from "../shared/ipc.ts"
 import type { IpcError, RunStreamMessage, RunViewModel } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
@@ -59,7 +59,7 @@ export class Runs {
   get open(): number { return this.#all.size }
 
   /** Starts a run and begins streaming it. Nothing is sent until a subscriber attaches. */
-  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string }): Promise<RunViewModel> {
+  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[] }): Promise<RunViewModel> {
     const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
     const stream = this.#open(botId, run.taskId, true)
     stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)
@@ -99,6 +99,9 @@ export class Runs {
       if (stream.sinks.delete(sink) && stream.sinks.size === 0 && stream.graceTimer === null) this.#close(stream)
     }
   }
+
+  /** A bot was removed: stop its streams. */
+  stopBot(botId: string): void { for (const stream of [...this.#all]) if (stream.botId === botId) this.#close(stream) }
 
   /** App quit: abort everything. */
   stopAll(): void { for (const stream of [...this.#all]) this.#close(stream) }

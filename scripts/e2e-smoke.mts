@@ -6,10 +6,17 @@
 // Case 1: no `voxloom` anywhere: the status line says so and offers Retry.
 // Case 2: the real `voxloom up` from the sibling checkout (when it exists): the status line, the default Agent, a new
 //         conversation, a message, and the "no usable model" failure card; plus the renderer's isolation properties.
+//         F2, in the same app: the quick-ask window (opened by the real global shortcut through xdotool when the X server
+//         delivers it, else through the hook that runs the shortcut's own code path), its security properties, input,
+//         the failure state, Esc, the clipboard toggle; the Bots view adding an A2A bot that points at a local fake agent
+//         (scripts/e2e-fake-a2a.mts, protocol-faithful but not VoxLoom's server), testing it, chatting with it (answer,
+//         question and reply), quick ask to it and "Open in Flybots"; the Settings view's shortcut; the tray hooks;
+//         closing the window to the tray and quitting from it (the sidecar this app started stops).
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync, statSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core"
+import { startFakeA2a } from "./e2e-fake-a2a.mts"
 
 const root = resolve(import.meta.dirname, "..")
 if (process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
@@ -25,16 +32,35 @@ const temps: string[] = []
 const tmp = (): string => { const dir = mkdtempSync("/tmp/fb-"); temps.push(dir); return dir }
 function writable(path: string): void { try { chmodSync(path, 0o700); if (statSync(path).isDirectory()) for (const name of readdirSync(path)) writable(join(path, name)) } catch { /* gone */ } }
 
-async function launch(env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }> {
+async function launch(env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page; userData: string }> {
   const dir = tmp()
   const app = await electron.launch({
     executablePath: electronBinary,
     // The Chromium sandbox of the *browser* needs a setuid helper that containers lack; the renderer's own `sandbox: true` is unaffected.
     args: [root, "--no-sandbox"],
-    env: { ...process.env, ...env, FLYBOTS_USER_DATA: join(dir, "ud"), HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: "" } as Record<string, string>,
+    env: { ...process.env, ...env, FLYBOTS_USER_DATA: join(dir, "ud"), FLYBOTS_E2E: "1", HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: "" } as Record<string, string>,
   })
-  const page = await app.firstWindow({ timeout: 30_000 })
-  return { app, page }
+  await app.firstWindow({ timeout: 30_000 })
+  const page = await pageWith(app, "index.html")
+  return { app, page, userData: join(dir, "ud") }
+}
+
+/** The window whose page URL ends with `file` (the chat window is index.html, quick ask is quick.html). Hidden windows count. */
+async function pageWith(app: ElectronApplication, file: string): Promise<Page> {
+  for (let i = 0; i < 100; i += 1) {
+    const found = app.windows().find((candidate) => candidate.url().endsWith(file))
+    if (found !== undefined) return found
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  throw new Error(`no window for ${file}`)
+}
+
+type HookName = "toggleQuick" | "showMain" | "trayAction" | "hasTray" | "quickVisible" | "quickBounds" | "shortcut" | "mainVisible" | "keyStorage"
+const hook = (app: ElectronApplication, name: HookName, ...args: unknown[]): Promise<any> =>
+  app.evaluate((_electron, [method, rest]) => (globalThis as any).__flybots[method as string](...(rest as unknown[])), [name, args] as [string, unknown[]])
+async function until(what: string, test: () => Promise<boolean> | boolean, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms
+  while (!(await test())) { if (Date.now() > deadline) throw new Error(`FAILED: timed out waiting for ${what}`); await new Promise((resolve) => setTimeout(resolve, 150)) }
 }
 
 function check(condition: boolean, what: string): void {
@@ -58,7 +84,9 @@ async function caseReal(): Promise<void> {
   writeFileSync(wrapper, `#!/bin/sh\nexec bun ${sibling} "$@"\n`)
   chmodSync(wrapper, 0o755)
   mkdirSync(join(dir, "data"))
-  const { app, page } = await launch({ FLYBOTS_VOXLOOM_BIN: wrapper, FLYBOTS_VOXLOOM_DATA_DIR: join(dir, "data") })
+  const { app, page, userData } = await launch({ FLYBOTS_VOXLOOM_BIN: wrapper, FLYBOTS_VOXLOOM_DATA_DIR: join(dir, "data") })
+  const fake = await startFakeA2a()
+  let quitViaTray = false
   try {
     // The page's isolation properties.
     const isolation = await page.evaluate(async () => ({
@@ -88,12 +116,232 @@ async function caseReal(): Promise<void> {
     check((await page.locator(".bubble.user").innerText()) === "hello", "the sent message is shown")
     check(await page.locator("textarea[aria-label='Message']").isEnabled(), "the composer is enabled again after the run ended")
 
+    // ---------------------------------------------------------------- F2: shortcut, tray, quick ask
+    const DEFAULT_ACCELERATOR = "CommandOrControl+Shift+Space"
+    const registered = await app.evaluate(({ globalShortcut }, accelerator) => globalShortcut.isRegistered(accelerator), DEFAULT_ACCELERATOR)
+    check(registered === true, "the default global shortcut is registered with the system (globalShortcut.isRegistered)")
+    check((await hook(app, "shortcut")).state === "registered", "the app reports the shortcut as registered")
+    const trayCreated: boolean = await hook(app, "hasTray")
+    console.log(`info: tray created under this display: ${trayCreated}; safeStorage usable: ${await hook(app, "keyStorage")}`)
+
+    const quick = await pageWith(app, "quick.html")
+    check(!(await hook(app, "quickVisible")), "the quick-ask window is hidden at start")
+    // The real shortcut: a synthetic key press through the X server (XTEST), which the X11 grab behind globalShortcut receives.
+    const xdotool = spawnSync("xdotool", ["key", "--clearmodifiers", "ctrl+shift+space"], { env: process.env })
+    let viaShortcut = false
+    if (xdotool.status === 0) { try { await until("quick ask shown by the real shortcut", () => hook(app, "quickVisible"), 4_000); viaShortcut = true } catch { viaShortcut = false } }
+    if (!viaShortcut) await hook(app, "toggleQuick")
+    await until("quick ask visible", () => hook(app, "quickVisible"))
+    console.log(`info: quick ask was opened by ${viaShortcut ? "the REAL global shortcut (xdotool key press)" : "the test hook calling the shortcut's own toggle (the key press did not reach the grab)"}`)
+    const placed = await hook(app, "quickBounds")
+    check(placed.width === 640 && placed.y < 200, `the quick-ask window has its fixed width and sits near the top (${JSON.stringify(placed)})`)
+
+    // The same renderer isolation and strict CSP in the quick-ask window.
+    const qIsolation = await quick.evaluate(async () => ({
+      require: typeof (window as any).require, process: typeof (window as any).process,
+      api: Object.keys((window as any).flybots).sort(),
+      csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
+      fetch: await fetch("http://127.0.0.1:9/").then(() => "allowed", () => "blocked"),
+    }))
+    check(qIsolation.require === "undefined" && qIsolation.process === "undefined", "quick ask: no require/process")
+    check(qIsolation.fetch === "blocked", "quick ask: fetch is blocked by the CSP")
+    check(qIsolation.csp.includes("default-src 'none'") && !qIsolation.csp.includes("unsafe-inline"), "quick ask: strict CSP")
+    check(!qIsolation.api.some((key: string) => /origin|token|key/iu.test(key)), "quick ask: the bridge exposes no origin or key")
+    const refused = await quick.evaluate(async () => ({
+      add: await (window as any).flybots.addBot({ name: "x", agentUrl: "https://example.com/a" }),
+      settings: await (window as any).flybots.getSettings(),
+      approve: await (window as any).flybots.approve("voxloom", "r", "a", { expectedRevision: 0, decision: "approve" }),
+    }))
+    check(refused.add.error?.code === "not_granted" && refused.settings.error?.code === "not_granted" && refused.approve.error?.code === "not_granted", "quick ask may not add bots, read settings or decide approvals")
+    const mainRefused = await page.evaluate(async () => ({ hide: await (window as any).flybots.quickHide(), clip: await (window as any).flybots.quickClipboardChars() }))
+    check(mainRefused.hide.error?.code === "not_granted" && mainRefused.clip.error?.code === "not_granted", "the chat window may not use the quick-ask calls")
+
+    // Input, send, the failure state, the same conversation continuing.
+    await quick.waitForSelector("textarea[aria-label='Ask']:not([disabled])", { timeout: 40_000 })
+    check((await quick.locator(".quick-title").innerText()).includes("Assistant"), "quick ask defaults to the local VoxLoom's Assistant")
+    await quick.fill("textarea[aria-label='Ask']", "hello from quick ask")
+    await quick.press("textarea[aria-label='Ask']", "Enter")
+    await quick.waitForSelector(".card.failure", { timeout: 60_000 })
+    check((await quick.locator(".card.failure").innerText()).includes("no usable model"), "quick ask streams the failure state when no model is configured")
+    const grown = await hook(app, "quickBounds")
+    check(grown.height > 96, `the window grew with its content (height ${grown.height})`)
+    await quick.fill("textarea[aria-label='Ask']", "second message")
+    await quick.press("textarea[aria-label='Ask']", "Enter")
+    await until("two turns in the same conversation", async () => (await quick.locator(".bubble.user").count()) === 2, 60_000)
+    await quick.waitForFunction(() => document.querySelectorAll(".card.failure").length === 2, undefined, { timeout: 60_000 })
+    check(true, "Enter again continues the same conversation (two turns)")
+    const savedQuick = JSON.parse(readFileSync(join(userData, "settings.json"), "utf8")).quickAsk
+    const savedId = Object.values(savedQuick.conversations as Record<string, string>)[0]
+    check(typeof savedId === "string" && savedId.startsWith("qa-") && JSON.stringify(savedQuick).indexOf("hello") < 0, `the quick-ask conversation id is persisted in settings (${savedId})`)
+    // The chat window sees it too, as the same conversation of the bot (listed by VoxLoom).
+    await page.click("button.row:has-text('Chat')")
+
+    // Clipboard: off by default; only a count; sent through the main process.
+    await app.evaluate(({ clipboard }) => clipboard.writeText("0123456789 clipboard words"))
+    check((await quick.locator(".clip input").isChecked()) === false, "the clipboard toggle is off by default")
+    await quick.check(".clip input")
+    await quick.waitForFunction(() => /26 characters/u.test(document.querySelector(".clip")?.textContent ?? ""), undefined, { timeout: 10_000 })
+    check(!(await quick.locator("body").innerText()).includes("0123456789"), "only the clipboard's character count is shown, never its text")
+    await until("the run to finish", async () => (await quick.locator("textarea[aria-label='Ask']:not([disabled])").count()) === 1, 30_000)
+    await quick.fill("textarea[aria-label='Ask']", "with clipboard")
+    await quick.press("textarea[aria-label='Ask']", "Enter")
+    await until("third turn", async () => (await quick.locator(".bubble.user").count()) === 3, 60_000)
+    await until("the toggle to switch itself off", async () => !(await quick.locator(".clip input").isChecked()), 10_000)
+    check(true, "the clipboard toggle switched itself off after the send was accepted")
+
+    // Esc hides; a run keeps going; showing again restores it.
+    await quick.press("textarea[aria-label='Ask']", "Escape")
+    await until("quick ask hidden by Esc", async () => !(await hook(app, "quickVisible")))
+    check(true, "Esc hides the quick-ask window")
+    await hook(app, "toggleQuick")
+    await until("quick ask shown again", () => hook(app, "quickVisible"))
+    check((await quick.locator(".bubble.user").count()) === 3, "shown again, the conversation is as it was")
+    check(await quick.locator("button:has-text('Open in Flybots')").isEnabled(), "Open in Flybots is available for the quick-ask conversation")
+    await quick.click("button:has-text('New')")
+    check((await quick.locator(".bubble.user").count()) === 0, "New starts a fresh conversation")
+    await quick.press("textarea[aria-label='Ask']", "Escape")
+    await until("hidden", async () => !(await hook(app, "quickVisible")))
+
+    // ---------------------------------------------------------------- F2: the Bots view with an A2A bot
+    await page.click("nav.views button:has-text('Bots')")
+    await page.waitForSelector("form[aria-label='Add a bot']")
+    const storageUsable: boolean = await hook(app, "keyStorage")
+    await until("the key field to reflect safeStorage", async () => (await page.locator("input[type='password']").isDisabled()) === !storageUsable)
+    const keyDisabled = !storageUsable
+    check(true, `the key field is ${keyDisabled ? "disabled with the keyring explanation" : "enabled"} to match safeStorage`)
+    if (keyDisabled) check((await page.locator("form[aria-label='Add a bot']").innerText()).includes("no secure storage"), "without secure storage the form says why a key cannot be saved")
+    await page.fill("form[aria-label='Add a bot'] label:has-text('Name') input", "Fake")
+    await page.fill("form[aria-label='Add a bot'] label:has-text('Agent address') input", "http://example.com/a2a")
+    await page.click("form[aria-label='Add a bot'] button:has-text('Add bot')")
+    check((await page.locator("form[aria-label='Add a bot'] [role='alert']").innerText()).includes("https"), "a plain-http remote address is refused with the reason")
+    await page.fill("form[aria-label='Add a bot'] label:has-text('Agent address') input", fake.url)
+    if (!keyDisabled) await page.fill("input[type='password']", "e2e-secret-key-value")
+    await page.click("form[aria-label='Add a bot'] button:has-text('Test')")
+    await page.waitForSelector("form[aria-label='Add a bot'] [role='status']:has-text('Fake Agent')", { timeout: 15_000 })
+    check(true, "Test reads the agent card of the local fake agent")
+    await page.click("form[aria-label='Add a bot'] button:has-text('Add bot')")
+    await page.waitForSelector(".bot-list .card:has-text('Fake') .chip:has-text('A2A')", { timeout: 15_000 })
+    check((await page.locator("input[type='password']").inputValue()) === "", "the key field is cleared after submit")
+    const settingsText = readFileSync(join(userData, "settings.json"), "utf8")
+    check(settingsText.includes(fake.url) && !settingsText.includes("e2e-secret-key-value"), "the bot is in settings.json and no key is")
+    if (!keyDisabled) {
+      const keysText = readFileSync(join(userData, "bot-keys.json"), "utf8")
+      check(!keysText.includes("e2e-secret-key-value") && (statSync(join(userData, "bot-keys.json")).mode & 0o777) === 0o600, "the key is only in bot-keys.json, encrypted, mode 0600")
+    }
+    await page.click(".bot-list .card:has-text('Fake') button:has-text('Test')")
+    await page.waitForSelector(".bot-list .card:has-text('Fake') [role='status']:has-text('Reached')", { timeout: 15_000 })
+    check((await page.locator(".bot-list .card:has-text('Fake')").innerText()).includes("whole messages"), "the bot's capabilities are described from its card: whole messages, no approvals")
+
+    // Chat with it from the chat window.
+    await page.click("nav.views button:has-text('Chat')")
+    await page.click(".bots button.bot:has-text('Fake')")
+    await page.waitForSelector(".agents button:has-text('Fake Agent')", { timeout: 15_000 })
+    check((await page.locator("button.primary.new").innerText()) === "New chat", "an A2A bot offers New chat, not a conversation list")
+    check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
+    await page.click("button.new")
+    await page.fill("textarea[aria-label='Message']", "hi bot")
+    await page.press("textarea[aria-label='Message']", "Enter")
+    await page.waitForSelector(".bubble.agent:has-text('Echo: hi bot')", { timeout: 30_000 })
+    check((await page.locator(".bubble.agent.streaming").count()) === 0 && (await page.locator(".card.approval").count()) === 0, "the answer arrives whole; there is no approval card")
+    await page.fill("textarea[aria-label='Message']", "ask: which one")
+    await page.press("textarea[aria-label='Message']", "Enter")
+    await page.waitForSelector(".card.question:has-text('Which one?')", { timeout: 30_000 })
+    await page.fill("textarea[aria-label='Your answer']", "the first")
+    await page.press("textarea[aria-label='Your answer']", "Enter")
+    await page.waitForSelector(".bubble.agent:has-text('Echo: the first')", { timeout: 30_000 })
+    check(true, "a question card works against the A2A bot (reply continues the task)")
+    check(fake.requests.some((request) => request.method === "SendMessage") && fake.requests.every((request) => keyDisabled ? request.auth === null : request.auth === "Bearer e2e-secret-key-value"), "the fake agent received the requests with the key on every one (or none when there is no key)")
+
+    // Quick ask to the A2A bot, then Open in Flybots.
+    await hook(app, "toggleQuick")
+    await until("quick ask visible", () => hook(app, "quickVisible"))
+    await quick.waitForSelector("select[aria-label='Bot and Agent']", { timeout: 20_000 })
+    await quick.selectOption("select[aria-label='Bot and Agent']", { label: "Fake · Fake Agent" })
+    await quick.fill("textarea[aria-label='Ask']", "quick hello")
+    await quick.press("textarea[aria-label='Ask']", "Enter")
+    await quick.waitForSelector(".bubble.agent:has-text('Echo: quick hello')", { timeout: 30_000 })
+    check((await quick.locator(".quick").innerText()).includes("does not keep conversation history"), "quick ask says the A2A bot keeps no history")
+    await quick.click("button:has-text('Open in Flybots')")
+    await until("quick ask hidden after Open in Flybots", async () => !(await hook(app, "quickVisible")))
+    await page.waitForSelector(".turn .bubble.user:has-text('quick hello')", { timeout: 20_000 })
+    check(true, "Open in Flybots focuses the chat window on the quick-ask conversation (history read back through ListTasks)")
+
+    // Removal needs a confirmation and removes the key and the settings entry.
+    await page.click("nav.views button:has-text('Bots')")
+    await page.click(".bot-list .card:has-text('Fake') button:has-text('Remove')")
+    check((await page.locator(".bot-list .card:has-text('Fake')").count()) === 1, "Remove asks first")
+    await page.click(".bot-list .card:has-text('Fake') button:has-text('Yes, remove')")
+    await until("bot removed", async () => (await page.locator(".bot-list .card:has-text('Fake')").count()) === 0)
+    check(!readFileSync(join(userData, "settings.json"), "utf8").includes(fake.url), "removing a bot removes it from settings.json")
+    check((await page.locator(".bot-list .card:has-text('VoxLoom') button:has-text('Remove')").count()) === 0, "the local VoxLoom has no Remove")
+
+    // ---------------------------------------------------------------- F2: the Settings view
+    await page.click("nav.views button:has-text('Settings')")
+    await page.waitForSelector("form[aria-label='Quick-ask shortcut']")
+    await page.fill("form[aria-label='Quick-ask shortcut'] input", "oops")
+    await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
+    await page.waitForSelector(".page [role='alert']:has-text('modifiers and a key')", { timeout: 10_000 })
+    check(true, "an invalid shortcut is explained")
+    await page.fill("form[aria-label='Quick-ask shortcut'] input", "Alt+Shift+F9")
+    await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
+    await page.waitForSelector(".page [role='status']:has-text('The shortcut is active')", { timeout: 10_000 })
+    check((await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Alt+Shift+F9"))) === true && (await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("CommandOrControl+Shift+Space"))) === false, "the new shortcut replaced the old one")
+    // A shortcut that is already taken: the app itself holds one, so the second registration is refused by the system.
+    await app.evaluate(({ globalShortcut }) => globalShortcut.register("Alt+Shift+F8", () => undefined))
+    await page.fill("form[aria-label='Quick-ask shortcut'] input", "Alt+Shift+F8")
+    await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
+    await page.waitForSelector(".page [role='alert']:has-text('Another application already uses')", { timeout: 10_000 })
+    check((await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Alt+Shift+F9"))) === true, "a refused shortcut leaves the previous one active")
+    await page.waitForSelector("footer.status .status-shortcut:has-text('Alt+Shift+F8')", { timeout: 10_000 })
+    check(true, "the failure is shown in the status line and in the Settings view")
+    check(!readFileSync(join(userData, "settings.json"), "utf8").includes("F8"), "a refused shortcut is not saved")
+    await page.fill("form[aria-label='VoxLoom'] label:has-text('Data directory') input", "relative/path")
+    await page.click("form[aria-label='VoxLoom'] button:has-text('Save')")
+    await page.waitForSelector(".page [role='alert']", { timeout: 10_000 })
+    check(true, "a relative data directory is refused")
+    await page.click("nav.views button:has-text('Chat')")
+
+    // Navigation is denied in both windows (the chat window last: Playwright keeps waiting for a navigation that never commits).
+    await hook(app, "toggleQuick")
+    await until("quick ask visible", () => hook(app, "quickVisible"))
+    const quickBefore = quick.url()
+    await quick.evaluate(() => { window.location.href = "https://example.com/" })
+    await quick.waitForTimeout(500)
+    check(quick.url() === quickBefore, "navigation away from the quick-ask page is denied")
+    await hook(app, "toggleQuick")
+
+    // ---------------------------------------------------------------- F2: tray
+    if (trayCreated) {
+      await hook(app, "trayAction", "quick")
+      await until("tray: Quick ask", () => hook(app, "quickVisible"))
+      check(true, "the tray's Quick ask item shows the quick-ask window")
+      await hook(app, "toggleQuick")
+      await until("hidden again", async () => !(await hook(app, "quickVisible")))
+      await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().endsWith("index.html"))?.close() })
+      await until("closing the window hides it", async () => !(await hook(app, "mainVisible")))
+      check(true, "closing the main window hides it to the tray; the app keeps running")
+      await hook(app, "trayAction", "show")
+      await until("Show Flybots", () => hook(app, "mainVisible"))
+      check(true, "Show Flybots in the tray menu brings the window back")
+      quitViaTray = true
+    } else {
+      console.log("info: no tray in this session: the tray hooks were not exercised; closing the window quits (F1 behaviour)")
+    }
+
     // Last, because Playwright keeps waiting for a navigation that the app (correctly) never lets commit.
     const before = page.url()
     await page.evaluate(() => { window.location.href = "https://example.com/" })
     await page.waitForTimeout(500)
     check(page.url() === before, "navigation away from the app page is denied")
-  } finally { await app.close() }
+    if (quitViaTray) {
+      const closed = new Promise<void>((resolve) => app.on("close", () => resolve()))
+      await hook(app, "trayAction", "quit").catch(() => undefined)
+      await Promise.race([closed, new Promise((_resolve, reject) => setTimeout(() => reject(new Error("FAILED: the app did not quit from the tray")), 30_000))])
+      check(true, "Quit in the tray menu really quits")
+      const left = spawnSync("pgrep", ["-f", join(dir, "data")], { encoding: "utf8" })
+      check(left.stdout.trim() === "", "the sidecar this app started is gone after quitting")
+    }
+  } finally { await fake.close(); await app.close().catch(() => undefined) }
 }
 
 try {

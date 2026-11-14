@@ -2,8 +2,8 @@
 // beyond picking channel names: the main process validates everything again, because anything in the renderer can call
 // `ipcRenderer` through this bridge with arbitrary values.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_STATUS_CHANGED, OPAQUE_ID, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
-import type { AppStatus, Result, RunStreamMessage } from "../shared/model.ts"
+import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_STATUS_CHANGED, OPAQUE_ID, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import type { AppStatus, OpenTarget, Result, RunStreamMessage } from "../shared/model.ts"
 
 const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> =>
   ipcRenderer.invoke(channel, payload).catch(() => ({ ok: false, error: { code: "unavailable", message: "The app's main process did not answer." } }))
@@ -23,6 +23,28 @@ const api: FlybotsApi = {
   openExternal: (url) => call(CHANNELS.openExternal, { url }),
   openConsole: () => call(CHANNELS.openConsole),
   retrySidecar: () => call(CHANNELS.sidecarRetry),
+  addBot: (input) => call(CHANNELS.botsAdd, input),
+  removeBot: (botId) => call(CHANNELS.botsRemove, { botId }),
+  testBot: (target) => call(CHANNELS.botsTest, target),
+  getSettings: () => call(CHANNELS.settingsGet),
+  updateSettings: (patch) => call(CHANNELS.settingsUpdate, patch),
+  quickLoad: () => call(CHANNELS.quickLoad),
+  quickSave: (prefs) => call(CHANNELS.quickSave, prefs),
+  quickClipboardChars: () => call(CHANNELS.quickClipboard),
+  quickHide: () => call(CHANNELS.quickHide),
+  quickResize: (height) => call(CHANNELS.quickResize, { height }),
+  quickOpenInFlybots: (target) => call(CHANNELS.quickOpen, target),
+  quickShowMain: () => call(CHANNELS.quickShowMain),
+  onOpenConversation(listener) {
+    const wrapped = (_event: IpcRendererEvent, target: OpenTarget): void => listener(target)
+    ipcRenderer.on(EVENT_OPEN_CONVERSATION, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_OPEN_CONVERSATION, wrapped) }
+  },
+  onQuickShown(listener) {
+    const wrapped = (): void => listener()
+    ipcRenderer.on(EVENT_QUICK_SHOWN, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_QUICK_SHOWN, wrapped) }
+  },
   onStatus(listener) {
     const wrapped = (_event: IpcRendererEvent, status: AppStatus): void => listener(status)
     ipcRenderer.on(EVENT_STATUS_CHANGED, wrapped)

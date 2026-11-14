@@ -1,16 +1,27 @@
 import type { ConversationRow } from "../state/app-state.ts"
 
-export function ConversationList({ rows, selected, disabled, onSelect, onNew }: { rows: ConversationRow[]; selected: string | null; disabled: boolean; onSelect(id: string): void; onNew(): void }) {
+interface Props {
+  rows: ConversationRow[]
+  selected: string | null
+  disabled: boolean
+  /** A bot with no shared session: no server list, chats live here for this session only. */
+  sessionOnly?: boolean
+  onSelect(id: string): void
+  onNew(): void
+}
+
+export function ConversationList({ rows, selected, disabled, sessionOnly = false, onSelect, onNew }: Props) {
   return (
-    <section className="conversations" aria-label="Conversations">
-      <button className="primary new" disabled={disabled} onClick={onNew}>New conversation</button>
+    <section className="conversations" aria-label={sessionOnly ? "Chats" : "Conversations"}>
+      <button className="primary new" disabled={disabled} onClick={onNew}>{sessionOnly ? "New chat" : "New conversation"}</button>
+      {sessionOnly && <p className="note quiet">This bot does not keep conversation history.</p>}
       <ul>
         {rows.map((row) => (
           <li key={row.id}>
             <button className={`row ${row.id === selected ? "selected" : ""}`} onClick={() => onSelect(row.id)}>
               <span className="title">{row.title}</span>
               {row.busy && <span className="dot dot-busy" role="img" aria-label="Running" />}
-              {!row.draft && <time className="muted" dateTime={new Date(row.lastActivityAt).toISOString()}>{formatActivity(row.lastActivityAt)}</time>}
+              {!row.draft && !sessionOnly && <time className="muted" dateTime={new Date(row.lastActivityAt).toISOString()}>{formatActivity(row.lastActivityAt)}</time>}
             </button>
           </li>
         ))}

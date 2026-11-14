@@ -1,22 +1,37 @@
-// Where the built app lives, relative to its root (`app.getAppPath()`): one place, so the window, the preload script
-// and the sender check agree on the same file.
+// Where the built app lives, relative to its root (`app.getAppPath()`): one place, so the windows, the preload script
+// and the sender check agree on the same files.
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 
 export interface AppPaths {
   preload: string
   rendererIndex: string
-  /** The `file:` URL of the renderer page: the only frame whose IPC calls are served. */
+  /** The `file:` URL of the chat page: one of the two frames whose IPC calls are served. */
   rendererUrl: string
+  quickIndex: string
+  /** The `file:` URL of the quick-ask page: the other frame whose (narrower) set of calls is served. */
+  quickUrl: string
   settingsFile: (userData: string) => string
+  botKeysFile: (userData: string) => string
+  /** Tray glyphs: dark for macOS template images, light for the other platforms' dark panels. */
+  trayIcons: (platform: NodeJS.Platform) => { small: string; large: string; template: boolean }
 }
 
 export function appPaths(appRoot: string): AppPaths {
   const rendererIndex = join(appRoot, "dist", "renderer", "index.html")
+  const quickIndex = join(appRoot, "dist", "renderer", "quick.html")
   return {
     preload: join(appRoot, "dist", "preload.cjs"),
     rendererIndex,
     rendererUrl: pathToFileURL(rendererIndex).href,
+    quickIndex,
+    quickUrl: pathToFileURL(quickIndex).href,
     settingsFile: (userData) => join(userData, "settings.json"),
+    botKeysFile: (userData) => join(userData, "bot-keys.json"),
+    trayIcons: (platform) => {
+      const template = platform === "darwin"
+      const prefix = template ? "tray" : "tray-light"
+      return { small: join(appRoot, "assets", `${prefix}-16.png`), large: join(appRoot, "assets", `${prefix}-32.png`), template }
+    },
   }
 }

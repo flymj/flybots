@@ -1,7 +1,12 @@
 // Assembles the Electron-free part of the main process: sidecar manager, key holder, backend registry, run streams and
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
+import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { BackendRegistry, LocalVoxloomBot } from "./backends.ts"
+import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
+import { BotKeyStore } from "./key-store.ts"
+import { SettingsService } from "./settings-service.ts"
+import { memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
@@ -13,6 +18,14 @@ export interface CoreOptions {
   keys?: Pick<KeyHolderOptions, "timeoutMs" | "execFile">
   runs?: RunsOptions
   appVersion: string
+  /** Where settings.json lives; in memory when absent (tests). */
+  settingsIo?: SettingsIo
+  /** Encrypted bot keys; a store that refuses keys when absent (tests, sessions without one). */
+  keyStore?: BotKeyStore
+  clipboard?: ClipboardLike
+  desktop?: DesktopHooks
+  /** Injection points of the A2A bots (tests): the backend factory and `fetch`. */
+  a2a?: Pick<A2aBotDeps, "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
   openExternal(url: string): void | Promise<void>
   log?: (message: string, error: unknown) => void
 }
@@ -22,8 +35,12 @@ export interface Core {
   keys: KeyHolder
   registry: BackendRegistry
   runs: Runs
+  store: SettingsStore
+  bots: BotsService
   handlers: Handlers
   status(): AppStatus
+  /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
+  refreshStatus(): void
   /** Called whenever the sidecar state or the login state changes. */
   onStatus(listener: (status: AppStatus) => void): () => void
   /** Starts the sidecar; resolves when it first settles. */
@@ -42,7 +59,20 @@ export function createCore(options: CoreOptions): Core {
   })
   const registry = new BackendRegistry([new LocalVoxloomBot({ sidecar, keys })])
   const runs = new Runs(registry, options.runs)
-  const deps = { sidecar, keys, registry, runs, appVersion: options.appVersion, openExternal: options.openExternal, ...(options.log === undefined ? {} : { log: options.log }) }
+  const store = new SettingsStore(options.settingsIo ?? memorySettingsIo())
+  const keyStore = options.keyStore ?? new BotKeyStore("/nonexistent/bot-keys.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("unavailable") }, decryptString: () => { throw new Error("unavailable") } })
+  const desktop = options.desktop ?? noDesktop
+  const a2a = options.a2a ?? {}
+  const bots = new BotsService({
+    store, keys: keyStore, registry, runs,
+    bot: { keys: keyStore, ...(a2a.createBackend === undefined ? {} : { createBackend: a2a.createBackend }), ...(a2a.fetch === undefined ? {} : { fetch: a2a.fetch }), ...(a2a.headersMs === undefined ? {} : { headersMs: a2a.headersMs }), ...(a2a.describeTimeoutMs === undefined ? {} : { describeTimeoutMs: a2a.describeTimeoutMs }), ...(a2a.describeTtlMs === undefined ? {} : { describeTtlMs: a2a.describeTtlMs }) },
+    ...(a2a.timeoutMs === undefined ? {} : { test: { timeoutMs: a2a.timeoutMs } }),
+  })
+  const settings = new SettingsService({ store, keys: keyStore, desktop })
+  const deps = {
+    sidecar, keys, registry, runs, bots, settings, store, desktop, clipboard: options.clipboard ?? { readText: async () => "" },
+    appVersion: options.appVersion, openExternal: options.openExternal, ...(options.log === undefined ? {} : { log: options.log }),
+  }
   const status = (): AppStatus => buildStatus(deps)
 
   const listeners = new Set<(status: AppStatus) => void>()
@@ -55,9 +85,10 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs,
+    sidecar, keys, registry, runs, store, bots,
     handlers: createHandlers(deps),
     status,
+    refreshStatus: emit,
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { await sidecar.start() },
     async stop() { runs.stopAll(); await sidecar.stop() },

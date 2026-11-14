@@ -1,6 +1,7 @@
 // A scriptable AgentBackend for tests of the registry, run streams and handlers.
 import { AgentApiError, type AgentBackend, type AgentInfo, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
 import type { Bot } from "../src/main/backends.ts"
+import type { SafeStorageLike } from "../src/main/key-store.ts"
 
 export function runView(partial: Partial<RunView> = {}): RunView {
   return {
@@ -51,10 +52,11 @@ export class FakeBackend implements AgentBackend {
   /** Errors to throw from the next call of a method, in order. */
   failures: Record<string, unknown[]> = {}
   history: ConversationHistory = { conversation: { id: "c1", agent: { ownerAccountId: "o", agentId: "a" } }, runs: [] }
-  private fail(method: string): void { const next = this.failures[method]?.shift(); if (next !== undefined) throw next }
+  protected fail(method: string): void { const next = this.failures[method]?.shift(); if (next !== undefined) throw next }
   async meta(): Promise<Meta> { this.calls.push("meta"); this.fail("meta"); return { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 3 } }, capabilities: { conversations: true } } }
   async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); this.fail("agents"); return [] }
-  async startRun(input: StartRunInput): Promise<RunView> { this.calls.push("startRun"); this.fail("startRun"); return { ...this.run, input: input.input } }
+  starts: StartRunInput[] = []
+  async startRun(input: StartRunInput): Promise<RunView> { this.calls.push("startRun"); this.fail("startRun"); this.starts.push(input); return { ...this.run, input: input.input } }
   async getRun(): Promise<RunView> { this.calls.push("getRun"); this.fail("getRun"); return this.run }
   events(_id: string, options?: EventsOptions): AsyncIterable<LoggedRunEvent> { this.calls.push("events"); return this.feed.stream(options) }
   async reply(): Promise<RunView> { this.calls.push("reply"); return this.run }
@@ -72,5 +74,34 @@ export class FakeBot implements Bot {
   constructor(readonly id: string, readonly backendInstance: AgentBackend, public refreshResult = true) {}
   async backend(): Promise<AgentBackend> { return this.backendInstance }
   async refreshCredential(): Promise<boolean> { this.refreshes += 1; return this.refreshResult }
-  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true } } }
+  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true }, removable: false, hasKey: false } }
 }
+
+/** What an A2A peer looks like through the SDK: one Agent from the card, no approvals, no conversation list. */
+export class FakeA2aBackend extends FakeBackend {
+  override async meta(): Promise<Meta> {
+    this.calls.push("meta"); this.fail("meta")
+    return { backend: "a2a", product: "Peer", version: "1", api: { a2a: { protocolVersion: "1.0" } }, capabilities: { runs: true, events: "sse", tokenStreaming: false, context: false, files: false, approvals: false, conversations: false, taskGrouping: true, bundles: false } }
+  }
+  override async agents(): Promise<AgentInfo[]> {
+    return [{ ref: "peer.example/agent", ownerAccountId: "peer.example", agentId: "agent", revision: 1, name: "Peer", access: "a2a", serviceProfile: "a2a", kind: "a2a", enabled: true, callable: { submitTask: true, getTask: true, update: true }, description: "A peer" }]
+  }
+  override async approve(): Promise<RunView> { throw new AgentApiError("unsupported", "Approvals is not supported over A2A.", 0) }
+  override async conversations(): Promise<ConversationInfo[]> { throw new AgentApiError("unsupported", "Listing conversations is not supported over A2A.", 0) }
+}
+
+/** Reversible "encryption" that leaves no plaintext (nor its base64) in the output. */
+export function fakeSafeStorage(available = true): SafeStorageLike & { broken: boolean } {
+  const self = {
+    broken: false,
+    isEncryptionAvailable: () => available,
+    encryptString: (plain: string) => Buffer.from(`ENC1:${[...plain].reverse().join("")}`.split("").map((c) => String.fromCharCode(c.charCodeAt(0) ^ 0x5a)).join(""), "latin1"),
+    decryptString: (cipher: Buffer) => {
+      if (self.broken) throw new Error("cannot decrypt")
+      const text = [...cipher.toString("latin1")].map((c) => String.fromCharCode(c.charCodeAt(0) ^ 0x5a)).join("")
+      return [...text.slice(5)].reverse().join("")
+    },
+  }
+  return self
+}
+

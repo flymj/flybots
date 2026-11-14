@@ -1,0 +1,248 @@
+// User-added A2A bots: the Bot implementation, the guarded `fetch` every A2A request goes through, the card test, and
+// the service behind `bots.add / remove / test`.
+//
+// Network rules (the bot's address and key are user-supplied, the peer is a remote endpoint):
+//  - the key is sent to the bot's own origin only. The SDK already ignores a card that names another origin; the guard
+//    below makes any request to another origin impossible, and refuses redirects (a redirect could carry the request
+//    to a host the user never named);
+//  - every request has a deadline for the response headers (an event stream may then stay open as long as the run does),
+//    and `bots.test` bounds the whole check, body included, to 10 seconds.
+import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { createA2aBackend, type A2aBackendOptions } from "../../vendor/voxloom-agent-client/src/a2a.ts"
+import type { AgentBackend, Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { checkAgentUrl } from "../shared/agent-url.ts"
+import type { BotTestResult, BotView } from "../shared/model.ts"
+import type { Bot, BackendRegistry } from "./backends.ts"
+import { BotKeyStore, KEY_STORAGE_UNAVAILABLE, KeyStoreError } from "./key-store.ts"
+import { redact } from "./origin.ts"
+import type { Runs } from "./runs.ts"
+import { MAX_BOTS, type BotRecord, type SettingsStore } from "./settings.ts"
+
+export type A2aBackendFactory = (options: A2aBackendOptions) => AgentBackend
+export type FetchLike = (input: Request | string | URL, init?: RequestInit) => Promise<Response>
+
+export const HEADERS_TIMEOUT_MS = 30_000
+export const TEST_TIMEOUT_MS = 10_000
+export const DESCRIBE_TIMEOUT_MS = 8_000
+
+export interface GuardOptions {
+  /** The only origin a request may go to. */
+  origin: string
+  /** Deadline for the response headers of each request. */
+  headersMs?: number
+  /** Aborts every request (the overall deadline of `bots.test`). */
+  signal?: AbortSignal
+}
+
+/** `fetch` restricted to one origin, without redirects, with a header deadline. */
+export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike {
+  return async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+    if (url.origin !== options.origin) throw new TypeError("A request to another origin was refused.")
+    const controller = new AbortController()
+    const signals = [controller.signal, ...(init?.signal == null ? [] : [init.signal]), ...(options.signal === undefined ? [] : [options.signal])]
+    const timer = options.headersMs === undefined ? null : setTimeout(() => controller.abort(new Error(`The bot did not answer within ${Math.round(options.headersMs! / 1000)} seconds.`)), options.headersMs)
+    try { return await base(input, { ...init, redirect: "error", signal: AbortSignal.any(signals) }) } finally { if (timer !== null) clearTimeout(timer) }
+  }
+}
+
+const isKeyStoreError = (error: unknown): error is KeyStoreError => error instanceof KeyStoreError
+
+export interface A2aBotDeps {
+  keys: BotKeyStore
+  createBackend?: A2aBackendFactory
+  fetch?: FetchLike
+  headersMs?: number
+  describeTimeoutMs?: number
+  /** Milliseconds a successful description is reused. */
+  describeTtlMs?: number
+}
+
+export function capabilitiesOf(meta: Meta): NonNullable<BotView["capabilities"]> {
+  const caps = meta.capabilities ?? {}
+  return { conversations: caps.conversations === true, approvals: caps.approvals === true, streaming: caps.tokenStreaming === true, taskGrouping: caps.taskGrouping === true }
+}
+
+export class A2aBot implements Bot {
+  readonly kind = "a2a" as const
+  readonly id: string
+  readonly name: string
+  readonly agentUrl: string
+  readonly #deps: A2aBotDeps
+  #backend: AgentBackend | null = null
+  #described: { at: number; view: BotView } | null = null
+
+  constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.#deps = deps }
+
+  get host(): string { return new URL(this.agentUrl).host }
+
+  async backend(): Promise<AgentBackend> {
+    if (this.#backend !== null) return this.#backend
+    let key: string | undefined
+    try { key = this.#deps.keys.get(this.id) } catch (error) {
+      if (isKeyStoreError(error)) throw new AgentApiError("unauthorized", error.message, 401)
+      throw error
+    }
+    const fetchImpl = guardedFetch(this.#deps.fetch ?? ((input, init) => fetch(input, init)), { origin: new URL(this.agentUrl).origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
+    this.#backend = (this.#deps.createBackend ?? createA2aBackend)({ agentUrl: this.agentUrl, ...(key === undefined ? {} : { token: key }), fetch: fetchImpl as typeof fetch })
+    return this.#backend
+  }
+
+  /** A key of a bot is fixed by the user; there is nothing to refresh. */
+  async refreshCredential(): Promise<boolean> { return false }
+
+  /** What is known without asking the bot: capabilities stay null until `describe()` has read its card. */
+  summary(): BotView {
+    return { id: this.id, kind: this.kind, name: this.name, capabilities: null, removable: true, hasKey: this.#deps.keys.has(this.id), host: this.host }
+  }
+
+  async describe(): Promise<BotView> {
+    const ttl = this.#deps.describeTtlMs ?? 30_000
+    if (this.#described !== null && Date.now() - this.#described.at < ttl) return { ...this.#described.view, hasKey: this.#deps.keys.has(this.id) }
+    const base = this.summary()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const meta = await Promise.race([
+        this.backend().then((backend) => backend.meta()),
+        new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new AgentApiError("unavailable", "The bot did not answer in time.", 0)), this.#deps.describeTimeoutMs ?? DESCRIBE_TIMEOUT_MS) }),
+      ])
+      if (meta.backend !== "a2a") return { ...base, problem: "This address did not answer as an A2A agent." }
+      const view: BotView = { ...base, capabilities: capabilitiesOf(meta) }
+      this.#described = { at: Date.now(), view }
+      return view
+    } catch (error) {
+      return { ...base, problem: error instanceof AgentApiError ? redact(error.message) : "The bot could not be reached." }
+    } finally { if (timer !== undefined) clearTimeout(timer) }
+  }
+}
+
+// ---------------------------------------------------------------- bots.test
+
+export interface TestOptions {
+  agentUrl: string
+  key?: string
+  createBackend?: A2aBackendFactory
+  fetch?: FetchLike
+  timeoutMs?: number
+}
+
+function explain(error: unknown, hadKey: boolean): { code: string; message: string } {
+  if (!(error instanceof AgentApiError)) return { code: "internal_error", message: "The check failed unexpectedly." }
+  switch (error.code) {
+    case "unauthorized": return { code: error.code, message: hadKey ? "The bot refused this key. Check the key, or clear the field if the bot needs none." : "The bot needs a key. Enter the key it gave you." }
+    case "not_granted": return { code: error.code, message: "The bot accepted the key but does not allow it to use this agent." }
+    case "not_found": return { code: error.code, message: "No agent card was found at this address (404). Check the address; the card is read from <address>/.well-known/agent-card.json." }
+    case "internal_error": return { code: error.code, message: "The address answered, but not with an agent card (the answer was not JSON)." }
+    default: return { code: error.code, message: redact(error.message) }
+  }
+}
+
+/**
+ * The card of an A2A agent is usually public, so reading it proves nothing about the key. One side-effect-free
+ * authenticated call (ListTasks for a conversation id nobody uses) does: 401/403 are failures of the key, anything else
+ * (not found, unsupported) means the key was not refused. Returns whether the peer positively accepted it.
+ */
+async function verifyKey(backend: AgentBackend): Promise<boolean> {
+  try { await backend.conversationRuns("flybots-key-check", { limit: 1 }); return true } catch (error) {
+    if (error instanceof AgentApiError && (error.code === "unauthorized" || error.code === "not_granted")) throw error
+    return error instanceof AgentApiError && error.code === "not_found"
+  }
+}
+
+/** Reads the agent card (one request, bounded to `timeoutMs` overall) and says what the bot is. Never throws. */
+export async function testAgent(options: TestOptions): Promise<BotTestResult> {
+  const timeoutMs = options.timeoutMs ?? TEST_TIMEOUT_MS
+  const checked = checkAgentUrl(options.agentUrl)
+  if (!checked.ok) return { ok: false, code: "invalid_request", message: checked.message }
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<BotTestResult>((resolve) => {
+    timer = setTimeout(() => { resolve({ ok: false, code: "timeout", message: `The bot did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }); controller.abort(new Error("deadline")) }, timeoutMs)
+  })
+  const fetchImpl = guardedFetch(options.fetch ?? ((input, init) => fetch(input, init)), { origin: new URL(checked.url).origin, signal: controller.signal })
+  const check = (async (): Promise<BotTestResult> => {
+    try {
+      const backend = (options.createBackend ?? createA2aBackend)({ agentUrl: checked.url, ...(options.key === undefined ? {} : { token: options.key }), fetch: fetchImpl as typeof fetch })
+      const meta = await backend.meta()
+      const [agent] = await backend.agents()
+      const keyVerified = options.key === undefined ? false : await verifyKey(backend)
+      return { ok: true, name: agent?.name ?? meta.product, description: typeof agent?.description === "string" ? agent.description.slice(0, 500) : "", streaming: meta.capabilities?.events === "sse", keyVerified }
+    } catch (error) { return { ok: false, ...explain(error, options.key !== undefined) } }
+  })()
+  try { return await Promise.race([check, deadline]) } finally { clearTimeout(timer); controller.abort(new Error("done")) }
+}
+
+// ---------------------------------------------------------------- bots.add / remove / test
+
+export interface BotsServiceDeps {
+  store: SettingsStore
+  keys: BotKeyStore
+  registry: BackendRegistry
+  runs: Pick<Runs, "stopBot">
+  bot: A2aBotDeps
+  /** For `bots.test`; defaults to the bot deps' factory and fetch. */
+  test?: Pick<TestOptions, "createBackend" | "fetch" | "timeoutMs">
+}
+
+export class BotsService {
+  readonly #deps: BotsServiceDeps
+  constructor(deps: BotsServiceDeps) {
+    this.#deps = deps
+    // Bots saved earlier come back as backends (lazily: nothing is contacted until a call needs it).
+    for (const record of deps.store.read().bots) deps.registry.add(new A2aBot(record, deps.bot))
+  }
+
+  keyStorageAvailable(): boolean { return this.#deps.keys.available() }
+
+  add(input: { name: string; agentUrl: string; key?: string }): BotView {
+    const { store, keys, registry } = this.#deps
+    const settings = store.read()
+    if (settings.bots.length >= MAX_BOTS) throw new AgentApiError("invalid_request", `At most ${MAX_BOTS} bots can be added. Remove one first.`, 0)
+    const existing = settings.bots.find((bot) => bot.agentUrl === input.agentUrl)
+    if (existing !== undefined) throw new AgentApiError("invalid_request", `This address is already added as "${existing.name}".`, 0)
+    if (input.key !== undefined && !keys.available()) throw new AgentApiError("key_storage_unavailable", KEY_STORAGE_UNAVAILABLE, 0)
+    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl }
+    if (input.key !== undefined) {
+      try { keys.set(record.id, input.key) } catch (error) {
+        if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)
+        throw error
+      }
+    }
+    try { store.update((raw) => { raw.bots = [...settings.bots, record] }) } catch (error) { keys.remove(record.id); throw error }
+    const bot = new A2aBot(record, this.#deps.bot)
+    registry.add(bot)
+    return bot.summary()
+  }
+
+  remove(botId: string): void {
+    const { store, keys, registry, runs } = this.#deps
+    const bot = registry.get(botId)
+    if (bot === undefined) throw new AgentApiError("not_found", "No such bot.", 404)
+    if (bot.kind !== "a2a") throw new AgentApiError("invalid_request", "The local VoxLoom cannot be removed.", 0)
+    registry.remove(botId)
+    runs.stopBot(botId)
+    keys.remove(botId)
+    store.update((raw) => {
+      const current = store.read()
+      raw.bots = current.bots.filter((record) => record.id !== botId)
+      const quick = current.quickAsk
+      const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))
+      raw.quickAsk = { selection: quick.selection?.botId === botId ? null : quick.selection, conversations }
+    })
+  }
+
+  async test(target: { agentUrl: string; key?: string } | { botId: string }): Promise<BotTestResult> {
+    const createBackend = this.#deps.test?.createBackend ?? this.#deps.bot.createBackend
+    const fetchImpl = this.#deps.test?.fetch ?? this.#deps.bot.fetch
+    const timeoutMs = this.#deps.test?.timeoutMs
+    const options = { ...(createBackend === undefined ? {} : { createBackend }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), ...(timeoutMs === undefined ? {} : { timeoutMs }) }
+    if ("botId" in target) {
+      const bot = this.#deps.registry.get(target.botId)
+      if (!(bot instanceof A2aBot)) return { ok: false, code: "invalid_request", message: "Only an added bot can be tested here." }
+      let key: string | undefined
+      try { key = this.#deps.keys.get(bot.id) } catch (error) { return { ok: false, code: "unauthorized", message: isKeyStoreError(error) ? error.message : "The stored key could not be read." } }
+      return await testAgent({ ...options, agentUrl: bot.agentUrl, ...(key === undefined ? {} : { key }) })
+    }
+    return await testAgent({ ...options, ...target })
+  }
+}

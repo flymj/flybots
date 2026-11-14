@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
+import { BotsService } from "../src/main/a2a-bots.ts"
+import { noDesktop } from "../src/main/desktop.ts"
+import { BotKeyStore } from "../src/main/key-store.ts"
+import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
+import { SettingsService } from "../src/main/settings-service.ts"
 import { createHandlers } from "../src/main/ipc-handlers.ts"
 import { toRunView } from "../src/main/project.ts"
 import { Runs } from "../src/main/runs.ts"
@@ -13,9 +18,14 @@ function setup() {
   const opened: string[] = []
   const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, retry: async () => undefined } as never
   const keys = { login: "ok" } as never
-  const handlers = createHandlers({ sidecar, keys, registry, runs: new Runs(registry), appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
+  const store = new SettingsStore(memorySettingsIo())
+  const runs = new Runs(registry)
+  const keyStore = new BotKeyStore("/nonexistent/k.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("x") }, decryptString: () => { throw new Error("x") } })
+  const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
+  const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
+  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
   const sink = { send: () => true }
-  return { backend, handlers, opened, call: (channel: keyof typeof handlers, payload?: unknown) => handlers[channel](payload, { sink }) }
+  return { backend, handlers, opened, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
 }
 
 describe("IPC handlers", () => {

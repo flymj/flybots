@@ -3,9 +3,13 @@
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
 import { AgentApiError, API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
-import { CHANNELS, parsers, type InvokeChannel, type Payloads, type Responses } from "../shared/ipc.ts"
+import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import type { AppStatus, Result } from "../shared/model.ts"
+import type { BotsService } from "./a2a-bots.ts"
 import type { BackendRegistry } from "./backends.ts"
+import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
+import type { SettingsService } from "./settings-service.ts"
+import type { SettingsStore } from "./settings.ts"
 import { toAgentView, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import type { SidecarManager } from "./sidecar.ts"
@@ -17,31 +21,47 @@ export interface HandlerDeps {
   registry: BackendRegistry
   runs: Runs
   appVersion: string
+  bots: BotsService
+  settings: SettingsService
+  store: SettingsStore
+  clipboard: ClipboardLike
+  desktop?: DesktopHooks
   /** Hands an already validated http(s) URL to the system browser. */
   openExternal(url: string): void | Promise<void>
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop">): AppStatus {
   return {
     sidecar: deps.sidecar.view,
     login: deps.keys.login,
     consoleAvailable: deps.sidecar.origin !== null,
     dataDir: deps.sidecar.dataDir ?? null,
+    shortcut: (deps.desktop ?? noDesktop).shortcut(),
     versions: { app: deps.appVersion, sdk: sdkPackage.version, apiMajor: API_MAJOR, apiRevision: API_REVISION },
   }
 }
 
-export interface CallContext { sink: RunSink }
+/** `surface`: which of the app's two pages is calling (decided from the sender's URL, never from the payload). */
+export interface CallContext { sink: RunSink; surface: Surface }
 export type Handler = (payload: unknown, context: CallContext) => Promise<Result<unknown>>
 export type Handlers = { [C in InvokeChannel]: Handler }
 
 export function createHandlers(deps: HandlerDeps): Handlers {
   const { registry, runs, sidecar } = deps
+  const desktop = deps.desktop ?? noDesktop
+
+  /** A backend that cannot do something says so in this app's words instead of showing an empty result. */
+  const honest = (error: unknown, message: string): unknown => (error instanceof AgentApiError && error.code === "unsupported" ? new AgentApiError("unsupported", message, 0) : error)
+  const isA2a = (botId: string): boolean => registry.get(botId)?.kind === "a2a"
+  /** A2A's ListTasks accepts at most 100 per page (VoxLoom's A2A server answers -32602 above that). */
+  const A2A_PAGE = 100
+  const NO_LIST = "This bot does not keep a list of conversations."
 
   /** Validate, check the bot, run, and fold every failure into `{code, message}`. */
   const handler = <C extends InvokeChannel>(channel: C, run: (payload: Payloads[C], context: CallContext) => Promise<Responses[C]>): Handler => async (raw, context) => {
     try {
+      if (!CHANNEL_SURFACES[channel].includes(context.surface)) return { ok: false, error: { code: "not_granted", message: "This window may not do that." } }
       const payload = parsers[channel](raw)
       const botId = (payload as { botId?: string } | undefined)?.botId
       if (botId !== undefined && !registry.has(botId)) return { ok: false, error: { code: "not_found", message: "No such bot." } }
@@ -57,19 +77,35 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
     [CHANNELS.botsList]: handler(CHANNELS.botsList, () => registry.describeAll()),
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => (await registry.call(botId, (backend) => backend.agents())).map(toAgentView)),
-    [CHANNELS.conversationsList]: handler(CHANNELS.conversationsList, async ({ botId }) => (await registry.call(botId, (backend) => backend.conversations({ limit: 200 }))).map(toConversationView)),
+    [CHANNELS.conversationsList]: handler(CHANNELS.conversationsList, async ({ botId }) => {
+      // Not "no conversations": a bot with no shared session has no list at all, and the UI must be able to tell.
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_LIST, 0)
+      try { return (await registry.call(botId, (backend) => backend.conversations({ limit: 200 }))).map(toConversationView) } catch (error) { throw honest(error, NO_LIST) }
+    }),
     [CHANNELS.conversationsRuns]: handler(CHANNELS.conversationsRuns, async ({ botId, conversationId }) => {
-      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: 200 }))).runs.map(toTurnView) } catch (error) {
+      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: isA2a(botId) ? A2A_PAGE : 200 }))).runs.map(toTurnView) } catch (error) {
         // A conversation that has no run yet does not exist on the server; for the UI it is simply empty.
         if ((error as { code?: unknown } | null)?.code === "not_found") return []
-        throw error
+        throw honest(error, "This bot cannot list the earlier runs of a conversation.")
       }
     }),
-    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, ({ botId, ...input }) => runs.start(botId, input)),
+    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, async ({ botId, attachClipboard, ...input }, { surface }) => {
+      if (attachClipboard !== true) return await runs.start(botId, input)
+      // The clipboard is read here, at send time, and goes to the bot as a context item: the page never sees its text.
+      if (surface !== "quick") throw new AgentApiError("not_granted", "Only the quick-ask window can attach the clipboard.", 0)
+      const text = await deps.clipboard.readText()
+      if (text.trim() === "") throw new AgentApiError("invalid_request", "The clipboard holds no text to attach. Copy some text, or turn the clipboard off.", 0)
+      if (text.length > CONTEXT_ITEM_LIMIT) throw new AgentApiError("payload_too_large", `The clipboard holds ${text.length.toLocaleString("en-US")} characters; at most ${CONTEXT_ITEM_LIMIT.toLocaleString("en-US")} can be attached. Copy less, or turn the clipboard off.`, 0)
+      return await runs.start(botId, { ...input, context: [{ kind: "selection", label: "clipboard", text }] })
+    }),
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),
     [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => toRunView(await registry.call(botId, (backend) => backend.getRun(runId)))),
     [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => toRunView(await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message })))),
-    [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision }) => toRunView(await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision })))),
+    [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision }) => {
+      const NO_APPROVE = "This bot's approvals are decided on the bot's own side; Flybots cannot decide them."
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_APPROVE, 0)
+      try { return toRunView(await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision }))) } catch (error) { throw honest(error, NO_APPROVE) }
+    }),
     [CHANNELS.runsCancel]: handler(CHANNELS.runsCancel, ({ botId, runId }) => runs.cancel(botId, runId)),
     [CHANNELS.openExternal]: handler(CHANNELS.openExternal, async ({ url }) => { await deps.openExternal(url); return null }),
     [CHANNELS.openConsole]: handler(CHANNELS.openConsole, async () => {
@@ -79,5 +115,28 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return null
     }),
     [CHANNELS.sidecarRetry]: handler(CHANNELS.sidecarRetry, async () => { void sidecar.retry(); return buildStatus(deps) }),
+    [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => deps.bots.add(input)),
+    [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { deps.bots.remove(botId); return null }),
+    [CHANNELS.botsTest]: handler(CHANNELS.botsTest, (target) => deps.bots.test(target)),
+    [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => deps.settings.view()),
+    [CHANNELS.settingsUpdate]: handler(CHANNELS.settingsUpdate, (patch) => deps.settings.update(patch)),
+    [CHANNELS.quickLoad]: handler(CHANNELS.quickLoad, async () => deps.store.read().quickAsk),
+    [CHANNELS.quickSave]: handler(CHANNELS.quickSave, async (prefs) => {
+      // Only bots that exist are remembered; the keys are `botId|agentRef`.
+      const known = (botId: string): boolean => registry.has(botId)
+      const conversations = Object.fromEntries(Object.entries(prefs.conversations).filter(([key]) => known(key.split("|")[0] ?? "")))
+      const selection = prefs.selection !== null && known(prefs.selection.botId) ? prefs.selection : null
+      deps.store.update((raw) => { raw.quickAsk = { selection, conversations } })
+      return null
+    }),
+    [CHANNELS.quickClipboard]: handler(CHANNELS.quickClipboard, async () => ({ chars: (await deps.clipboard.readText()).length })),
+    [CHANNELS.quickHide]: handler(CHANNELS.quickHide, async () => { desktop.hideQuick(); return null }),
+    [CHANNELS.quickResize]: handler(CHANNELS.quickResize, async ({ height }) => { desktop.resizeQuick(height); return null }),
+    [CHANNELS.quickShowMain]: handler(CHANNELS.quickShowMain, async () => { desktop.showMain(); return null }),
+    [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
+      if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
+      desktop.openInFlybots(target)
+      return null
+    }),
   }
 }

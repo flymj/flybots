@@ -36,15 +36,23 @@ export interface AppStatus {
   consoleAvailable: boolean
   /** Set when the user chose a data directory (setting or environment), so fix commands can name it. */
   dataDir: string | null
+  /** The global quick-ask shortcut: whether the system accepted it (a failure is shown, never swallowed). */
+  shortcut: ShortcutStatus
   versions: { app: string; sdk: string; apiMajor: number; apiRevision: number }
 }
 
+/** `registered`: the system accepted it. `failed`: it was refused (usually taken by another app). `off`: not configured or turned off. */
+export interface ShortcutStatus { accelerator: string; state: "registered" | "failed" | "off"; reason?: string }
+
 export interface BotCapabilities {
+  /** The backend keeps a shared Agent session and can list conversations. */
   conversations: boolean
   /** The backend has approvals the user can decide in the app. */
   approvals: boolean
   /** The backend streams token deltas (otherwise only committed bodies arrive). */
   streaming: boolean
+  /** A conversation id only groups runs (A2A `contextId`); the peer keeps no history of its own. */
+  taskGrouping: boolean
 }
 
 export interface BotView {
@@ -55,7 +63,38 @@ export interface BotView {
   capabilities: BotCapabilities | null
   /** Why the backend cannot be used now, in words. */
   problem?: string
+  /** Only user-added bots can be removed; the local VoxLoom cannot. */
+  removable: boolean
+  /** A key is stored for this bot (the key itself never leaves the main process). */
+  hasKey: boolean
+  /** The host of a user-added bot's address (never the address itself). */
+  host?: string
 }
+
+/** Answer of `bots.test`: the agent card was read, or why not. */
+export type BotTestResult =
+  | { ok: true; name: string; description: string; streaming: boolean; /** The key was sent and the bot did not refuse it (false: no key given, or the bot cannot tell). */ keyVerified: boolean }
+  | { ok: false; code: string; message: string }
+
+export interface SettingsView {
+  shortcut: ShortcutStatus
+  /** The shortcut in use when none is configured. */
+  defaultShortcut: string
+  voxloomBin: string | null
+  dataDir: string | null
+  /** Whether keys of added bots can be stored here (the system's secure storage is usable). */
+  keyStorage: "available" | "unavailable"
+}
+
+/** Where the quick-ask window's last selection and its conversations are remembered (settings.json). */
+export interface QuickPrefs {
+  selection: { botId: string; agentRef: string } | null
+  /** `botId|agentRef` to the conversation id of that bot/Agent's quick-ask conversation. */
+  conversations: Record<string, string>
+}
+
+/** A conversation the quick-ask window asks the main window to show. */
+export interface OpenTarget { botId: string; agent: { ownerAccountId: string; agentId: string }; conversationId: string }
 
 export interface AgentView {
   ref: string

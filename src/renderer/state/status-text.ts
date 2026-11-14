@@ -34,3 +34,10 @@ export function describeStatus(status: AppStatus | null): StatusLine {
     }
   }
 }
+
+/** The quick-ask shortcut note for the status line and the Settings view: only when the system refused it. */
+export function shortcutNote(status: AppStatus | null): string | null {
+  const shortcut = status?.shortcut
+  if (shortcut === undefined || shortcut.state !== "failed") return null
+  return `The quick-ask shortcut ${shortcut.accelerator} is not active. ${shortcut.reason ?? ""}`.trim()
+}

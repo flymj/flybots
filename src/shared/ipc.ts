@@ -2,7 +2,9 @@
 // main process applies to every payload. The renderer is untrusted input: a handler never sees a value that did not
 // pass through the matching `parse*` function here. This module must stay free of Node and DOM APIs (it is bundled
 // into the preload script and the renderer too).
-import type { AgentView, AppStatus, BotView, ConversationView, Result, RunViewModel, TurnView } from "./model.ts"
+import { checkAccelerator } from "./accelerator.ts"
+import { checkAgentUrl } from "./agent-url.ts"
+import type { AgentView, AppStatus, BotTestResult, BotView, ConversationView, OpenTarget, QuickPrefs, Result, RunViewModel, SettingsView, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -10,7 +12,11 @@ export class IpcValidationError extends Error {
 }
 
 /** Limits follow the Agent API contract (limits.input 64000, limits.reply 4000, conversation id pattern). */
-export const LIMITS = { input: 64_000, reply: 4_000, id: 128, url: 2_048 } as const
+export const LIMITS = { input: 64_000, reply: 4_000, id: 128, url: 2_048, botName: 80, key: 4_096, path: 4_096, quickEntries: 200 } as const
+/** Per-item limit of a run context item (the Agent API's); a larger clipboard is refused, never cut. */
+export const CONTEXT_ITEM_LIMIT = 32_000
+/** An Agent reference as the backends spell it (`owner/agent`, `host:port/agent`): printable, no spaces. */
+export const AGENT_REF = /^[^\s\u0000-\u001f\u007f]{1,256}$/u
 export const CONVERSATION_ID = /^[A-Za-z0-9._-]{1,64}$/u
 /** Bot, agent, run and approval ids: opaque server or registry strings, restricted to a safe alphabet. */
 export const OPAQUE_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
@@ -32,24 +38,42 @@ export const CHANNELS = {
   openExternal: "flybots:app.openExternal",
   openConsole: "flybots:app.openConsole",
   sidecarRetry: "flybots:sidecar.retry",
+  botsAdd: "flybots:bots.add",
+  botsRemove: "flybots:bots.remove",
+  botsTest: "flybots:bots.test",
+  settingsGet: "flybots:settings.get",
+  settingsUpdate: "flybots:settings.update",
+  quickLoad: "flybots:quick.load",
+  quickSave: "flybots:quick.save",
+  quickClipboard: "flybots:quick.clipboard",
+  quickHide: "flybots:quick.hide",
+  quickResize: "flybots:quick.resize",
+  quickOpen: "flybots:quick.open",
+  quickShowMain: "flybots:quick.showMain",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
 /** Main to renderer, no reply expected. */
 export const EVENT_STATUS_CHANGED = "flybots:app.statusChanged"
+/** Main to the main window: show this conversation. */
+export const EVENT_OPEN_CONVERSATION = "flybots:app.openConversation"
+/** Main to the quick-ask window: it was just shown (focus the input, refresh). */
+export const EVENT_QUICK_SHOWN = "flybots:quick.shown"
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
 
 // ---------------------------------------------------------------- payloads
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
+export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
+export interface SettingsPatch { shortcut?: string; voxloomBin?: string | null; dataDir?: string | null }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
   [CHANNELS.botsList]: undefined
   [CHANNELS.agentsList]: { botId: string }
   [CHANNELS.conversationsList]: { botId: string }
   [CHANNELS.conversationsRuns]: { botId: string; conversationId: string }
-  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string }
+  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true }
   [CHANNELS.runsAttach]: { botId: string; runId: string }
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
@@ -58,6 +82,18 @@ export interface Payloads {
   [CHANNELS.openExternal]: { url: string }
   [CHANNELS.openConsole]: undefined
   [CHANNELS.sidecarRetry]: undefined
+  [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
+  [CHANNELS.botsRemove]: { botId: string }
+  [CHANNELS.botsTest]: BotTestPayload
+  [CHANNELS.settingsGet]: undefined
+  [CHANNELS.settingsUpdate]: SettingsPatch
+  [CHANNELS.quickLoad]: undefined
+  [CHANNELS.quickSave]: QuickPrefs
+  [CHANNELS.quickClipboard]: undefined
+  [CHANNELS.quickHide]: undefined
+  [CHANNELS.quickResize]: { height: number }
+  [CHANNELS.quickOpen]: OpenTarget
+  [CHANNELS.quickShowMain]: undefined
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -74,6 +110,33 @@ export interface Responses {
   [CHANNELS.openExternal]: null
   [CHANNELS.openConsole]: null
   [CHANNELS.sidecarRetry]: AppStatus
+  [CHANNELS.botsAdd]: BotView
+  [CHANNELS.botsRemove]: null
+  [CHANNELS.botsTest]: BotTestResult
+  [CHANNELS.settingsGet]: SettingsView
+  [CHANNELS.settingsUpdate]: SettingsView
+  [CHANNELS.quickLoad]: QuickPrefs
+  [CHANNELS.quickSave]: null
+  [CHANNELS.quickClipboard]: { chars: number }
+  [CHANNELS.quickHide]: null
+  [CHANNELS.quickResize]: null
+  [CHANNELS.quickOpen]: null
+  [CHANNELS.quickShowMain]: null
+}
+
+// ---------------------------------------------------------------- surfaces
+
+/** The two pages of the app. A channel is served only to the surfaces listed for it: the quick-ask window cannot add bots or change settings. */
+export type Surface = "main" | "quick"
+const BOTH: readonly Surface[] = ["main", "quick"]
+const MAIN: readonly Surface[] = ["main"]
+const QUICK: readonly Surface[] = ["quick"]
+export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
+  [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
+  [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
+  [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.openConsole]: MAIN, [CHANNELS.sidecarRetry]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
 }
 
 // ---------------------------------------------------------------- validators
@@ -121,6 +184,58 @@ export function parseExternalUrl(raw: unknown): string {
   return url.href
 }
 
+/** A bot's display name: one printable line. */
+function botName(value: unknown): string {
+  const name = text(value, "name", LIMITS.botName).trim()
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(name)) throw new IpcValidationError("name must be a single line of text")
+  return name
+}
+
+function agentUrl(value: unknown): string {
+  const checked = checkAgentUrl(value)
+  if (!checked.ok) throw new IpcValidationError(checked.message)
+  return checked.url
+}
+
+/** An optional key: trimmed; an empty string means no key. Never echoed in an error. */
+function optionalKey(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== "string") throw new IpcValidationError("key must be a string")
+  if (value.length > LIMITS.key) throw new IpcValidationError(`key is too long (at most ${LIMITS.key} characters)`)
+  const trimmed = value.trim()
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(trimmed)) throw new IpcValidationError("key must not contain line breaks or control characters")
+  return trimmed === "" ? undefined : trimmed
+}
+
+function pathOrNull(value: unknown, field: string, options: { absolute: boolean }): string | null {
+  if (value === null) return null
+  const v = text(value, field, LIMITS.path, { empty: true }).trim()
+  if (v === "") return null
+  if (v.includes("\0")) throw new IpcValidationError(`${field} must not contain a NUL character`)
+  if (options.absolute && !/^(\/|[A-Za-z]:[\\/])/u.test(v)) throw new IpcValidationError(`${field} must be an absolute path`)
+  return v
+}
+
+function quickPrefs(raw: unknown): QuickPrefs {
+  const r = record(raw, "quick.save", ["selection", "conversations"])
+  let selection: QuickPrefs["selection"] = null
+  if (r.selection !== null) {
+    const s = record(r.selection, "selection", ["botId", "agentRef"])
+    selection = { botId: opaque(s.botId, "botId"), agentRef: pattern(s.agentRef, "agentRef", AGENT_REF) }
+  }
+  if (typeof r.conversations !== "object" || r.conversations === null || Array.isArray(r.conversations)) throw new IpcValidationError("conversations: an object is required")
+  const entries = Object.entries(r.conversations as Rec)
+  if (entries.length > LIMITS.quickEntries) throw new IpcValidationError("conversations: too many entries")
+  const conversations: Record<string, string> = {}
+  for (const [key, id] of entries) {
+    if (key.length > 400) throw new IpcValidationError("conversations: a key is too long")
+    conversations[key] = pattern(id, "conversation", CONVERSATION_ID)
+  }
+  return { selection, conversations }
+}
+
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
   [CHANNELS.appStatus]: nothing,
   [CHANNELS.botsList]: nothing,
@@ -131,9 +246,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }
   },
   [CHANNELS.runsStart]: (raw) => {
-    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation"])
+    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation", "attachClipboard"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+    if (r.attachClipboard !== undefined && r.attachClipboard !== true) throw new IpcValidationError("attachClipboard must be true when present")
     return {
+      ...(r.attachClipboard === true ? { attachClipboard: true as const } : {}),
       botId: opaque(r.botId, "botId"),
       agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
       input: text(r.input, "input", LIMITS.input),
@@ -155,6 +272,46 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.openExternal]: (raw) => ({ url: parseExternalUrl(record(raw, "app.openExternal", ["url"]).url) }),
   [CHANNELS.openConsole]: nothing,
   [CHANNELS.sidecarRetry]: nothing,
+  [CHANNELS.botsAdd]: (raw) => {
+    const r = record(raw, "bots.add", ["name", "agentUrl", "key"])
+    const key = optionalKey(r.key)
+    return { name: botName(r.name), agentUrl: agentUrl(r.agentUrl), ...(key === undefined ? {} : { key }) }
+  },
+  [CHANNELS.botsRemove]: (raw) => ({ botId: opaque(record(raw, "bots.remove", ["botId"]).botId, "botId") }),
+  [CHANNELS.botsTest]: (raw) => {
+    if (typeof raw === "object" && raw !== null && "botId" in raw) return { botId: opaque(record(raw, "bots.test", ["botId"]).botId, "botId") }
+    const r = record(raw, "bots.test", ["agentUrl", "key"])
+    const key = optionalKey(r.key)
+    return { agentUrl: agentUrl(r.agentUrl), ...(key === undefined ? {} : { key }) }
+  },
+  [CHANNELS.settingsGet]: nothing,
+  [CHANNELS.settingsUpdate]: (raw) => {
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir"])
+    const out: SettingsPatch = {}
+    if (r.shortcut !== undefined) {
+      const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
+      if (value === "") out.shortcut = ""
+      else { const checked = checkAccelerator(value); if (!checked.ok) throw new IpcValidationError(checked.message); out.shortcut = checked.accelerator }
+    }
+    if (r.voxloomBin !== undefined) out.voxloomBin = pathOrNull(r.voxloomBin, "voxloomBin", { absolute: false })
+    if (r.dataDir !== undefined) out.dataDir = pathOrNull(r.dataDir, "dataDir", { absolute: true })
+    return out
+  },
+  [CHANNELS.quickLoad]: nothing,
+  [CHANNELS.quickSave]: quickPrefs,
+  [CHANNELS.quickClipboard]: nothing,
+  [CHANNELS.quickHide]: nothing,
+  [CHANNELS.quickResize]: (raw) => {
+    const height = record(raw, "quick.resize", ["height"]).height
+    if (typeof height !== "number" || !Number.isFinite(height) || height < 1 || height > 10_000) throw new IpcValidationError("height must be a number between 1 and 10000")
+    return { height: Math.round(height) }
+  },
+  [CHANNELS.quickShowMain]: nothing,
+  [CHANNELS.quickOpen]: (raw) => {
+    const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
+    const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+    return { botId: opaque(r.botId, "botId"), agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }, conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }
+  },
 }
 
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
@@ -164,7 +321,8 @@ export interface FlybotsApi {
   agents(botId: string): Promise<Result<AgentView[]>>
   conversations(botId: string): Promise<Result<ConversationView[]>>
   conversationRuns(botId: string, conversationId: string): Promise<Result<TurnView[]>>
-  startRun(botId: string, input: { agent: AgentTarget; input: string; conversation: string }): Promise<Result<RunViewModel>>
+  /** `attachClipboard` is served to the quick-ask window only: the main process reads the clipboard at send time. */
+  startRun(botId: string, input: { agent: AgentTarget; input: string; conversation: string; attachClipboard?: true }): Promise<Result<RunViewModel>>
   getRun(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** Subscribe with `onRun` first, then `attachRun`: the main process replays the run from its first event. */
   attachRun(botId: string, runId: string): Promise<Result<null>>
@@ -174,9 +332,32 @@ export interface FlybotsApi {
   openExternal(url: string): Promise<Result<null>>
   openConsole(): Promise<Result<null>>
   retrySidecar(): Promise<Result<AppStatus>>
+  addBot(input: { name: string; agentUrl: string; key?: string }): Promise<Result<BotView>>
+  removeBot(botId: string): Promise<Result<null>>
+  testBot(target: BotTestPayload): Promise<Result<BotTestResult>>
+  getSettings(): Promise<Result<SettingsView>>
+  updateSettings(patch: SettingsPatch): Promise<Result<SettingsView>>
+  quickLoad(): Promise<Result<QuickPrefs>>
+  quickSave(prefs: QuickPrefs): Promise<Result<null>>
+  /** Only the number of characters on the clipboard: its text never reaches the page. */
+  quickClipboardChars(): Promise<Result<{ chars: number }>>
+  quickHide(): Promise<Result<null>>
+  quickResize(height: number): Promise<Result<null>>
+  quickOpenInFlybots(target: OpenTarget): Promise<Result<null>>
+  /** Brings the chat window forward without naming a conversation. */
+  quickShowMain(): Promise<Result<null>>
+  onOpenConversation(listener: (target: OpenTarget) => void): () => void
+  onQuickShown(listener: () => void): () => void
   onStatus(listener: (status: AppStatus) => void): () => void
   onRun(runId: string, listener: (message: import("./model.ts").RunStreamMessage) => void): () => void
 }
 
 /** Whether the main process sends this frame's calls to the handlers: only the app's own page. */
 export const isTrustedSenderUrl = (frameUrl: string | undefined, pageUrl: string): boolean => frameUrl !== undefined && frameUrl === pageUrl
+
+/** Which of the app's two pages a frame is, or null for anything else. The answer decides which channels are served. */
+export function surfaceOfUrl(frameUrl: string | undefined, pages: { main: string; quick: string }): Surface | null {
+  if (isTrustedSenderUrl(frameUrl, pages.main)) return "main"
+  if (isTrustedSenderUrl(frameUrl, pages.quick)) return "quick"
+  return null
+}

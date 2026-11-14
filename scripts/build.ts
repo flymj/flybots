@@ -23,10 +23,15 @@ export async function build(): Promise<void> {
     entrypoints: [join(root, "src/renderer/main.tsx")], outdir: join(dist, "renderer"), naming: "app.js", target: "browser", format: "iife",
     define: { "process.env.NODE_ENV": JSON.stringify("production") }, minify: true,
   })
+  await bundle("quick-ask", {
+    entrypoints: [join(root, "src/renderer/quick/main.tsx")], outdir: join(dist, "renderer"), naming: "quick.js", target: "browser", format: "iife",
+    define: { "process.env.NODE_ENV": JSON.stringify("production") }, minify: true,
+  })
   for (const file of ["index.html", "styles.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
+  copyFileSync(join(root, "src/renderer/quick/index.html"), join(dist, "renderer", "quick.html"))
 }
 
 if (import.meta.main) {
   await build()
-  console.log("built dist/main.cjs, dist/preload.cjs, dist/renderer/")
+  console.log("built dist/main.cjs, dist/preload.cjs, dist/renderer/ (chat + quick ask)")
 }

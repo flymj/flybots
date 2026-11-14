@@ -1,31 +1,117 @@
-// Settings the user can set by editing `settings.json` in the app's user-data directory (there is no settings UI in F1),
-// and how they combine with the environment. Anything malformed is ignored rather than trusted.
-import { readFileSync } from "node:fs"
-import { isAbsolute } from "node:path"
+// The app's settings file (`settings.json` in the user-data directory) and how it combines with the environment.
+// Anything malformed is ignored rather than trusted. The file never holds a key: bot keys live in `bot-keys.json`,
+// encrypted (src/main/key-store.ts). Writes keep keys this version does not know and go through a temp file + rename.
+import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { dirname, isAbsolute } from "node:path"
+import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
+import { checkAgentUrl } from "../shared/agent-url.ts"
+import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
+import type { QuickPrefs } from "../shared/model.ts"
+
+/** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
+export interface BotRecord { id: string; name: string; agentUrl: string }
 
 export interface Settings {
   /** Path (or command name) of the voxloom binary. */
   voxloomBin?: string
   /** Data directory handed to `voxloom --data-dir`. Absolute. */
   dataDir?: string
+  bots: BotRecord[]
+  /** The quick-ask accelerator; the empty string turns the global shortcut off. Absent: the default. */
+  quickAskShortcut?: string
+  quickAsk: QuickPrefs
 }
 
 const MAX = 4_096
+export const MAX_BOTS = 20
+export const emptyQuickPrefs = (): QuickPrefs => ({ selection: null, conversations: {} })
 
-export function readSettings(file: string): Settings {
-  let raw: unknown
-  try { raw = JSON.parse(readFileSync(file, "utf8")) } catch { return {} }
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {}
-  const record = raw as Record<string, unknown>
-  const out: Settings = {}
-  if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
-  if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+
+function parseBots(value: unknown): BotRecord[] {
+  if (!Array.isArray(value)) return []
+  const out: BotRecord[] = []
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.id !== "string" || !OPAQUE_ID.test(item.id) || typeof item.name !== "string" || item.name.trim() === "" || item.name.length > 80) continue
+    const checked = checkAgentUrl(item.agentUrl)
+    if (!checked.ok || out.some((bot) => bot.id === item.id || bot.agentUrl === checked.url)) continue // a doctored entry is dropped, not repaired
+    out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url })
+    if (out.length >= MAX_BOTS) break
+  }
   return out
 }
 
+function parseQuick(value: unknown): QuickPrefs {
+  if (!isRecord(value)) return emptyQuickPrefs()
+  const sel = value.selection
+  const selection = isRecord(sel) && typeof sel.botId === "string" && OPAQUE_ID.test(sel.botId) && typeof sel.agentRef === "string" && AGENT_REF.test(sel.agentRef) ? { botId: sel.botId, agentRef: sel.agentRef } : null
+  const conversations: Record<string, string> = {}
+  if (isRecord(value.conversations)) {
+    for (const [key, id] of Object.entries(value.conversations).slice(0, 200)) if (key.length <= 400 && typeof id === "string" && CONVERSATION_ID.test(id)) conversations[key] = id
+  }
+  return { selection, conversations }
+}
+
+export function parseSettings(text: string | null): Settings {
+  let raw: unknown
+  try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
+  const record = isRecord(raw) ? raw : {}
+  const out: Settings = { bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk) }
+  if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
+  if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
+  if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut
+  return out
+}
+
+export function readSettings(file: string): Settings {
+  try { return parseSettings(readFileSync(file, "utf8")) } catch { return parseSettings(null) }
+}
+
 /** Setting first, then the environment variable (empty values do not count). */
-export function resolveDataDir(settings: Settings, env: Readonly<Record<string, string | undefined>>): string | undefined {
+export function resolveDataDir(settings: Pick<Settings, "dataDir">, env: Readonly<Record<string, string | undefined>>): string | undefined {
   if (settings.dataDir !== undefined) return settings.dataDir
   const fromEnv = env.FLYBOTS_VOXLOOM_DATA_DIR?.trim()
   return fromEnv !== undefined && fromEnv !== "" && isAbsolute(fromEnv) ? fromEnv : undefined
+}
+
+/** The accelerator to register: the setting, the default when unset, or null when the user turned the shortcut off. */
+export const effectiveShortcut = (settings: Pick<Settings, "quickAskShortcut">): string | null => (settings.quickAskShortcut === undefined ? DEFAULT_SHORTCUT : settings.quickAskShortcut === "" ? null : settings.quickAskShortcut)
+
+// ---------------------------------------------------------------- the store
+
+export interface SettingsIo { read(): string | null; write(text: string): void }
+
+export function fileSettingsIo(file: string): SettingsIo {
+  return {
+    read() { try { return readFileSync(file, "utf8") } catch { return null } },
+    write(text) {
+      mkdirSync(dirname(file), { recursive: true })
+      const temp = `${file}.${process.pid}.tmp`
+      writeFileSync(temp, text, { mode: 0o600 })
+      renameSync(temp, file)
+      try { chmodSync(file, 0o600) } catch { /* best effort */ }
+    },
+  }
+}
+
+export function memorySettingsIo(initial: string | null = null): SettingsIo {
+  let text = initial
+  return { read: () => text, write: (next) => { text = next } }
+}
+
+export class SettingsStore {
+  readonly #io: SettingsIo
+  constructor(io: SettingsIo) { this.#io = io }
+
+  read(): Settings { return parseSettings(this.#io.read()) }
+
+  /** Applies `change` to the stored JSON object (keys this version does not know are kept) and writes it back. */
+  update(change: (raw: Record<string, unknown>) => void): Settings {
+    let raw: unknown
+    try { const text = this.#io.read(); raw = text === null ? {} : JSON.parse(text) } catch { raw = {} }
+    const record: Record<string, unknown> = isRecord(raw) ? raw : {}
+    change(record)
+    this.#io.write(`${JSON.stringify(record, null, 2)}\n`)
+    return this.read()
+  }
 }

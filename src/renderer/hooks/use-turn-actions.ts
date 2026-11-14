@@ -1,0 +1,63 @@
+import { useState } from "react"
+import type { IpcError, Result } from "../../shared/model.ts"
+import type { TurnActions } from "../components/Chat.tsx"
+import type { ChatAction, ChatState, Turn } from "../state/chat.ts"
+import { isTerminalTurn } from "../state/chat.ts"
+
+/** What a chat does with its turns: reply to a question, decide an approval, cancel the run. Shared by the chat and quick-ask windows. */
+export function useTurnActions(options: {
+  botId: string | null
+  conversationId: string | null
+  dispatchChat(action: ChatAction): void
+  openConsole?(): void
+  reload?(): void
+  /** Quick ask has no approval card: it hands the conversation to the chat window instead. */
+  openInFlybots?(): void
+}): { actions: TurnActions; busyKeys: ReadonlySet<string>; cancel(chat: ChatState): void; refuse(error: IpcError): void } {
+  const { botId, conversationId, dispatchChat } = options
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
+
+  const withBusy = async <T,>(turn: Turn, work: () => Promise<T>): Promise<T> => {
+    setBusyKeys((keys) => new Set(keys).add(turn.key))
+    try { return await work() } finally { setBusyKeys((keys) => { const next = new Set(keys); next.delete(turn.key); return next }) }
+  }
+  const fresh = async (turn: Turn): Promise<Result<import("../../shared/model.ts").RunViewModel> | null> => {
+    if (turn.runId === null || conversationId === null || botId === null) return null
+    const r = await window.flybots.getRun(botId, turn.runId)
+    if (r.ok) dispatchChat({ type: "run", run: r.value })
+    return r
+  }
+  const refuse = (error: IpcError): void => { dispatchChat({ type: "notice", error }) }
+
+  const actions: TurnActions = {
+    reply: (turn, message) => void withBusy(turn, async () => {
+      // The revision must be the run's current one: fetch it right before replying.
+      const view = await fresh(turn)
+      if (view === null || botId === null) return
+      if (!view.ok) { refuse(view.error); return }
+      const r = await window.flybots.reply(botId, view.value.runId, { expectedRevision: view.value.revision, message })
+      if (r.ok) dispatchChat({ type: "run", run: r.value }); else refuse(r.error)
+    }),
+    loadApprovals: (turn) => { void fresh(turn) },
+    decide: (turn, approvalId, decision) => withBusy(turn, async () => {
+      const view = await fresh(turn)
+      if (view === null || !view.ok || botId === null) return { consoleOnly: false }
+      const r = await window.flybots.approve(botId, view.value.runId, approvalId, { expectedRevision: view.value.revision, decision })
+      if (r.ok) { dispatchChat({ type: "run", run: r.value }); return { consoleOnly: false } }
+      if (r.error.code === "confirmation_required") return { consoleOnly: true }
+      refuse(r.error)
+      return { consoleOnly: false }
+    }),
+    openConsole: () => { options.openConsole?.() },
+    reload: () => { options.reload?.() },
+    openInFlybots: () => { options.openInFlybots?.() },
+  }
+
+  const cancel = (chat: ChatState): void => {
+    const active = chat.turns.find((turn) => turn.runId !== null && !isTerminalTurn(turn.status))
+    if (active?.runId == null || botId === null) return
+    void window.flybots.cancel(botId, active.runId).then((r) => { if (r.ok) dispatchChat({ type: "run", run: r.value }); else refuse(r.error) })
+  }
+
+  return { actions, busyKeys, cancel, refuse }
+}

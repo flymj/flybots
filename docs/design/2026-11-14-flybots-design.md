@@ -83,6 +83,34 @@ beyond React.
 
 | Slice | Content |
 |---|---|
-| F1 | Scaffold, vendored SDK + sync + freshness test, sidecar manager, key holder, backend registry, IPC, chat window with streaming, questions, approvals, cancel, conversations |
-| F2 | Quick-ask window + global shortcut + tray; A2A bots settings (add/remove/test) with safeStorage |
+| F1 | **Done** (665829b). Scaffold, vendored SDK + sync + freshness test, sidecar manager, key holder, backend registry, IPC, chat window with streaming, questions, approvals, cancel, conversations |
+| F2 | **Done.** Quick-ask window + global shortcut + tray; A2A bots settings (add/remove/test) with safeStorage; Bots and Settings views |
 | F3 | Packaging for macOS and Linux, launch-at-login, bundle import/export UI |
+
+## Implementation notes (F2)
+
+File map (main process, Electron-free unless noted):
+`main.ts` (Electron glue: windows, tray, shortcut, IPC, safeStorage adapter; the only file that imports `electron` values),
+`secure-window.ts` (shared `webPreferences`, navigation denial), `quick-window.ts` (placement and height rules),
+`shortcut.ts` (register/replace/keep-old-on-refusal, status), `tray-model.ts` (menu model, tooltip, close decision),
+`settings.ts` / `settings-service.ts` (settings file store, shortcut / binary / data directory), `key-store.ts`
+(encrypted `bot-keys.json`), `a2a-bots.ts` (A2A bot, guarded fetch, card test, add/remove service), `desktop.ts`
+(what the handlers need from the shell). Shared: `agent-url.ts` (address policy), `accelerator.ts`, `ipc.ts` (channels,
+validators, per-window channel lists). Renderer: `app.tsx` (chat window, several bots), `quick/` (quick-ask page),
+`state/quick.ts` (quick-ask reducer), `state/app-state.ts`, `components/{BotsView,SettingsPage}.tsx`, `hooks/` (run
+following and turn actions shared by both windows). `scripts/make-tray-icons.ts` generates `assets/tray-*.png`.
+
+Rules the code keeps:
+- **Per-window channels.** A frame is identified by its exact URL; the quick-ask page is served a subset of the calls.
+- **A2A honesty.** UI affordances follow `meta().capabilities` (no token deltas, no approvals, `conversations: false`,
+  `taskGrouping: true`). `conversations.list` for an A2A bot answers `unsupported` ("does not keep a list of
+  conversations"), never an empty list; `runs.approve` is refused with a reason without calling the peer;
+  `conversations.runs` goes to `ListTasks` (page size at most 100) and an unknown conversation is empty. A2A chats live in
+  renderer memory; the one quiet line says the bot keeps no history. Because most agent cards are public, `bots.test`
+  with a key also makes one side-effect-free authenticated `ListTasks` call and reports `keyVerified`.
+- **Keys and addresses.** See the README's security notes: https (loopback http), key to its own origin only, encrypted at
+  rest, refused when no secure storage exists.
+- **Clipboard** is read by the main process at send time for the quick-ask window only; the toggle resets after a send
+  and every time the window is shown; over 32 000 characters is refused, not cut.
+- **Tray and quit.** Close hides to the tray when one exists (the tooltip says so); without a tray, close quits.
+  `before-quit` stops only a sidecar this app started.

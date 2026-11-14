@@ -1,23 +1,28 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react"
 import type { IpcError, Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
-import { Chat, type TurnActions } from "./components/Chat.tsx"
+import { BotsView } from "./components/BotsView.tsx"
+import { Chat } from "./components/Chat.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
+import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
-import { appReducer, conversationRows, initialState, selectedAgent } from "./state/app-state.ts"
-import { composerGate, emptyChat, runsToFollow, type Turn } from "./state/chat.ts"
-
-const BOT_ID = "voxloom" // F1 has the one local bot; the registry already carries ids for more.
+import { useRunFollower } from "./hooks/use-run-follower.ts"
+import { useTurnActions } from "./hooks/use-turn-actions.ts"
+import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, type View } from "./state/app-state.ts"
+import { composerGate, emptyChat, type ChatAction } from "./state/chat.ts"
 
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
 export function App() {
   const [state, dispatch] = useReducer(appReducer, initialState)
-  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
-  const botId = state.bots[0]?.id ?? BOT_ID
+  const bot = selectedBot(state)
+  const botId = state.selectedBotId
   const status = state.status
-  const ready = (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && status.login !== "not_logged_in"
+  const sidecarReady = (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && status.login !== "not_logged_in"
+  // The local VoxLoom needs its sidecar; an A2A bot is reachable on its own.
+  const ready = bot === null ? sidecarReady : bot.kind === "voxloom" ? sidecarReady : true
+  const hasList = listsConversations(bot)
 
   // ---- status: initial value, then pushes from the main process
   useEffect(() => {
@@ -27,25 +32,34 @@ export function App() {
     return () => { live = false; off() }
   }, [])
 
-  // ---- bots, Agents and conversations once VoxLoom is reachable and logged in
+  // ---- the quick-ask window can ask for a conversation to be shown
+  useEffect(() => window.flybots.onOpenConversation((target) => dispatch({ type: "open_target", target, now: Date.now() })), [])
+
+  // ---- bots (the list also carries each bot's capabilities, which is what the UI offers)
+  const refreshBots = useCallback(async () => {
+    const r = await unwrap(window.flybots.bots())
+    if (r.ok) dispatch({ type: "bots", bots: r.value })
+  }, [])
+  useEffect(() => { void refreshBots() }, [refreshBots, status?.sidecar.state, status?.login])
+
+  // ---- Agents and conversations of the selected bot, once it is reachable
   const refreshConversations = useCallback(async () => {
+    if (botId === null || !hasList) return
     const r = await unwrap(window.flybots.conversations(botId))
     if (r.ok) dispatch({ type: "conversations", conversations: r.value })
-  }, [botId])
+  }, [botId, hasList])
   useEffect(() => {
-    if (!ready) return
+    if (!ready || botId === null) return
     let live = true
     void (async () => {
-      const bots = await unwrap(window.flybots.bots())
-      if (live && bots.ok) dispatch({ type: "bots", bots: bots.value })
       const agents = await unwrap(window.flybots.agents(botId))
       if (!live) return
       if (agents.ok) dispatch({ type: "agents", agents: agents.value }); else dispatch({ type: "agents_failed", error: agents.error })
       await refreshConversations()
     })()
-    const timer = setInterval(() => { void refreshConversations() }, 15_000)
-    return () => { live = false; clearInterval(timer) }
-  }, [ready, botId, refreshConversations, status?.sidecar.state])
+    const timer = hasList ? setInterval(() => { void refreshConversations() }, 15_000) : null
+    return () => { live = false; if (timer !== null) clearInterval(timer) }
+  }, [ready, botId, hasList, refreshConversations, status?.sidecar.state])
 
   const agent = selectedAgent(state)
   const conversationId = state.selectedConversation
@@ -55,35 +69,25 @@ export function App() {
   // ---- history of the selected conversation, loaded once per conversation (chats started here are already current)
   const loaded = useRef(new Set<string>())
   const loadHistory = useCallback(async (id: string) => {
+    if (botId === null) return
     const r = await unwrap(window.flybots.conversationRuns(botId, id))
     if (r.ok) dispatch({ type: "chat", conversationId: id, action: { type: "history", turns: r.value } })
   }, [botId])
   useEffect(() => {
     if (conversationId === null || loaded.current.has(conversationId) || !ready) return
-    if (state.drafts.some((draft) => draft.id === conversationId)) { loaded.current.add(conversationId); return }
+    // A chat started here is current; one opened from quick ask exists on the peer, so its history is worth asking for.
+    if (state.drafts.some((draft) => draft.id === conversationId && draft.remote !== true)) { loaded.current.add(conversationId); return }
     loaded.current.add(conversationId)
     void loadHistory(conversationId)
   }, [conversationId, ready, state.drafts, loadHistory])
 
-  // ---- live runs: listen first, then attach, so the replay cannot be missed
-  const followed = useRef(new Map<string, () => void>())
-  useEffect(() => {
-    const wanted = new Map<string, string>()
-    for (const [id, c] of Object.entries(state.chats)) for (const runId of runsToFollow(c)) wanted.set(runId, id)
-    for (const [runId, id] of wanted) {
-      if (followed.current.has(runId)) continue
-      const off = window.flybots.onRun(runId, (message) => {
-        if (message.type === "event") dispatch({ type: "chat", conversationId: id, action: { type: "event", runId, event: message.event } })
-        else { dispatch({ type: "chat", conversationId: id, action: { type: "end", runId, run: message.run, error: message.error } }); void refreshConversations() }
-      })
-      followed.current.set(runId, off)
-      void unwrap(window.flybots.attachRun(botId, runId)).then((r) => {
-        if (!r.ok) dispatch({ type: "chat", conversationId: id, action: { type: "end", runId, run: null, error: r.error } })
-      })
-    }
-    for (const [runId, off] of followed.current) if (!wanted.has(runId)) { off(); followed.current.delete(runId) }
-  }, [state.chats, botId, refreshConversations])
-  useEffect(() => () => { for (const off of followed.current.values()) off() }, [])
+  // ---- live runs
+  useRunFollower({
+    chats: state.chats,
+    botIdFor: (id) => state.botOf[id] ?? botId,
+    dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
+    onEnd: () => { void refreshConversations() },
+  })
 
   // ---- actions
   const counter = useRef(0)
@@ -94,8 +98,15 @@ export function App() {
     dispatch({ type: "new_conversation", id, agentRef: agent.ref, now: Date.now() })
   }
 
+  const chatDispatch = useCallback((action: ChatAction) => { if (conversationId !== null) dispatch({ type: "chat", conversationId, action }) }, [conversationId])
+  const { actions, busyKeys, cancel } = useTurnActions({
+    botId, conversationId, dispatchChat: chatDispatch,
+    openConsole: () => { void window.flybots.openConsole() },
+    reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
+  })
+
   const send = async (text: string): Promise<boolean> => {
-    if (agent === null || conversationId === null) return false
+    if (agent === null || conversationId === null || botId === null) return false
     const key = `local:${counter.current += 1}`
     dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text } })
     const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId }))
@@ -105,71 +116,34 @@ export function App() {
     return true
   }
 
-  const withBusy = async <T,>(turn: Turn, work: () => Promise<T>): Promise<T> => {
-    setBusyKeys((keys) => new Set(keys).add(turn.key))
-    try { return await work() } finally { setBusyKeys((keys) => { const next = new Set(keys); next.delete(turn.key); return next }) }
-  }
-  const fresh = async (turn: Turn) => {
-    if (turn.runId === null || conversationId === null) return null
-    const r = await unwrap(window.flybots.getRun(botId, turn.runId))
-    if (r.ok) dispatch({ type: "chat", conversationId, action: { type: "run", run: r.value } })
-    return r
-  }
-  const refuse = (error: IpcError): void => {
-    if (conversationId !== null) dispatch({ type: "chat", conversationId, action: { type: "notice", error } })
-  }
-
-  const actions: TurnActions = {
-    reply: (turn, message) => void withBusy(turn, async () => {
-      // The revision must be the run's current one: fetch it right before replying.
-      const view = await fresh(turn)
-      if (view === null || !view.ok) { if (view !== null) refuse(view.error); return }
-      const r = await unwrap(window.flybots.reply(botId, view.value.runId, { expectedRevision: view.value.revision, message }))
-      if (r.ok && conversationId !== null) dispatch({ type: "chat", conversationId, action: { type: "run", run: r.value } }); else if (!r.ok) refuse(r.error)
-    }),
-    loadApprovals: (turn) => { void fresh(turn) },
-    decide: (turn, approvalId, decision) => withBusy(turn, async () => {
-      const view = await fresh(turn)
-      if (view === null || !view.ok) return { consoleOnly: false }
-      const r = await unwrap(window.flybots.approve(botId, view.value.runId, approvalId, { expectedRevision: view.value.revision, decision }))
-      if (r.ok) { if (conversationId !== null) dispatch({ type: "chat", conversationId, action: { type: "run", run: r.value } }); return { consoleOnly: false } }
-      if (r.error.code === "confirmation_required") return { consoleOnly: true }
-      refuse(r.error)
-      return { consoleOnly: false }
-    }),
-    openConsole: () => { void window.flybots.openConsole() },
-    reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
-  }
-
-  const cancel = (): void => {
-    const active = chat.turns.find((turn) => turn.runId !== null && turn.status !== "completed" && turn.status !== "failed" && turn.status !== "cancelled")
-    if (active?.runId == null) return
-    void unwrap(window.flybots.cancel(botId, active.runId)).then((r) => {
-      if (r.ok && conversationId !== null) dispatch({ type: "chat", conversationId, action: { type: "run", run: r.value } })
-      else if (!r.ok) refuse(r.error)
-    })
-  }
-
   const gate = composerGate(chat)
+  const show = (view: View): void => dispatch({ type: "show_view", view })
   return (
     <div className="app">
       <aside className="sidebar">
-        <BotRail bots={state.bots} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status} onSelect={(ref) => dispatch({ type: "select_agent", ref })} />
-        <ConversationList rows={rows} selected={conversationId} disabled={agent === null} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
+        <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
+          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })} />
+        <ConversationList rows={rows} selected={conversationId} disabled={agent === null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
+        <nav className="views" aria-label="Views">
+          {(["chat", "bots", "settings"] as const).map((view) => (
+            <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>{view === "chat" ? "Chat" : view === "bots" ? "Bots" : "Settings"}</button>
+          ))}
+        </nav>
       </aside>
       <main className="main">
-        {conversationId === null
-          ? <p className="empty">{agent === null ? "Waiting for VoxLoom…" : "Pick a conversation, or start a new one."}</p>
+        {state.view === "bots" && <BotsView status={status} onChanged={(bots) => dispatch({ type: "bots", bots })} />}
+        {state.view === "settings" && <SettingsPage status={status} />}
+        {state.view === "chat" && (conversationId === null
+          ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick a conversation, or start a new one."}</p>
           : <>
-              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} />
-              <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={cancel} />
-            </>}
+              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} />
+              <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} />
+            </>)}
       </main>
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar() }} onOpenConsole={() => { void window.flybots.openConsole() }} />
     </div>
   )
 }
-
 function noticeText(error: IpcError): string {
   if (error.code === "conversation_busy") return "This conversation still has a run in progress; wait for it to finish or cancel it (conversation_busy)."
   if (error.code === "revision_conflict") return "The run changed in the meantime; try again."
