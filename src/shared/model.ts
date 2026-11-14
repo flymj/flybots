@@ -20,6 +20,8 @@ export interface ReadyInfo {
 }
 
 export interface SidecarView {
+  /** Set when the `voxloom` in use is the one packaged with this app (its checksum was verified before it was used). */
+  bundled?: { version: string | null }
   state: SidecarStateName
   /** `failed`: why; `starting`: a restart note, when this is not the first start. */
   reason?: string
@@ -53,6 +55,8 @@ export interface BotCapabilities {
   streaming: boolean
   /** A conversation id only groups runs (A2A `contextId`); the peer keeps no history of its own. */
   taskGrouping: boolean
+  /** The server can export and import portable Agent bundles (Agent API revision 3; `supportsBundles`). */
+  bundles: boolean
 }
 
 export interface BotView {
@@ -84,7 +88,12 @@ export interface SettingsView {
   dataDir: string | null
   /** Whether keys of added bots can be stored here (the system's secure storage is usable). */
   keyStorage: "available" | "unavailable"
+  /** The system's actual state, read now (not a stored wish). */
+  launchAtLogin: LaunchAtLoginView
 }
+
+/** `supported: false` carries the reason (running from source, no launcher, an unsupported session). */
+export type LaunchAtLoginView = { supported: true; enabled: boolean; note?: string } | { supported: false; enabled: false; reason: string }
 
 /** Where the quick-ask window's last selection and its conversations are remembered (settings.json). */
 export interface QuickPrefs {
@@ -103,6 +112,8 @@ export interface AgentView {
   name: string
   ownerLabel?: string
   enabled: boolean
+  /** The signed-in account owns this Agent (only an owner can export it). Always false for an A2A bot's Agent. */
+  owned: boolean
   /** The user may start runs on this Agent. */
   callable: boolean
   callableReason?: string
@@ -150,3 +161,45 @@ export type RunStreamMessage =
   | { type: "end"; run: RunViewModel | null; error: IpcError | null }
 
 export const isTerminalStatus = (status: string): boolean => status === "completed" || status === "failed" || status === "cancelled"
+
+// ---------------------------------------------------------------- Agent bundles (.vxagent)
+
+export type BundleMemoryChoice = "none" | "agent" | "agent+person"
+export type BundleKnowledgeChoice = "none" | "describe"
+
+/** What export did. The renderer learns the file's name and size, never its path or its bytes. */
+export type BundleExportOutcome =
+  | { saved: true; fileName: string; size: number; sha256: string }
+  | { saved: false }
+
+/** The server's import plan, whitelisted and size-bounded: nothing in it is trusted as markup, it is shown as text. */
+export interface BundlePlanView {
+  agentName: string
+  skills: Array<{ name: string }>
+  mcpServers: Array<{ serverId: string; url: string; readOnly: boolean; credentialState: "none" | "credential_missing"; action: "create" | "reuse" | "rename"; localServerId: string }>
+  model: { requested: string; effective: string; resolution: "same" | "substituted" | "override"; backup: string | null }
+  memory: { records: number; agent: number; person: number } | null
+  knowledge: Array<{ index: number; name: string; source: string }>
+  warnings: Array<{ code: string; detail: string }>
+  integrity: string
+  /** The digest of exactly this plan; the dialog sends it back with the handle. */
+  confirm: string
+}
+
+export type BundlePreviewOutcome =
+  | { status: "cancelled" }
+  | { status: "ready"; handle: string; fileName: string; size: number; plan: BundlePlanView }
+
+export interface BundleImportView {
+  agent: { ownerAccountId: string; agentId: string; ref: string; name: string }
+  skills: number
+  mcpServersWithoutCredential: string[]
+  memory: { state: "imported" | "skipped_feature_disabled" | "failed"; created: number; alreadyPresent: number; refused: number } | null
+  knowledgeToBind: number
+  warnings: Array<{ code: string; detail: string }>
+}
+
+export type BundleConfirmOutcome =
+  | { status: "imported"; result: BundleImportView }
+  /** The plan the server computes now differs from the previewed one (the file or this installation changed): here is the new plan, nothing was imported. */
+  | { status: "plan_changed"; handle: string; fileName: string; size: number; plan: BundlePlanView }

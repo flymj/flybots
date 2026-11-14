@@ -1,5 +1,5 @@
 // A scriptable AgentBackend for tests of the registry, run streams and handlers.
-import { AgentApiError, type AgentBackend, type AgentInfo, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type AgentInfo, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
 import type { Bot } from "../src/main/backends.ts"
 import type { SafeStorageLike } from "../src/main/key-store.ts"
 
@@ -64,6 +64,36 @@ export class FakeBackend implements AgentBackend {
   async cancel(id: string): Promise<RunView> { this.calls.push("cancel"); this.cancelled.push(id); this.run = { ...this.run, cancellationRequested: true }; return this.run }
   async conversations(): Promise<ConversationInfo[]> { this.calls.push("conversations"); return [] }
   async conversationRuns(): Promise<ConversationHistory> { this.calls.push("conversationRuns"); this.fail("conversationRuns"); return this.history }
+
+  // Portable Agent bundles (revision 3): scripted by the test.
+  exported: Array<{ agent: { ownerAccountId: string; agentId: string }; options: unknown }> = []
+  bundleBytes = new Uint8Array([0x50, 0x4b, 3, 4, 1, 2, 3])
+  bundleFilename = "My Agent.vxagent"
+  plan: BundlePlan = fakePlan()
+  previews: Uint8Array[] = []
+  imports: Array<{ bytes: Uint8Array; options: BundleImportOptions & { confirm: string } }> = []
+  async exportBundle(agent: { ownerAccountId: string; agentId: string }, options?: unknown): Promise<BundleExport> {
+    this.calls.push("exportBundle"); this.fail("exportBundle"); this.exported.push({ agent, options })
+    const { createHash } = await import("node:crypto")
+    return { bytes: this.bundleBytes, bundleId: "b1", sha256: createHash("sha256").update(this.bundleBytes).digest("hex"), filename: this.bundleFilename }
+  }
+  async previewBundle(bytes: Uint8Array): Promise<BundlePlan> { this.calls.push("previewBundle"); this.fail("previewBundle"); this.previews.push(bytes); return this.plan }
+  async importBundle(bytes: Uint8Array, options: BundleImportOptions & { confirm: string }): Promise<BundleImportResult> {
+    this.calls.push("importBundle"); this.fail("importBundle"); this.imports.push({ bytes, options })
+    return { agent: { ownerAccountId: "o", agentId: "new", ref: "o/new", name: "Imported", revision: 1 }, skills: [{ name: "s", digest: "d" }], mcpServers: [{ serverId: "m", localServerId: "m", created: true, credentialState: "credential_missing" }], model: this.plan.model, memory: null, knowledge: [], warnings: [] }
+  }
+}
+
+export const CONFIRM_A = "a".repeat(64)
+export const CONFIRM_B = "b".repeat(64)
+export function fakePlan(partial: Partial<BundlePlan> = {}): BundlePlan {
+  return {
+    agent: { displayName: "Research helper" }, skills: [{ name: "summarize", digest: "d".repeat(64) }],
+    mcpServers: [{ serverId: "docs", url: "https://docs.example/mcp", credentialState: "credential_missing", readOnly: true, localServerId: "docs", action: "create" }],
+    model: { requested: "big-model", effective: "default-model", resolution: "substituted", backup: null },
+    memory: { records: 3, layers: { agent: 2, person: 1 } }, knowledge: [{ index: 0, name: "Team wiki", source: "dingtalk", state: "knowledge_missing" }],
+    warnings: [{ code: "model_substituted", requested: "big-model" }], integrity: "sha256-pinned, unsigned", confirm: CONFIRM_A, ...partial,
+  }
 }
 
 /** A bot over a FakeBackend; `refreshCredential` is scripted. */
@@ -74,7 +104,7 @@ export class FakeBot implements Bot {
   constructor(readonly id: string, readonly backendInstance: AgentBackend, public refreshResult = true) {}
   async backend(): Promise<AgentBackend> { return this.backendInstance }
   async refreshCredential(): Promise<boolean> { this.refreshes += 1; return this.refreshResult }
-  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true }, removable: false, hasKey: false } }
+  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true }, removable: false, hasKey: false } }
 }
 
 /** What an A2A peer looks like through the SDK: one Agent from the card, no approvals, no conversation list. */

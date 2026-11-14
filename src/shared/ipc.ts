@@ -4,7 +4,8 @@
 // into the preload script and the renderer too).
 import { checkAccelerator } from "./accelerator.ts"
 import { checkAgentUrl } from "./agent-url.ts"
-import type { AgentView, AppStatus, BotTestResult, BotView, ConversationView, OpenTarget, QuickPrefs, Result, RunViewModel, SettingsView, TurnView } from "./model.ts"
+import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
+import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ConversationView, OpenTarget, QuickPrefs, Result, RunViewModel, SettingsView, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -19,6 +20,10 @@ export const CONTEXT_ITEM_LIMIT = 32_000
 export const AGENT_REF = /^[^\s\u0000-\u001f\u007f]{1,256}$/u
 export const CONVERSATION_ID = /^[A-Za-z0-9._-]{1,64}$/u
 /** Bot, agent, run and approval ids: opaque server or registry strings, restricted to a safe alphabet. */
+/** An import handle: 128 random bits as hex, minted by the main process. */
+export const BUNDLE_HANDLE = /^[0-9a-f]{32}$/u
+/** The plan digest the server wants echoed (sha256 hex). */
+export const BUNDLE_CONFIRM = /^[0-9a-f]{64}$/u
 export const OPAQUE_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
 
 // ---------------------------------------------------------------- channels
@@ -50,6 +55,10 @@ export const CHANNELS = {
   quickResize: "flybots:quick.resize",
   quickOpen: "flybots:quick.open",
   quickShowMain: "flybots:quick.showMain",
+  bundlesExport: "flybots:bundles.export",
+  bundlesImportPreview: "flybots:bundles.importPreview",
+  bundlesImportConfirm: "flybots:bundles.importConfirm",
+  bundlesImportCancel: "flybots:bundles.importCancel",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -66,7 +75,8 @@ export const runChannel = (runId: string): string => `flybots:run:${runId}`
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
 export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
-export interface SettingsPatch { shortcut?: string; voxloomBin?: string | null; dataDir?: string | null }
+export interface SettingsPatch { shortcut?: string; voxloomBin?: string | null; dataDir?: string | null; launchAtLogin?: boolean }
+export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
   [CHANNELS.botsList]: undefined
@@ -94,6 +104,10 @@ export interface Payloads {
   [CHANNELS.quickResize]: { height: number }
   [CHANNELS.quickOpen]: OpenTarget
   [CHANNELS.quickShowMain]: undefined
+  [CHANNELS.bundlesExport]: BundleExportPayload
+  [CHANNELS.bundlesImportPreview]: { botId: string }
+  [CHANNELS.bundlesImportConfirm]: { handle: string; confirm: string }
+  [CHANNELS.bundlesImportCancel]: { handle: string }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -122,6 +136,10 @@ export interface Responses {
   [CHANNELS.quickResize]: null
   [CHANNELS.quickOpen]: null
   [CHANNELS.quickShowMain]: null
+  [CHANNELS.bundlesExport]: BundleExportOutcome
+  [CHANNELS.bundlesImportPreview]: BundlePreviewOutcome
+  [CHANNELS.bundlesImportConfirm]: BundleConfirmOutcome
+  [CHANNELS.bundlesImportCancel]: null
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -137,6 +155,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.openConsole]: MAIN, [CHANNELS.sidecarRetry]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
+  // Files are read and written in the main process through native dialogs, for the chat window only.
+  [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -236,6 +256,8 @@ function quickPrefs(raw: unknown): QuickPrefs {
   return { selection, conversations }
 }
 
+const bundleHandle = (value: unknown): string => pattern(value, "handle", BUNDLE_HANDLE)
+
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
   [CHANNELS.appStatus]: nothing,
   [CHANNELS.botsList]: nothing,
@@ -286,7 +308,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.settingsGet]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
-    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir"])
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin"])
     const out: SettingsPatch = {}
     if (r.shortcut !== undefined) {
       const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
@@ -295,6 +317,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
     if (r.voxloomBin !== undefined) out.voxloomBin = pathOrNull(r.voxloomBin, "voxloomBin", { absolute: false })
     if (r.dataDir !== undefined) out.dataDir = pathOrNull(r.dataDir, "dataDir", { absolute: true })
+    if (r.launchAtLogin !== undefined) { if (typeof r.launchAtLogin !== "boolean") throw new IpcValidationError("launchAtLogin must be true or false"); out.launchAtLogin = r.launchAtLogin }
     return out
   },
   [CHANNELS.quickLoad]: nothing,
@@ -307,6 +330,19 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { height: Math.round(height) }
   },
   [CHANNELS.quickShowMain]: nothing,
+  [CHANNELS.bundlesExport]: (raw) => {
+    const r = record(raw, "bundles.export", ["botId", "agent", "memory", "knowledge"])
+    const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+    if (typeof r.memory !== "string" || !(BUNDLE_MEMORY_MODES as readonly string[]).includes(r.memory)) throw new IpcValidationError(`memory must be ${BUNDLE_MEMORY_MODES.join(", ")}`)
+    if (typeof r.knowledge !== "string" || !(BUNDLE_KNOWLEDGE_MODES as readonly string[]).includes(r.knowledge)) throw new IpcValidationError(`knowledge must be ${BUNDLE_KNOWLEDGE_MODES.join(", ")}`)
+    return { botId: opaque(r.botId, "botId"), agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }, memory: r.memory as BundleMemoryChoice, knowledge: r.knowledge as BundleKnowledgeChoice }
+  },
+  [CHANNELS.bundlesImportPreview]: (raw) => ({ botId: opaque(record(raw, "bundles.importPreview", ["botId"]).botId, "botId") }),
+  [CHANNELS.bundlesImportConfirm]: (raw) => {
+    const r = record(raw, "bundles.importConfirm", ["handle", "confirm"])
+    return { handle: bundleHandle(r.handle), confirm: pattern(r.confirm, "confirm", BUNDLE_CONFIRM) }
+  },
+  [CHANNELS.bundlesImportCancel]: (raw) => ({ handle: bundleHandle(record(raw, "bundles.importCancel", ["handle"]).handle) }),
   [CHANNELS.quickOpen]: (raw) => {
     const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -346,6 +382,12 @@ export interface FlybotsApi {
   quickOpenInFlybots(target: OpenTarget): Promise<Result<null>>
   /** Brings the chat window forward without naming a conversation. */
   quickShowMain(): Promise<Result<null>>
+  /** Asks the main process to save the Agent as a `.vxagent` file through a native save dialog: the page gets the outcome, not the bytes. */
+  exportAgent(payload: BundleExportPayload): Promise<Result<BundleExportOutcome>>
+  /** Native open dialog, then the plan of what importing the chosen file would create. The bytes stay in the main process under `handle`. */
+  importPreview(botId: string): Promise<Result<BundlePreviewOutcome>>
+  importConfirm(handle: string, confirm: string): Promise<Result<BundleConfirmOutcome>>
+  importCancel(handle: string): Promise<Result<null>>
   onOpenConversation(listener: (target: OpenTarget) => void): () => void
   onQuickShown(listener: () => void): () => void
   onStatus(listener: (status: AppStatus) => void): () => void

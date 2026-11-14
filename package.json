@@ -17,7 +17,10 @@
     "dev": "bun scripts/dev.ts",
     "test": "bun test tests",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.e2e.json",
-    "e2e": "node scripts/e2e-smoke.mts"
+    "e2e": "node scripts/e2e-smoke.mts",
+    "package:linux": "bun scripts/package.ts linux",
+    "package:macos": "bun scripts/package.ts macos",
+    "smoke:package": "node scripts/package-smoke.mts"
   },
   "dependencies": {
     "markdown-it": "15.0.3",
@@ -31,6 +34,7 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "electron": "45.2.1",
+    "electron-builder": "26.18.0",
     "playwright-core": "1.62.1",
     "typescript": "5.8.3"
   }

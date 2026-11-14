@@ -37,7 +37,7 @@ Renderer (sandboxed, no Node): chat window · quick-ask window
 ```
 
 - **Sidecar.** On start the main process looks for `voxloom` (setting, then
-  `FLYBOTS_VOXLOOM_BIN`, then PATH). It reads the discovery file through the
+  `FLYBOTS_VOXLOOM_BIN`, then the binary bundled in the package after its sha256 is checked against its manifest, then PATH). It reads the discovery file through the
   SDK; if a server is already running it attaches and never stops it.
   Otherwise it spawns `voxloom up --exit-with-parent --json` with a piped
   stdin, waits (bounded) for the ready line, and restarts it with backoff if
@@ -70,8 +70,8 @@ Renderer (sandboxed, no Node): chat window · quick-ask window
    toggle, off by default).
 3. **Tray.** Show/hide, quick ask, sidecar state, quit.
 
-Out of scope for the first version: embedding the Workbench web client,
-bundle import/export UI, packaging/signing/auto-update, Windows.
+Out of scope: embedding the Workbench web client, code signing/notarization, auto-update, Windows. (Bundle import/export, packaging
+and launch at login came with F3.)
 
 ## Stack
 
@@ -85,7 +85,7 @@ beyond React.
 |---|---|
 | F1 | **Done** (665829b). Scaffold, vendored SDK + sync + freshness test, sidecar manager, key holder, backend registry, IPC, chat window with streaming, questions, approvals, cancel, conversations |
 | F2 | **Done.** Quick-ask window + global shortcut + tray; A2A bots settings (add/remove/test) with safeStorage; Bots and Settings views |
-| F3 | Packaging for macOS and Linux, launch-at-login, bundle import/export UI |
+| F3 | **Done on Linux; macOS package UNVERIFIED** (written from the family's working setup, built only as far as electron-builder's unsigned `.app` could be on Linux; never run or signed on macOS). Linux tar.gz with launcher, install/uninstall and a bundled VoxLoom as an input; launch at login; bundle import/export UI |
 
 ## Implementation notes (F2)
 
@@ -114,3 +114,38 @@ Rules the code keeps:
   and every time the window is shown; over 32 000 characters is refused, not cut.
 - **Tray and quit.** Close hides to the tray when one exists (the tooltip says so); without a tray, close quits.
   `before-quit` stops only a sidecar this app started.
+
+## Implementation notes (F3)
+
+New main-process modules (Electron-free unless noted): `bundles.ts` (export/import service over injected dialogs and files; plan and
+result projections), `bundle-files.ts` (bounded read, atomic 0600 write), `autostart.ts` (launch at login: XDG entry on Linux,
+login item on macOS, `--hidden` rule), `bundled-voxloom.ts` (manifest, checksum check), `about.ts` (About text, build info).
+`main.ts` adds the native dialog adapters, the tray's About item and the hidden start. Renderer: `state/bundles.ts` (both dialogs'
+reducers and every sentence they show), `hooks/use-bundles.ts`, `components/BundleDialogs.tsx`, the rail's *Export…* and
+*Import Agent…*, the Settings switch. Build side: `scripts/package.ts` + `scripts/lib/package-lib.ts`, `electron-builder*.yml`,
+`packaging/linux/` (launcher, install/uninstall, desktop template, README), `scripts/package-smoke.mts`, app icons in
+`scripts/make-tray-icons.ts`, `docs/release.md`.
+
+Decisions and rules:
+- **Bundles.** Export asks the server first and opens the save dialog after, so the default file name is the server's and a
+  non-owner or usage key fails before any dialog. `AgentView.owned` (the signed-in account equals the Agent's owner; computed in
+  the main process from the key holder's account) decides who sees *Export…*. Import keeps one file at a time under a handle
+  (10 min, one use); `confirmation_mismatch`, and an echoed digest that is not the held plan's, re-run the preview and answer
+  `{status: "plan_changed"}` as a normal result, because the page needs the new plan, not just an error. Other failures of
+  confirm use the handle up (re-choose the file). No model picker and no knowledge mapping: the API lists neither models nor local
+  KB references, so a mapping field would be unguided; the plan's substitution is shown and accepted.
+- **Sidecar order** is setting, `FLYBOTS_VOXLOOM_BIN`, bundled (verified), PATH. A bundled binary that fails its check is refused
+  (`failed` state with the reason and what to do), not skipped: a PATH binary would hide a damaged install. The view carries
+  `bundled: {version}` so the status line can say `VoxLoom (bundled 0.1.6) is running`.
+- **Launch at login** stores nothing; the state is read from the system each time. Linux needs the launcher (`FLYBOTS_LAUNCHER`,
+  exported by it) so the entry survives and keeps the sandbox rule; dev and a bare `flybots-bin` get a disabled switch with the reason.
+- **Packaging.** `appId` is `family.fly.flybots` (Prism's `family.fly.prism` convention, not `ai.flybots.app`). Like Prism, macOS
+  electron-builder builds the `.app` unsigned and the script signs ad hoc and makes zip/dmg, because that path is the one known to
+  work there; the sidecar is signed before it is hashed (signing rewrites it). No entitlements: hardened runtime is off, so a
+  child process needs none. `LSUIElement` is not set. The Linux archive's top directory is `Flybots-<version>-linux-x64/`.
+
+What was verified on Linux: unit/integration tests (including the real `voxloom up` for export, preview and confirm), the headless
+Electron e2e (including both dialogs through the real UI, with the native dialogs answered by the test), the packaged-app smoke
+(install into a temp HOME, bundled sidecar verified and used, launch at login writing and reading the XDG entry, `--hidden`,
+tamper refusal, uninstall). Not verified: the macOS package and macOS login items, launch at login in a real desktop session, a
+real compiled VoxLoom binary in the package (the smoke used a wrapper script that runs VoxLoom from source), a real model.

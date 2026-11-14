@@ -3,7 +3,7 @@
 import { describeStatus } from "../renderer/state/status-text.ts"
 import type { AppStatus } from "../shared/model.ts"
 
-export type TrayAction = "show" | "quick" | "quit"
+export type TrayAction = "show" | "quick" | "about" | "quit"
 export type TrayItem = { kind: "action"; action: TrayAction; label: string; enabled: boolean } | { kind: "info"; label: string } | { kind: "separator" }
 
 export function trayMenuModel(status: AppStatus | null): TrayItem[] {
@@ -15,6 +15,7 @@ export function trayMenuModel(status: AppStatus | null): TrayItem[] {
     { kind: "separator" },
     { kind: "info", label: describeStatus(status).text },
     { kind: "separator" },
+    { kind: "action", action: "about", label: "About Flybots", enabled: true },
     { kind: "action", action: "quit", label: "Quit Flybots", enabled: true },
   ]
 }

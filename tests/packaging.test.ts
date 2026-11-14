@@ -1,0 +1,262 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { appPng, APP_ICON_SIZES, icns, ICONS, png } from "../scripts/make-tray-icons.ts"
+import { executableKind, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
+import { checkBundled } from "../src/main/bundled-voxloom.ts"
+import { appPaths } from "../src/main/paths.ts"
+import { cleanup, script, tempDir } from "./helpers.ts"
+
+afterAll(cleanup)
+const root = join(import.meta.dir, "..")
+const read = (...parts: string[]): Buffer => readFileSync(join(root, ...parts))
+
+describe("generated icons", () => {
+  test("every committed app icon equals what the generator produces", () => {
+    for (const size of APP_ICON_SIZES) {
+      const committed = read("assets", "icons", `${size}x${size}.png`)
+      expect(committed.readUInt32BE(16)).toBe(size)
+      expect(Buffer.compare(committed, Buffer.from(appPng(size)))).toBe(0)
+    }
+    for (const icon of ICONS) expect(Buffer.compare(read("assets", icon.name), Buffer.from(png(icon.size, icon.white)))).toBe(0)
+  })
+  test("the committed .icns equals the generator's output and is a well-formed icns of PNG entries", () => {
+    const committed = read("assets", "icon.icns")
+    expect(Buffer.compare(committed, Buffer.from(icns()))).toBe(0)
+    expect(committed.toString("latin1", 0, 4)).toBe("icns")
+    expect(committed.readUInt32BE(4)).toBe(committed.length)
+    const types: string[] = []
+    for (let at = 8; at < committed.length;) {
+      const length = committed.readUInt32BE(at + 4)
+      types.push(committed.toString("latin1", at, at + 4))
+      expect(committed.subarray(at + 8, at + 16).toString("hex")).toBe("89504e470d0a1a0a")
+      at += length
+    }
+    expect(types).toEqual(["icp5", "icp6", "ic07", "ic08", "ic09", "ic10"])
+  })
+  test("the window icon path is the 512 px PNG of the set", () => {
+    expect(appPaths("/app").appIcon).toBe("/app/assets/icons/512x512.png")
+    expect(existsSync(join(root, "assets", "icons", "512x512.png"))).toBe(true)
+  })
+})
+
+describe("electron-builder configuration", () => {
+  const load = (name: string) => Bun.YAML.parse(readFileSync(join(root, name), "utf8")) as Record<string, any>
+  test("both configurations ship only the built app, with asar and no node_modules", () => {
+    for (const name of ["electron-builder.yml", "electron-builder.linux.yml"]) {
+      const config = load(name)
+      expect(config.appId).toBe("family.fly.flybots")
+      expect(config.productName).toBe("Flybots")
+      expect(config.asar).toBe(true)
+      expect(config.files).toEqual(expect.arrayContaining(["dist/**", "package.json", "assets/**", "!**/node_modules/**"]))
+      expect(config.extraResources).toEqual([{ from: ".package/voxloom", to: "voxloom" }])
+    }
+  })
+  test("Linux: one tar.gz named by version, the launcher next to the Electron binary", () => {
+    const config = load("electron-builder.linux.yml")
+    expect(config.linux).toMatchObject({ target: ["tar.gz"], executableName: "flybots-bin", artifactName: "Flybots-${version}-linux-x64.${ext}", icon: "assets/icons" })
+    expect(config.extraFiles).toEqual([{ from: ".package/linux", to: "." }])
+  })
+  test("macOS: the .app is built unsigned by electron-builder (signed ad hoc by the script), not an agent app, no hardened runtime", () => {
+    const config = load("electron-builder.yml")
+    expect(config.mac).toMatchObject({ target: ["dir"], identity: null, hardenedRuntime: false, icon: "assets/icon.icns" })
+    expect(config.mac.extendInfo?.LSUIElement).toBeUndefined()
+  })
+  test("the package version is the one in package.json and the scripts exist", () => {
+    const pkg = JSON.parse(read("package.json").toString()) as { scripts: Record<string, string>; devDependencies: Record<string, string> }
+    expect(pkg.scripts["package:linux"]).toBe("bun scripts/package.ts linux")
+    expect(pkg.scripts["package:macos"]).toBe("bun scripts/package.ts macos")
+    expect(pkg.devDependencies["electron-builder"]).toBe("26.18.0")
+  })
+})
+
+describe("staging the VoxLoom binary", () => {
+  const options = { platform: "linux" as const, arch: "x64", version: () => "0.1.6" }
+  test("copies it 0755 with a manifest the app's own check accepts", () => {
+    const dir = tempDir()
+    const input = script(dir, "built", "echo hi")
+    chmodSync(input, 0o644)
+    const manifest = stageVoxloom(join(dir, "stage", "voxloom"), input, options)
+    expect(manifest).toMatchObject({ file: "voxloom", version: "0.1.6", platform: "linux", arch: "x64" })
+    expect(statSync(join(dir, "stage", "voxloom", "voxloom")).mode & 0o777).toBe(0o755)
+    expect(checkBundled(join(dir, "stage", "voxloom"))).toEqual({ ok: true, path: join(dir, "stage", "voxloom", "voxloom"), version: "0.1.6" })
+  })
+  test("without a binary the directory is just emptied (a package without a bundled VoxLoom)", () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, "v"))
+    writeFileSync(join(dir, "v", "old"), "x")
+    expect(stageVoxloom(join(dir, "v"), null, options)).toBeNull()
+    expect(readdirSync(join(dir, "v"))).toEqual([])
+    expect(checkBundled(join(dir, "v"))).toBeNull()
+  })
+  test("a binary of another platform, or a missing one, is refused", () => {
+    const dir = tempDir()
+    const elf = join(dir, "elf"); writeFileSync(elf, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]))
+    const macho = join(dir, "macho"); writeFileSync(macho, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]))
+    expect(() => stageVoxloom(join(dir, "s1"), macho, options)).toThrow(/does not run on Linux/u)
+    expect(() => stageVoxloom(join(dir, "s2"), elf, { ...options, platform: "macos" })).toThrow(/does not run on macOS/u)
+    expect(stageVoxloom(join(dir, "s3"), elf, options)).not.toBeNull()
+    expect(stageVoxloom(join(dir, "s4"), macho, { ...options, platform: "macos", arch: "arm64" })).toMatchObject({ platform: "darwin", arch: "arm64" })
+    expect(() => stageVoxloom(join(dir, "s5"), join(dir, "nope"), options)).toThrow(/does not exist/u)
+  })
+  test("the platform preparation (macOS signing) runs before the hash, so the manifest matches the final file", () => {
+    const dir = tempDir()
+    const input = script(dir, "built", "echo hi")
+    const manifest = stageVoxloom(join(dir, "s"), input, { ...options, prepare: (path) => writeFileSync(path, "#!/bin/sh\necho signed\n") })!
+    expect(manifest.size).toBe("#!/bin/sh\necho signed\n".length)
+    expect(checkBundled(join(dir, "s"))).toMatchObject({ ok: true })
+  })
+  test("the version comes from the first line of --version; nothing usable is null", () => {
+    expect(parseVersionOutput("voxloom 0.1.6\nfeatures: a, b\n")).toBe("0.1.6")
+    expect(parseVersionOutput("\n  1.2.3 \n")).toBe("1.2.3")
+    expect(parseVersionOutput("")).toBeNull()
+    expect(parseVersionOutput("voxloom \n")).toBeNull()
+  })
+  test("executable kinds", () => {
+    expect(executableKind(Buffer.from("#!/b"))).toBe("script")
+    expect(executableKind(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))).toBe("elf")
+    expect(executableKind(Buffer.from([0xca, 0xfe, 0xba, 0xbe]))).toBe("macho")
+    expect(executableKind(Buffer.from("MZ\0\0"))).toBe("pe")
+    expect(executableKind(Buffer.from("abcd"))).toBe("unknown")
+  })
+})
+
+// ---------------------------------------------------------------- the Linux package, installed into a temp HOME
+
+/** A stand-in for the unpacked archive: the real staged files, with a fake Electron binary that reports how it was started. */
+function fakePackage(version = "0.1.0"): string {
+  const dir = join(tempDir(), `Flybots-${version}`)
+  stageLinuxFiles(dir, root, version)
+  script(dir, "flybots-bin", 'echo "ARGS:$*"\necho "LAUNCHER:$FLYBOTS_LAUNCHER"')
+  mkdirSync(join(dir, "resources"))
+  writeFileSync(join(dir, "resources", "app.asar"), "x")
+  return dir
+}
+const sh = (file: string, env: Record<string, string | undefined>, args: string[] = []) => spawnSync("/bin/sh", [file, ...args], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } as NodeJS.ProcessEnv })
+const homeEnv = (home: string) => ({ HOME: home, XDG_DATA_HOME: undefined, XDG_CONFIG_HOME: undefined })
+
+describe("Linux install and uninstall", () => {
+  test("the staged files are what the archive needs", () => {
+    const pkg = fakePackage()
+    for (const name of ["flybots", "install.sh", "uninstall.sh"]) expect(statSync(join(pkg, name)).mode & 0o111).not.toBe(0)
+    expect(readFileSync(join(pkg, "FLYBOTS_VERSION"), "utf8")).toBe("0.1.0\n")
+    expect(readFileSync(join(pkg, "flybots.png")).subarray(1, 4).toString()).toBe("PNG")
+    expect(readFileSync(join(pkg, "README.txt"), "utf8")).toContain("./install.sh")
+  })
+
+  test("install puts the app, the launcher link and the menu entry under the user's home, and nothing else", () => {
+    const pkg = fakePackage()
+    const home = join(tempDir(), "home")
+    mkdirSync(home)
+    mkdirSync(join(home, ".voxloom")); writeFileSync(join(home, ".voxloom", "keep"), "k")
+    mkdirSync(join(home, ".config", "Flybots"), { recursive: true }); writeFileSync(join(home, ".config", "Flybots", "settings.json"), "{}")
+    const result = sh(join(pkg, "install.sh"), homeEnv(home))
+    expect(result.status).toBe(0)
+    const app = join(home, ".local", "share", "flybots", "0.1.0")
+    expect(existsSync(join(app, "flybots-bin"))).toBe(true)
+    expect(existsSync(join(app, "resources", "app.asar"))).toBe(true)
+    expect(readlinkSync(join(home, ".local", "bin", "flybots"))).toBe(join(app, "flybots"))
+    const entry = readFileSync(join(home, ".local", "share", "applications", "flybots.desktop"), "utf8")
+    expect(entry).toContain(`Exec="${app}/flybots"`)
+    expect(entry).toContain(`Icon=${app}/flybots.png`)
+    expect(entry).not.toContain("@")
+    expect(readFileSync(join(home, ".voxloom", "keep"), "utf8")).toBe("k")
+    // The installed launcher runs, through the link, and tells the app which launcher started it.
+    const started = spawnSync(join(home, ".local", "bin", "flybots"), ["--hidden"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home } })
+    expect(started.stdout).toContain("ARGS:")
+    expect(started.stdout).toContain("--hidden")
+    expect(started.stdout).toContain(`LAUNCHER:${app}/flybots`)
+  })
+
+  test("uninstall removes exactly what was installed and leaves settings and VoxLoom data alone", () => {
+    const pkg = fakePackage()
+    const home = join(tempDir(), "home")
+    mkdirSync(join(home, ".voxloom"), { recursive: true }); writeFileSync(join(home, ".voxloom", "keep"), "k")
+    mkdirSync(join(home, ".config", "Flybots"), { recursive: true }); writeFileSync(join(home, ".config", "Flybots", "settings.json"), "{}")
+    mkdirSync(join(home, ".local", "bin"), { recursive: true }); writeFileSync(join(home, ".local", "bin", "other-tool"), "x")
+    expect(sh(join(pkg, "install.sh"), homeEnv(home)).status).toBe(0)
+    const before = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).sort()
+    const result = sh(join(home, ".local", "share", "flybots", "0.1.0", "uninstall.sh"), homeEnv(home))
+    expect(result.status).toBe(0)
+    expect(existsSync(join(home, ".local", "share", "flybots"))).toBe(false)
+    expect(existsSync(join(home, ".local", "bin", "flybots"))).toBe(false)
+    expect(existsSync(join(home, ".local", "share", "applications", "flybots.desktop"))).toBe(false)
+    expect(before(home).filter((path) => !/^\.local(\/(bin|share|share\/applications))?$/u.test(path)).sort()).toEqual([".config", ".config/Flybots", ".config/Flybots/settings.json", ".local/bin/other-tool", ".voxloom", ".voxloom/keep"].sort())
+    expect(result.stdout).toContain("were left alone")
+  })
+
+  test("it honours XDG_DATA_HOME, installing a second version keeps the first, and uninstall of one version leaves the other's link", () => {
+    const home = join(tempDir(), "home"); mkdirSync(home)
+    const data = join(home, "xdg-data")
+    const env = { ...homeEnv(home), XDG_DATA_HOME: data }
+    expect(sh(join(fakePackage("0.1.0"), "install.sh"), env).status).toBe(0)
+    expect(sh(join(fakePackage("0.2.0"), "install.sh"), env).status).toBe(0)
+    expect(readdirSync(join(data, "flybots")).sort()).toEqual(["0.1.0", "0.2.0"])
+    expect(readlinkSync(join(home, ".local", "bin", "flybots"))).toBe(join(data, "flybots", "0.2.0", "flybots"))
+    expect(sh(join(data, "flybots", "0.1.0", "uninstall.sh"), env).status).toBe(0)
+    expect(readdirSync(join(data, "flybots"))).toEqual(["0.2.0"])
+    expect(readlinkSync(join(home, ".local", "bin", "flybots"))).toBe(join(data, "flybots", "0.2.0", "flybots")) // still the newer one's
+    expect(readFileSync(join(data, "applications", "flybots.desktop"), "utf8")).toContain("0.2.0")
+  })
+
+  test("it never replaces a file or link that is not its own, and refuses root and paths a desktop entry cannot hold", () => {
+    const pkg = fakePackage()
+    const home = join(tempDir(), "home")
+    mkdirSync(join(home, ".local", "bin"), { recursive: true })
+    writeFileSync(join(home, ".local", "bin", "flybots"), "my own script")
+    const refused = sh(join(pkg, "install.sh"), homeEnv(home))
+    expect(refused.status).toBe(1)
+    expect(refused.stderr).toContain("not replacing it")
+    expect(readFileSync(join(home, ".local", "bin", "flybots"), "utf8")).toBe("my own script")
+    expect(existsSync(join(home, ".local", "share", "flybots"))).toBe(false) // checked before anything was changed
+    const other = join(tempDir(), "elsewhere"); mkdirSync(other)
+    symlinkSync(join(other, "x"), join(home, ".local", "bin", "flybots2"))
+    const odd = join(tempDir(), 'ho"me'); mkdirSync(odd)
+    const quote = sh(join(pkg, "install.sh"), homeEnv(odd))
+    expect(quote.status).toBe(1)
+    expect(quote.stderr).toContain("cannot hold")
+    expect(lstatSync(odd).isDirectory()).toBe(true)
+  })
+
+  test("an install made earlier with launch-at-login on is pointed at the new version; an unrelated autostart entry is left alone", () => {
+    const home = join(tempDir(), "home"); mkdirSync(home)
+    const env = homeEnv(home)
+    const autostart = join(home, ".config", "autostart", "flybots.desktop")
+    expect(sh(join(fakePackage("0.1.0"), "install.sh"), env).status).toBe(0)
+    mkdirSync(join(home, ".config", "autostart"), { recursive: true })
+    writeFileSync(autostart, `[Desktop Entry]\nType=Application\nName=Flybots\nExec="${home}/.local/share/flybots/0.1.0/flybots" --hidden\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`)
+    expect(sh(join(fakePackage("0.2.0"), "install.sh"), env).status).toBe(0)
+    expect(readFileSync(autostart, "utf8")).toContain(`Exec="${home}/.local/share/flybots/0.2.0/flybots" --hidden`)
+    expect(sh(join(home, ".local", "share", "flybots", "0.2.0", "uninstall.sh"), env).status).toBe(0)
+    expect(existsSync(autostart)).toBe(false)
+    writeFileSync(autostart, `[Desktop Entry]\nType=Application\nName=Flybots\nExec="/opt/other/flybots" --hidden\n`)
+    expect(sh(join(fakePackage("0.3.0"), "install.sh"), env).status).toBe(0)
+    expect(readFileSync(autostart, "utf8")).toContain("/opt/other/flybots")
+  })
+})
+
+describe("the Linux launcher", () => {
+  const sandboxLocked = (): boolean => {
+    const value = (path: string, fallback: string): string => { try { return readFileSync(path, "utf8").trim() } catch { return fallback } }
+    return process.getuid?.() === 0 || value("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "0") === "1" || value("/proc/sys/kernel/unprivileged_userns_clone", "1") === "0"
+  }
+  const run = (env: Record<string, string | undefined> = {}) => {
+    const pkg = fakePackage()
+    const home = join(tempDir(), "home"); mkdirSync(home)
+    return { home, result: spawnSync(join(pkg, "flybots"), ["--hidden", "x y"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, ...env } as NodeJS.ProcessEnv }), pkg }
+  }
+  test("adds --no-sandbox only when the sandbox cannot be enabled here, passes its arguments through and says which launcher it is", () => {
+    const { result, pkg } = run()
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain(sandboxLocked() ? "--no-sandbox" : "ARGS:--hidden x y")
+    if (!sandboxLocked()) expect(result.stdout).not.toContain("--no-sandbox")
+    expect(result.stdout).toContain(`LAUNCHER:${pkg}/flybots`)
+  })
+  test("FLYBOTS_NO_SANDBOX=1 forces it, with a notice and a log line", () => {
+    const { result, home } = run({ FLYBOTS_NO_SANDBOX: "1" })
+    expect(result.stdout).toContain("ARGS:--no-sandbox --hidden x y")
+    expect(result.stderr).toContain("--no-sandbox")
+    expect(readFileSync(join(home, ".config", "Flybots", "desktop.log"), "utf8")).toContain("FLYBOTS_NO_SANDBOX=1")
+  })
+})

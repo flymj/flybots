@@ -6,12 +6,15 @@ via the vendored `@voxloom/agent-client`. The window lists your Agents and their
 questions, approvals and cancellation. The design is in `docs/design/2026-11-14-flybots-design.md`; the binding rules are
 in `AGENTS.md`.
 
-Status: slices F1 (chat window) and F2 (quick-ask window with a global shortcut, tray, A2A bots with encrypted keys,
-Bots and Settings views). Packaging, launch at login and bundle import/export are F3.
+Status: slices F1 (chat window), F2 (quick-ask window with a global shortcut, tray, A2A bots with encrypted keys, Bots and
+Settings views) and F3 (Linux package with a bundled VoxLoom, launch at login, Agent import/export). The macOS package is
+configured but **unverified** (it could only be written and partly validated on Linux); there is no auto-update, no code
+signing or notarization, and no Windows build. See `docs/release.md`.
 
 ## Prerequisites
 
-- `voxloom` on your `PATH` (or `voxloomBin` in `settings.json`, or `FLYBOTS_VOXLOOM_BIN`). Flybots starts
+- `voxloom`: the one bundled in the package if there is one, else on your `PATH` (or `voxloomBin` in `settings.json`, or
+  `FLYBOTS_VOXLOOM_BIN`; those two win over the bundled one). Flybots starts
   `voxloom up --exit-with-parent --json` for you and stops it when it quits; a VoxLoom you started yourself is used as it
   is and is never stopped.
 - A VoxLoom login on this machine (`voxloom up` creates the owner and a local key; `voxloom login` if the app says so)
@@ -21,9 +24,15 @@ Bots and Settings views). Packaging, launch at login and bundle import/export ar
 The app's own files live in its user-data directory (`~/.config/Flybots` on Linux; `FLYBOTS_USER_DATA` moves it):
 `settings.json` (the Settings view writes it; you may also edit it) and `bot-keys.json` (encrypted bot keys, see Security).
 `settings.json` holds `voxloomBin`, `dataDir`, `bots` (`{id, name, agentUrl}`), `quickAskShortcut` and the quick-ask memory.
-`FLYBOTS_VOXLOOM_DATA_DIR` / `FLYBOTS_VOXLOOM_BIN` are used when the setting is absent.
+`FLYBOTS_VOXLOOM_DATA_DIR` / `FLYBOTS_VOXLOOM_BIN` are used when the setting is absent. The VoxLoom binary is looked up as:
+setting, `FLYBOTS_VOXLOOM_BIN`, the bundled one (checksum verified), `voxloom` on `PATH`.
 
 ## What it does
+
+- **Agents as files.** An Agent you own can be exported as one `.vxagent` file and imported on another machine (see
+  *Move an Agent between machines*). VoxLoom bots only.
+- **Launch at login**, off by default, a switch in Settings (see *Launch at login*). **About** (tray menu) shows the app,
+  Electron, SDK, Agent API contract and bundled VoxLoom versions.
 
 - **Chat window.** Bots on the left (the local VoxLoom and any A2A bots you added), their Agents, conversations; streamed
   answers, questions, approvals (VoxLoom only), cancel. The rail's *Chat / Bots / Settings* switch the view.
@@ -49,6 +58,86 @@ The app's own files live in its user-data directory (`~/.config/Flybots` on Linu
 - **Settings.** The shortcut (applied at once; stored only if the system accepted it; empty turns it off) and the VoxLoom
   binary path and data directory (stored, **applied after restart**; a new binary path asks for a system confirmation).
 
+## Install (Linux)
+
+The package is `Flybots-<version>-linux-x64.tar.gz` (x64, glibc; see `docs/release.md` for where it comes from).
+
+```bash
+tar xzf Flybots-0.1.0-linux-x64.tar.gz
+cd Flybots-0.1.0-linux-x64
+./install.sh        # for your user only, no sudo
+flybots             # or from the application menu; ~/.local/bin must be on PATH
+./uninstall.sh      # in the unpacked directory or in ~/.local/share/flybots/<version>/
+```
+
+`install.sh` puts the app in `~/.local/share/flybots/<version>` (`$XDG_DATA_HOME` is honoured), a link to its launcher in
+`~/.local/bin/flybots` and a menu entry in `~/.local/share/applications/flybots.desktop`. It refuses to replace a
+`~/.local/bin/flybots` that is not its own link, and installing another version keeps the first. `uninstall.sh` removes
+exactly those, for that version, and never touches `~/.voxloom` or the app's own data (`~/.config/Flybots`: settings, bot
+keys, logs). Start it through the launcher (`flybots`), not `flybots-bin`: the launcher turns the Chromium sandbox on
+wherever the system allows it and adds `--no-sandbox` only where it cannot be enabled (root, unprivileged user namespaces
+disabled or restricted by AppArmor), says so on stderr and in `~/.config/Flybots/desktop.log`; `FLYBOTS_NO_SANDBOX=1`
+forces it (containers). If the package bundles a VoxLoom, Flybots checks its sha256 against `resources/voxloom/manifest.json`
+before it ever starts it and refuses one that does not match (the status line says so); the status line reads
+`VoxLoom (bundled <version>) is running`. A `FLYBOTS_VOXLOOM_BIN` or `voxloomBin` setting overrides the bundled one.
+
+## Build a package
+
+```bash
+bun install --frozen-lockfile
+bun run package:linux -- --voxloom /path/to/voxloom      # or FLYBOTS_VOXLOOM_BINARY=/path/to/voxloom
+bun run package:macos -- --voxloom /path/to/voxloom      # on macOS only; see below
+```
+
+`scripts/package.ts` builds `dist/` (with `dist/build-info.json`: version from `package.json`, git commit, build time), stages
+`.package/` and runs electron-builder (`electron-builder.linux.yml` / `electron-builder.yml`). The VoxLoom binary is an
+input: build it with VoxLoom's own `bun run compile` (an ad-hoc compile is not equivalent) and pass its path. It is copied to
+`resources/voxloom/voxloom` (0755) with `manifest.json` (sha256, size, `--version`, platform). Without `--voxloom` the
+package has **no** bundled VoxLoom and the script says so. A binary built for the other platform is refused. Output goes to
+`release/`: `Flybots-<version>-linux-x64.tar.gz` + `.sha256`. The asar holds only `dist/`, `assets/` and `package.json`
+(the bundles are self-contained; no `node_modules`, nothing is unpacked). electron-builder downloads its 7zip tool the first
+time (a GitHub release asset); the Linux build uses the Electron already installed in `node_modules`, so Electron itself is not
+downloaded again. `bun run smoke:package` unpacks the archive, installs it into a temporary HOME, starts the installed app
+under xvfb and checks the window, the bundled sidecar, launch at login, `--hidden`, tamper refusal and uninstall.
+
+macOS (arm64, macOS 15+): `package:macos` runs electron-builder for the `.app`, signs it **ad hoc** (`codesign --sign -`;
+`FLYBOTS_CODESIGN_IDENTITY` overrides), then makes `release/Flybots-<version>-macOS15-arm64.{zip,dmg}` with `ditto` and
+`hdiutil`, as the family's other desktop package does. On another system it builds the unsigned `.app` and stops
+(`--validate-only` exits 0 there). **The macOS package has not been run or tested.**
+
+## Launch at login
+
+Settings has a *Start Flybots when I log in* switch, off by default. It reflects the system's own state, read when the page
+asks (nothing is stored by the app). On Linux it writes `$XDG_CONFIG_HOME/autostart/flybots.desktop` (default
+`~/.config/autostart`) that runs the installed launcher with `--hidden`; on macOS it uses Electron's login item. `--hidden`
+starts in the tray with no window (and is ignored when no tray can be created, so the app is never invisible and
+unreachable); a second launch with `--hidden` does not raise the window. The switch is disabled, with the reason, when running
+from source (`bun run start`) or when Flybots was not started through the installed launcher. After installing a newer
+version, `install.sh` points an existing autostart entry at it. macOS login items cannot carry arguments, so a start at login
+is recognised by the system's `wasOpenedAtLogin`.
+
+## Move an Agent between machines
+
+Both need VoxLoom with Agent API revision 3 and this machine's management-preset login (`voxloom login`); a usage-only key
+is told in words how to fix it.
+
+- **Export.** In the rail, an Agent you own has *Export…* (VoxLoom bots only; Agents shared with you do not). The dialog
+  asks for memory (none, *this Agent's memory*, *plus personal facts*; default none) and knowledge (none, *descriptions only*;
+  default none), each with one plain sentence about what leaves the machine. Never in the file: credentials, knowledge
+  content, sensitive memory, raw conversations. The file is integrity-checked (sha256-pinned) but **not signed**. A native
+  save dialog follows (default name from the server, `.vxagent`; replacing a file needs the dialog's own confirmation). The
+  file is written by the main process, mode 0600, atomically; the page learns only its name and size.
+- **Import.** *Import Agent…* opens a native file dialog. The main process reads the file (at most 72 MiB, the contract's limit),
+  asks VoxLoom for a plan and keeps the bytes under a one-use handle that expires after 10 minutes and is dropped when the
+  dialog closes. The dialog shows what will be created: the Agent's name, skills, tool servers (those that arrive without
+  credentials are called out), the model (replaced by the default when it is not available here), memory records and layers,
+  each knowledge description as "not available here" (content never travels: set the knowledge up again in VoxLoom and attach
+  it), warnings, and the unsigned-integrity line. *Import* sends the handle and the plan's digest; the Agent is always a NEW one
+  in your account and appears in the rail, selected. If the plan changed in the meantime (the file or this installation), the
+  new plan is shown with a notice and nothing is imported until you confirm again. There is no model picker (the Agent API
+  exposes no model list to the app) and no knowledge mapping (VoxLoom's local KB references are not listed either): the plan's
+  substitutions are shown and accepted as they are, and knowledge is re-bound in VoxLoom.
+
 ## Commands
 
 ```bash
@@ -61,7 +150,9 @@ bun run start                   # electron .   (in a container add: -- --no-sand
 bun run dev                     # build, start, rebuild on change (reload the window to see renderer changes)
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)
-bun scripts/make-tray-icons.ts  # regenerates assets/tray-*.png (a test checks the committed files equal its output)
+bun scripts/make-tray-icons.ts  # regenerates assets/tray-*.png, assets/icons/*.png and assets/icon.icns (a test checks the committed files equal its output)
+bun run package:linux           # release/Flybots-<version>-linux-x64.tar.gz (see "Build a package")
+bun run smoke:package           # installs that archive into a temp HOME and drives the installed app (node, xvfb)
 bun run sync:agent-client       # re-vendor the SDK from ../voxloom (commit the result)
 ```
 
@@ -97,9 +188,28 @@ bun run sync:agent-client       # re-vendor the SDK from ../voxloom (commit the 
 - **Settings.** `settings.update` can point the app at another `voxloom` binary; because that is a program the app will
   start, a change to the binary path needs a native confirmation dialog the page cannot click.
 
+### Agent bundles and files
+
+- Files are read and written by the main process only, through native dialogs: the page never names a path, never receives
+  bundle bytes (it gets the plan, a file name and a size) and never holds a key or an origin. The four `bundles.*` channels are
+  served to the chat window only (`CHANNEL_SURFACES`), with validated payloads (`handle` is 32 hex characters minted by the
+  main process, `confirm` a sha256 hex digest; a path is not a field).
+- Reads are bounded (72 MiB, checked on the open descriptor and by a capped read), regular files only, and the file must look
+  like a zip before anything is sent. A chosen file waits in memory under one handle (one file at a time), expires after
+  10 minutes, is dropped on cancel or when the dialog closes, and is used up by a confirm.
+- Writes go to a 0600 temporary file in the target directory, are flushed, then either renamed over the file (only when the
+  native dialog asked the person to replace it) or hard-linked into place, which fails if anything (even a symlink) is there.
+  A download that does not match the checksum the server sent is not saved.
+- Plan text comes from the file and is untrusted: it is whitelisted, length-bounded and rendered as text.
+- The bundled VoxLoom is verified (sha256 and size against its manifest) before first use and refused on any mismatch. That
+  detects damage and casual swaps; the manifest sits in the same install directory, so it is not a defence against an
+  attacker who can write there.
+
 ## Not there yet
 
-F3: packaging, launch at login, bundle import/export. No Windows support. macOS behaviour of the tray, the global shortcut
-and `safeStorage` is written to the platform's documented behaviour but was only exercised on Linux.
+No auto-update, no code signing or notarization (the macOS package is signed ad hoc), no Windows support. The macOS package,
+the tray, the global shortcut, launch at login and `safeStorage` on macOS are written to the platform's documented behaviour
+but were only exercised on Linux (launch at login on Linux was exercised against the XDG entry, not by a real desktop session
+logging in).
 
 `vendor/voxloom-agent-client/` is a verbatim copy; never edit it, run the sync script (see `PROVENANCE.md`).

@@ -1,9 +1,17 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
-import { readFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
+import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
 import type { OpenTarget } from "../shared/model.ts"
+import { aboutText, parseBuildInfo } from "./about.ts"
+import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
+import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
+import type { BundleFiles } from "./bundles.ts"
+import { bundledChecker } from "./bundled-voxloom.ts"
 import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
@@ -46,6 +54,48 @@ const secureStorage: SafeStorageLike = {
 
 const openExternal = (url: string): void => { void shell.openExternal(url) }
 
+/** The installed package's VoxLoom (resources/voxloom), checked against its manifest when first needed. Not looked for when running from source. */
+const bundledVoxloom = app.isPackaged ? bundledChecker(join(process.resourcesPath, "voxloom")) : undefined
+
+const dialogParent = (): BrowserWindow | undefined => (mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined)
+
+/** Native dialogs and files for Agent bundles. The page never sees a path: these run in this process, on the user's own choice. */
+const bundleFiles: BundleFiles = {
+  async chooseSavePath(defaultName) {
+    const options = {
+      title: "Export Agent", buttonLabel: "Save", defaultPath: join(app.getPath("documents"), defaultName),
+      filters: [{ name: "Agent bundle", extensions: [BUNDLE_EXTENSION.slice(1)] }],
+      // Linux asks before replacing a file only when told to; macOS and Windows always do.
+      properties: ["createDirectory" as const, "showOverwriteConfirmation" as const],
+    }
+    const parent = dialogParent()
+    const answer = parent === undefined ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(parent, options)
+    if (answer.canceled || answer.filePath === "") return null
+    // A name typed without the extension gets it; that new name was not the one the dialog confirmed, so it never counts as an agreed overwrite.
+    const path = answer.filePath.toLowerCase().endsWith(BUNDLE_EXTENSION) ? answer.filePath : `${answer.filePath}${BUNDLE_EXTENSION}`
+    return { path, exists: path === answer.filePath && existsSync(path) }
+  },
+  async chooseOpenPath() {
+    const options = { title: "Import Agent", buttonLabel: "Open", properties: ["openFile" as const], filters: [{ name: "Agent bundle", extensions: [BUNDLE_EXTENSION.slice(1)] }, { name: "All files", extensions: ["*"] }] }
+    const parent = dialogParent()
+    const answer = parent === undefined ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(parent, options)
+    return answer.canceled || answer.filePaths[0] === undefined ? null : answer.filePaths[0]
+  },
+  read: (path, maxBytes) => readBundleFile(path, maxBytes),
+  write: (path, bytes, options) => writeBundleFile(path, bytes, options),
+}
+
+/** Launch at login: macOS through Electron's login item, Linux through an XDG autostart entry for the installed launcher. */
+const autostart = new Autostart({
+  platform: process.platform, packaged: app.isPackaged, env: process.env, home: app.getPath("home"), launcher: process.env.FLYBOTS_LAUNCHER,
+  loginItem: { getLoginItemSettings: () => app.getLoginItemSettings(), setLoginItemSettings: (settings) => app.setLoginItemSettings(settings) },
+  fs: {
+    read: (path) => { try { return readFileSync(path, "utf8") } catch { return null } },
+    write: (path, text) => { mkdirSync(dirname(path), { recursive: true }); const temp = `${path}.${process.pid}.tmp`; writeFileSync(temp, text, { mode: 0o644 }); renameSync(temp, path); try { chmodSync(path, 0o644) } catch { /* best effort */ } },
+    remove: (path) => { try { unlinkSync(path) } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error } },
+  },
+})
+
 // ---------------------------------------------------------------- the desktop shell the handlers talk to
 
 const shortcuts = new ShortcutManager(
@@ -67,10 +117,13 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  launchAtLogin: () => autostart.state(),
+  setLaunchAtLogin: (enabled) => autostart.set(enabled),
 }
 
 const core: Core = createCore({
-  sidecar: { binSetting: settings.voxloomBin, dataDir, env: process.env },
+  sidecar: { binSetting: settings.voxloomBin, dataDir, env: process.env, bundled: bundledVoxloom },
+  bundleFiles,
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
@@ -102,9 +155,9 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
 
 // ---------------------------------------------------------------- chat window
 
-function createMainWindow(): BrowserWindow {
-  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots" }, paths.rendererIndex)
-  win.once("ready-to-show", () => win.show())
+function createMainWindow(options: { show: boolean }): BrowserWindow {
+  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, paths.rendererIndex)
+  win.once("ready-to-show", () => { if (options.show) win.show() })
   win.on("close", (event) => {
     const decision = closeDecision({ trayAvailable: tray !== null, quitting })
     if (decision === "hide") { event.preventDefault(); win.hide() } else if (decision === "quit") app.quit()
@@ -114,7 +167,7 @@ function createMainWindow(): BrowserWindow {
 }
 
 function showMain(): BrowserWindow {
-  if (mainWindow === null || mainWindow.isDestroyed()) mainWindow = createMainWindow()
+  if (mainWindow === null || mainWindow.isDestroyed()) mainWindow = createMainWindow({ show: true })
   const win = mainWindow
   if (win.isMinimized()) win.restore()
   win.show()
@@ -171,7 +224,24 @@ function resizeQuick(height: number): void {
 function trayAction(action: TrayAction): void {
   if (action === "show") showMain()
   else if (action === "quick") showQuick()
+  else if (action === "about") showAbout()
   else app.quit()
+}
+
+function aboutContent(): ReturnType<typeof aboutText> {
+  let build = null
+  try { build = parseBuildInfo(readFileSync(join(app.getAppPath(), "dist", "build-info.json"), "utf8")) } catch { /* shown as unknown */ }
+  return aboutText({
+    appVersion: app.getVersion(), electronVersion: process.versions.electron, sdkVersion: sdkPackage.version, apiMajor: API_MAJOR, apiRevision: API_REVISION,
+    build, bundled: bundledVoxloom?.() ?? null, packaged: app.isPackaged,
+  })
+}
+
+function showAbout(): void {
+  const about = aboutContent()
+  const options = { type: "info" as const, title: about.title, message: about.message, detail: about.detail, buttons: ["OK"] }
+  const parent = dialogParent()
+  if (parent === undefined) void dialog.showMessageBox(options); else void dialog.showMessageBox(parent, options)
 }
 
 function refreshTray(): void {
@@ -214,7 +284,8 @@ function registerIpc(): void {
 }
 
 if (singleInstance) {
-  app.on("second-instance", () => { showMain() })
+  // A second start by the autostart entry (`--hidden`) must not pop the window up over what the user is doing.
+  app.on("second-instance", (_event, argv) => { if (!argv.includes(HIDDEN_FLAG)) showMain() })
   app.on("activate", () => { showMain() })
 
   void app.whenReady().then(() => {
@@ -226,9 +297,11 @@ if (singleInstance) {
       for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(EVENT_STATUS_CHANGED, status)
       refreshTray()
     })
-    mainWindow = createMainWindow()
-    quickWindow = createQuickWindow()
     tray = createTray()
+    // Started by the login item: stay in the tray. Without a tray the flag is ignored, so the app is never invisible and unreachable.
+    const hidden = shouldStartHidden({ argv: process.argv, wasOpenedAtLogin: process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin, trayAvailable: tray !== null })
+    mainWindow = createMainWindow({ show: !hidden })
+    quickWindow = createQuickWindow()
     refreshTray()
     shortcuts.apply(effectiveShortcut(settings))
     if (process.env.FLYBOTS_E2E === "1") {
@@ -236,7 +309,7 @@ if (singleInstance) {
       ;(globalThis as { __flybots?: unknown }).__flybots = {
         toggleQuick, showMain, trayAction, hasTray: () => tray !== null, quickVisible: quickIsVisible,
         quickBounds: () => quickWindow?.getBounds() ?? null, shortcut: () => shortcuts.status, mainVisible: () => mainWindow?.isVisible() === true,
-        keyStorage: () => secureStorage.isEncryptionAvailable(),
+        keyStorage: () => secureStorage.isEncryptionAvailable(), sidecarBinary: () => core.sidecar.binary, sidecarView: () => core.sidecar.view, about: () => aboutContent(), launchAtLogin: () => autostart.state(), appPath: () => app.getAppPath(),
       }
     }
     void core.start().catch((error) => console.error("[flybots] sidecar start failed", error instanceof Error ? error.name : "error"))

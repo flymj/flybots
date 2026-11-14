@@ -21,7 +21,9 @@ export function describeStatus(status: AppStatus | null): StatusLine {
     case "stopped": return { tone: "warn", text: "VoxLoom is stopped.", retry: true, openConsole: false }
     case "attached":
     case "running": {
-      const where = sidecar.state === "attached" ? "Connected to the VoxLoom that is already running" : "VoxLoom is running"
+      // The packaged VoxLoom says so (its checksum was verified before it started): "VoxLoom (bundled 1.2.3) is running".
+      const tag = sidecar.bundled === undefined ? "" : ` (bundled${sidecar.bundled.version === null ? "" : ` ${sidecar.bundled.version}`})`
+      const where = sidecar.state === "attached" ? "Connected to the VoxLoom that is already running" : `VoxLoom${tag} is running`
       if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true, openConsole }
       const ready = sidecar.ready
       if (ready?.model === "missing") {

@@ -196,7 +196,7 @@ describe("composer keys", () => {
   })
 })
 
-const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Assistant", enabled: true, callable: true, ...over })
+const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Assistant", enabled: true, owned: true, callable: true, ...over })
 const conv = (id: string, last: number, busy = false): ConversationView => ({ id, agent: { ownerAccountId: "o", agentId: "a" }, title: `t-${id}`, runCount: 1, createdAt: 1, lastActivityAt: last, busy })
 
 describe("app state", () => {

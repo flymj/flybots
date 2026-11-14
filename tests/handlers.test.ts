@@ -8,6 +8,7 @@ import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { createHandlers } from "../src/main/ipc-handlers.ts"
 import { toRunView } from "../src/main/project.ts"
+import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
 import { FakeBackend, FakeBot, runView } from "./fakes.ts"
@@ -17,13 +18,14 @@ function setup() {
   const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
   const opened: string[] = []
   const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, retry: async () => undefined } as never
-  const keys = { login: "ok" } as never
+  const keys = { login: "ok", current: () => ({ account: { accountId: "o" } }) } as never
   const store = new SettingsStore(memorySettingsIo())
   const runs = new Runs(registry)
   const keyStore = new BotKeyStore("/nonexistent/k.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("x") }, decryptString: () => { throw new Error("x") } })
   const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
   const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
-  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
+  const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
+  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
   const sink = { send: () => true }
   return { backend, handlers, opened, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
 }

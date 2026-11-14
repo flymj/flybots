@@ -7,6 +7,7 @@ import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeCha
 import type { AppStatus, Result } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import type { BackendRegistry } from "./backends.ts"
+import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
@@ -23,6 +24,7 @@ export interface HandlerDeps {
   appVersion: string
   bots: BotsService
   settings: SettingsService
+  bundles: BundleService
   store: SettingsStore
   clipboard: ClipboardLike
   desktop?: DesktopHooks
@@ -76,7 +78,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
     [CHANNELS.botsList]: handler(CHANNELS.botsList, () => registry.describeAll()),
-    [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => (await registry.call(botId, (backend) => backend.agents())).map(toAgentView)),
+    [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {
+      const agents = await registry.call(botId, (backend) => backend.agents())
+      // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.
+      const own = registry.get(botId)?.kind === "voxloom" ? deps.keys.current()?.account.accountId ?? null : null
+      return agents.map((agent) => toAgentView(agent, own))
+    }),
     [CHANNELS.conversationsList]: handler(CHANNELS.conversationsList, async ({ botId }) => {
       // Not "no conversations": a bot with no shared session has no list at all, and the UI must be able to tell.
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_LIST, 0)
@@ -133,6 +140,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.quickHide]: handler(CHANNELS.quickHide, async () => { desktop.hideQuick(); return null }),
     [CHANNELS.quickResize]: handler(CHANNELS.quickResize, async ({ height }) => { desktop.resizeQuick(height); return null }),
     [CHANNELS.quickShowMain]: handler(CHANNELS.quickShowMain, async () => { desktop.showMain(); return null }),
+    [CHANNELS.bundlesExport]: handler(CHANNELS.bundlesExport, (payload) => deps.bundles.export(payload)),
+    [CHANNELS.bundlesImportPreview]: handler(CHANNELS.bundlesImportPreview, ({ botId }) => deps.bundles.importPreview(botId)),
+    [CHANNELS.bundlesImportConfirm]: handler(CHANNELS.bundlesImportConfirm, (payload) => deps.bundles.importConfirm(payload)),
+    [CHANNELS.bundlesImportCancel]: handler(CHANNELS.bundlesImportCancel, async ({ handle }) => { deps.bundles.cancel(handle); return null }),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

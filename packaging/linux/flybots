@@ -1,0 +1,34 @@
+#!/bin/sh
+# Starts Flybots. Run this script, not flybots-bin: it enables the Chromium sandbox wherever the system allows it and
+# adds --no-sandbox only where it cannot be enabled (the same detection the family's other desktop package uses).
+set -eu
+SELF=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+LOG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Flybots"
+mkdir -p "$LOG_DIR"
+log() { printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG_DIR/desktop.log"; }
+
+SANDBOX=""
+if [ "$(id -u)" = "0" ]; then
+  SANDBOX="--no-sandbox"
+  log "running as root; Chromium sandbox disabled"
+elif [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+  SANDBOX="--no-sandbox"
+  log "AppArmor restricts unprivileged user namespaces; Chromium sandbox disabled"
+elif [ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo 1)" = "0" ]; then
+  SANDBOX="--no-sandbox"
+  log "unprivileged user namespaces disabled; Chromium sandbox disabled"
+elif [ "${FLYBOTS_NO_SANDBOX:-}" = "1" ]; then
+  SANDBOX="--no-sandbox"
+  log "FLYBOTS_NO_SANDBOX=1; Chromium sandbox disabled"
+fi
+
+# The app reads this to register "launch at login" for this very launcher.
+FLYBOTS_LAUNCHER="$DIR/flybots"
+export FLYBOTS_LAUNCHER
+if [ -n "$SANDBOX" ]; then
+  echo "flybots: the Chromium sandbox cannot be enabled on this system; starting with --no-sandbox (see $LOG_DIR/desktop.log)" >&2
+  exec "$DIR/flybots-bin" $SANDBOX "$@"
+else
+  exec "$DIR/flybots-bin" "$@"
+fi

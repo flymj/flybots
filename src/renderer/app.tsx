@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from "react"
 import type { IpcError, Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { BotsView } from "./components/BotsView.tsx"
+import { BundleDialogs } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
+import { useBundles } from "./hooks/use-bundles.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, type View } from "./state/app-state.ts"
@@ -60,6 +62,18 @@ export function App() {
     const timer = hasList ? setInterval(() => { void refreshConversations() }, 15_000) : null
     return () => { live = false; if (timer !== null) clearInterval(timer) }
   }, [ready, botId, hasList, refreshConversations, status?.sidecar.state])
+
+  // ---- Agent bundles: an imported Agent shows up in the rail and is selected
+  const bundles = useBundles({
+    onImported: (result, importedBotId) => {
+      void (async () => {
+        const agents = await unwrap(window.flybots.agents(importedBotId))
+        if (agents.ok) dispatch({ type: "agents", agents: agents.value })
+        dispatch({ type: "show_view", view: "chat" })
+        dispatch({ type: "select_agent", ref: result.agent.ref })
+      })()
+    },
+  })
 
   const agent = selectedAgent(state)
   const conversationId = state.selectedConversation
@@ -122,7 +136,8 @@ export function App() {
     <div className="app">
       <aside className="sidebar">
         <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
-          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })} />
+          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })}
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} />
         <ConversationList rows={rows} selected={conversationId} disabled={agent === null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
         <nav className="views" aria-label="Views">
           {(["chat", "bots", "settings"] as const).map((view) => (
@@ -140,6 +155,7 @@ export function App() {
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} />
             </>)}
       </main>
+      <BundleDialogs bundles={bundles} />
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar() }} onOpenConsole={() => { void window.flybots.openConsole() }} />
     </div>
   )

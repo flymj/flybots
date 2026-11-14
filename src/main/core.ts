@@ -2,6 +2,7 @@
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { BackendRegistry, LocalVoxloomBot } from "./backends.ts"
+import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
 import { BotKeyStore } from "./key-store.ts"
@@ -23,6 +24,9 @@ export interface CoreOptions {
   /** Encrypted bot keys; a store that refuses keys when absent (tests, sessions without one). */
   keyStore?: BotKeyStore
   clipboard?: ClipboardLike
+  /** Native dialogs and files for Agent bundles; refuses (no dialogs) when absent. */
+  bundleFiles?: BundleFiles
+  bundles?: Pick<BundleServiceOptions, "clock" | "ttlMs" | "maxBytes" | "newHandle">
   desktop?: DesktopHooks
   /** Injection points of the A2A bots (tests): the backend factory and `fetch`. */
   a2a?: Pick<A2aBotDeps, "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
@@ -37,6 +41,7 @@ export interface Core {
   runs: Runs
   store: SettingsStore
   bots: BotsService
+  bundles: BundleService
   handlers: Handlers
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
@@ -69,8 +74,9 @@ export function createCore(options: CoreOptions): Core {
     ...(a2a.timeoutMs === undefined ? {} : { test: { timeoutMs: a2a.timeoutMs } }),
   })
   const settings = new SettingsService({ store, keys: keyStore, desktop })
+  const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   const deps = {
-    sidecar, keys, registry, runs, bots, settings, store, desktop, clipboard: options.clipboard ?? { readText: async () => "" },
+    sidecar, keys, registry, runs, bots, bundles, settings, store, desktop, clipboard: options.clipboard ?? { readText: async () => "" },
     appVersion: options.appVersion, openExternal: options.openExternal, ...(options.log === undefined ? {} : { log: options.log }),
   }
   const status = (): AppStatus => buildStatus(deps)
@@ -85,12 +91,12 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots,
+    sidecar, keys, registry, runs, store, bots, bundles,
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { await sidecar.start() },
-    async stop() { runs.stopAll(); await sidecar.stop() },
+    async stop() { runs.stopAll(); bundles.dispose(); await sidecar.stop() },
   }
 }

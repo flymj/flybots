@@ -1,6 +1,6 @@
 // What the IPC handlers need from the desktop shell (windows, tray, global shortcut). main.ts implements it with
 // Electron; tests pass fakes. Everything is optional-safe: with no shell, the handlers that need one say so.
-import type { OpenTarget, ShortcutStatus } from "../shared/model.ts"
+import type { LaunchAtLoginView, OpenTarget, ShortcutStatus } from "../shared/model.ts"
 
 export interface DesktopHooks {
   shortcut(): ShortcutStatus
@@ -14,6 +14,10 @@ export interface DesktopHooks {
   openInFlybots(target: OpenTarget): void
   /** A native confirmation that the page cannot click: used before the app is pointed at another binary. */
   confirmBinaryChange(path: string): Promise<boolean>
+  /** Launch at login as the system reports it now. */
+  launchAtLogin(): LaunchAtLoginView
+  /** Applies the choice and returns the resulting system state; throws an Error with a message in words when it cannot. */
+  setLaunchAtLogin(enabled: boolean): LaunchAtLoginView
 }
 
 export const noDesktop: DesktopHooks = {
@@ -24,6 +28,8 @@ export const noDesktop: DesktopHooks = {
   showMain: () => undefined,
   openInFlybots: () => undefined,
   confirmBinaryChange: async () => false,
+  launchAtLogin: () => ({ supported: false, enabled: false, reason: "Launch at login needs the desktop app." }),
+  setLaunchAtLogin: () => { throw new Error("Launch at login needs the desktop app.") },
 }
 
 /** Electron 45's clipboard is asynchronous. */

@@ -15,7 +15,10 @@ model, the IPC surface or how credentials are held.
   integration and a sandbox.
 - The app never embeds or imports VoxLoom source. It starts the `voxloom`
   binary (`voxloom up --exit-with-parent --json`) or attaches to one already
-  running, and stops only a sidecar it started itself.
+  running, and stops only a sidecar it started itself. A VoxLoom bundled in the package is started only after its sha256
+  matches its manifest; a mismatch is refused, never skipped.
+- Files never pass through the page: bundle export/import and every other file read or write happen in the main process
+  behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes.
 - `vendor/voxloom-agent-client/` is a verbatim copy of VoxLoom's
   `sdk/agent-client`. Never edit it; run `bun scripts/sync-agent-client.ts`
   and commit the result. The freshness test fails when the copy drifts from a
@@ -40,5 +43,8 @@ bun test
 bun run typecheck
 bun run build
 ```
+
+Packaging (`bun run package:linux -- --voxloom <binary>`, `bun run smoke:package`) is described in `docs/release.md`; the
+VoxLoom binary is always an input, never built here.
 
 Preserve unrelated dirty files. Stage only files that belong to the task.

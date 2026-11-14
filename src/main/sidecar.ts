@@ -15,6 +15,7 @@ import { delimiter, isAbsolute, join } from "node:path"
 import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/voxloom-agent-client/src/node.ts"
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { isLoopbackOrigin, lastLine } from "./origin.ts"
+import type { BundledCheck } from "./bundled-voxloom.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -24,7 +25,7 @@ export interface Clock {
   setTimeout(handler: () => void, ms: number): unknown
   clearTimeout(handle: unknown): void
 }
-const systemClock: Clock = {
+export const systemClock: Clock = {
   now: () => Date.now(),
   setTimeout: (handler, ms) => setTimeout(handler, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -36,6 +37,8 @@ export interface SidecarConfig {
   /** Data directory (setting or FLYBOTS_VOXLOOM_DATA_DIR); undefined lets VoxLoom use its default. */
   dataDir?: string | undefined
   env: Readonly<Record<string, string | undefined>>
+  /** The VoxLoom packaged with the app: checked (checksum against its manifest) when the resolver reaches it; null when none is bundled. */
+  bundled?: (() => BundledCheck | null) | undefined
   readyTimeoutMs?: number
   /** After closing stdin, how long the child gets to exit by itself before SIGTERM; then the same before SIGKILL. */
   stopGraceMs?: number
@@ -69,10 +72,15 @@ export const isExecutableFile = (path: string): boolean => {
   } catch { return false }
 }
 
-export type BinaryResolution = { path: string } | { searched: string[] }
+/** `bundled`: the packaged binary, verified. `refused`: a bundled binary exists but failed its check, so nothing is started (the reason is for the user). */
+export type BinaryResolution = { path: string; bundled?: { version: string | null } } | { refused: string } | { searched: string[] }
 
-/** setting, then FLYBOTS_VOXLOOM_BIN, then `voxloom` on PATH. No shell is involved: PATH is split and probed here. */
-export function resolveBinary(input: { setting?: string | undefined; envValue?: string | undefined; pathEnv?: string | undefined; isExecutable?: (path: string) => boolean }): BinaryResolution {
+/**
+ * The setting, then FLYBOTS_VOXLOOM_BIN, then the VoxLoom packaged with the app (checksum verified first), then
+ * `voxloom` on PATH. A bundled binary that fails its check is refused outright rather than skipped: running a PATH
+ * binary instead would hide that the install is damaged. No shell is involved: PATH is split and probed here.
+ */
+export function resolveBinary(input: { setting?: string | undefined; envValue?: string | undefined; pathEnv?: string | undefined; isExecutable?: (path: string) => boolean; bundled?: (() => BundledCheck | null) | undefined }): BinaryResolution {
   const executable = input.isExecutable ?? isExecutableFile
   const dirs = (input.pathEnv ?? "").split(delimiter).filter(Boolean)
   const onPath = (name: string): string | null => {
@@ -88,6 +96,12 @@ export function resolveBinary(input: { setting?: string | undefined; envValue?: 
     const found = isAbsolute(trimmed) || trimmed.includes("/") ? (executable(trimmed) ? trimmed : null) : onPath(trimmed)
     if (found !== null) return { path: found }
     searched.push(`${label}: ${trimmed}`)
+  }
+  const bundled = input.bundled?.() ?? null
+  if (bundled !== null) {
+    if (!bundled.ok) return { refused: bundled.reason }
+    if (executable(bundled.path)) return { path: bundled.path, bundled: { version: bundled.version } }
+    return { refused: "The VoxLoom packaged with this app is not executable." }
   }
   const found = onPath(BINARY_NAME)
   if (found !== null) return { path: found }
@@ -123,6 +137,8 @@ export class SidecarManager {
   #failures = 0
   #origin: string | null = null
   #binary: string | null = null
+  /** Set while the binary in use is the packaged one: every view then says so. */
+  #bundled: { version: string | null } | null = null
 
   constructor(config: SidecarConfig, deps: SidecarDeps = {}) {
     this.#config = config
@@ -182,7 +198,8 @@ export class SidecarManager {
     return new Promise((resolve) => { this.#waiters.push(() => resolve(this.#view)) })
   }
 
-  #set(view: SidecarView): void {
+  #set(plain: SidecarView): void {
+    const view = this.#bundled !== null && plain.state !== "not_installed" ? { ...plain, bundled: this.#bundled } : plain
     this.#view = view
     if (view.state !== "starting") for (const wake of this.#waiters.splice(0)) wake()
     for (const listener of [...this.#listeners]) listener(view)
@@ -210,8 +227,15 @@ export class SidecarManager {
 
   #launch(generation: number, note?: string): void {
     if (generation !== this.#generation) return
+    // Resolved first (the packaged binary is hashed here, once per run), so that even the first `starting` view says whose binary it is.
+    const resolved = resolveBinary({ setting: this.#config.binSetting, envValue: this.#config.env.FLYBOTS_VOXLOOM_BIN, pathEnv: this.#config.env.PATH, isExecutable: this.#isExecutable, bundled: this.#config.bundled })
+    this.#bundled = "path" in resolved ? resolved.bundled ?? null : null
     this.#set(note === undefined ? { state: "starting" } : { state: "starting", reason: note })
-    const resolved = resolveBinary({ setting: this.#config.binSetting, envValue: this.#config.env.FLYBOTS_VOXLOOM_BIN, pathEnv: this.#config.env.PATH, isExecutable: this.#isExecutable })
+    if ("refused" in resolved) {
+      this.#binary = null
+      this.#set({ state: "failed", reason: `${resolved.refused} Reinstall Flybots, or set voxloomBin in Settings to a VoxLoom you trust.` })
+      return
+    }
     if (!("path" in resolved)) {
       this.#binary = null
       this.#set({ state: "not_installed", searched: resolved.searched })

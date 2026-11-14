@@ -1,0 +1,29 @@
+# Linux: one tar.gz (x64). scripts/package.ts stages .package/ first (the bundled VoxLoom, the Linux install files).
+appId: family.fly.flybots
+productName: Flybots
+copyright: Flybots
+directories:
+  output: release
+  buildResources: assets
+# The main process and the pages are self-contained bundles (bun build): no node_modules is needed at run time.
+files:
+  - dist/**
+  - package.json
+  - assets/**
+  - "!**/node_modules"
+  - "!**/node_modules/**"
+asar: true
+npmRebuild: false
+extraResources:
+  - from: .package/voxloom
+    to: voxloom
+extraFiles:
+  - from: .package/linux
+    to: .
+linux:
+  target:
+    - tar.gz
+  category: Utility
+  executableName: flybots-bin
+  icon: assets/icons
+  artifactName: Flybots-${version}-linux-x64.${ext}

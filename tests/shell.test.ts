@@ -105,10 +105,10 @@ describe("global shortcut", () => {
 })
 
 describe("tray model", () => {
-  test("show, quick ask, the sidecar state in words (disabled), quit", () => {
+  test("show, quick ask, the sidecar state in words (disabled), about, quit", () => {
     const items = trayMenuModel(status())
     expect(items.map((item) => item.kind === "separator" ? "-" : item.kind === "info" ? `info:${item.label}` : `${item.action}:${item.label}`)).toEqual([
-      "show:Show Flybots", `quick:Quick ask (${DEFAULT_SHORTCUT})`, "-", "info:VoxLoom is running · Agent: Assistant", "-", "quit:Quit Flybots",
+      "show:Show Flybots", `quick:Quick ask (${DEFAULT_SHORTCUT})`, "-", "info:VoxLoom is running · Agent: Assistant", "-", "about:About Flybots", "quit:Quit Flybots",
     ])
   })
 
@@ -288,10 +288,10 @@ describe("settings", () => {
 })
 
 describe("chat window state with several bots", () => {
-  const agentA = { ref: "p/x", ownerAccountId: "p", agentId: "x", name: "X", enabled: true, callable: true }
+  const agentA = { ref: "p/x", ownerAccountId: "p", agentId: "x", name: "X", enabled: true, owned: false, callable: true }
   const bots = [
     { id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false },
-    { id: "a2a-1", kind: "a2a" as const, name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true }, removable: true, hasKey: false, host: "p" },
+    { id: "a2a-1", kind: "a2a" as const, name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false }, removable: true, hasKey: false, host: "p" },
   ]
 
   test("the first VoxLoom is selected by default; selecting another bot resets its Agents and list but keeps chats", () => {
@@ -357,10 +357,10 @@ describe("bots view helpers", () => {
   })
 
   test("capabilities are described from the flags, never promised from the kind", () => {
-    const a2a = { id: "a", kind: "a2a" as const, name: "P", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true }, removable: true, hasKey: false }
+    const a2a = { id: "a", kind: "a2a" as const, name: "P", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false }, removable: true, hasKey: false }
     expect(describeCapabilities(a2a)).toBe("Answers arrive as whole messages · no approvals in Flybots · does not keep conversation history.")
     expect(describeCapabilities({ ...a2a, capabilities: null })).toContain("unknown")
-    expect(describeCapabilities({ ...a2a, kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true } })).toBe("Answers stream as they are written · approvals can be decided here · keeps conversations.")
+    expect(describeCapabilities({ ...a2a, kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true } })).toBe("Answers stream as they are written · approvals can be decided here · keeps conversations.")
   })
 
   test("test results read as plain sentences", () => {

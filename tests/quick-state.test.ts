@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { quickReducer, initialQuick, defaultSelection, optionKey, selectedOption, currentConversationId, currentChat, quickGate, startRequest, toPrefs, quickBlocked, hasRunningTurn, type QuickAction, type QuickOption, type QuickState } from "../src/renderer/state/quick.ts"
 import type { AgentView, IpcError, RunViewModel } from "../src/shared/model.ts"
 
-const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Assistant", enabled: true, callable: true, ...over })
+const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Assistant", enabled: true, owned: true, callable: true, ...over })
 const opt = (botId: string, kind: "voxloom" | "a2a", over: Partial<AgentView> = {}): QuickOption => { const a = agent(over); return { key: optionKey(botId, a.ref), botId, botName: botId, kind, agent: a } }
 const run = (over: Partial<RunViewModel> = {}): RunViewModel => ({ runId: "r1", status: "running", revision: 1, title: "", input: "", question: null, resultText: null, approvals: [], cancellationRequested: false, conversation: null, createdAt: 1, ...over })
 const apply = (state: QuickState, ...actions: QuickAction[]): QuickState => actions.reduce(quickReducer, state)

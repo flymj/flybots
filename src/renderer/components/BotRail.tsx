@@ -10,9 +10,12 @@ interface Props {
   status: AppStatus | null
   onSelectBot(id: string): void
   onSelect(ref: string): void
+  /** Agent bundles (VoxLoom only): export an Agent you own, import a file as a new Agent. */
+  onExport(agent: AgentView): void
+  onImport(): void
 }
 
-export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect }: Props) {
+export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport }: Props) {
   const tone = describeStatus(status).tone
   const shown = bots.length > 0 ? bots : [{ id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false }]
   return (
@@ -32,13 +35,19 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
               {selected && (
                 <ul className="agents">
                   {agents.map((agent) => (
-                    <li key={agent.ref}>
+                    <li key={agent.ref} className="agent-line">
                       <button className={`row agent ${agent.ref === selectedRef ? "selected" : ""}`} disabled={!agent.callable} title={agent.callable ? undefined : (agent.callableReason ?? "You cannot run this Agent")} onClick={() => onSelect(agent.ref)}>
                         {agent.name}{agent.ownerLabel === undefined ? "" : <span className="muted"> · {agent.ownerLabel}</span>}
                       </button>
+                      {bot.kind === "voxloom" && bot.capabilities?.bundles === true && agent.owned && (
+                        <button className="quiet agent-action" aria-label={`Export ${agent.name} as a file`} title="Export this Agent as a .vxagent file" onClick={() => onExport(agent)}>Export…</button>
+                      )}
                     </li>
                   ))}
                 </ul>
+              )}
+              {selected && bot.kind === "voxloom" && bot.capabilities?.bundles === true && (
+                <button className="quiet rail-action" title="Create a new Agent from a .vxagent file" onClick={onImport}>Import Agent…</button>
               )}
               {selected && agents.length === 0 && agentsError === null && <p className="note">{bot.kind === "voxloom" ? "No Agents yet." : "Reading the agent card…"}</p>}
             </li>

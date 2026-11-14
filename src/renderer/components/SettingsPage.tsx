@@ -42,6 +42,16 @@ export function SettingsPage({ status }: { status: AppStatus | null }) {
             <p className="muted">A path or a command name; the data directory must be absolute. Changing the binary asks you to confirm in a system dialog. <strong>Applies after restart.</strong> The environment variables FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR are used when a field is empty.</p>
             <div className="choices"><button type="submit" className="primary" disabled={busy}>Save</button></div>
           </form>
+          <section className="card form" aria-label="Launch at login">
+            <p className="card-title">Launch at login</p>
+            <label className="toggle">
+              <input type="checkbox" checked={view.launchAtLogin.enabled} disabled={busy || !view.launchAtLogin.supported} onChange={(event) => { void save({ launchAtLogin: event.target.checked }, event.target.checked ? "Flybots will start in the tray when you log in." : "Flybots will not start at login.") }} />
+              <span>Start Flybots when I log in</span>
+            </label>
+            {!view.launchAtLogin.supported && <p className="muted">{view.launchAtLogin.reason}</p>}
+            {view.launchAtLogin.supported && view.launchAtLogin.note !== undefined && <p className="note warn">{view.launchAtLogin.note}</p>}
+            {view.launchAtLogin.supported && <p className="muted">It starts hidden in the tray; the quick-ask shortcut works right away. This reflects the system's own setting, read just now.</p>}
+          </section>
           <p className="muted">Keys of added bots: {view.keyStorage === "available" ? "stored encrypted by the system." : "this session has no secure storage, so keys cannot be saved."}</p>
         </>
       )}

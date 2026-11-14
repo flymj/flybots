@@ -26,6 +26,7 @@ export class SettingsService {
       voxloomBin: settings.voxloomBin ?? null,
       dataDir: settings.dataDir ?? null,
       keyStorage: this.#keys.available() ? "available" : "unavailable",
+      launchAtLogin: this.#desktop.launchAtLogin(),
     }
   }
 
@@ -44,6 +45,14 @@ export class SettingsService {
     if (patch.shortcut !== undefined) {
       const status = this.#desktop.applyShortcut(patch.shortcut === "" ? null : patch.shortcut)
       if (status.state === "failed") throw new AgentApiError("shortcut_unavailable", status.reason ?? "The shortcut could not be registered.", 0)
+    }
+    if (patch.launchAtLogin !== undefined) {
+      const now = this.#desktop.launchAtLogin()
+      if (!now.supported) throw new AgentApiError("unavailable", now.reason, 0)
+      // The system is the source of truth: nothing is stored here, and the answer is read back from it.
+      if (now.enabled !== patch.launchAtLogin || now.note !== undefined) {
+        try { this.#desktop.setLaunchAtLogin(patch.launchAtLogin) } catch (error) { throw new AgentApiError("unavailable", error instanceof Error ? error.message : "Launch at login could not be changed.", 0) }
+      }
     }
     this.#store.update((raw) => {
       if (patch.shortcut !== undefined) raw.quickAskShortcut = patch.shortcut

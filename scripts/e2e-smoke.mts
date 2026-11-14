@@ -328,6 +328,56 @@ async function caseReal(): Promise<void> {
       console.log("info: no tray in this session: the tray hooks were not exercised; closing the window quits (F1 behaviour)")
     }
 
+    // ---------------------------------------------------------------- F3: Agent bundles and launch at login (real VoxLoom, native dialogs answered by the test)
+    // Last of the functional checks: it adds a second Agent, which changes what the quick-ask selector shows.
+    // The native dialogs cannot be clicked headlessly: the main process's `dialog` is told which file to answer with. Everything
+    // else (the page, IPC, the real file layer, the real server) is the production path.
+    const bundleFile = join(dir, "exported.vxagent")
+    await app.evaluate(({ dialog }, file) => {
+      const d = dialog as any
+      d.showSaveDialog = async () => ({ canceled: false, filePath: file })
+      d.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
+    }, bundleFile)
+    check((await page.locator(".agents .row.agent").count()) === 1, "one Agent before the bundle round trip")
+    await page.click("button[aria-label='Export Assistant as a file']")
+    await page.waitForSelector("[role=dialog] h2:has-text('Export')", { timeout: 10_000 })
+    const exportText = await page.locator("[role=dialog]").innerText()
+    check(exportText.includes("Nothing the Agent remembered leaves this machine.") && exportText.includes("Never in the file: credentials") && exportText.includes("not signed"), "the export dialog says what leaves the machine, what never does and that the file is unsigned")
+    check(await page.locator("[role=dialog] input[name=Memory]").first().isChecked() && await page.locator("[role=dialog] input[name=Knowledge]").first().isChecked(), "memory and knowledge both default to none")
+    await page.click("[role=dialog] label:has-text('This Agent') input")
+    check(await page.locator("[role=dialog] label:has-text('This Agent') input").isChecked(), "choosing the Agent's memory is possible")
+    await page.click("[role=dialog] label:has-text('No memory') input")
+    await page.click("[role=dialog] button:has-text('Choose where to save')")
+    await page.waitForSelector("[role=dialog] [role=status]:has-text('Saved exported.vxagent')", { timeout: 30_000 })
+    check(existsSync(bundleFile) && (statSync(bundleFile).mode & 0o777) === 0o600 && readFileSync(bundleFile).subarray(0, 2).toString() === "PK", "the file was written by the main process: a zip, mode 0600")
+    await page.click("[role=dialog] button:has-text('Close')")
+    check((await page.locator("[role=dialog]").count()) === 0, "closing the export dialog")
+
+    await page.click("button:has-text('Import Agent')")
+    await page.waitForSelector("[role=dialog] button:has-text('Import')", { timeout: 30_000 })
+    const planText = await page.locator("[role=dialog]").innerText()
+    check(planText.includes("A new Agent named “Assistant” will be created") && planText.includes("No memory in this file.") && planText.includes("sha256-pinned, unsigned") && planText.includes("not signed"), "the import dialog shows the plan in plain language with the unsigned-integrity line")
+    check(!planText.includes(dir), "the plan shows no file path")
+    await page.click("[role=dialog] button:has-text('Cancel')")
+    check((await page.locator("[role=dialog]").count()) === 0, "cancel closes the import dialog (and drops the file in the main process)")
+    await page.click("button:has-text('Import Agent')")
+    await page.waitForSelector("[role=dialog] button:has-text('Import')", { timeout: 30_000 })
+    await page.click("[role=dialog] .choices button.primary")
+    await page.waitForSelector("[role=dialog]:has-text('was created and selected')", { timeout: 60_000 })
+    await page.click("[role=dialog] button:has-text('Close')")
+    await until("a second Agent appears in the rail", async () => (await page.locator(".agents .row.agent").count()) === 2)
+    check((await page.locator(".agents .row.agent.selected").count()) === 1, "the imported Agent is selected")
+    await app.evaluate(({ dialog }) => { (dialog as any).showOpenDialog = async () => ({ canceled: true, filePaths: [] }) })
+    await page.click("button:has-text('Import Agent')")
+    await page.waitForTimeout(500)
+    check((await page.locator("[role=dialog]").count()) === 0, "cancelling the native open dialog leaves nothing open")
+
+    await page.click("nav.views button:has-text('Settings')")
+    const loginBox = page.locator("section[aria-label='Launch at login'] input[type=checkbox]")
+    await loginBox.waitFor({ timeout: 10_000 })
+    check(!(await loginBox.isEnabled()) && (await page.locator("section[aria-label='Launch at login']").innerText()).includes("not when Flybots runs from source"), "running from source: launch at login is disabled, with the reason")
+    await page.click("nav.views button:has-text('Chat')")
+
     // Last, because Playwright keeps waiting for a navigation that the app (correctly) never lets commit.
     const before = page.url()
     await page.evaluate(() => { window.location.href = "https://example.com/" })

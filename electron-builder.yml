@@ -1,0 +1,27 @@
+# macOS (arm64, macOS 15+): electron-builder produces the .app (unsigned); scripts/package.ts then signs it ad hoc and makes
+# the zip and dmg, as the family's other desktop package does. Developer ID signing and notarization are not set up.
+appId: family.fly.flybots
+productName: Flybots
+copyright: Flybots
+directories:
+  output: release
+  buildResources: assets
+files:
+  - dist/**
+  - package.json
+  - assets/**
+  - "!**/node_modules"
+  - "!**/node_modules/**"
+asar: true
+npmRebuild: false
+extraResources:
+  - from: .package/voxloom
+    to: voxloom
+mac:
+  target:
+    - dir
+  category: public.app-category.productivity
+  icon: assets/icon.icns
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false

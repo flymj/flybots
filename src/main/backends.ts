@@ -1,7 +1,7 @@
 // Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
-import { AgentApiError, checkCompatible, createAgentClient, supportsConversations, type AgentBackend, type EventsOptions, type LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, checkCompatible, createAgentClient, supportsBundles, supportsConversations, type AgentBackend, type EventsOptions, type LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -125,7 +125,7 @@ export class LocalVoxloomBot implements Bot {
       const conversations = supportsConversations(meta)
       return {
         ...base,
-        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations },
+        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta) },
         ...(conversations ? {} : { problem: "This VoxLoom is too old for conversations; update it (voxloom update)." }),
       }
     } catch (error) {

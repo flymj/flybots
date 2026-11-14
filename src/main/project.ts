@@ -33,13 +33,15 @@ export function toRunView(run: RunView): RunViewModel {
   }
 }
 
-export function toAgentView(agent: AgentInfo): AgentView {
+/** `ownAccountId`: the signed-in account of a VoxLoom bot (null for a bot that has none, such as an A2A peer): the Agents it owns can be exported. */
+export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null): AgentView {
   const reason = str(agent.callable?.reason)
   const label = str(agent.ownerLabel)
   return {
     ref: agent.ref, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: agent.name,
     ...(label === undefined ? {} : { ownerLabel: label }),
     enabled: agent.enabled === true,
+    owned: ownAccountId !== null && agent.ownerAccountId === ownAccountId,
     callable: agent.callable?.submitTask === true && agent.enabled === true,
     ...(reason === undefined ? {} : { callableReason: reason }),
   }

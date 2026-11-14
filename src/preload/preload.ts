@@ -35,6 +35,10 @@ const api: FlybotsApi = {
   quickResize: (height) => call(CHANNELS.quickResize, { height }),
   quickOpenInFlybots: (target) => call(CHANNELS.quickOpen, target),
   quickShowMain: () => call(CHANNELS.quickShowMain),
+  exportAgent: (payload) => call(CHANNELS.bundlesExport, payload),
+  importPreview: (botId) => call(CHANNELS.bundlesImportPreview, { botId }),
+  importConfirm: (handle, confirm) => call(CHANNELS.bundlesImportConfirm, { handle, confirm }),
+  importCancel: (handle) => call(CHANNELS.bundlesImportCancel, { handle }),
   onOpenConversation(listener) {
     const wrapped = (_event: IpcRendererEvent, target: OpenTarget): void => listener(target)
     ipcRenderer.on(EVENT_OPEN_CONVERSATION, wrapped)

@@ -11,6 +11,8 @@ export interface AppPaths {
   quickIndex: string
   /** The `file:` URL of the quick-ask page: the other frame whose (narrower) set of calls is served. */
   quickUrl: string
+  /** The app icon (Linux window icon; the packager takes the platform icons from assets/ itself). */
+  appIcon: string
   settingsFile: (userData: string) => string
   botKeysFile: (userData: string) => string
   /** Tray glyphs: dark for macOS template images, light for the other platforms' dark panels. */
@@ -26,6 +28,7 @@ export function appPaths(appRoot: string): AppPaths {
     rendererUrl: pathToFileURL(rendererIndex).href,
     quickIndex,
     quickUrl: pathToFileURL(quickIndex).href,
+    appIcon: join(appRoot, "assets", "icons", "512x512.png"),
     settingsFile: (userData) => join(userData, "settings.json"),
     botKeysFile: (userData) => join(userData, "bot-keys.json"),
     trayIcons: (platform) => {

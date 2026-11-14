@@ -1,6 +1,6 @@
 // Bundles the three parts with Bun: main and preload for Electron (CommonJS, `electron` left external), the renderer
 // for the browser (one classic script, so a `file:` page can load it under the strict CSP). Output: dist/.
-import { copyFileSync, mkdirSync, rmSync } from "node:fs"
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 const root = resolve(import.meta.dir, "..")
@@ -12,6 +12,22 @@ async function bundle(label: string, config: Parameters<typeof Bun.build>[0]): P
     for (const log of result.logs) console.error(String(log))
     throw new Error(`build of ${label} failed`)
   }
+}
+
+/** `git <args>` in this checkout, or null when git or the repository is not there (a source tarball). */
+function git(args: string[]): string | null {
+  try {
+    const result = Bun.spawnSync(["git", "-C", root, ...args], { stdout: "pipe", stderr: "pipe" })
+    return result.exitCode === 0 ? new TextDecoder().decode(result.stdout).trim() : null
+  } catch { return null }
+}
+
+/** `dist/build-info.json`: what this build is. `package.json` is the only place the version is written down. */
+export function writeBuildInfo(): void {
+  const version = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version
+  const commit = git(["rev-parse", "--short=12", "HEAD"])
+  const dirty = commit !== null && (git(["status", "--porcelain", "--untracked-files=no"]) ?? "") !== ""
+  writeFileSync(join(dist, "build-info.json"), `${JSON.stringify({ version, commit, dirty, builtAt: new Date().toISOString() }, null, 2)}\n`)
 }
 
 export async function build(): Promise<void> {
@@ -29,6 +45,7 @@ export async function build(): Promise<void> {
   })
   for (const file of ["index.html", "styles.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
   copyFileSync(join(root, "src/renderer/quick/index.html"), join(dist, "renderer", "quick.html"))
+  writeBuildInfo()
 }
 
 if (import.meta.main) {
