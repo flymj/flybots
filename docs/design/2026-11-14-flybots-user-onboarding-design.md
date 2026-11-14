@@ -1,7 +1,10 @@
-# Flybots — new users and full conversational management
+# Flybots — creating Agents and managing everything by conversation
 
-Date: 2026-11-14. Status: proposed (owner review pending). Scope: this repository
-plus an additive VoxLoom Agent API revision 4. Builds on
+Date: 2026-11-14. Status: proposed, revision 3 (owner review pending). Revision 1
+(commit 9ad6f98) was reviewed against VoxLoom `69b0fda8`; the findings are in
+"Review of revision 1". Revision 2 answered them point by point; revision 3
+replaces its three confirmation mechanisms with one and is the proposal.
+Scope: this repository plus an additive VoxLoom Agent API revision 4. Builds on
 `2026-11-14-flybots-design.md` (F1–F3), VoxLoom's
 `2026-11-14-self-contained-agent-design.md` (D1–D11) and the conversational
 administration program (`voxloom/docs/superpowers/specs/2026-11-04-conversational-administration-design.md`,
@@ -10,182 +13,349 @@ administration program (`voxloom/docs/superpowers/specs/2026-11-04-conversationa
 
 ## Goal
 
-Two requirements, one architecture:
-
-- **R1 — New user.** In flybots, create a "user": a new Agent persona under the
-  same owner account. Models and skills are reused, not reconfigured: the
-  platform default model and every skill installed in the owner's skill store
-  are attached at creation. The user then personalizes the Agent through
-  conversation — the Agent interviews them, the persona draft is confirmed in
-  flybots and written into the Agent's instructions, and preference facts are
-  recorded in the Agent's memory as they come up.
+- **R1 — Create an Agent in flybots.** A new Agent persona under the same owner
+  account, usable the moment it exists, with the platform default model and the
+  skills the owner picks (all of them by default). The owner then shapes it by
+  talking to it: the Agent interviews, proposes its own instructions, and the
+  owner confirms the exact text in flybots.
 - **R2 — Everything the Console can do, through conversation.** The standing
-  goal of the conversational administration program ("任何管理需求都能通过和
-  Agent 对话完成") extended to flybots: chatting with an Agent in flybots can
-  manage agents, knowledge bases, memory, MCP servers, conversations, account
-  connections, and — for the operator — users, groups, channels, installations
-  and platform settings, with widening changes confirmed in flybots itself.
+  goal of the administration program ("任何管理需求都能通过和 Agent 对话完成")
+  reaches flybots: a chat can manage agents, skills, models, knowledge, memory,
+  MCP servers, schedules, conversations, connections and — for the operator —
+  users, groups, channels, installations and platform settings. Widening
+  changes are confirmed in flybots; secrets are typed into flybots, never into
+  the conversation.
 
-A "user" is an Agent, not an account. Personal mode stays single-owner
-(`voxloom up` refuses a multi-account data directory); nothing here changes
-that. Agents created through flybots are ordinary Agents: visible and editable
-in the Console, same registry, same memory store, same revision rules. flybots
-keeps no private agent definitions.
+What stays fixed: an Agent created here is an ordinary Agent (same registry,
+memory store and revision rules; visible and editable in the Console). Personal
+mode stays single-owner. flybots keeps no private agent definitions and no
+state the server needs.
 
-## What exists (code facts, read 2026-11-14)
+## Review of revision 1
 
-- **Control plane** (`voxloom/src/control/`): one tool catalog with
-  `scope: account | operator`, `effect`, `surfaces`; one executor; stable error
-  codes; one confirmation model. Chat doors are `voxloom_admin.*`,
-  `voxloom_knowledge.*`, `voxloom_operator.*`, generated from the catalog.
-  Widening changes return `confirmation_required` with a frozen, host-written
-  `details.proposal`; the chat port turns it into a `SelfApprovals` record
-  (kinds `agent_config`, `agent_skills`, `control_tool`); approval re-executes
-  the tool with the host-only `ownerConfirmed` flag. The model can never
-  confirm its own widening change.
-- **Chat eligibility** (administration design §3.5):
-  `source.provider ∈ {web, workbench, dingtalk}`, no delegation, requester is
-  the principal, non-rehearsal. Operator tools additionally require the
-  principal in `operatorAccounts`; `voxloom up` lists the owner there.
-- **Agent API runs are indistinguishable from remote MCP runs**:
-  `AgentApiHttp` admits runs through `submitTask`
-  (`voxloom/src/control/task-ops.ts`), which calls
-  `service.createTask(userId, …, "mcp")` for both doors. So flybots runs today
-  get **no** admin tools — remote MCP is deliberately not "the owner chatting".
-- **Host-only approvals**: `decideTaskApproval` (same file) refuses the Agent's
-  own configuration proposals and write-tier MCP confirmations for both doors;
-  the Agent API reports them in `selfApprovals` / `mcpApprovals` and deciding
-  returns `confirmation_required` (self-contained design D2).
-- **flybots already renders those cards**: `src/main/project.ts` merges
-  `approvals`, `selfApprovals`, `mcpApprovals`; the latter two are shown as
-  Console-only (`src/shared/model.ts`, `ApprovalCard.tsx`,
-  `use-turn-actions.ts` maps `confirmation_required` to `consoleOnly`).
-- **The local key is management preset**: `rotateLocalKey`
-  (`voxloom/src/personal/local-key.ts`) issues `{scope: "mcp", preset:
-  "management"}` on every `up` start. No new credential flow is needed.
-- **`agent_self.update_config`** can write instructions directly (instructions
-  are not in its widening list), so it cannot serve as the confirmed persona
-  write: confirmation would depend on the model asking first, which the A11
-  verification showed is not host-enforced.
-- **No agent-creation or instruction-update endpoint exists on the Agent API**
-  (revision 3). Bundle import creates but never updates, and carries a static
-  snapshot — wrong defaults for R1.
+Revision 1's reading of the code was mostly right: both doors admit runs as
+provider `"mcp"` (`control/task-ops.ts:101`), `adminRefusal` refuses that
+provider as a delegated run (`accounts/personal-tools/admin-protocol.ts:45`),
+`decideTaskApproval` refuses host-only approvals for both doors
+(`task-ops.ts:118`), the local key is management preset
+(`personal/local-key.ts:40`), and the Agent API has no creation route. The
+direction — reuse the control plane, add a provable door, close parity by
+inventory — is kept. Six things need to change.
+
+1. **Skills cannot be attached at creation.** `AdminService.createAgent`
+   throws on a non-empty `skills` (`admin/admin-service.ts:826`) and the
+   catalog's `create_agent` refuses it (`control/agent-writes.ts:64`). Skills
+   are an explicit `{name, digest}` list (`domain.ts:278`); there is no
+   "all skills" mode. "Attached at creation" is therefore two writes, and the
+   second one is a capability-widening change that needs its own confirmation
+   and its own failure story.
+2. **The door marker does not check the key's preset.** `submitTask` receives
+   only `{userId, anonymous, guest}`; the Agent API accepts usage-preset keys
+   (self-contained D2), and the chat admin port hard-codes
+   `preset: "management"` for every eligible run (administration design §3.3).
+   As written, a usage key on the Agent API would reach management tools.
+3. **The door is not the trust boundary; the model is the new risk.** The same
+   management key already calls the catalog directly over `/api/mcp/v1`, so
+   the marker protects nothing against a key holder. What actually changes is
+   that a *model* now holds management tools in runs that carry untrusted
+   text: quick-ask clipboard selections, `file` and `selection` context items,
+   uploaded files, web and knowledge results. Revision 1 says "the quick-ask
+   window keeps its current subset", but eligibility is decided on the server
+   per door, so quick-ask runs would be eligible too.
+4. **A model can rewrite standing instructions without confirmation.**
+   `instructions` is a direct-tier key for chat `update_agent` and
+   `agent_self.update_config`. Revision 1 notes this and routes around it with
+   a private endpoint, but once flybots runs are eligible the hole is open in
+   every flybots chat: injected text can make the Agent persist new
+   instructions for itself or for another Agent. That is the persistence step
+   of a prompt injection and should be closed where it is, not avoided.
+5. **Onboarding as temporary instructions is fragile.** Until confirmation the
+   Agent's real `instructions` are an interview script — in the Console, in
+   Workbench, in DingTalk and in any bundle export. An abandoned onboarding
+   leaves a permanently interviewing Agent. The state that says so lives only
+   in flybots settings (lost on reinstall or a second machine). The draft is
+   recovered by parsing model text for a fenced block, which the model can
+   omit, repeat or half-emit.
+6. **Parity is much further than "the catalog already covers the main
+   areas".** A first-pass inventory (appendix) finds roughly a third of the
+   Console's mutations offered in chat. Skill library, model providers,
+   routines, team writes, authenticated MCP servers, channel creation, robots,
+   access tokens, grants, plugins, integrations and most platform settings
+   have no catalog tool. About thirteen Console mutations take a secret
+   (provider API key, channel client secret, MCP bearer, A2A token, …) and the
+   catalog accepts none, on purpose. Without a designed secret path R2 is not
+   reachable. The first of these is also the new-user wall: with no model
+   there is no conversation in which to add a model.
+
+Smaller points: the approval view carries `items` (before/after clipped at
+1 200 characters) and no summary, so "the host-written summary" promised for
+the card does not exist on the wire yet; the SDK types host approvals as the
+loose `ApprovalInfo`; approvals expire after 10 minutes
+(`SELF_APPROVAL_TTL_MS`), which the card must show; `POST /agents` in
+revision 1 had no `idempotencyKey`, which `create_agent` requires.
+
+## The idea in revision 3
+
+Revision 2 fixed the findings above but did it with three separate
+mechanisms: host approvals decided on the owner door, a digest-confirmed
+control endpoint for the app's own buttons, and input requests for secrets.
+They are the same thing seen from three sides — *someone proposes a
+configuration change, the host freezes it, the owner completes it* — and
+VoxLoom already has most of that object: a `control_tool` self-approval
+re-runs any catalog tool once the owner agrees (`admin-port.ts`, "Any tool may
+answer with a structured proposal"). The administration design names the
+generalization (`ChangeProposal`, §3.4) but it is not in `src/` yet.
+
+Revision 3 builds on that one object, the **Change**, and adds two rules that
+make conversation a safe and sufficient management surface:
+
+- every write is either **undoable or confirmed**;
+- the tool surface is **searched, not preloaded**, so parity does not mean
+  150 tools in every run.
 
 ## Decisions
 
-**D1 — A user is a new Agent.** Same owner account, independent memory and
-conversations. No multi-account, no app-local profiles.
+**D1 — An Agent, named as one.** The rail action is **New Agent**. It creates
+an Agent under the owner's account with its own memory and conversations. It
+is a persona, not a security boundary: any managing chat acts with the owner's
+full rights. Restricted identities for other people are multi-account work and
+out of scope.
 
-**D2 — Creation defaults.** Platform default model + all installed skills of
-the owner's skill store, attached as a creation-time snapshot (later skill
-installs do not auto-attach, same as any other Agent). Zero skills is a valid
-creation. When no platform default model resolves, creation refuses with the
-existing model-unavailable error, same as the chat `create_agent` tool; the UI
-states the reason and the fixing action.
-
-**D3 — Two narrow endpoints, thin AdminService projections.** Agent API
-revision 4, both owner-only and management-preset, same core the Console and
-bundle import use:
+**D2 — The Change is the only way configuration is written from flybots.**
+A Change is a host-held record:
 
 ```
-POST /api/agent/v1/agents
-     {name, instructions?}
-     → the new Agent view + applied {modelId, skillCount}
-POST /api/agent/v1/agents/:owner/:agentId/persona
-     {instructions, expectedRevision}
-     → {revision}
+{ changeId, origin: "model" | "app", runId?, tool, summary,
+  items:  [{label, action, before, after, text?}],      host-written, frozen
+  fields: [{name, label, secret}],                      what only the owner can supply
+  tier: "direct" | "confirm", state, digest, expiresAt, undoable }
 ```
 
-`persona` writes only `instructions`, with the existing `revision_conflict`
-optimistic lock. Confirmation is enforced by flybots: the app calls `persona`
-only after the user clicks confirm on the draft card. The endpoint is not a
-chat tool — the model cannot reach it, so the "model never confirms" invariant
-holds. No new error codes unless one proves necessary; any addition is
-contract-listed.
+Two initiators, one path:
 
-**D4 — Onboarding through temporary instructions (A1).** flybots passes a
-built-in onboarding instruction text at creation: interview the user in their
-language (name, how to address them, what the Agent is for, preferences),
-record preference facts with the existing memory tools as they are learned
-(the usual learning gate applies), and when there is enough, output the full
-persona draft in a fenced ```` ```persona ```` block. flybots parses the
-committed body (the last such block wins), shows a confirm card (draft text +
-confirm / keep chatting);
-confirm calls `persona`, replacing the temporary instructions. A "finish with
-a default" action writes one generic persona line through the same endpoint.
-Onboarding state (`pending | done`, per agent ref) lives in flybots settings;
-the server has no onboarding concept. An abandoned onboarding shows a badge in
-the agent list and can be resumed or finished any time.
+- *The model* calls a control-plane tool in an eligible run (D5). A direct
+  change with no fields is applied and reported as a receipt. Anything else
+  becomes a pending Change; the model is told `awaiting_owner` and nothing
+  more.
+- *The app* calls `POST /api/agent/v1/changes {tool, args}` for its own
+  buttons. Same executor, same classification, same result: applied, or a
+  pending Change.
 
-**D5 — Agent API runs become "the owner chatting", provably.** `submitTask`
-records a door marker on the run source for Agent API admissions (a new
-additive source field; exact name settled in the plan). Chat eligibility
-extends to `provider === "mcp"` **with that marker**, keeping every other
-§3.5 rule (no delegation, requester is principal, non-rehearsal). Remote MCP
-`submit_task` runs (no marker) stay ineligible — a model host is not the owner
-chatting. The marker is visible in the run's source, so Console and audit can
-tell the doors apart.
+The owner completes a pending Change with
+`POST /changes/:id {decision, digest, fields?}`. Approval re-executes the tool
+with the host-only `ownerConfirmed` flag and the supplied field values; the
+digest binds the decision to what was shown (`confirmation_mismatch`
+otherwise). `GET /changes?state=pending` lists what is waiting, and a run view
+reports its own Changes. Management preset only.
 
-**D6 — The owner door may decide host-only approvals.** This revises
-self-contained D2 ("stay Console-only") for the owner door only: with a
-management-preset key, `POST /runs/:id/approvals/:aid` on the Agent API accepts
-decisions on `selfApprovals` and `mcpApprovals`, through the existing
-SelfApprovals decide path (frozen proposal, re-classification on apply,
-`ownerConfirmed` re-execution). Trust argument: the key is the owner's own
-management credential held by the owner's app; flybots shows the host-written
-frozen proposal, never model text — the same decision Workbench makes with a
-cookie. The remote MCP door and A2A are unchanged: MCP still answers
-`confirmation_required`, A2A approvals stay owner-side by design.
+This is `SelfApprovals` generalized, not a new subsystem: the existing kinds
+(`agent_config`, `agent_skills`, `control_tool`) become Changes; what is added
+is `fields`, the app origin (no run), the full-text item, and the owner-door
+routes. `selfApprovals` stays on the run view for older clients. Write-tier
+MCP confirmations (`mcpApprovals`) are a different object — a held tool call,
+not a configuration change — and the owner door may decide them over the
+existing approvals route (revising self-contained D2 for this door only; MCP
+and A2A are unchanged).
 
-**D7 — Console parity is closed by inventory, not by promise.** The catalog
-already covers the main Console areas (agents, knowledge bases, memory, MCP
-servers, Workbench conversations, account connections; operator: users,
-groups, channels, installations, platform settings). A dedicated slice
-inventories every Console route against the catalog and produces the gap
-list; each gap is either added to the catalog (one entry serves chat, MCP and
-CLI alike) or explicitly excluded with a reason the owner accepts. Full
-parity is the acceptance bar; exclusions are decisions, not silent omissions.
+What this replaces from revision 2: the `/control` endpoint with digest
+confirmation, the separate input-request object and route, and the persona
+endpoint from revision 1. The renderer never names a tool: IPC exposes
+specific typed calls and the main process maps them.
 
-**D8 — Capability-gated UI.** Revision 4 advertises `agentCreation: true` and
-`hostApprovals: true`. flybots reads `meta()` and shows only what the server
-can do: against an older VoxLoom, "New user" is disabled with the reason
-("needs VoxLoom ≥ …") and host approval cards keep their Console-only line.
-A2A bots never show management affordances.
+**D3 — Undoable or confirmed.** Each catalog write declares one of two things:
+an inverse the host can run, or the confirm tier. Agent definition changes are
+undoable by revision (the Console's restore route already exists); enable /
+disable, retire / restore and pause / resume are their own inverses.
+Widening changes, irreversible ones (`forget_memory`, deletes, unbinding) and
+any change with a secret field are confirm tier. A catalog guard test fails
+for a write that is neither. Applied Changes keep `undoable` while their
+target is still at the revision they produced; `POST /changes/:id/undo` is
+refused as `stale` after that.
+
+A model's change to an Agent's **instructions** is confirm tier on every chat
+door (`voxloom_admin.update_agent` and `agent_self.update_config`), with the
+full proposed text in the Change. Undo alone is not enough there: injected
+text that rewrites standing instructions keeps working until someone notices.
+This changes behaviour for Workbench and DingTalk owners (an instruction edit
+by conversation now shows a card) and is an owner decision; the fallback is to
+leave it direct-and-undoable and record the risk.
+
+**D4 — Secrets are fields, typed into flybots.** A catalog tool marks secret
+inputs in its schema. The model cannot supply them — a secret-looking value in
+model arguments is refused — so the call always becomes a Change with
+`fields`. flybots collects them in a secure-input window (its own frame, one
+IPC call, like quick ask) and sends them main process → decide route. The
+value is in no transcript, event, receipt, tool result or flybots setting; the
+model learns `applied` or `declined`.
+
+The same Change serves the case with no model at all: the status line's "no
+model yet" and the creation dialog offer **Add a model**, which posts
+`add_model_provider` as an app-origin Change and opens the same window. That
+removes the CLI step between a new install and its first answer. A typed
+secret does exist in that one renderer until submit — a deliberate, narrow
+amendment to "the renderer never holds a key", recorded in `AGENTS.md` with
+the slice.
+
+**D5 — Eligibility: the owner door, a management key, and an explicit ask.**
+`POST /runs` gains an optional `management: true`. A run may use the control
+plane when it was admitted through the Agent API, the key is management
+preset, the run asked for it, and every other §3.5 rule holds (no delegation,
+requester is the principal, not shared, not rehearsal). Door and flag are
+recorded on the run source at admission. Remote MCP runs, A2A runs and usage
+keys stay ineligible.
+
+flybots sets the flag in the main process: on for the chat window, never for
+quick ask, and off for a message that carries a `selection` or `file` context
+item or an upload (the header says "management paused for this message"). The
+conversation header shows whether this chat can manage VoxLoom, with a switch.
+
+**D6 — Search, then invoke.** Today each catalog tool is its own model-visible
+operation: about 80 entries, in namespaces because the Runtime caps a provider
+at 16 operations. Parity roughly doubles that, and every eligible run would
+carry all of it. New catalog entries are therefore reached through two
+operations:
+
+```
+voxloom_admin.search {query | area}   → matching tools: name, what it does, argument schema, tier
+voxloom_admin.invoke {tool, args}     → the tool's own result, receipt or awaiting_owner
+```
+
+`invoke` validates against the catalog schema and goes through the same
+executor and the same Change rules as a first-class tool. Existing first-class
+tools stay as they are in this program; moving them behind search is a later
+clean-up. The app's dialogs read the same specs (`GET /changes/tools`), so a
+parity addition needs no contract revision.
+
+**D7 — Creation: a real Agent first, skills as a second Change.** The dialog
+asks for a name and an optional one-line purpose and lists the owner's
+installed skills, all ticked. Main posts `create_agent {name, instructions:
+starter, idempotencyKey}` — a short real persona, so the Agent is useful at
+once. Then, if any skill is ticked, it posts `update_agent {skills}`; that is
+a confirm-tier Change whose items are exactly the list the dialog showed, and
+the dialog's **Create** click approves it with the digest. If the second step
+fails, the Agent exists without skills and the dialog says so, with a retry.
+No default model → `default_model_unavailable`, nothing created, **Add a
+model** offered.
+
+**D8 — Onboarding is a conversation mode.** The first conversation attaches a
+built-in onboarding text as a `note` context item to its runs only: interview
+the owner in their language, record preferences with the usual memory tools,
+and when there is enough, propose the Agent's own instructions with
+`update_agent`. By D3 that proposal is a Change showing the full text.
+Nothing is written into the Agent to make the interview happen and nothing
+has to be undone if it is abandoned. The server has no onboarding concept.
+
+**D9 — One card, one inbox.** flybots renders a Change in app chrome from its
+structured fields, never from message text, so a model cannot draw a
+look-alike. The card has four states: *receipt* (applied, with **Undo** while
+`undoable`), *confirm* (items, approve / reject, expiry), *needs input*
+(opens the secure window) and *settled* (approved, rejected, expired, stale,
+failed — the server's word). Pending Changes also appear in a rail inbox with
+a count, including ones raised from Workbench or DingTalk conversations, so
+flybots is where the owner answers for their Agents wherever the question
+came from.
+
+**D10 — Parity is a ranked backlog with owner-accepted exclusions.** Each line
+of the appendix ends as a catalog entry (reached by D6, written by D2), or an
+exclusion with a reason the owner accepts.
+
+| Tier | Areas | Why first |
+|---|---|---|
+| P0 | model providers and models (secret); skill library and an Agent's skills in chat; authenticated MCP servers (secret, OAuth); routines; the Agent fields chat refuses today (limits, workspace, access, continuous task) | a new user hits these in the first hour |
+| P1 | team writes; access tokens; grants and capability shares; channel create/configure (secret); integrations (secret); installation guards, run policy and web access; plugins; digital twin | regular Console use |
+| P2 / exclusion candidates | ops targets (private keys), robots and announcements, password reset | rare, or better kept to the Console |
+
+The same slice re-checks chat `create_agent`, which accepts `mcpServers` where
+the Console asks for an acknowledgement.
+
+**D11 — Capability-gated UI.** Revision 4 advertises `changes`, `management`
+and `hostApprovals`. Against an older VoxLoom, **New Agent** is disabled with
+the reason ("needs VoxLoom ≥ …"), host approvals keep their Console-only line
+and no run asks for management. A2A bots never show management affordances.
 
 ## flybots flow
 
-1. Rail: **New user** (VoxLoom backend only) → dialog: name + the static line
-   "uses the platform default model and all your skills". Inline errors,
-   retryable.
-2. Main calls `createAgent(name, onboardingInstructions)`; the new Agent
-   appears in the list like any other; a new conversation opens and one fixed
-   first input starts the interview.
-3. The interview runs as ordinary streamed turns; preference facts go to
-   memory through the Agent's existing tools.
-4. The persona draft block becomes a confirm card. Confirm → `persona` →
-   onboarding done. Keep chatting → no write. Finish with default → one-line
-   persona → done.
-5. Any later management request ("建个知识库挂上", "停掉那个 Agent", "改默认
-   模型") is the Agent calling control-plane tools; widening proposals render
-   as actionable approval cards in the conversation (approve / reject), with
-   the host-written summary and before/after items. Results and refusals are
-   the tool's own receipts, shown honestly.
+1. Rail → **New Agent**: name, optional purpose, skill checklist. "No model"
+   offers **Add a model**.
+2. The Agent appears; a conversation opens in onboarding mode and the
+   interview runs as ordinary streamed turns.
+3. The Agent proposes its instructions; a confirm card shows the full text.
+   Approve writes it; reject or expiry writes nothing; **Ask again** sends one
+   fixed message.
+4. Later requests ("建个知识库挂上", "停掉那个 Agent", "把默认模型换成…") are
+   the Agent finding and invoking control-plane tools. Small changes land as
+   receipts with **Undo**; widening or irreversible ones wait on a confirm
+   card; ones that need a secret open the secure window.
+5. Asking any managing chat to create an Agent works too, and the result
+   appears in the rail.
 
-The quick-ask window keeps its current subset; management happens in the chat
-window. Keys, files and origins stay in the main process; the IPC surface
-gains only the two new calls and the approval decision it already has.
+Keys, files and origins stay in the main process. New IPC: the typed change
+calls, the decide and undo calls, the secure window's single call, the
+management switch.
+
+## Other chat doors
+
+The work that makes "everything by conversation" possible is in VoxLoom's
+control plane, not in flybots, so the other chat doors share it. flybots is
+one host of the Change among several.
+
+**Inherited by every eligible door** (Workbench, DingTalk; no extra work):
+
+- every catalog entry added for parity (D10) — one entry serves all doors;
+- search-then-invoke (D6), which runs inside the Agent's run;
+- the undoable-or-confirmed rule (D3), which sits on the catalog;
+- instructions in the confirm tier, if the owner accepts it (D3).
+
+**Per door: how a Change is shown and completed.** The Change and its states
+are the same everywhere; each channel renders what it can and hands off the
+rest.
+
+| Change state | flybots | Workbench | DingTalk / other chat channels |
+|---|---|---|---|
+| confirm | card, approve / reject | approval card (exists) | "确认 码" card (exists) |
+| receipt with undo | card with **Undo** | card action (new) | a fixed reply command or card action (new); until built, the receipt names the Console and flybots |
+| needs input (secret) | secure-input window | Console form (new) | **never in the channel**: the reply says to finish in flybots or the Console, and the Change waits in the inbox (D9) |
+
+Secrets are the hard line. A value typed into a channel message is stored in
+that platform's history and passes through its servers, so no channel door
+ever collects a secret field; the catalog refuses a secret-looking model
+argument on every door (D4), and the hand-off above is the only path. This is
+why the flybots inbox lists Changes from other doors: the owner asks in
+DingTalk, and completes the one step that needs a secret on their own
+machine.
+
+**Feishu is not a chat door for management yet.** VoxLoom has a Feishu
+channel adapter (`channels/feishu/`, feature `channel:feishu`), but the
+personal-task core has no Feishu source: `PersonalRequestSource.provider`
+does not list it and nothing under `accounts/personal-tools/` refers to it, so
+§3.5 eligibility cannot apply. Making Feishu a managing door is its own
+VoxLoom slice (V6), in three parts: Feishu conversations admitted to the
+personal-task core with a provider of their own; an owner-identity rule
+equal to DingTalk's (the requester is the principal's bound account — not a
+group's shared identity, not a delegated run); and a confirm card. The Feishu
+adapter itself was not read for this design; V6 starts with that reading.
+
+**Group conversations stay non-managing.** Other people's messages are in a
+group's context. The existing refusals — shared-group identity, delegation,
+requester not the principal — are what keep a group member from steering the
+owner's Agent into management, and every new door must pass the same negative
+tests before it is eligible.
 
 ## Error handling
 
-- Old server: capability-gated refusal with the fixing action (D8).
-- No model at creation: explicit refusal, nothing created (D2).
-- Console edited the Agent mid-onboarding: `revision_conflict` → refetch,
-   tell the user, re-show the draft card against the new revision.
-- Agent never emits a persona block: no card, chat unaffected; the user can
-   ask for the draft again or finish with the default.
-- Approval expired / already decided / stale: the server's existing codes
-   surfaced as-is; the card updates to the decided state.
-- Skill store empty: creation succeeds with `skillCount: 0`, said plainly.
+- Old server: capability-gated refusal with the fixing action (D11).
+- No model at creation: nothing created; **Add a model** offered.
+- Skills step fails after the Agent exists: said plainly, retry offered.
+- `confirmation_mismatch`: the Change was re-frozen; re-show it, as bundle
+  import does with `plan_changed`.
+- Console edited the target meanwhile: the Change is `stale`; the card says
+  the Agent changed and offers **Ask again**. Undo on a moved target is
+  refused with the same word.
+- Expired, already decided or failed: the server's state on the card.
+- Management refused for a run (usage key, old server, paused for context):
+  the header states the reason; the Agent's own refusal is shown as received.
+- The model never proposes instructions: the starter persona stays; nothing
+  is pending anywhere.
 
 ## Slices
 
@@ -193,37 +363,78 @@ VoxLoom first (each its own commit, contract and SDK in lockstep):
 
 | Slice | Content | Depends on |
 |---|---|---|
-| V1 | Door marker on Agent API admissions; chat eligibility extended to it; tests (marker eligible, plain MCP refused, delegation/shared refused) | — |
-| V2 | Owner-door host approval decisions; MCP/A2A unchanged; tests (applied / stale / failed, remote MCP still refused) | — |
-| V3 | `POST /agents` + `persona`, contract revision 4 (`agentCreation`, `hostApprovals`), SDK `createAgent` / `updatePersona`, contract tests | — |
-| V4 | Console-route inventory → gap list → close each gap in the catalog or record the accepted exclusion; coverage note | V1, V2 |
-| F4 | flybots: vendor sync (`bun scripts/sync-agent-client.ts`), New user flow (dialog, onboarding, persona card, settings state), actionable approval cards, capability gating, tests | V2, V3 |
+| V1 | Run `management` flag and door marker; eligibility = door + management preset + flag + §3.5; tests (eligible; refused: usage key, flag absent, remote MCP, A2A, delegated, shared) | — |
+| V2 | Changes: `SelfApprovals` generalized (app origin, `fields`, full-text item, digest); `GET/POST /changes`, decide, undo for Agent changes; owner-door decisions for `mcpApprovals`; contract revision 4; SDK | — |
+| V3 | Undoable-or-confirmed guard over the catalog; instructions in the confirm tier for model-initiated changes (owner decision) | V2 |
+| V4 | `search` / `invoke`; secret fields with `add_model_provider` as the first tool | V1, V2 |
+| V5 | Parity backlog P0, then P1; exclusions recorded; coverage note | V1–V4 |
+| V6 | Other doors: undo and secret hand-off replies on Workbench and DingTalk; Feishu as a managing door (personal-task source, owner-identity rule, confirm card, the negative tests) | V2–V4 |
+| F4 | flybots: vendor sync, New Agent, onboarding note, the Change card and inbox, management switch and context rule, capability gating | V1–V3 |
+| F5 | flybots: secure-input window, **Add a model** from the status line and the dialog | V4 |
+
+F4 is useful without V4 and V5; R2 is complete only when V5 closes. V6 is
+independent of flybots and can be scheduled separately.
 
 ## Testing
 
-- VoxLoom: route and contract tests for D2/D3 (defaults, all-skills snapshot,
-  no-model refusal, usage-key and non-owner refusal, revision conflict);
-  eligibility and approval tests for D5/D6 including the negative cases
-  (remote MCP, A2A, delegated runs); SDK contract test against the generated
-  contract; catalog guard tests for V4 additions.
-- flybots: IPC validators, persona-block parser, onboarding reducer, approval
-  card gating unit tests; integration against a real `voxloom up` (the F3
-  pattern) for create → persona → approval-decide plumbing; the freshness
-  test pins the vendored SDK. The model-dependent interview loop is verified
-  on a real install with a real model and recorded as a verification note —
-  automated tests fake the model at the SDK boundary and say so.
-- Review: two-level review with mutation testing proving the tests are not
-  vacuous (standing rule).
+- VoxLoom: the eligibility matrix with every negative door; Change lifecycle
+  (applied, pending, approved, rejected, expired, stale, failed, undone) for
+  both origins; digest mismatch; secret tests proving the value appears in no
+  event, log, transcript, receipt or tool result and that a model-supplied
+  secret is refused; the catalog guard for D3; `invoke` equals the first-class
+  call for the same tool; guard tests for each V5 addition.
+- flybots: IPC validators, creation reducer including the half-created state,
+  management-flag policy per window and per context, card states, secure
+  window channel isolation; integration against a real `voxloom up` for
+  create → skills → approve → undo → add provider; the freshness test pins
+  the vendored SDK. The model-dependent interview and the search-then-invoke
+  loop are verified on a real install with a real model and recorded as a
+  verification note; automated tests fake the model at the SDK boundary and
+  say so.
+- Review: two-level review with mutation testing (standing rule).
 
 ## Out of scope
 
-Multi-account personal mode; management over A2A; operator identity for
-non-owner accounts in chat; new CLI commands (Console and `voxloom my`
-already cover the catalog); embedding the Workbench; anything in the
-flybots design's existing out-of-scope list.
+Multi-account personal mode and restricted identities for other people;
+management over A2A or remote MCP; operator identity for non-owner accounts in
+chat; moving the existing first-class tools behind search; embedding the
+Workbench; anything in the flybots design's existing out-of-scope list.
 
-## Open items settled in the plan
+## Open items
 
-The exact source-marker field name; the onboarding instruction template's
-final wording; the V4 gap list (the inventory's output, reviewed by the owner
-before closure).
+- Owner decisions: instructions in the confirm tier on Workbench and DingTalk
+  (D3) or its fallback; the D4 amendment to the renderer invariant; the P2
+  exclusions. (The inbox showing Changes from other doors is required by the
+  secret hand-off in "Other chat doors", not optional.)
+- Settled in the plan: source field names; the onboarding note's wording; how
+  the app learns a Change appeared (run event or refetch on status); the
+  search ranking and result size; whether `voxloom up` picks up a new provider
+  without a restart (its fix text today says to restart).
+
+## Appendix — first-pass Console inventory (VoxLoom 69b0fda8)
+
+One reading pass over `admin/console-server.ts`, the account routes and
+`control/catalog.ts`; the skills, chat-key and eligibility lines were checked
+again by hand, the rest must be re-verified line by line in V6.
+
+| Area | In chat today | Missing |
+|---|---|---|
+| Agents | create, update (name, model, instructions, service profile, thinking effort, KBs, MCP mounts, enabled), delete, publish/unpublish | skills, workspace, limits, continuous task, access, A2A publication and token, revision restore |
+| Skills | Dream drafts (promote, dismiss, propose/revert revision) | library upload/import/update/remove, access levels, attaching to an Agent |
+| Models | `list_models`; `set_default_model` (operator) | providers, models, API keys, discovery, test |
+| Knowledge | build jobs from DingTalk or attachments, cancel/retry, shares | token-bearing sources, platform provisions, group knowledge |
+| Memory | list, get, remember, recall, retire, restore, forget, metrics, Dream | confirming a pending entry |
+| MCP servers | add (unauthenticated, read-only), remove, test | bearer, secret headers, OAuth, write access |
+| Schedules | `control_loop` for continuous tasks | routines: create, edit, enable, run now |
+| Teams | — (`list_teams` is MCP-only) | create, update, delete |
+| Users, groups | enable/disable, channel-task permission, group CRUD (operator) | password reset, grants, capability shares |
+| Channels, installations | enable, default Agent, bind, state, mode (operator); own conversations | channel create/configure, text guards, run policy, web access, sharing, robots, announcements |
+| Account | `connect_account` (dws, a1, github) | access tokens, password, plugins, digital twin |
+| Platform | `get_platform_settings`, `set_operator_accounts` | features, web access, integrations, other settings |
+| Operations | Agent export/import | ops targets, task retry |
+
+Secret-taking Console mutations, none with a catalog equivalent: model
+provider API key (two routes), channel client secret (three routes),
+integration keys, A2A token, robot token and secret, MCP bearer and secret
+headers (admin and personal), knowledge source token, user password reset and
+change, ops target private key.
