@@ -1,0 +1,73 @@
+import { describe, expect, test } from "bun:test"
+import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
+import { BackendRegistry } from "../src/main/backends.ts"
+import { createHandlers } from "../src/main/ipc-handlers.ts"
+import { toRunView } from "../src/main/project.ts"
+import { Runs } from "../src/main/runs.ts"
+import { CHANNELS } from "../src/shared/ipc.ts"
+import { FakeBackend, FakeBot, runView } from "./fakes.ts"
+
+function setup() {
+  const backend = new FakeBackend()
+  const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
+  const opened: string[] = []
+  const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, retry: async () => undefined } as never
+  const keys = { login: "ok" } as never
+  const handlers = createHandlers({ sidecar, keys, registry, runs: new Runs(registry), appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
+  const sink = { send: () => true }
+  return { backend, handlers, opened, call: (channel: keyof typeof handlers, payload?: unknown) => handlers[channel](payload, { sink }) }
+}
+
+describe("IPC handlers", () => {
+  test("an unknown bot id is not_found; invalid payloads are invalid_request with a message, never a throw", async () => {
+    const { call } = setup()
+    expect(await call(CHANNELS.agentsList, { botId: "other" })).toEqual({ ok: false, error: { code: "not_found", message: "No such bot." } })
+    expect(await call(CHANNELS.runsCancel, { botId: "other", runId: "r" })).toMatchObject({ ok: false, error: { code: "not_found" } })
+    expect(await call(CHANNELS.agentsList, { botId: 5 })).toMatchObject({ ok: false, error: { code: "invalid_request" } })
+    expect(await call(CHANNELS.runsReply, "garbage")).toMatchObject({ ok: false, error: { code: "invalid_request" } })
+  })
+
+  test("errors cross as {code, message} only: SDK errors keep their code, anything else is generic", async () => {
+    const { call, backend } = setup()
+    backend.failures.startRun = [new AgentApiError("conversation_busy", "A run of this conversation is still active.", 409), new Error("EACCES: /home/secret/path\n    at stack")]
+    const input = { botId: "voxloom", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation: "c1" }
+    expect(await call(CHANNELS.runsStart, input)).toEqual({ ok: false, error: { code: "conversation_busy", message: "A run of this conversation is still active." } })
+    const odd = await call(CHANNELS.runsStart, input)
+    expect(odd).toEqual({ ok: false, error: { code: "internal_error", message: "Something went wrong inside the app." } })
+  })
+
+  test("openExternal validates, then opens through the system; openConsole opens the endpoint origin the renderer never sees", async () => {
+    const { call, opened } = setup()
+    expect(await call(CHANNELS.openExternal, { url: "file:///etc/passwd" })).toMatchObject({ ok: false, error: { code: "invalid_request" } })
+    expect(await call(CHANNELS.openExternal, { url: "https://example.com/x" })).toEqual({ ok: true, value: null })
+    expect(await call(CHANNELS.openConsole)).toEqual({ ok: true, value: null })
+    expect(opened).toEqual(["https://example.com/x", "http://127.0.0.1:4000"])
+  })
+
+  test("status carries versions and never a token or origin", async () => {
+    const { call } = setup()
+    const result = await call(CHANNELS.appStatus)
+    expect(result).toMatchObject({ ok: true, value: { sidecar: { state: "running" }, login: "ok", consoleAvailable: true, versions: { apiMajor: 1 } } })
+    expect(JSON.stringify(result)).not.toContain("127.0.0.1")
+  })
+
+  test("conversations.runs treats an unknown conversation as empty", async () => {
+    const { call, backend } = setup()
+    backend.failures.conversationRuns = [new AgentApiError("not_found", "no such conversation", 404)]
+    expect(await call(CHANNELS.conversationsRuns, { botId: "voxloom", conversationId: "c1" })).toEqual({ ok: true, value: [] })
+  })
+})
+
+describe("projection", () => {
+  test("pending approvals are listed; Console-only ones are marked; unknown fields and entry points are dropped", () => {
+    const view = toRunView(runView({
+      status: "waiting_for_approval",
+      approvals: [{ approvalId: "a1", state: "pending", targetSummary: "Send mail", effectSummary: "Sends to x" }, { approvalId: "a0", state: "approved" }],
+      selfApprovals: [{ approvalId: "s1", targetSummary: "Change the Agent" }],
+      mcpApprovals: [],
+      secretField: "leak", entry: { url: "http://x" },
+    } as never))
+    expect(view.approvals).toEqual([{ approvalId: "a1", target: "Send mail", effect: "Sends to x", consoleOnly: false }, { approvalId: "s1", target: "Change the Agent", consoleOnly: true }])
+    expect(JSON.stringify(view)).not.toContain("leak")
+  })
+})

@@ -1,0 +1,76 @@
+// A scriptable AgentBackend for tests of the registry, run streams and handlers.
+import { AgentApiError, type AgentBackend, type AgentInfo, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
+import type { Bot } from "../src/main/backends.ts"
+
+export function runView(partial: Partial<RunView> = {}): RunView {
+  return {
+    taskId: "run-1", status: "running", revision: 1, title: "t", input: "hi", agent: { ref: "o/a", ownerAccountId: "o", agentId: "a", revision: 1 }, createdAt: 1, revokedAt: null,
+    question: null, result: null, attention: null, attentionSource: null, team: null, collaboration: null, approvals: [], selfApprovals: [], mcpApprovals: [], cancellationRequested: false, conversation: null, ...partial,
+  }
+}
+
+export const logged = (readSeq: number, event: RunEvent): LoggedRunEvent => ({ readSeq, at: readSeq, event })
+
+/** Events are pushed by the test with `emit`; `finish()` ends the stream, `fail(error)` breaks it. Respects `signal`. */
+export class EventFeed {
+  readonly #queue: Array<{ value: LoggedRunEvent } | { done: true } | { error: unknown }> = []
+  #wakers = new Set<() => void>()
+  #notify(): void { for (const wake of [...this.#wakers]) wake() }
+  opened = 0
+  afters: Array<number | undefined> = []
+  emit(event: LoggedRunEvent): void { this.#queue.push({ value: event }); this.#notify() }
+  finish(): void { this.#queue.push({ done: true }); this.#notify() }
+  fail(error: unknown): void { this.#queue.push({ error }); this.#notify() }
+  async *stream(options: EventsOptions = {}): AsyncGenerator<LoggedRunEvent> {
+    this.opened += 1
+    this.afters.push(options.after)
+    let index = 0
+    for (;;) {
+      while (index >= this.#queue.length) {
+        if (options.signal?.aborted) throw new AgentApiError("unavailable", "aborted", 0)
+        await new Promise<void>((resolve) => {
+          const wake = (): void => { this.#wakers.delete(wake); resolve() }
+          this.#wakers.add(wake)
+          options.signal?.addEventListener("abort", wake, { once: true })
+        })
+      }
+      if (options.signal?.aborted) throw new AgentApiError("unavailable", "aborted", 0)
+      const item = this.#queue[index++]!
+      if ("value" in item) yield item.value
+      else if ("error" in item) throw item.error
+      else return
+    }
+  }
+}
+
+export class FakeBackend implements AgentBackend {
+  feed = new EventFeed()
+  run = runView()
+  cancelled: string[] = []
+  calls: string[] = []
+  /** Errors to throw from the next call of a method, in order. */
+  failures: Record<string, unknown[]> = {}
+  history: ConversationHistory = { conversation: { id: "c1", agent: { ownerAccountId: "o", agentId: "a" } }, runs: [] }
+  private fail(method: string): void { const next = this.failures[method]?.shift(); if (next !== undefined) throw next }
+  async meta(): Promise<Meta> { this.calls.push("meta"); this.fail("meta"); return { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 3 } }, capabilities: { conversations: true } } }
+  async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); this.fail("agents"); return [] }
+  async startRun(input: StartRunInput): Promise<RunView> { this.calls.push("startRun"); this.fail("startRun"); return { ...this.run, input: input.input } }
+  async getRun(): Promise<RunView> { this.calls.push("getRun"); this.fail("getRun"); return this.run }
+  events(_id: string, options?: EventsOptions): AsyncIterable<LoggedRunEvent> { this.calls.push("events"); return this.feed.stream(options) }
+  async reply(): Promise<RunView> { this.calls.push("reply"); return this.run }
+  async approve(): Promise<RunView> { this.calls.push("approve"); return this.run }
+  async cancel(id: string): Promise<RunView> { this.calls.push("cancel"); this.cancelled.push(id); this.run = { ...this.run, cancellationRequested: true }; return this.run }
+  async conversations(): Promise<ConversationInfo[]> { this.calls.push("conversations"); return [] }
+  async conversationRuns(): Promise<ConversationHistory> { this.calls.push("conversationRuns"); this.fail("conversationRuns"); return this.history }
+}
+
+/** A bot over a FakeBackend; `refreshCredential` is scripted. */
+export class FakeBot implements Bot {
+  readonly kind = "voxloom" as const
+  readonly name = "Fake"
+  refreshes = 0
+  constructor(readonly id: string, readonly backendInstance: AgentBackend, public refreshResult = true) {}
+  async backend(): Promise<AgentBackend> { return this.backendInstance }
+  async refreshCredential(): Promise<boolean> { this.refreshes += 1; return this.refreshResult }
+  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true } } }
+}

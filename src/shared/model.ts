@@ -1,0 +1,113 @@
+// View types that cross the IPC boundary. They are deliberately narrower than the SDK's types: the main process
+// projects SDK objects into these (src/main/project.ts), so nothing the renderer must not hold (an origin it could
+// call, a key, an executor entry point, unknown server fields) can reach it by accident.
+import type { LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
+
+export type { LoggedRunEvent }
+
+/** `{code, message}` is all an error shows across IPC: never a stack trace, a path or a key. */
+export interface IpcError { code: string; message: string }
+export type Result<T> = { ok: true; value: T } | { ok: false; error: IpcError }
+
+export const SIDECAR_STATES = ["not_installed", "starting", "attached", "running", "already_running_elsewhere", "failed", "stopped"] as const
+export type SidecarStateName = typeof SIDECAR_STATES[number]
+
+/** What `voxloom up` reported when it was ready. Only known for a sidecar this app started. */
+export interface ReadyInfo {
+  executor: string
+  model: "ready" | "missing"
+  agent: string | null
+}
+
+export interface SidecarView {
+  state: SidecarStateName
+  /** `failed`: why; `starting`: a restart note, when this is not the first start. */
+  reason?: string
+  /** `not_installed`: every place the binary was looked for. */
+  searched?: string[]
+  ready?: ReadyInfo
+}
+
+export interface AppStatus {
+  sidecar: SidecarView
+  /** The VoxLoom key: `ok`, `not_logged_in` (a state, not a crash), or `unknown` before the first attempt. */
+  login: "ok" | "not_logged_in" | "unknown"
+  /** Whether the app knows a safe Console URL to open (it never tells the renderer the URL). */
+  consoleAvailable: boolean
+  /** Set when the user chose a data directory (setting or environment), so fix commands can name it. */
+  dataDir: string | null
+  versions: { app: string; sdk: string; apiMajor: number; apiRevision: number }
+}
+
+export interface BotCapabilities {
+  conversations: boolean
+  /** The backend has approvals the user can decide in the app. */
+  approvals: boolean
+  /** The backend streams token deltas (otherwise only committed bodies arrive). */
+  streaming: boolean
+}
+
+export interface BotView {
+  id: string
+  kind: "voxloom" | "a2a"
+  name: string
+  /** Null until the backend could be asked (sidecar not ready, not logged in). */
+  capabilities: BotCapabilities | null
+  /** Why the backend cannot be used now, in words. */
+  problem?: string
+}
+
+export interface AgentView {
+  ref: string
+  ownerAccountId: string
+  agentId: string
+  name: string
+  ownerLabel?: string
+  enabled: boolean
+  /** The user may start runs on this Agent. */
+  callable: boolean
+  callableReason?: string
+}
+
+export interface ConversationView {
+  id: string
+  agent: { ownerAccountId: string; agentId: string }
+  title: string
+  runCount: number
+  createdAt: number
+  lastActivityAt: number
+  busy: boolean
+}
+
+export interface ApprovalView {
+  approvalId: string
+  target?: string
+  effect?: string
+  /** Only the Console may decide it (the server answers `confirmation_required`). */
+  consoleOnly: boolean
+}
+
+/** A run as the UI needs it. `status` is the server's, unknown values included. */
+export interface RunViewModel {
+  runId: string
+  status: string
+  /** Send it back unchanged as `expectedRevision`. */
+  revision: number
+  title: string
+  input: string
+  question: string | null
+  resultText: string | null
+  approvals: ApprovalView[]
+  cancellationRequested: boolean
+  conversation: string | null
+  createdAt: number
+}
+
+export interface TurnView { input: string; run: RunViewModel }
+
+/** Messages on a run's channel. `end` is last: the final run view, or why the stream broke. */
+export type RunStreamMessage =
+  | { type: "event"; event: LoggedRunEvent }
+  | { type: "end"; run: RunViewModel | null; error: IpcError | null }
+
+export const isTerminalStatus = (status: string): boolean => status === "completed" || status === "failed" || status === "cancelled"

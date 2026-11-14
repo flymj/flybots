@@ -1,0 +1,103 @@
+import { describe, expect, test } from "bun:test"
+import { AgentApiError, type AgentBackend } from "../vendor/voxloom-agent-client/src/index.ts"
+import { BackendRegistry, LocalVoxloomBot } from "../src/main/backends.ts"
+import { KeyHolder, type ExecFile } from "../src/main/voxloom-key.ts"
+import type { SidecarManager } from "../src/main/sidecar.ts"
+import { FakeBackend, FakeBot, logged } from "./fakes.ts"
+
+const unauthorized = () => new AgentApiError("unauthorized", "bad key", 401)
+
+describe("BackendRegistry.call", () => {
+  test("unauthorized refreshes the credential once and retries", async () => {
+    const backend = new FakeBackend()
+    backend.failures.agents = [unauthorized()]
+    const bot = new FakeBot("b", backend)
+    const registry = new BackendRegistry([bot])
+    expect(await registry.call("b", (b) => b.agents())).toEqual([])
+    expect(bot.refreshes).toBe(1)
+    expect(backend.calls.filter((c) => c === "agents")).toHaveLength(2)
+  })
+
+  test("a second unauthorized surfaces, after exactly one refresh", async () => {
+    const backend = new FakeBackend()
+    backend.failures.agents = [unauthorized(), unauthorized()]
+    const bot = new FakeBot("b", backend)
+    await expect(new BackendRegistry([bot]).call("b", (b) => b.agents())).rejects.toMatchObject({ code: "unauthorized" })
+    expect(bot.refreshes).toBe(1)
+    expect(backend.calls.filter((c) => c === "agents")).toHaveLength(2)
+  })
+
+  test("when the refresh yields nothing the original error surfaces without a retry", async () => {
+    const backend = new FakeBackend()
+    backend.failures.agents = [unauthorized()]
+    const bot = new FakeBot("b", backend, false)
+    await expect(new BackendRegistry([bot]).call("b", (b) => b.agents())).rejects.toMatchObject({ code: "unauthorized" })
+    expect(backend.calls.filter((c) => c === "agents")).toHaveLength(1)
+  })
+
+  test("other errors are not retried; an unknown bot is not_found", async () => {
+    const backend = new FakeBackend()
+    backend.failures.agents = [new AgentApiError("conversation_busy", "busy", 409)]
+    const bot = new FakeBot("b", backend)
+    const registry = new BackendRegistry([bot])
+    await expect(registry.call("b", (b) => b.agents())).rejects.toMatchObject({ code: "conversation_busy" })
+    expect(bot.refreshes).toBe(0)
+    await expect(registry.call("nope", (b) => b.agents())).rejects.toMatchObject({ code: "not_found" })
+  })
+
+  test("events: an unauthorized open refreshes once and reopens; events then flow", async () => {
+    const backend = new FakeBackend()
+    let opens = 0
+    const original = backend.events.bind(backend)
+    backend.events = (id, options) => { opens += 1; if (opens === 1) return { [Symbol.asyncIterator]() { return { next: () => Promise.reject(unauthorized()) } } } as never; return original(id, options) }
+    const bot = new FakeBot("b", backend)
+    const seen: number[] = []
+    backend.feed.emit(logged(1, { kind: "status", code: "running" }))
+    backend.feed.finish()
+    for await (const event of new BackendRegistry([bot]).events("b", "run-1")) seen.push(event.readSeq)
+    expect(seen).toEqual([1])
+    expect(bot.refreshes).toBe(1)
+  })
+})
+
+describe("LocalVoxloomBot", () => {
+  function setup(tokens: string[]) {
+    let n = 0
+    const exec: ExecFile = (_file, _args, _options, callback) => {
+      const token = tokens[Math.min(n++, tokens.length - 1)]!
+      callback(null, JSON.stringify({ origin: "http://127.0.0.1:4000", audience: "http://127.0.0.1:4000", account: { accountId: "a" }, token }), "")
+      return undefined
+    }
+    const keys = new KeyHolder({ binary: () => "/bin/voxloom", execFile: exec })
+    const sidecar = { origin: "http://127.0.0.1:4000", view: { state: "running" }, onChange: () => () => undefined } as unknown as SidecarManager
+    const built: Array<{ origin: string; token: string }> = []
+    const backends: FakeBackend[] = []
+    const bot = new LocalVoxloomBot({ sidecar, keys, createClient: (options) => { built.push({ origin: options.origin, token: options.token! }); const b = new FakeBackend(); backends.push(b); return b as AgentBackend } })
+    return { bot, built, backends }
+  }
+
+  test("builds the client once with the key, rebuilds it after a refresh", async () => {
+    const { bot, built, backends } = setup(["t1", "t2"])
+    const registry = new BackendRegistry([bot])
+    await registry.call("voxloom", (b) => b.agents())
+    await registry.call("voxloom", (b) => b.agents())
+    expect(built).toEqual([{ origin: "http://127.0.0.1:4000", token: "t1" }])
+    backends[0]!.failures.agents = [unauthorized()]
+    await registry.call("voxloom", (b) => b.agents())
+    expect(built.map((b) => b.token)).toEqual(["t1", "t2"])
+  })
+
+  test("no running server is an `unavailable` error in words; not logged in is `unauthorized`", async () => {
+    const down = new LocalVoxloomBot({ sidecar: { origin: null, view: { state: "not_installed" }, onChange: () => () => undefined } as unknown as SidecarManager, keys: new KeyHolder({ binary: () => null }) })
+    await expect(down.backend()).rejects.toMatchObject({ code: "unavailable", message: "VoxLoom is not installed." })
+    const exec: ExecFile = (_f, _a, _o, callback) => { callback(Object.assign(new Error("x"), { code: 5 }), "", "Not logged in for x; run: voxloom login"); return undefined }
+    const bot = new LocalVoxloomBot({ sidecar: { origin: "http://127.0.0.1:1", view: { state: "running" }, onChange: () => () => undefined } as unknown as SidecarManager, keys: new KeyHolder({ binary: () => "/bin/voxloom", execFile: exec }) })
+    await expect(bot.backend()).rejects.toMatchObject({ code: "unauthorized" })
+    expect((await bot.describe()).problem).toContain("voxloom login")
+  })
+
+  test("describe reports capabilities from meta()", async () => {
+    const { bot } = setup(["t1"])
+    expect(await bot.describe()).toMatchObject({ id: "voxloom", kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true } })
+  })
+})

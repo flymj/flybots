@@ -1,0 +1,117 @@
+# @voxloom/agent-client
+
+Zero-dependency client for the VoxLoom Agent API (`/api/agent/v1`): run one of your Agents from your own application and
+stream the answer. It uses only `fetch`, streams and `crypto.randomUUID`, so `@voxloom/agent-client` runs in Bun, Node 20+,
+an Electron main process and browsers. `@voxloom/agent-client/node` adds local discovery and is Node/Bun only.
+
+## Install
+
+Not published. Copy this directory, or depend on it by path: `"@voxloom/agent-client": "file:../voxloom/sdk/agent-client"`.
+It ships TypeScript source (erasable syntax only), which Bun and Node 22.6+ (`--experimental-strip-types`) load directly.
+
+## Use
+
+```ts
+import { createAgentClient, checkCompatible, run, isKind } from "@voxloom/agent-client";
+import { connect } from "@voxloom/agent-client/node"; // finds the local server and the saved login
+
+const client = await connect();                     // or createAgentClient({ origin, token })
+const [agent] = (await client.agents()).filter(a => a.callable.submitTask);
+const handle = await run(client, {
+  agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
+  input: "Summarise the selection",
+  context: [{ kind: "selection", label: "notes.md:1-9", text: selectedText }],
+});
+for await (const { event } of handle.events) {
+  if (isKind(event, "body.delta")) process.stdout.write(event.delta);
+  if (isKind(event, "question")) await client.reply(handle.run.taskId, { expectedRevision: (await client.getRun(handle.run.taskId)).revision, message: "yes" });
+}
+// or: const answer = await handle.text();
+```
+
+Events are the server's run-event log, in order and without duplicates; a dropped connection is resumed with
+`Last-Event-ID`. Unknown event kinds are passed through, so test `event.kind` and ignore what you do not know.
+Failures throw `AgentApiError` with a `code` from the closed `ERROR_CODES` list (the SDK itself adds `unsupported`, see `CLIENT_ERROR_CODES`).
+
+## Conversations
+
+Runs that name the same conversation continue one Agent session (the Agent remembers earlier turns). The id is yours
+(`[A-Za-z0-9._-]{1,64}`); a conversation belongs to one Agent and runs one turn at a time (`conversation_busy`).
+
+```ts
+import { conversation, supportsConversations } from "@voxloom/agent-client";
+if (!supportsConversations(await client.meta())) throw new Error("update VoxLoom");
+const chat = conversation(client, { ownerAccountId, agentId });   // pass an id to continue an earlier one
+await (await chat.send("My name is Ada")).text();
+await (await chat.send("What is my name?")).text();
+const turns = await chat.history();                               // client.conversations() lists them all
+```
+
+## Portable Agent bundles (revision 3)
+
+```ts
+import { supportsBundles } from "@voxloom/agent-client";
+if (supportsBundles(await client.meta())) {                       // needs a management-preset key; export needs you to own the Agent
+  const file = await client.exportBundle!(agent, { memory: "agent", knowledge: "describe" });   // { bytes, bundleId, sha256, filename }
+  const plan = await other.previewBundle!(file.bytes);             // what will be created / missing, plus plan.confirm
+  const imported = await other.importBundle!(file.bytes, { confirm: plan.confirm });           // a NEW Agent in the caller's account
+}
+```
+
+A bundle is integrity-checked (sha256-pinned) but not signed; it never contains credentials. See the VoxLoom README, "Moving an
+Agent between machines".
+
+## Talking to an A2A agent
+
+`@voxloom/agent-client/a2a` is a second backend behind the same `AgentBackend` interface, so `run()`, `conversation()` and
+`isKind()` work unchanged. It is a hand-written JSON-RPC + SSE client for A2A 1.0 (no `@a2a-js/sdk`, no dependencies, browser-safe).
+
+```ts
+import { run } from "@voxloom/agent-client";
+import { createA2aBackend } from "@voxloom/agent-client/a2a";
+
+// agentUrl is the Agent's A2A endpoint; its card is read from <agentUrl>/.well-known/agent-card.json
+const peer = createA2aBackend({ agentUrl: "https://host/a2a/agents/ID", token: "vlu_…" });
+const meta = await peer.meta();                       // { backend: "a2a", product: <card name>, api: { a2a: { protocolVersion } }, … }
+const [agent] = await peer.agents();                  // one entry, built from the card
+const handle = await run(peer, { agent, input: "Summarise the selection", context: [{ kind: "note", label: "n", text: "…" }] });
+for await (const { event } of handle.events) {
+  if (event.kind === "body.commit") console.log(event.text);               // committed bodies only
+  if (event.kind === "question") await peer.reply(handle.run.taskId, { expectedRevision: 0, message: "yes" });
+}
+// or: const answer = await handle.text();
+```
+
+`createA2aBackend({ agentUrl, token?, fetch?, card?, pollIntervalMs?, retryDelayMs? })`. The token is sent only to
+`agentUrl`'s origin: if the card names a different origin for its JSON-RPC interface it is ignored and `agentUrl` is used.
+
+| | Agent API (`createAgentClient`) | A2A (`createA2aBackend`) |
+|---|---|---|
+| Token deltas | `body.delta` events | no: only committed bodies (`body.commit`) |
+| Questions | `question` event, `reply` | `INPUT_REQUIRED` becomes a `question` event; `reply` sends a message to the task |
+| Approvals | `approve` | no: `approve()` throws `unsupported` (VoxLoom's A2A door reports `AUTH_REQUIRED`, shown as `waiting_for_approval`; the owner decides in the Console) |
+| Context items | structured, rendered by the server | no field in A2A: the SDK renders them into the message text with the same renderer (`renderRunInput`) |
+| Files | `files` on `startRun` | not in v1: `startRun` with `files` throws `unsupported` |
+| Conversations | shared Agent session, `conversations()` | `conversation` is the A2A `contextId`: it groups tasks (`conversationRuns` uses `ListTasks`); whether the peer remembers earlier turns is up to the peer (VoxLoom's A2A door does not: each task is a fresh run); `conversations()` throws `unsupported` |
+| Bundles | `exportBundle` / `previewBundle` / `importBundle` | absent |
+| Events | SSE, resumable with `Last-Event-ID` | SSE via `SubscribeToTask`, re-subscribed after a drop and de-duplicated; polls `GetTask` when the card does not advertise streaming |
+
+Notes: `readSeq` is assigned by the client (A2A has no event log), so `after` is best effort across processes. `revision`
+of a run is synthetic (it counts the changes this backend instance has seen) and `expectedRevision` is accepted and
+ignored. `idempotencyKey` becomes the message id. A rejected task is a failed run whose terminal event has code
+`not_started`. Failures throw `AgentApiError`: HTTP 401 `unauthorized`, 403 `not_granted`, JSON-RPC task-not-found
+`not_found`, unsupported operations `unsupported`, transport trouble and 5xx `unavailable` (status 0 when no answer arrived).
+`unsupported` is a client-side code (`CLIENT_ERROR_CODES`), not part of the server contract. `checkCompatible(meta)` is
+for the Agent API; for an A2A peer read `meta.backend` and `meta.api.a2a`.
+
+## Versioning
+
+The version is `<apiMajor>.<revision>.<patch>`. The major is the `v1` in the path; every additive server change bumps the
+revision. Call `checkCompatible(await client.meta())` once: the major must match, and the server's revision
+(`meta.api.agent.revision`) may be higher or lower than this SDK's `API_REVISION`, so do not rely on newer features
+without checking it.
+
+## Contract
+
+`docs/contracts/voxloom-agent-api.v1.json` in the VoxLoom repository lists the routes, error codes, event kinds and
+limits; `tests/agent-client-contract.test.ts` keeps this package's constants equal to it.

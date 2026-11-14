@@ -1,0 +1,36 @@
+// The status line in words: what the sidecar is doing, what is wrong and what to do about it.
+import type { AppStatus } from "../../shared/model.ts"
+import { modelFixCommand } from "./failure.ts"
+
+export type Tone = "ok" | "busy" | "warn" | "bad"
+export interface StatusLine { tone: Tone; text: string; detail?: string; /** A command the user can copy. */ command?: string; retry: boolean; openConsole: boolean }
+
+export function describeStatus(status: AppStatus | null): StatusLine {
+  if (status === null) return { tone: "busy", text: "Starting…", retry: false, openConsole: false }
+  const { sidecar } = status
+  const openConsole = status.consoleAvailable
+  switch (sidecar.state) {
+    case "not_installed":
+      return {
+        tone: "bad", text: "VoxLoom is not installed.", retry: true, openConsole: false,
+        detail: `Install it so that \`voxloom\` is on your PATH, or set voxloomBin in settings.json (or FLYBOTS_VOXLOOM_BIN). Looked in: ${(sidecar.searched ?? []).join("; ")}.`,
+      }
+    case "starting": return { tone: "busy", text: sidecar.reason === undefined ? "Starting VoxLoom…" : `Restarting VoxLoom (${sidecar.reason})…`, retry: false, openConsole: false }
+    case "failed": return { tone: "bad", text: "VoxLoom did not start.", ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true, openConsole: false }
+    case "already_running_elsewhere": return { tone: "warn", text: "Another VoxLoom holds this data directory but is not reachable yet.", detail: "Wait a moment, then retry.", retry: true, openConsole: false }
+    case "stopped": return { tone: "warn", text: "VoxLoom is stopped.", retry: true, openConsole: false }
+    case "attached":
+    case "running": {
+      const where = sidecar.state === "attached" ? "Connected to the VoxLoom that is already running" : "VoxLoom is running"
+      if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true, openConsole }
+      const ready = sidecar.ready
+      if (ready?.model === "missing") {
+        return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false, openConsole }
+      }
+      if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {
+        return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false, openConsole }
+      }
+      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false, openConsole }
+    }
+  }
+}

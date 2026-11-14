@@ -1,0 +1,355 @@
+// Sidecar manager: finds the `voxloom` binary, attaches to a VoxLoom that already runs or starts `voxloom up` itself,
+// and keeps it alive. Pure Node APIs, with `spawn`, `readEndpoint` and the clock injectable so tests need no Electron.
+//
+// States (SidecarStateName): not_installed | starting | attached | running | already_running_elsewhere |
+// failed(reason) | stopped. Rules that matter:
+//  - a server this manager did not start is `attached` and is never stopped, not even on quit;
+//  - the child we start holds a piped stdin open: `voxloom up --exit-with-parent` exits when it closes, so the sidecar
+//    cannot outlive the app even if the app is killed;
+//  - stdout is parsed line by line; only JSON `ready` / `already_running` events count, other lines are ignored;
+//  - an unexpected exit restarts with capped backoff; repeated immediate failures end in `failed` with the last
+//    stderr line, and only `retry()` leaves that state.
+import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process"
+import { accessSync, constants, statSync } from "node:fs"
+import { delimiter, isAbsolute, join } from "node:path"
+import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/voxloom-agent-client/src/node.ts"
+import type { ReadyInfo, SidecarView } from "../shared/model.ts"
+import { isLoopbackOrigin, lastLine } from "./origin.ts"
+
+export const BINARY_NAME = "voxloom"
+export const READY_TIMEOUT_MS = 45_000
+
+export interface Clock {
+  now(): number
+  setTimeout(handler: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+const systemClock: Clock = {
+  now: () => Date.now(),
+  setTimeout: (handler, ms) => setTimeout(handler, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+}
+
+export interface SidecarConfig {
+  /** `voxloomBin` from settings.json. */
+  binSetting?: string | undefined
+  /** Data directory (setting or FLYBOTS_VOXLOOM_DATA_DIR); undefined lets VoxLoom use its default. */
+  dataDir?: string | undefined
+  env: Readonly<Record<string, string | undefined>>
+  readyTimeoutMs?: number
+  /** After closing stdin, how long the child gets to exit by itself before SIGTERM; then the same before SIGKILL. */
+  stopGraceMs?: number
+  killGraceMs?: number
+  /** Restart delays by consecutive failure count (the last one repeats). */
+  backoffMs?: readonly number[]
+  /** Consecutive immediate failures after which the sidecar is `failed`. */
+  maxImmediateFailures?: number
+  /** A child that stays ready this long is considered healthy: the failure count resets. */
+  stableMs?: number
+  /** How often an attached server is checked for being still there. */
+  attachPollMs?: number
+  /** After `already_running`, how long to wait for the other instance's endpoint file. */
+  alreadyRunningWaitMs?: number
+}
+
+export interface SidecarDeps {
+  spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess
+  readEndpoint?: (options: { dataDir?: string }) => Endpoint | null
+  clock?: Clock
+  isExecutable?: (path: string) => boolean
+}
+
+// ---------------------------------------------------------------- binary lookup
+
+export const isExecutableFile = (path: string): boolean => {
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch { return false }
+}
+
+export type BinaryResolution = { path: string } | { searched: string[] }
+
+/** setting, then FLYBOTS_VOXLOOM_BIN, then `voxloom` on PATH. No shell is involved: PATH is split and probed here. */
+export function resolveBinary(input: { setting?: string | undefined; envValue?: string | undefined; pathEnv?: string | undefined; isExecutable?: (path: string) => boolean }): BinaryResolution {
+  const executable = input.isExecutable ?? isExecutableFile
+  const dirs = (input.pathEnv ?? "").split(delimiter).filter(Boolean)
+  const onPath = (name: string): string | null => {
+    for (const dir of dirs) { const candidate = join(dir, name); if (executable(candidate)) return candidate }
+    return null
+  }
+  const searched: string[] = []
+  const attempts: Array<[string, string | undefined]> = [["setting voxloomBin", input.setting], ["FLYBOTS_VOXLOOM_BIN", input.envValue]]
+  for (const [label, value] of attempts) {
+    if (value === undefined || value.trim() === "") continue
+    const trimmed = value.trim()
+    // A bare name is looked up on PATH; anything with a separator is taken as a path.
+    const found = isAbsolute(trimmed) || trimmed.includes("/") ? (executable(trimmed) ? trimmed : null) : onPath(trimmed)
+    if (found !== null) return { path: found }
+    searched.push(`${label}: ${trimmed}`)
+  }
+  const found = onPath(BINARY_NAME)
+  if (found !== null) return { path: found }
+  searched.push(`${BINARY_NAME} on PATH (${dirs.length} director${dirs.length === 1 ? "y" : "ies"})`)
+  return { searched }
+}
+
+// ---------------------------------------------------------------- manager
+
+const DEFAULT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
+
+function parseReady(event: Record<string, unknown>): { origin: string; ready: ReadyInfo } | null {
+  if (!isLoopbackOrigin(event.origin) || typeof event.executor !== "string") return null
+  if (event.model !== "ready" && event.model !== "missing") return null
+  if (event.agent !== null && typeof event.agent !== "string") return null
+  return { origin: event.origin, ready: { executor: event.executor, model: event.model, agent: event.agent } }
+}
+
+export class SidecarManager {
+  readonly #config: SidecarConfig
+  readonly #spawn: NonNullable<SidecarDeps["spawn"]>
+  readonly #readEndpoint: NonNullable<SidecarDeps["readEndpoint"]>
+  readonly #clock: Clock
+  readonly #isExecutable: (path: string) => boolean
+  readonly #listeners = new Set<(view: SidecarView) => void>()
+  readonly #waiters: Array<() => void> = []
+  readonly #timers = new Set<unknown>()
+  #view: SidecarView = { state: "stopped" }
+  #child: ChildProcess | null = null
+  /** Bumped by every start/stop: callbacks of an earlier lifecycle compare and give up. */
+  #generation = 0
+  #stopping = false
+  #failures = 0
+  #origin: string | null = null
+  #binary: string | null = null
+
+  constructor(config: SidecarConfig, deps: SidecarDeps = {}) {
+    this.#config = config
+    this.#spawn = deps.spawn ?? ((command, args, options) => nodeSpawn(command, args, options))
+    this.#readEndpoint = deps.readEndpoint ?? sdkReadEndpoint
+    this.#clock = deps.clock ?? systemClock
+    this.#isExecutable = deps.isExecutable ?? isExecutableFile
+  }
+
+  get view(): SidecarView { return this.#view }
+  /** The loopback origin of the VoxLoom in use (attached or started), or null. */
+  get origin(): string | null { return this.#view.state === "attached" || this.#view.state === "running" ? this.#origin : null }
+  /** The resolved `voxloom` binary, once found. */
+  get binary(): string | null { return this.#binary }
+  get dataDir(): string | undefined { return this.#config.dataDir }
+  /** Whether a child process started by this manager is alive. */
+  get hasChild(): boolean { return this.#child !== null && this.#child.exitCode === null && this.#child.signalCode === null }
+
+  onChange(listener: (view: SidecarView) => void): () => void {
+    this.#listeners.add(listener)
+    return () => { this.#listeners.delete(listener) }
+  }
+
+  /** Begins (or restarts) the lifecycle; resolves when the state first leaves `starting`. */
+  start(): Promise<SidecarView> {
+    this.#generation += 1
+    this.#stopping = false
+    this.#failures = 0
+    this.#clearTimers()
+    const settled = this.#settled()
+    this.#launch(this.#generation)
+    return settled
+  }
+
+  /** The user's Retry: a no-op unless the sidecar is in a state that can be left. */
+  retry(): Promise<SidecarView> {
+    const state = this.#view.state
+    if (state === "not_installed" || state === "failed" || state === "already_running_elsewhere" || state === "stopped") return this.start()
+    return Promise.resolve(this.#view)
+  }
+
+  /** Stops what this manager started (stdin close, SIGTERM, SIGKILL) and never touches an attached server. */
+  async stop(): Promise<void> {
+    this.#stopping = true
+    this.#generation += 1
+    this.#clearTimers()
+    const child = this.#child
+    this.#child = null
+    if (child !== null && child.exitCode === null && child.signalCode === null) await this.#terminate(child)
+    this.#origin = null
+    this.#set({ state: "stopped" })
+  }
+
+  // ------------------------------------------------------------ internals
+
+  #settled(): Promise<SidecarView> {
+    return new Promise((resolve) => { this.#waiters.push(() => resolve(this.#view)) })
+  }
+
+  #set(view: SidecarView): void {
+    this.#view = view
+    if (view.state !== "starting") for (const wake of this.#waiters.splice(0)) wake()
+    for (const listener of [...this.#listeners]) listener(view)
+  }
+
+  #after(ms: number, handler: () => void): unknown {
+    const handle = this.#clock.setTimeout(() => { this.#timers.delete(handle); handler() }, ms)
+    this.#timers.add(handle)
+    return handle
+  }
+
+  #cancel(handle: unknown): void {
+    this.#clock.clearTimeout(handle)
+    this.#timers.delete(handle)
+  }
+
+  #clearTimers(): void {
+    for (const handle of this.#timers) this.#clock.clearTimeout(handle)
+    this.#timers.clear()
+  }
+
+  #sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => { this.#after(ms, resolve) })
+  }
+
+  #launch(generation: number, note?: string): void {
+    if (generation !== this.#generation) return
+    this.#set(note === undefined ? { state: "starting" } : { state: "starting", reason: note })
+    const resolved = resolveBinary({ setting: this.#config.binSetting, envValue: this.#config.env.FLYBOTS_VOXLOOM_BIN, pathEnv: this.#config.env.PATH, isExecutable: this.#isExecutable })
+    if (!("path" in resolved)) {
+      this.#binary = null
+      this.#set({ state: "not_installed", searched: resolved.searched })
+      return
+    }
+    this.#binary = resolved.path
+    const endpoint = this.#endpoint()
+    if (endpoint !== null) { this.#attach(generation, endpoint); return }
+    this.#spawnChild(generation, resolved.path)
+  }
+
+  #endpoint(): Endpoint | null {
+    const found = this.#readEndpoint(this.#config.dataDir === undefined ? {} : { dataDir: this.#config.dataDir })
+    return found !== null && isLoopbackOrigin(found.origin) ? found : null
+  }
+
+  /** A server that was not started here: use it, watch it, and take over only if it disappears. */
+  #attach(generation: number, endpoint: Endpoint): void {
+    this.#origin = endpoint.origin
+    this.#set({ state: "attached" })
+    const poll = (): void => {
+      if (generation !== this.#generation) return
+      if (this.#endpoint() === null) { this.#origin = null; this.#launch(generation); return }
+      this.#after(this.#config.attachPollMs ?? 3_000, poll)
+    }
+    this.#after(this.#config.attachPollMs ?? 3_000, poll)
+  }
+
+  #spawnChild(generation: number, binary: string): void {
+    // `--data-dir` is a global option of voxloom and comes before the subcommand.
+    const args = [...(this.#config.dataDir === undefined ? [] : ["--data-dir", this.#config.dataDir]), "up", "--exit-with-parent", "--json", "--port", "0"]
+    let child: ChildProcess
+    try {
+      child = this.#spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...this.#config.env } as NodeJS.ProcessEnv, windowsHide: true, shell: false })
+    } catch (error) {
+      this.#set({ state: "failed", reason: `could not start ${binary}: ${(error as NodeJS.ErrnoException).code ?? "spawn failed"}` })
+      return
+    }
+    this.#child = child
+    let ready = false
+    let timedOut = false
+    let stderrTail = ""
+    let buffer = ""
+    let stableTimer: unknown = null
+    // stdin stays open on purpose: it is the lifeline. A write error (EPIPE after exit) is not interesting.
+    child.stdin?.on("error", () => undefined)
+
+    const readyTimer = this.#after(Math.min(this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS, READY_TIMEOUT_MS), () => {
+      if (ready || generation !== this.#generation) return
+      timedOut = true
+      child.kill("SIGTERM")
+      // A child that ignores SIGTERM must not hold the state machine hostage.
+      this.#after(this.#config.killGraceMs ?? 3_000, () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL") })
+    })
+
+    const onLine = (line: string): void => {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith("{")) return // banners and log lines are not events
+      let event: Record<string, unknown>
+      try { event = JSON.parse(trimmed) as Record<string, unknown> } catch { return }
+      if (event.event !== "ready" || ready || generation !== this.#generation) return
+      const parsed = parseReady(event)
+      if (parsed === null) return
+      ready = true
+      this.#cancel(readyTimer)
+      this.#origin = parsed.origin
+      this.#set({ state: "running", ready: parsed.ready })
+      stableTimer = this.#after(this.#config.stableMs ?? 15_000, () => { this.#failures = 0 })
+    }
+    child.stdout?.setEncoding("utf8")
+    child.stdout?.on("data", (chunk: string) => {
+      buffer += chunk
+      for (let newline = buffer.indexOf("\n"); newline >= 0; newline = buffer.indexOf("\n")) { onLine(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1) }
+      if (buffer.length > 65_536) buffer = "" // a runaway line without a newline is not an event
+    })
+    child.stderr?.setEncoding("utf8")
+    child.stderr?.on("data", (chunk: string) => { stderrTail = (stderrTail + chunk).slice(-4_096) })
+
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      if (generation !== this.#generation) return
+      this.#cancel(readyTimer)
+      this.#child = null
+      this.#origin = null
+      this.#set({ state: "failed", reason: `could not start ${binary}: ${error.code ?? error.message}` })
+    })
+    child.once("exit", (code, signal) => {
+      this.#cancel(readyTimer)
+      if (stableTimer !== null) this.#cancel(stableTimer)
+      if (generation !== this.#generation || this.#child !== child) return // stopped, restarted or replaced
+      this.#child = null
+      this.#origin = null
+      if (!ready && code === 7) { void this.#alreadyRunning(generation); return }
+      const reason = lastLine(stderrTail) || (timedOut ? `voxloom up did not report ready within ${Math.round((this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS) / 1000)} s` : `voxloom up exited (${code === null ? `signal ${signal}` : `code ${code}`})`)
+      this.#failed(generation, reason)
+    })
+  }
+
+  /** `voxloom up` exited 7: another instance owns the data directory. Use it once its endpoint file is readable. */
+  async #alreadyRunning(generation: number): Promise<void> {
+    const deadline = this.#clock.now() + (this.#config.alreadyRunningWaitMs ?? 5_000)
+    for (;;) {
+      if (generation !== this.#generation) return
+      const endpoint = this.#endpoint()
+      if (endpoint !== null) { this.#attach(generation, endpoint); return }
+      if (this.#clock.now() >= deadline) break
+      await this.#sleep(100)
+    }
+    if (generation === this.#generation) this.#set({ state: "already_running_elsewhere" })
+  }
+
+  /** An unexpected exit of a child we started: back off and restart, or give up after repeated immediate failures. */
+  #failed(generation: number, reason: string): void {
+    this.#failures += 1
+    if (this.#failures >= (this.#config.maxImmediateFailures ?? 3)) { this.#set({ state: "failed", reason }); return }
+    const backoff = this.#config.backoffMs ?? DEFAULT_BACKOFF_MS
+    const delay = backoff[Math.min(this.#failures - 1, backoff.length - 1)] ?? 1_000
+    this.#set({ state: "starting", reason: `restarting after: ${reason}` })
+    this.#after(delay, () => this.#launch(generation, `restarting after: ${reason}`))
+  }
+
+  #terminate(child: ChildProcess): Promise<void> {
+    return new Promise((resolve) => {
+      let done = false
+      const finish = (): void => { if (!done) { done = true; resolve() } }
+      child.once("exit", finish)
+      if (child.exitCode !== null || child.signalCode !== null) { finish(); return }
+      try { child.stdin?.end() } catch { /* already closed */ }
+      const grace = this.#config.stopGraceMs ?? 5_000
+      const killGrace = this.#config.killGraceMs ?? 3_000
+      setTimeout(() => {
+        if (done) return
+        child.kill("SIGTERM")
+        setTimeout(() => {
+          if (done) return
+          child.kill("SIGKILL")
+          setTimeout(finish, 1_000) // nothing more can be done; do not hang the quit
+        }, killGrace).unref?.()
+      }, grace).unref?.()
+    })
+  }
+}

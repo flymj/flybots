@@ -1,0 +1,141 @@
+// Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
+// with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
+// they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
+import { AgentApiError, checkCompatible, createAgentClient, supportsConversations, type AgentBackend, type EventsOptions, type LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { BotView } from "../shared/model.ts"
+import type { SidecarManager } from "./sidecar.ts"
+import type { KeyHolder } from "./voxloom-key.ts"
+
+export interface Bot {
+  readonly id: string
+  readonly kind: "voxloom" | "a2a"
+  readonly name: string
+  /** A usable backend, or an AgentApiError that says why not (not installed, not logged in, not running). */
+  backend(): Promise<AgentBackend>
+  /** After `unauthorized`: fetch a fresh credential. True when one was obtained and the call is worth retrying. */
+  refreshCredential(): Promise<boolean>
+  describe(): Promise<BotView>
+}
+
+export class BackendRegistry {
+  readonly #bots = new Map<string, Bot>()
+
+  constructor(bots: readonly Bot[]) { for (const bot of bots) this.#bots.set(bot.id, bot) }
+
+  list(): Bot[] { return [...this.#bots.values()] }
+  get(id: string): Bot | undefined { return this.#bots.get(id) }
+  has(id: string): boolean { return this.#bots.has(id) }
+  describeAll(): Promise<BotView[]> { return Promise.all(this.list().map((bot) => bot.describe())) }
+
+  /** Runs `fn`; on `unauthorized` refreshes the credential once and runs it again. A second `unauthorized` surfaces. */
+  async call<T>(botId: string, fn: (backend: AgentBackend) => Promise<T>): Promise<T> {
+    const bot = this.#require(botId)
+    try { return await fn(await bot.backend()) } catch (error) {
+      if (!isUnauthorized(error) || !(await bot.refreshCredential())) throw error
+    }
+    return await fn(await bot.backend())
+  }
+
+  /** The run's event stream with the same one-refresh rule, applied when the stream cannot be opened. */
+  async *events(botId: string, runId: string, options: EventsOptions = {}): AsyncGenerator<LoggedRunEvent> {
+    const bot = this.#require(botId)
+    let refreshed = false
+    let cursor = options.after
+    for (;;) {
+      let yielded = false
+      try {
+        const backend = await bot.backend()
+        for await (const logged of backend.events(runId, { ...(cursor === undefined ? {} : { after: cursor }), ...(options.signal === undefined ? {} : { signal: options.signal }) })) {
+          yielded = true
+          cursor = logged.readSeq
+          yield logged
+        }
+        return
+      } catch (error) {
+        // Only a failure to open the stream is retried; once events flowed, the SDK has already resumed what it could.
+        if (yielded || refreshed || !isUnauthorized(error) || !(await bot.refreshCredential())) throw error
+        refreshed = true
+      }
+    }
+  }
+
+  #require(botId: string): Bot {
+    const bot = this.#bots.get(botId)
+    if (bot === undefined) throw new AgentApiError("not_found", "No such bot.", 404)
+    return bot
+  }
+}
+
+const isUnauthorized = (error: unknown): boolean => error instanceof AgentApiError && error.code === "unauthorized"
+
+export interface LocalVoxloomDeps {
+  sidecar: SidecarManager
+  keys: KeyHolder
+  /** Injectable for tests. */
+  createClient?: typeof createAgentClient
+}
+
+export const LOCAL_VOXLOOM_ID = "voxloom"
+
+/** The VoxLoom this machine runs (started or attached by the sidecar manager), called with the local key. */
+export class LocalVoxloomBot implements Bot {
+  readonly id = LOCAL_VOXLOOM_ID
+  readonly kind = "voxloom" as const
+  readonly name = "VoxLoom"
+  readonly #deps: LocalVoxloomDeps
+  #built: { origin: string; token: string; client: AgentBackend } | null = null
+
+  constructor(deps: LocalVoxloomDeps) {
+    this.#deps = deps
+    // `voxloom up` rotates its local key on every start, so whatever was fetched before a (re)start is stale.
+    deps.sidecar.onChange((view) => { if (view.state === "running" || view.state === "attached") deps.keys.clear() })
+  }
+
+  async backend(): Promise<AgentBackend> {
+    const { sidecar, keys } = this.#deps
+    const origin = sidecar.origin
+    if (origin === null) throw new AgentApiError("unavailable", unavailableText(sidecar.view.state, sidecar.view.reason), 0)
+    let key = keys.current()
+    if (key === null || key.origin !== origin) {
+      const result = await keys.refresh()
+      if (!result.ok) throw new AgentApiError(result.reason === "not_logged_in" ? "unauthorized" : "unavailable", result.message, result.reason === "not_logged_in" ? 401 : 0)
+      key = result.key
+    }
+    if (this.#built === null || this.#built.origin !== key.origin || this.#built.token !== key.token) {
+      this.#built = { origin: key.origin, token: key.token, client: (this.#deps.createClient ?? createAgentClient)({ origin: key.origin, token: key.token }) }
+    }
+    return this.#built.client
+  }
+
+  async refreshCredential(): Promise<boolean> {
+    this.#built = null
+    return (await this.#deps.keys.refresh()).ok
+  }
+
+  async describe(): Promise<BotView> {
+    const base = { id: this.id, kind: this.kind, name: this.name }
+    try {
+      const meta = await (await this.backend()).meta()
+      const compatible = checkCompatible(meta)
+      if (!compatible.ok) return { ...base, capabilities: null, problem: `${compatible.reason} Update VoxLoom or this app.` }
+      const conversations = supportsConversations(meta)
+      return {
+        ...base,
+        capabilities: { conversations, approvals: true, streaming: true },
+        ...(conversations ? {} : { problem: "This VoxLoom is too old for conversations; update it (voxloom update)." }),
+      }
+    } catch (error) {
+      return { ...base, capabilities: null, problem: error instanceof AgentApiError ? error.message : "VoxLoom could not be reached." }
+    }
+  }
+}
+
+function unavailableText(state: string, reason: string | undefined): string {
+  switch (state) {
+    case "not_installed": return "VoxLoom is not installed."
+    case "starting": return "VoxLoom is starting."
+    case "failed": return `VoxLoom did not start${reason === undefined ? "" : `: ${reason}`}`
+    case "already_running_elsewhere": return "Another VoxLoom holds this data directory but is not reachable yet."
+    default: return "VoxLoom is not running."
+  }
+}

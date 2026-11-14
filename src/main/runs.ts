@@ -1,0 +1,189 @@
+// Live run streams. Starting a run (or attaching to an existing one) opens the backend's `events()` iterator here,
+// in the main process, and forwards every LoggedRunEvent unchanged to the renderer on the run's own channel, followed
+// by one `end` message (the final run view, or `{code, message}` if the stream broke).
+//
+// Rules:
+//  - one stream per run id; a second subscriber joins the live one and first gets a replay of what it missed. The
+//    replay comes from a bounded in-memory log; a run that outgrew the bound gives the late subscriber a stream of its
+//    own, replayed from the server's log (`events()` from the start), so memory stays bounded either way;
+//  - a stream nobody listens to stops: when the last sink is gone, or when nobody attached within a grace period
+//    after `start()`;
+//  - the renderer is untrusted and may vanish: a sink whose `send` reports false is dropped, and the stream with it.
+import type { AgentBackend, AgentRef, LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { runChannel } from "../shared/ipc.ts"
+import type { IpcError, RunStreamMessage, RunViewModel } from "../shared/model.ts"
+import type { BackendRegistry } from "./backends.ts"
+import { toIpcError, toRunView } from "./project.ts"
+
+export interface RunSink {
+  /** Delivers a message on a channel; false when the receiver is gone. */
+  send(channel: string, message: RunStreamMessage): boolean
+}
+
+export interface RunsOptions {
+  /** Events kept per live run for late subscribers. */
+  maxRetainedEvents?: number
+  /** After `start()`, how long the stream waits for the first subscriber. */
+  attachGraceMs?: number
+  /** After a cancel, how long the stream may stay open before it is aborted. */
+  cancelGraceMs?: number
+}
+
+class LiveStream {
+  readonly sinks = new Set<RunSink>()
+  readonly abort = new AbortController()
+  /** Null once the log outgrew its bound. */
+  log: LoggedRunEvent[] | null = []
+  ended: RunStreamMessage | null = null
+  graceTimer: ReturnType<typeof setTimeout> | null = null
+  cancelTimer: ReturnType<typeof setTimeout> | null = null
+  constructor(readonly botId: string, readonly runId: string, readonly shared: boolean) {}
+}
+
+export class Runs {
+  readonly #registry: BackendRegistry
+  readonly #maxRetained: number
+  readonly #attachGraceMs: number
+  readonly #cancelGraceMs: number
+  readonly #shared = new Map<string, LiveStream>()
+  readonly #all = new Set<LiveStream>()
+
+  constructor(registry: BackendRegistry, options: RunsOptions = {}) {
+    this.#registry = registry
+    this.#maxRetained = options.maxRetainedEvents ?? 20_000
+    this.#attachGraceMs = options.attachGraceMs ?? 15_000
+    this.#cancelGraceMs = options.cancelGraceMs ?? 10_000
+  }
+
+  /** Number of streams currently open (tests, and a guard against leaks). */
+  get open(): number { return this.#all.size }
+
+  /** Starts a run and begins streaming it. Nothing is sent until a subscriber attaches. */
+  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string }): Promise<RunViewModel> {
+    const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
+    const stream = this.#open(botId, run.taskId, true)
+    stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)
+    return toRunView(run)
+  }
+
+  /** Subscribes a sink to a run: live if it is running, otherwise a replay from the server's log that ends at once. */
+  attach(botId: string, runId: string, sink: RunSink): void {
+    let stream = this.#shared.get(runId)
+    if (stream !== undefined && stream.botId === botId && stream.log !== null && stream.ended === null) {
+      this.#join(stream, sink)
+      return
+    }
+    if (stream !== undefined && stream.ended !== null && stream.log !== null) {
+      // Finished moments ago and still retained: replay from memory rather than asking the server again.
+      this.#replay(stream, sink)
+      return
+    }
+    // No live stream, or one that outgrew its log: this subscriber gets its own, replayed by the backend from seq 0.
+    stream = this.#open(botId, runId, stream === undefined)
+    this.#join(stream, sink)
+  }
+
+  /** Asks the backend to cancel. The stream normally ends by itself with the terminal event; it is aborted if it does not. */
+  async cancel(botId: string, runId: string): Promise<RunViewModel> {
+    const run = await this.#registry.call(botId, (backend) => backend.cancel(runId))
+    for (const stream of this.#all) {
+      if (stream.runId !== runId || stream.cancelTimer !== null) continue
+      stream.cancelTimer = setTimeout(() => this.#close(stream), this.#cancelGraceMs)
+    }
+    return toRunView(run)
+  }
+
+  /** The renderer behind `sink` is gone (window closed, reloaded): drop it everywhere, stop streams nobody watches. */
+  detach(sink: RunSink): void {
+    for (const stream of [...this.#all]) {
+      if (stream.sinks.delete(sink) && stream.sinks.size === 0 && stream.graceTimer === null) this.#close(stream)
+    }
+  }
+
+  /** App quit: abort everything. */
+  stopAll(): void { for (const stream of [...this.#all]) this.#close(stream) }
+
+  // ------------------------------------------------------------ internals
+
+  #open(botId: string, runId: string, shared: boolean): LiveStream {
+    const stream = new LiveStream(botId, runId, shared)
+    this.#all.add(stream)
+    if (shared) this.#shared.set(runId, stream)
+    void this.#pump(stream)
+    return stream
+  }
+
+  #join(stream: LiveStream, sink: RunSink): void {
+    if (stream.graceTimer !== null) { clearTimeout(stream.graceTimer); stream.graceTimer = null }
+    // A replay and the registration happen in the same tick, so no event can fall between them.
+    if (!this.#replay(stream, sink)) return
+    if (stream.ended === null) stream.sinks.add(sink)
+  }
+
+  /** Sends what the stream has logged so far (and its end, if over). False when the sink is gone. */
+  #replay(stream: LiveStream, sink: RunSink): boolean {
+    const channel = runChannel(stream.runId)
+    for (const event of stream.log ?? []) {
+      if (!sink.send(channel, { type: "event", event })) { stream.sinks.delete(sink); this.#closeIfUnwatched(stream); return false }
+    }
+    if (stream.ended !== null && !sink.send(channel, stream.ended)) return false
+    return true
+  }
+
+  #closeIfUnwatched(stream: LiveStream): void {
+    if (stream.sinks.size === 0 && stream.graceTimer === null && stream.ended === null) this.#close(stream)
+  }
+
+  #broadcast(stream: LiveStream, message: RunStreamMessage): void {
+    const channel = runChannel(stream.runId)
+    for (const sink of [...stream.sinks]) if (!sink.send(channel, message)) stream.sinks.delete(sink)
+    if (stream.sinks.size === 0 && stream.graceTimer === null && message.type === "event") this.#close(stream)
+  }
+
+  async #pump(stream: LiveStream): Promise<void> {
+    let end: RunStreamMessage
+    try {
+      for await (const logged of this.#registry.events(stream.botId, stream.runId, { signal: stream.abort.signal })) {
+        if (stream.log !== null) {
+          if (stream.log.length >= this.#maxRetained) stream.log = null
+          else stream.log.push(logged)
+        }
+        this.#broadcast(stream, { type: "event", event: logged })
+        if (stream.abort.signal.aborted) return
+      }
+      end = { type: "end", run: await this.#finalView(stream), error: null }
+    } catch (error) {
+      if (stream.abort.signal.aborted) return // stopped on purpose: nobody is waiting for an end message
+      end = { type: "end", run: null, error: toIpcError(error) satisfies IpcError }
+    }
+    if (stream.abort.signal.aborted) return
+    stream.ended = end
+    this.#broadcast(stream, end)
+    this.#finish(stream)
+  }
+
+  async #finalView(stream: LiveStream): Promise<RunViewModel | null> {
+    try { return toRunView(await this.#registry.call(stream.botId, (backend: AgentBackend) => backend.getRun(stream.runId))) } catch { return null }
+  }
+
+  /** The stream is over: free it. A retained log lingers briefly so a subscriber arriving now still gets the replay. */
+  #finish(stream: LiveStream): void {
+    stream.sinks.clear()
+    if (stream.graceTimer !== null) clearTimeout(stream.graceTimer)
+    if (stream.cancelTimer !== null) clearTimeout(stream.cancelTimer)
+    stream.graceTimer = stream.cancelTimer = null
+    this.#all.delete(stream)
+    if (stream.log === null && this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
+    else if (stream.log !== null) setTimeout(() => { if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId) }, 5_000).unref?.()
+  }
+
+  #close(stream: LiveStream): void {
+    stream.abort.abort()
+    stream.sinks.clear()
+    if (stream.graceTimer !== null) clearTimeout(stream.graceTimer)
+    if (stream.cancelTimer !== null) clearTimeout(stream.cancelTimer)
+    stream.graceTimer = stream.cancelTimer = null
+    this.#all.delete(stream)
+    if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
+  }
+}

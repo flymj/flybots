@@ -1,0 +1,303 @@
+{
+  "agentRowKeys": [
+    "access",
+    "agentId",
+    "callable",
+    "enabled",
+    "kind",
+    "name",
+    "ownerAccountId",
+    "ref",
+    "revision",
+    "serviceProfile"
+  ],
+  "agentRowOptionalKeys": [
+    "entry",
+    "modelSource",
+    "ownerLabel"
+  ],
+  "basePath": "/api/agent/v1",
+  "bundles": {
+    "exportHeaders": [
+      "content-disposition",
+      "x-voxloom-bundle-id",
+      "x-voxloom-bundle-sha256"
+    ],
+    "extension": ".vxagent",
+    "importQuery": [
+      "confirm",
+      "model",
+      "kb.<index>"
+    ],
+    "knowledgeModes": [
+      "none",
+      "describe"
+    ],
+    "maxBytes": 75497472,
+    "mediaType": "application/vnd.voxloom.agent-bundle+zip",
+    "memoryModes": [
+      "none",
+      "agent",
+      "agent+person"
+    ],
+    "requestMediaTypes": [
+      "application/octet-stream",
+      "application/vnd.voxloom.agent-bundle+zip"
+    ],
+    "schema": "voxloom.agent-bundle.v1"
+  },
+  "capabilities": {
+    "approvals": true,
+    "bundles": true,
+    "context": true,
+    "conversations": true,
+    "events": "sse",
+    "files": true,
+    "runs": true,
+    "tokenStreaming": true
+  },
+  "context": {
+    "kinds": [
+      "file",
+      "note",
+      "selection"
+    ],
+    "maxItems": 8,
+    "maxLabelChars": 200,
+    "maxTextChars": 32000,
+    "maxTotalTextChars": 64000,
+    "renderedInputMaxBytes": 65536
+  },
+  "conversations": {
+    "historyRowKeys": [
+      "input",
+      "run"
+    ],
+    "idPattern": "^[A-Za-z0-9._-]{1,64}$",
+    "listRowKeys": [
+      "agent",
+      "busy",
+      "createdAt",
+      "id",
+      "lastActivityAt",
+      "runCount",
+      "title"
+    ],
+    "page": {
+      "default": 50,
+      "max": 200
+    },
+    "scanRuns": 1000,
+    "titleMaxChars": 80
+  },
+  "errors": [
+    {
+      "code": "confirmation_mismatch",
+      "status": 409
+    },
+    {
+      "code": "confirmation_required",
+      "status": 409
+    },
+    {
+      "code": "conversation_busy",
+      "status": 409
+    },
+    {
+      "code": "events_expired",
+      "status": 410
+    },
+    {
+      "code": "idempotency_conflict",
+      "status": 409
+    },
+    {
+      "code": "internal_error",
+      "status": 500
+    },
+    {
+      "code": "invalid_request",
+      "status": 400
+    },
+    {
+      "code": "method_not_allowed",
+      "status": 405
+    },
+    {
+      "code": "not_found",
+      "status": 404
+    },
+    {
+      "code": "not_granted",
+      "status": 403
+    },
+    {
+      "code": "payload_too_large",
+      "status": 413
+    },
+    {
+      "code": "revision_conflict",
+      "status": 409
+    },
+    {
+      "code": "scope_required",
+      "status": 403
+    },
+    {
+      "code": "unauthorized",
+      "status": 401
+    },
+    {
+      "code": "unavailable",
+      "status": 503
+    },
+    {
+      "code": "unsupported_media_type",
+      "status": 415
+    }
+  ],
+  "files": {
+    "maxFileBytes": 524288,
+    "maxFiles": 8,
+    "maxTotalBytes": 2097152
+  },
+  "limits": {
+    "idempotencyKey": 200,
+    "input": 64000,
+    "reply": 4000
+  },
+  "revision": 3,
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/agents",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/agents/:ownerAccountId/:agentId/bundle",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/bundles/import",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/bundles/preview",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/conversations",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/conversations/:id/runs",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/meta",
+      "auth": false
+    },
+    {
+      "method": "POST",
+      "path": "/runs",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/runs/:id",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/runs/:id/approvals/:approvalId",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/runs/:id/cancel",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/runs/:id/events",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/runs/:id/reply",
+      "auth": true
+    }
+  ],
+  "runEvents": {
+    "kinds": [
+      "body.commit",
+      "body.delta",
+      "body.reset",
+      "body.start",
+      "question",
+      "stage",
+      "status",
+      "terminal"
+    ],
+    "stageCodes": [
+      "reply_started",
+      "run_started",
+      "tool_batch",
+      "tool_batch_done"
+    ],
+    "statusCodes": [
+      "received",
+      "running",
+      "waiting_account",
+      "waiting_approval",
+      "waiting_input"
+    ],
+    "terminalCodes": [
+      "cancelled",
+      "completed",
+      "failed",
+      "not_started",
+      "partial",
+      "stream_lost"
+    ]
+  },
+  "runViewKeys": [
+    "agent",
+    "approvals",
+    "attention",
+    "attentionSource",
+    "cancellationRequested",
+    "collaboration",
+    "conversation",
+    "createdAt",
+    "input",
+    "mcpApprovals",
+    "question",
+    "result",
+    "revision",
+    "revokedAt",
+    "selfApprovals",
+    "status",
+    "taskId",
+    "team",
+    "title"
+  ],
+  "sse": {
+    "eventNames": [
+      "error",
+      "run"
+    ],
+    "keepaliveMs": 8000,
+    "resume": [
+      "Last-Event-ID",
+      "after"
+    ]
+  },
+  "version": 1
+}

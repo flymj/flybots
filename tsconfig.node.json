@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2023"], "types": ["bun", "node"] },
+  "include": ["src/main", "src/preload", "src/shared", "src/renderer/state", "vendor/voxloom-agent-client/src", "scripts", "tests"],
+  "exclude": ["scripts/e2e-smoke.mts"]
+}

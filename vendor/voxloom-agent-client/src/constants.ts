@@ -1,0 +1,32 @@
+// Constants of Agent API v1. Duplicated from the server on purpose (this package is copyable and imports nothing from
+// the repository); tests/agent-client-contract.test.ts pins every one of them to docs/contracts/voxloom-agent-api.v1.json.
+
+export const API_BASE_PATH = "/api/agent/v1";
+export const API_MAJOR = 1;
+/** The contract revision this SDK was written against; a server may report a higher or lower one. */
+export const API_REVISION = 3;
+
+/** Closed error code set of v1: removing or renaming one needs v2, additions bump the revision. */
+export const ERROR_CODES = [
+  "unauthorized", "not_found", "invalid_request", "payload_too_large", "unsupported_media_type", "method_not_allowed", "not_granted",
+  "idempotency_conflict", "revision_conflict", "confirmation_required", "confirmation_mismatch", "scope_required", "conversation_busy", "events_expired",
+  "unavailable", "internal_error",
+] as const;
+export type ErrorCode = typeof ERROR_CODES[number];
+
+export const RUN_EVENT_KINDS = ["status", "stage", "body.start", "body.delta", "body.reset", "body.commit", "question", "terminal"] as const;
+export const SSE_EVENT_NAMES = { run: "run", error: "error" } as const;
+/** Conversation ids: the server refuses anything else with invalid_request. */
+export const CONVERSATION_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u;
+export const CONTEXT_KINDS = ["selection", "file", "note"] as const;
+/** Portable Agent bundle (`voxloom.agent-bundle.v1`). */
+export const BUNDLE_MEDIA_TYPE = "application/vnd.voxloom.agent-bundle+zip";
+export const BUNDLE_MEMORY_MODES = ["none", "agent", "agent+person"] as const;
+export const BUNDLE_KNOWLEDGE_MODES = ["none", "describe"] as const;
+
+/**
+ * Codes the SDK itself raises on the client, outside the server contract (which stays closed). `unsupported`: the
+ * backend cannot do what was asked (the A2A backend has no approvals, files or bundles). `unavailable` with status 0 is
+ * the existing transport-failure convention and is part of ERROR_CODES.
+ */
+export const CLIENT_ERROR_CODES = ["unsupported"] as const;

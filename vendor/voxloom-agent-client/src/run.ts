@@ -1,0 +1,75 @@
+import { API_MAJOR } from "./constants.ts";
+import type { AgentBackend, AgentRef, ConversationTurn, LoggedRunEvent, Meta, RunContextItem, RunFile, RunView, StartRunInput } from "./types.ts";
+
+export interface RunHandle {
+  run: RunView;
+  /** Each iteration opens a fresh stream that replays the run's log from its first event. */
+  events: AsyncIterable<LoggedRunEvent>;
+  /** Drains the events and returns the final answer text. */
+  text(): Promise<string>;
+}
+
+/** Starts a run, generating an idempotency key when the input has none. */
+export async function run(backend: AgentBackend, input: StartRunInput, options: { signal?: AbortSignal } = {}): Promise<RunHandle> {
+  const started = await backend.startRun({ ...input, idempotencyKey: input.idempotencyKey ?? crypto.randomUUID() });
+  const open = (): AsyncIterable<LoggedRunEvent> => backend.events(started.taskId, options.signal === undefined ? {} : { signal: options.signal });
+  return {
+    run: started,
+    events: { [Symbol.asyncIterator]: () => open()[Symbol.asyncIterator]() },
+    async text() {
+      const committed = new Map<string, { text: string; progress: boolean }>();
+      let resultOutputId: string | undefined;
+      for await (const { event } of open()) {
+        if (event.kind === "body.commit") committed.set(String(event.outputId), { text: String(event.text), progress: event.purpose === "progress" });
+        else if (event.kind === "terminal" && typeof event.resultOutputId === "string") resultOutputId = event.resultOutputId;
+      }
+      const named = resultOutputId === undefined ? undefined : committed.get(resultOutputId);
+      if (named !== undefined) return named.text;
+      const last = [...committed.values()].reverse().find(body => !body.progress);
+      if (last !== undefined) return last.text;
+      return (await backend.getRun(started.taskId)).result?.text ?? "";
+    },
+  };
+}
+
+/** Major must match; the server's revision may be higher or lower, so read `meta.api.agent.revision` before using newer features. */
+export function checkCompatible(meta: Meta): { ok: true } | { ok: false; reason: string } {
+  if (meta?.backend === "a2a") return { ok: false, reason: "This peer speaks A2A, not the VoxLoom Agent API." };
+  const major = meta?.api?.agent?.major;
+  if (typeof major !== "number") return { ok: false, reason: "The server does not report an Agent API version." };
+  if (major !== API_MAJOR) return { ok: false, reason: `The server speaks Agent API v${major}; this client speaks v${API_MAJOR}.` };
+  return { ok: true };
+}
+
+/** True when the server offers conversations (API revision 2 or the `conversations` capability). */
+export function supportsConversations(meta: Meta): boolean {
+  return meta?.capabilities?.conversations === true || (meta?.api?.agent?.revision ?? 0) >= 2;
+}
+
+/** True when the server offers portable Agent bundles (API revision 3 or the `bundles` capability). */
+export function supportsBundles(meta: Meta): boolean {
+  return meta?.capabilities?.bundles === true || (meta?.api?.agent?.revision ?? 0) >= 3;
+}
+
+export interface Conversation {
+  id: string;
+  /** Sends the next turn. The server runs one turn at a time: a send while the previous run is unfinished throws `conversation_busy`. */
+  send(input: string, options?: { context?: RunContextItem[]; files?: RunFile[]; idempotencyKey?: string; signal?: AbortSignal }): Promise<RunHandle>;
+  /** The turns so far, oldest first (empty before the first send). */
+  history(options?: { limit?: number }): Promise<ConversationTurn[]>;
+}
+
+/** A conversation with one Agent. Without an id a UUID is generated; keep it to continue the conversation later. */
+export function conversation(backend: AgentBackend, agent: AgentRef, id: string = crypto.randomUUID()): Conversation {
+  return {
+    id,
+    send: (input, options = {}) => {
+      const { signal, ...rest } = options;
+      return run(backend, { agent, input, conversation: id, ...rest }, signal === undefined ? {} : { signal });
+    },
+    async history(options) {
+      try { return (await backend.conversationRuns(id, options)).runs; }
+      catch (error) { if ((error as { code?: unknown } | null)?.code === "not_found") return []; throw error; }
+    },
+  };
+}

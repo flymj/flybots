@@ -1,0 +1,288 @@
+import { describe, expect, test } from "bun:test"
+import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
+import { appReducer, conversationRows, initialState, type AppState } from "../src/renderer/state/app-state.ts"
+import { activeTurn, chatReducer, composerGate, emptyChat, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { shouldSend } from "../src/renderer/state/composer.ts"
+import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
+import { renderMarkdown } from "../src/renderer/state/markdown.ts"
+import { describeStatus } from "../src/renderer/state/status-text.ts"
+import type { AgentView, AppStatus, ConversationView, LoggedRunEvent, RunViewModel } from "../src/shared/model.ts"
+
+const text = (state: AnswerState): string[] => displayBlocks(state).map((block) => `${block.kind}${block.streaming ? "~" : ""}:${block.text}`)
+
+describe("answer stream", () => {
+  test("deltas append and show as streaming; the commit replaces them", () => {
+    let s = applyDelta(emptyAnswer, "o1", "Hel")
+    s = applyDelta(s, "o1", "lo")
+    expect(text(s)).toEqual(["answer~:Hello"])
+    s = applyCommit(s, "o1", "Hello there", false)
+    expect(text(s)).toEqual(["answer:Hello there"])
+  })
+
+  test("reset retracts what streamed; the new stream starts clean", () => {
+    let s = applyDelta(emptyAnswer, "o1", "wrong start")
+    s = applyReset(s, "o1")
+    expect(text(s)).toEqual([])
+    s = applyDelta(s, "o1", "right")
+    expect(text(s)).toEqual(["answer~:right"])
+  })
+
+  test("a commit that is not a continuation of what streamed replaces it (no leftover streamed text)", () => {
+    let s = applyDelta(emptyAnswer, "o1", "draft text")
+    s = applyCommit(s, "o1", "completely different", false)
+    expect(text(s)).toEqual(["answer:completely different"])
+  })
+
+  test("a progress commit is a dim note, not part of the answer", () => {
+    let s = applyDelta(emptyAnswer, "p1", "Looking into it")
+    s = applyCommit(s, "p1", "Looking into it", true)
+    expect(text(s)).toEqual(["progress:Looking into it"])
+    expect(hasAnswer(s)).toBe(false)
+    s = applyCommit(applyDelta(s, "o2", "Done."), "o2", "Done.", false)
+    expect(text(s)).toEqual(["progress:Looking into it", "answer:Done."])
+  })
+
+  test("the final answer committed twice (model turn, then result) is shown once", () => {
+    let s = applyCommit(emptyAnswer, "turn-1", "The answer.", false)
+    s = applyCommit(s, "result", "The answer.", false)
+    expect(text(s)).toEqual(["answer:The answer."])
+    expect(finalText(s, "result")).toBe("The answer.")
+    // ...also with a progress note in between, as `voxloom ask` treats it.
+    let t = applyCommit(emptyAnswer, "turn-1", "A", false)
+    t = applyCommit(t, "p", "note", true)
+    t = applyCommit(t, "result", "A", false)
+    expect(text(t)).toEqual(["answer:A", "progress:note"])
+  })
+
+  test("new output after a commit is a new block; different text is not deduplicated", () => {
+    let s = applyCommit(emptyAnswer, "o1", "First.", false)
+    s = applyCommit(applyDelta(s, "o2", "Sec"), "o2", "Second.", false)
+    expect(text(s)).toEqual(["answer:First.", "answer:Second."])
+  })
+
+  test("finalText: the named output wins, else the last non-progress commit", () => {
+    let s = applyCommit(emptyAnswer, "a", "one", false)
+    s = applyCommit(s, "b", "two", false)
+    s = applyCommit(s, "c", "note", true)
+    expect(finalText(s)).toBe("two")
+    expect(finalText(s, "a")).toBe("one")
+    expect(finalText(emptyAnswer)).toBeUndefined()
+  })
+})
+
+const ev = (readSeq: number, event: Record<string, unknown> & { kind: string }): LoggedRunEvent => ({ readSeq, at: readSeq, event })
+const view = (partial: Partial<RunViewModel> = {}): RunViewModel => ({ runId: "r1", status: "running", revision: 1, title: "t", input: "hi", question: null, resultText: null, approvals: [], cancellationRequested: false, conversation: "c1", createdAt: 1, ...partial })
+const run = (actions: ChatAction[], from: ChatState = emptyChat): ChatState => actions.reduce(chatReducer, from)
+const started = (): ChatState => run([{ type: "sending", key: "k1", input: "hi" }, { type: "started", key: "k1", run: view() }])
+
+describe("chat reducer", () => {
+  test("send, stream, complete", () => {
+    let s = run([{ type: "sending", key: "k1", input: "hi" }])
+    expect(s.turns[0]).toMatchObject({ status: "starting", runId: null })
+    expect(composerGate(s)).toMatchObject({ enabled: false, canCancel: false })
+    s = chatReducer(s, { type: "started", key: "k1", run: view() })
+    expect(s.turns[0]).toMatchObject({ runId: "r1", status: "running" })
+    expect(runsToFollow(s)).toEqual(["r1"])
+    s = run([
+      { type: "event", runId: "r1", event: ev(1, { kind: "stage", code: "reply_started" }) },
+      { type: "event", runId: "r1", event: ev(2, { kind: "body.delta", outputId: "o", delta: "Hi " }) },
+      { type: "event", runId: "r1", event: ev(3, { kind: "body.commit", outputId: "o", text: "Hi there" }) },
+      { type: "event", runId: "r1", event: ev(4, { kind: "body.commit", outputId: "result", text: "Hi there" }) },
+      { type: "event", runId: "r1", event: ev(5, { kind: "terminal", code: "completed", resultOutputId: "result" }) },
+    ], s)
+    expect(s.turns[0]!.status).toBe("completed")
+    expect(text(s.turns[0]!.answer)).toEqual(["answer:Hi there"])
+    expect(composerGate(s).enabled).toBe(true)
+    // The stream is still followed until its end message arrives, then it is not.
+    expect(runsToFollow(s)).toEqual(["r1"])
+    s = chatReducer(s, { type: "end", runId: "r1", run: view({ status: "completed", resultText: "Hi there" }), error: null })
+    expect(runsToFollow(s)).toEqual([])
+    expect(text(s.turns[0]!.answer)).toEqual(["answer:Hi there"]) // the final view did not add the answer again
+  })
+
+  test("question, reply, continue", () => {
+    let s = run([{ type: "event", runId: "r1", event: ev(1, { kind: "question", text: "Which one?", interaction: { token: "t", choices: ["A", "B"] } }) }], started())
+    expect(s.turns[0]).toMatchObject({ status: "waiting_input", question: { text: "Which one?", choices: ["A", "B"] } })
+    expect(composerGate(s)).toMatchObject({ enabled: false, canCancel: true })
+    expect(composerGate(s).reason).toContain("waiting for your answer")
+    // The reply returns a fresh view; then the run works again and the question goes away.
+    s = chatReducer(s, { type: "run", run: view({ status: "running", revision: 3 }) })
+    expect(s.turns[0]).toMatchObject({ status: "running", question: null })
+    s = chatReducer(s, { type: "event", runId: "r1", event: ev(2, { kind: "body.delta", outputId: "o", delta: "ok" }) })
+    expect(s.turns[0]!.status).toBe("running")
+  })
+
+  test("a replayed question that was answered long ago does not reopen the card", () => {
+    const s = run([
+      { type: "event", runId: "r1", event: ev(1, { kind: "question", text: "Which?" }) },
+      { type: "event", runId: "r1", event: ev(2, { kind: "status", code: "running" }) },
+      { type: "event", runId: "r1", event: ev(3, { kind: "body.commit", outputId: "o", text: "Done" }) },
+    ], started())
+    expect(s.turns[0]).toMatchObject({ status: "running", question: null })
+  })
+
+  test("approval: waiting, then the fresh view lists it, then running", () => {
+    let s = run([{ type: "event", runId: "r1", event: ev(1, { kind: "status", code: "waiting_approval" }) }], started())
+    expect(s.turns[0]!.status).toBe("waiting_approval")
+    expect(composerGate(s).reason).toContain("approval")
+    s = chatReducer(s, { type: "run", run: view({ status: "waiting_for_approval", approvals: [{ approvalId: "a1", target: "Send mail", consoleOnly: false }] }) })
+    expect(s.turns[0]!.status).toBe("waiting_approval")
+    expect(s.turns[0]!.run?.approvals).toHaveLength(1)
+    s = chatReducer(s, { type: "run", run: view({ status: "running", revision: 5 }) })
+    expect(s.turns[0]!.status).toBe("running")
+  })
+
+  test("busy: one active turn blocks the composer, a terminal one does not", () => {
+    const s = started()
+    expect(activeTurn(s)?.key).toBe("k1")
+    expect(composerGate(s)).toMatchObject({ enabled: false, canCancel: true })
+    const done = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
+    expect(composerGate(done)).toEqual({ enabled: true, reason: null, canCancel: false })
+  })
+
+  test("cancel: the request is reflected, the terminal event ends the turn as cancelled", () => {
+    let s = chatReducer(started(), { type: "run", run: view({ cancellationRequested: true }) })
+    expect(composerGate(s).canCancel).toBe(false) // already asked
+    s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "cancelled" }) })
+    expect(s.turns[0]).toMatchObject({ status: "cancelled", failure: null })
+  })
+
+  test("a failed run carries its reason; a model-less failure becomes guidance", () => {
+    const s = chatReducer(started(), { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "failed", reasonCode: "personal_model_unavailable" }) })
+    expect(s.turns[0]).toMatchObject({ status: "failed", failure: { code: "failed", reasonCode: "personal_model_unavailable" } })
+    const words = describeFailure(s.turns[0]!.failure!, "/data/vox")
+    expect(words.title).toContain("no usable model")
+    expect(words.fix).toContain('voxloom --data-dir "/data/vox" provisions add-provider')
+    expect(modelFixCommand(null)).toBe("voxloom provisions add-provider --provider ID --label TEXT --base-url URL --api-key KEY --models ID,ID")
+  })
+
+  test("errors: a refused send removes the optimistic turn and leaves a notice; a broken stream is shown on the turn", () => {
+    let s = run([{ type: "sending", key: "k2", input: "again" }, { type: "send_failed", key: "k2", error: { code: "conversation_busy", message: "busy" } }])
+    expect(s.turns).toHaveLength(0)
+    expect(s.notice?.code).toBe("conversation_busy")
+    s = chatReducer(s, { type: "dismiss_notice" })
+    expect(s.notice).toBeNull()
+    s = chatReducer(started(), { type: "end", runId: "r1", run: null, error: { code: "unavailable", message: "lost" } })
+    expect(s.turns[0]).toMatchObject({ streamError: { code: "unavailable" }, streamEnded: true })
+    expect(runsToFollow(s)).toEqual([])
+  })
+
+  test("history seeds finished turns with their answer and keeps unfinished ones followable", () => {
+    const s = chatReducer(emptyChat, { type: "history", turns: [
+      { input: "q1", run: view({ runId: "a", status: "completed", resultText: "A1" }) },
+      { input: "q2", run: view({ runId: "b", status: "waiting_for_input", question: "Sure?" }) },
+    ] })
+    expect(s.turns.map((t) => [t.input, t.status])).toEqual([["q1", "completed"], ["q2", "waiting_input"]])
+    expect(text(s.turns[0]!.answer)).toEqual(["answer:A1"])
+    expect(s.turns[1]!.question).toEqual({ text: "Sure?", choices: [] })
+    expect(runsToFollow(s)).toEqual(["b"])
+  })
+})
+
+describe("composer keys", () => {
+  const key = (over: Partial<Parameters<typeof shouldSend>[0]> = {}) => ({ key: "Enter", shiftKey: false, isComposing: false, ...over })
+  test("Enter sends, Shift+Enter does not", () => {
+    expect(shouldSend(key(), "hello", true)).toBe(true)
+    expect(shouldSend(key({ shiftKey: true }), "hello", true)).toBe(false)
+  })
+  test("never while an IME is composing (isComposing, or the legacy keyCode 229)", () => {
+    expect(shouldSend(key({ isComposing: true }), "你好", true)).toBe(false)
+    expect(shouldSend(key({ keyCode: 229 }), "你好", true)).toBe(false)
+  })
+  test("not when disabled, empty, or another key", () => {
+    expect(shouldSend(key(), "hello", false)).toBe(false)
+    expect(shouldSend(key(), "   ", true)).toBe(false)
+    expect(shouldSend(key({ key: "a" }), "hello", true)).toBe(false)
+  })
+})
+
+const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Assistant", enabled: true, callable: true, ...over })
+const conv = (id: string, last: number, busy = false): ConversationView => ({ id, agent: { ownerAccountId: "o", agentId: "a" }, title: `t-${id}`, runCount: 1, createdAt: 1, lastActivityAt: last, busy })
+
+describe("app state", () => {
+  test("agents: the first callable one is selected and kept across refreshes", () => {
+    let s = appReducer(initialState, { type: "agents", agents: [agent({ ref: "x/n", callable: false }), agent()] })
+    expect(s.selectedAgentRef).toBe("o/a")
+    s = appReducer(s, { type: "agents", agents: [agent({ ref: "z/z", agentId: "z" }), agent()] })
+    expect(s.selectedAgentRef).toBe("o/a")
+  })
+
+  test("conversation rows: server rows and drafts, newest first, with the busy dot from either side", () => {
+    let s: AppState = appReducer(initialState, { type: "agents", agents: [agent()] })
+    s = appReducer(s, { type: "conversations", conversations: [conv("old", 10), conv("busy", 5, true)] })
+    s = appReducer(s, { type: "new_conversation", id: "draft", agentRef: "o/a", now: 100 })
+    expect(s.selectedConversation).toBe("draft")
+    let rows = conversationRows(s, 200)
+    expect(rows.map((r) => [r.id, r.draft, r.busy])).toEqual([["draft", true, false], ["old", false, false], ["busy", false, true]])
+    // Sending in the draft makes it a titled, busy row; the server listing it later replaces the draft.
+    s = appReducer(s, { type: "chat", conversationId: "draft", action: { type: "sending", key: "k", input: "first question" } })
+    rows = conversationRows(s, 200)
+    expect(rows[0]).toMatchObject({ id: "draft", title: "first question", busy: true, draft: false })
+    s = appReducer(s, { type: "conversations", conversations: [conv("draft", 300, true), conv("old", 10)] })
+    expect(s.drafts).toEqual([])
+    expect(conversationRows(s, 200).map((r) => r.id)).toEqual(["draft", "old"])
+  })
+
+  test("conversations of another Agent are not listed", () => {
+    let s = appReducer(initialState, { type: "agents", agents: [agent()] })
+    s = appReducer(s, { type: "conversations", conversations: [{ ...conv("x", 1), agent: { ownerAccountId: "o", agentId: "other" } }] })
+    expect(conversationRows(s, 1)).toEqual([])
+  })
+})
+
+const status = (over: Partial<AppStatus> & { sidecar: AppStatus["sidecar"] }): AppStatus => ({ login: "ok", consoleAvailable: true, dataDir: null, versions: { app: "0", sdk: "1.3.1", apiMajor: 1, apiRevision: 3 }, ...over })
+
+describe("status line", () => {
+  test("not installed says so, where it looked, and offers Retry", () => {
+    const line = describeStatus(status({ sidecar: { state: "not_installed", searched: ["voxloom on PATH (3 directories)"] }, consoleAvailable: false }))
+    expect(line).toMatchObject({ tone: "bad", retry: true, text: "VoxLoom is not installed." })
+    expect(line.detail).toContain("voxloom on PATH (3 directories)")
+  })
+  test("missing model shows the add-provider fix, with the data dir when one is set", () => {
+    const line = describeStatus(status({ sidecar: { state: "running", ready: { executor: "connected", model: "missing", agent: "Assistant" } }, dataDir: "/d" }))
+    expect(line.tone).toBe("warn")
+    expect(line.command).toBe('voxloom --data-dir "/d" provisions add-provider --provider ID --label TEXT --base-url URL --api-key KEY --models ID,ID')
+    expect(line.detail).toContain("restart")
+  })
+  test("running, attached, failed, not logged in", () => {
+    expect(describeStatus(status({ sidecar: { state: "running", ready: { executor: "connected", model: "ready", agent: "Assistant" } } }))).toMatchObject({ tone: "ok", text: "VoxLoom is running · Agent: Assistant" })
+    expect(describeStatus(status({ sidecar: { state: "attached" } })).text).toContain("already running")
+    expect(describeStatus(status({ sidecar: { state: "failed", reason: "boom" } }))).toMatchObject({ tone: "bad", detail: "boom", retry: true })
+    expect(describeStatus(status({ sidecar: { state: "running" }, login: "not_logged_in" })).command).toBe("voxloom login")
+    expect(describeStatus(null).text).toBe("Starting…")
+  })
+})
+
+describe("markdown", () => {
+  test("raw HTML is escaped and dangerous links are not links", () => {
+    const html = renderMarkdown('<script>alert(1)</script> <img src=x onerror=alert(1)> [a](javascript:alert(1)) [b](https://example.com) ![i](https://example.com/x.png)')
+    expect(html).not.toContain("<script")
+    expect(html).not.toContain("<img")
+    expect(html).not.toContain('href="javascript')
+    expect(html).toContain('href="https://example.com"')
+  })
+})
+
+describe("chat reducer: a run view that is ahead of its events", () => {
+  test("a run already failed when started still takes its reason from the events", () => {
+    let s = run([{ type: "sending", key: "k1", input: "hi" }, { type: "started", key: "k1", run: view({ status: "failed" }) }])
+    expect(s.turns[0]).toMatchObject({ status: "failed", failure: null })
+    s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "failed", reasonCode: "personal_model_unavailable" }) })
+    expect(s.turns[0]!.failure?.reasonCode).toBe("personal_model_unavailable")
+  })
+  test("a run already completed when started shows its streamed answer once, and the final view does not add it again", () => {
+    let s = run([{ type: "sending", key: "k1", input: "hi" }, { type: "started", key: "k1", run: view({ status: "completed", resultText: "Hello" }) }])
+    s = run([
+      { type: "event", runId: "r1", event: ev(1, { kind: "body.commit", outputId: "o", text: "Hello" }) },
+      { type: "event", runId: "r1", event: ev(2, { kind: "terminal", code: "completed" }) },
+      { type: "end", runId: "r1", run: view({ status: "completed", resultText: "Hello" }), error: null },
+    ], s)
+    expect(text(s.turns[0]!.answer)).toEqual(["answer:Hello"])
+  })
+  test("if the stream breaks, the final view supplies the answer and a generic failure", () => {
+    const done = run([{ type: "sending", key: "k1", input: "hi" }, { type: "started", key: "k1", run: view({ status: "running" }) }, { type: "end", runId: "r1", run: view({ status: "completed", resultText: "From view" }), error: null }])
+    expect(text(done.turns[0]!.answer)).toEqual(["answer:From view"])
+    const failed = run([{ type: "sending", key: "k1", input: "hi" }, { type: "started", key: "k1", run: view() }, { type: "end", runId: "r1", run: view({ status: "failed" }), error: null }])
+    expect(failed.turns[0]!.failure).toEqual({ code: "failed" })
+  })
+})
