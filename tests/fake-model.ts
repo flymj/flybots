@@ -1,0 +1,90 @@
+// A scripted local OpenAI-compatible endpoint (`/v1/chat/completions`, streaming and not) that stands in for a real model in
+// tests/integration-real-model-plumbing.test.ts. It is NOT a model: it recognises the test's fixed sentences and answers with the tool calls a
+// competent model would make, so that the flow's plumbing (Add a model, creation, run driver, Change polling, approve/undo/reject, leak scan) runs
+// without a key. It proves nothing about how a real model follows the onboarding note or the tool surface.
+import { appendFileSync } from "node:fs"
+
+interface Message { role: string; content?: unknown; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; tool_call_id?: string }
+interface Request { model?: string; stream?: boolean; messages: Message[]; tools?: Array<{ function: { name: string } }> }
+
+export interface FakeModel { url: string; requests: number; stop(): void }
+
+const text = (content: unknown): string => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (typeof part === "object" && part !== null && "text" in part ? String((part as { text: unknown }).text) : "")).join("\n") : "")
+
+/** VoxLoom names control tools `voxloom_admin_<tool>_<12 hex>`. */
+const toolNamed = (request: Request, name: string): string | undefined => request.tools?.map((t) => t.function.name).find((n) => new RegExp(`^voxloom_admin_${name}_[0-9a-f]{12}$`, "u").test(n))
+
+export function startFakeModel(options: { selfName: string; log?: string }): FakeModel {
+  const state = { requests: 0 }
+  const decide = (request: Request): { content: string } | { call: { name: string; args: unknown } } => {
+    const last = request.messages.map((m, i) => ({ m, i })).filter(({ m }) => m.role === "user").at(-1)
+    const ask = text(last?.m.content)
+    const trail = request.messages.slice((last?.i ?? 0) + 1)
+    const results = trail.filter((m) => m.role === "tool").map((m) => text(m.content))
+    const done = (label: string): { content: string } => ({ content: label })
+    const agentRow = (name: string): { ref: string; revision: number } | null => {
+      const raw = results.find((r) => r.includes(name))
+      if (raw === undefined) return null
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        const rows: Array<Record<string, any>> = JSON.parse(JSON.stringify(parsed), (_k, v) => v) as never
+        const find = (node: unknown): { ref: string; revision: number } | null => {
+          if (Array.isArray(node)) { for (const item of node) { const hit = find(item); if (hit) return hit } return null }
+          if (node !== null && typeof node === "object") {
+            const o = node as Record<string, any>
+            if (o.name === name && typeof o.ref === "string" && typeof o.revision === "number") return { ref: o.ref, revision: o.revision }
+            for (const v of Object.values(o)) { const hit = find(v); if (hit) return hit }
+          }
+          return null
+        }
+        void rows
+        return find(parsed)
+      } catch { return null }
+    }
+    const viaAgents = (name: string, tool: string, args: (row: { ref: string; revision: number }) => Record<string, unknown>): { content: string } | { call: { name: string; args: unknown } } => {
+      const row = agentRow(name)
+      if (row === null) return trail.length > 0 ? done(`I could not find ${name}.`) : { call: { name: toolNamed(request, "list_agents") ?? "list_agents", args: {} } }
+      const target = toolNamed(request, tool) ?? tool
+      const called = trail.some((m) => m.tool_calls?.some((c) => c.function.name === target))
+      return called ? done("Done.") : { call: { name: target, args: args(row) } }
+    }
+    const rename = /rename yourself to "([^"]+)"/u.exec(ask)
+    const removal = /delete the Agent named "([^"]+)"/u.exec(ask)
+    if (/get to know me/u.test(ask)) return done("Nice to meet you. What is your name, and how should I address you?")
+    if (/My name is Mei Lin/u.test(ask)) {
+      return viaAgents(options.selfName, "update_agent", (row) => ({ ref: row.ref, expectedRevision: row.revision, instructions: "You are Pilot, the personal planning Agent of Mei Lin, who prefers to be called Mei. You help Mei plan her work week: calendar, priorities and short summaries. Answer in plain text, in no more than five lines, with the next action first, and never use emoji." }))
+    }
+    if (rename !== null) return viaAgents(options.selfName, "update_agent", (row) => ({ ref: row.ref, expectedRevision: row.revision, name: rename[1] }))
+    if (removal !== null) return viaAgents(removal[1]!, "delete_agent", (row) => ({ ref: row.ref, expectedRevision: row.revision }))
+    if (/second model provider/u.test(ask)) {
+      const searched = trail.some((m) => m.tool_calls?.some((c) => c.function.name === toolNamed(request, "search")))
+      const invoked = trail.some((m) => m.tool_calls?.some((c) => c.function.name === toolNamed(request, "invoke")))
+      if (invoked) return done("I asked for the provider to be added; you will be asked for the key when you approve.")
+      if (!searched) return { call: { name: toolNamed(request, "search") ?? "search", args: { query: "add a model provider", area: "models" } } }
+      return { call: { name: toolNamed(request, "invoke") ?? "invoke", args: { tool: "add_model_provider", args: { providerId: "backup-provider", label: "Backup", baseUrl: "https://backup.example.invalid/v1", apiFormat: "openai", models: ["backup-1"] } } } }
+    }
+    return done("Understood.")
+  }
+
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const body = await req.text()
+      if (options.log !== undefined) appendFileSync(options.log, `${body}\n----\n`)
+      const request = JSON.parse(body) as Request
+      state.requests += 1
+      const decision = request.tools === undefined || request.tools.length === 0 ? { content: "Understood." } : decide(request)
+      const calls = "call" in decision ? [{ index: 0, id: `call_${state.requests}`, type: "function", function: { name: decision.call.name, arguments: JSON.stringify(decision.call.args) } }] : undefined
+      const delta = calls === undefined ? { role: "assistant", content: (decision as { content: string }).content } : { role: "assistant", content: null, tool_calls: calls }
+      const finish = calls === undefined ? "stop" : "tool_calls"
+      if (request.stream === true) {
+        const chunk = (d: unknown, f: string | null = null): string => `data: ${JSON.stringify({ id: "fake", object: "chat.completion.chunk", created: 1, model: request.model, choices: [{ index: 0, delta: d, finish_reason: f }] })}\n\n`
+        return new Response(chunk(delta) + chunk({}, finish) + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+      }
+      const { tool_calls, ...message } = delta as { tool_calls?: unknown; role: string; content: unknown }
+      return Response.json({ id: "fake", object: "chat.completion", created: 1, model: request.model, choices: [{ index: 0, message: calls === undefined ? message : { ...message, tool_calls: (tool_calls as typeof calls)!.map(({ index: _i, ...c }) => c) }, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })
+    },
+  })
+  return { url: `http://127.0.0.1:${server.port}/v1`, get requests() { return state.requests }, stop: () => { void server.stop(true) } }
+}

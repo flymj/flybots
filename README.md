@@ -156,6 +156,25 @@ bun run smoke:package           # installs that archive into a temp HOME and dri
 bun run sync:agent-client       # re-vendor the SDK from ../voxloom (commit the result)
 ```
 
+### Real-model integration test (opt-in)
+
+`tests/integration-real-model.test.ts` puts a real model in the loop against a real `voxloom up`: Add a model, New Agent, the setup interview
+that ends in a proposed-instructions Change, management by conversation (a direct undoable rename, a confirm-tier delete that stays pending, a
+`search` + `invoke` of `add_model_provider` that ends as a pending Change with a secret field). It is skipped, with its reason in the suite title,
+unless all of these are set; nothing is started when it is skipped.
+
+```bash
+FLYBOTS_REAL_MODEL_BASE_URL=https://provider.example/v1 \
+FLYBOTS_REAL_MODEL_API_KEY=... FLYBOTS_REAL_MODEL_ID=model-id \
+bun test tests/integration-real-model.test.ts
+```
+
+Optional: `FLYBOTS_REAL_MODEL_PROVIDER_ID`, `FLYBOTS_REAL_MODEL_LABEL`; budgets `FLYBOTS_REAL_MODEL_READY_MS` (60000), `_TURN_MS` (90000),
+`_SETUP_TURNS` (12), `_STEP_TURNS` (4), `_TOTAL_MS` (600000). The key reaches VoxLoom only through the secure-input service and is never printed;
+at the end the test asserts it is in no captured output, no log line and no file except VoxLoom's `provisions.json`. The model-dependent
+assertions are marked `[model]` in `tests/real-model-flow.ts`. `tests/integration-real-model-plumbing.test.ts` runs the same flow against a scripted
+local endpoint (`tests/fake-model.ts`) to check the test's own plumbing; it says nothing about a real model.
+
 ## Security model
 
 1. The renderer runs with `contextIsolation`, no Node integration and a sandbox, under a CSP with no remote content and no inline script or style.
