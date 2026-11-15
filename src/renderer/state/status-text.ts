@@ -3,9 +3,10 @@ import type { AppStatus } from "../../shared/model.ts"
 import { modelFixCommand } from "./failure.ts"
 
 export type Tone = "ok" | "busy" | "warn" | "bad"
-export interface StatusLine { tone: Tone; text: string; detail?: string; /** A command the user can copy. */ command?: string; retry: boolean; openConsole: boolean }
+export interface StatusLine { tone: Tone; text: string; detail?: string; /** A command the user can copy. */ command?: string; retry: boolean; openConsole: boolean; /** The line offers the in-app Add a model button. */ addModel?: boolean }
 
-export function describeStatus(status: AppStatus | null): StatusLine {
+/** `canAddModel`: this server can take a model from Flybots (capability `changeFields`); the no-model line then offers the button. */
+export function describeStatus(status: AppStatus | null, options: { canAddModel?: boolean } = {}): StatusLine {
   if (status === null) return { tone: "busy", text: "Starting…", retry: false, openConsole: false }
   const { sidecar } = status
   const openConsole = status.consoleAvailable
@@ -27,6 +28,7 @@ export function describeStatus(status: AppStatus | null): StatusLine {
       if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true, openConsole }
       const ready = sidecar.ready
       if (ready?.model === "missing") {
+        if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Add one here, or run this in a terminal. VoxLoom picks it up within a few seconds.", retry: false, openConsole, addModel: true }
         return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false, openConsole }
       }
       if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {

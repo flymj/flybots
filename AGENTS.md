@@ -9,10 +9,15 @@ model, the IPC surface or how credentials are held.
 
 ## Invariants
 
-- The renderer never holds a key or an origin it can call. Every agent call
-  goes through the main process over the typed IPC surface in
-  `src/shared/ipc.ts`; the renderer runs with `contextIsolation`, no Node
-  integration and a sandbox.
+- The renderer never holds a credential the app keeps, or an origin it can
+  call. Every agent call goes through the main process over the typed IPC
+  surface in `src/shared/ipc.ts`; the renderer runs with `contextIsolation`, no
+  Node integration and a sandbox. The one exception is the secure-input window
+  (its own sandboxed frame, opened by the main process for one pending Change
+  with `fields`): a secret the user types there exists in that page until
+  submit, goes to the main process once over the one submit channel only that
+  window is served, and is never stored, logged, echoed or sent to any other
+  window.
 - The app never embeds or imports VoxLoom source. It starts the `voxloom`
   binary (`voxloom up --exit-with-parent --json`) or attaches to one already
   running, and stops only a sidecar it started itself. A VoxLoom bundled in the package is started only after its sha256

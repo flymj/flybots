@@ -28,22 +28,37 @@ function toItems(items: unknown): ChangeItemView[] {
 }
 
 const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set(["create_agent", "delete_agent"])
-/** The instructions row of an Agent edit: the server writes its labels in its own words (Chinese today), so both spellings count. */
-const isInstructionsItem = (item: unknown): boolean => {
-  const label = (item as { label?: unknown } | null)?.label
-  return typeof label === "string" && (label.includes("指令") || /instructions?/iu.test(label))
+
+/**
+ * How a server's Change items are read. A server that advertises `changeFields` (Agent API 1.4.3) writes `key` and `field` on every item, and
+ * those are the only things the app matches on. `legacyLabels` is for a server that has `changes` but not `changeFields` (VoxLoom before V4),
+ * whose items have only host wording: there, and only there, an instructions row is recognised by its label.
+ */
+export interface ItemReading { legacyLabels?: boolean }
+
+const isInstructionsItem = (item: unknown, reading: ItemReading): boolean => {
+  const raw = (item ?? {}) as { field?: unknown; label?: unknown }
+  if (typeof raw.field === "string") return raw.field === "instructions"
+  if (reading.legacyLabels !== true) return false
+  return typeof raw.label === "string" && (raw.label.includes("指令") || /instructions?/iu.test(raw.label))
 }
-/** What the app acts on, from the tool (which never crosses): see ChangeView.affects. */
-function affectsOf(raw: Record<string, unknown>): ChangeView["affects"] {
+/** What the app acts on, from the tool (which never crosses) and the items' machine fields: see ChangeView.affects. */
+function affectsOf(raw: Record<string, unknown>, reading: ItemReading): ChangeView["affects"] {
   const tool = raw.tool
   if (typeof tool !== "string") return null
   if (AGENT_LIST_TOOLS.has(tool)) return "agents"
-  if (tool === "update_agent" && Array.isArray(raw.items) && raw.items.some(isInstructionsItem)) return "instructions"
+  if (tool === "update_agent" && Array.isArray(raw.items) && raw.items.some((item) => isInstructionsItem(item, reading))) return "instructions"
   return null
 }
 
+/** The Agent a Change targets, when the server says (machine field; absent for platform tools such as add_model_provider). */
+export function changeAgentOf(change: ChangeInfo): { ownerAccountId: string; agentId: string } | null {
+  const agent = (change as { agent?: { ownerAccountId?: unknown; agentId?: unknown } }).agent
+  return typeof agent?.ownerAccountId === "string" && typeof agent.agentId === "string" ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null
+}
+
 /** A Change as the card shows it: only host-written fields; the tool name and arguments never cross. */
-export function toChangeView(change: ChangeInfo): ChangeView {
+export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): ChangeView {
   const raw = change as unknown as Record<string, unknown>
   const state = (CHANGE_STATES as readonly unknown[]).includes(raw.state) ? raw.state as ChangeStateName : "unknown"
   const fields = (Array.isArray(raw.fields) ? raw.fields : []).slice(0, 20).flatMap((field: unknown): ChangeFieldView[] => {
@@ -58,7 +73,7 @@ export function toChangeView(change: ChangeInfo): ChangeView {
   const outcome = str(raw.outcome, 2_000)
   return {
     changeId: text(raw.changeId, 128),
-    affects: affectsOf(raw),
+    affects: affectsOf(raw, reading),
     origin: raw.origin === "model" ? "model" : "app",
     ...(runId === undefined ? {} : { runId }),
     summary: text(raw.summary, 2_000),
@@ -74,7 +89,7 @@ export function toChangeView(change: ChangeInfo): ChangeView {
   }
 }
 
-export interface ProjectionFeatures { hostApprovals?: boolean }
+export interface ProjectionFeatures { hostApprovals?: boolean; changeFields?: boolean }
 
 /** Typed detail of a host approval, from the SDK's typed infos; null when the item does not carry the fields. */
 function detailOf(item: ApprovalInfo): ApprovalDetail | undefined {
@@ -131,7 +146,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     cancellationRequested: run.cancellationRequested === true,
     conversation: typeof run.conversation === "string" ? run.conversation : null,
     createdAt: Number(run.createdAt) || 0,
-    changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map(toChangeView),
+    changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true })),
   }
 }
 

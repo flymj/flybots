@@ -6,7 +6,7 @@ import { checkAccelerator } from "./accelerator.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
-import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -33,6 +33,17 @@ export const MAX_SKILLS = 100
 export const OPAQUE_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
 /** The digest a Change decision quotes: opaque to the page, which passes back exactly what the server gave it. */
 export const CHANGE_DIGEST = /^[A-Za-z0-9._:+/=-]{1,256}$/u
+/** A secure-input request id: 128 random bits as hex, minted by the main process for one Change. */
+export const SECURE_REQUEST_ID = /^[0-9a-f]{32}$/u
+/** An owner field's name as the server declares it (`apiKey`), and the most that one secret value may hold (Agent API: 1-8192 characters). */
+export const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u
+export const SECRET_VALUE_MAX = 8_192
+export const MAX_SECURE_FIELDS = 8
+/** The Add a model dialog's argument names (the schema's property names) and its bounds. */
+export const MODEL_ARG_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
+export const MODEL_ARGS_MAX = 12
+export const MODEL_TEXT_MAX = 2_000
+export const MODEL_LIST_MAX = 32
 
 // ---------------------------------------------------------------- channels
 
@@ -78,6 +89,12 @@ export const CHANNELS = {
   skillsList: "flybots:skills.list",
   onboardingList: "flybots:onboarding.list",
   onboardingSet: "flybots:onboarding.set",
+  modelsSpec: "flybots:models.spec",
+  modelsAdd: "flybots:models.add",
+  secureOpen: "flybots:secure.open",
+  secureRequest: "flybots:secure.request",
+  secureSubmit: "flybots:secure.submit",
+  secureCancel: "flybots:secure.cancel",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -87,6 +104,10 @@ export const EVENT_STATUS_CHANGED = "flybots:app.statusChanged"
 export const EVENT_OPEN_CONVERSATION = "flybots:app.openConversation"
 /** Main to the quick-ask window: it was just shown (focus the input, refresh). */
 export const EVENT_QUICK_SHOWN = "flybots:quick.shown"
+/** Main to the secure-input window: a request was opened for it (read it with `secure.request`). */
+export const EVENT_SECURE_REQUESTED = "flybots:secure.requested"
+/** Main to the chat window: the secure-input window ended for a Change (applied, cancelled, expired, not applied). */
+export const EVENT_SECURE_ENDED = "flybots:secure.ended"
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
 
@@ -143,6 +164,17 @@ export interface Payloads {
   [CHANNELS.onboardingList]: undefined
   /** `on`: the conversation is in setup mode (the main process then attaches the interview note to its runs); off ends it. */
   [CHANNELS.onboardingSet]: { conversationId: string; on: boolean }
+  /** The Add a model form, built from what the server says the tool takes. */
+  [CHANNELS.modelsSpec]: { botId: string }
+  /** The non-secret arguments. The page never names a tool: this call is the one Change the main process creates, then it opens the secure-input window for the key. */
+  [CHANNELS.modelsAdd]: { botId: string; values: ModelAddValues }
+  /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
+  [CHANNELS.secureOpen]: { botId: string; changeId: string }
+  /** Secure-input window only: the one request it was opened for. */
+  [CHANNELS.secureRequest]: undefined
+  /** Secure-input window only: the typed values, once, to the main process. Never echoed, stored or logged. */
+  [CHANNELS.secureSubmit]: { requestId: string; values: Record<string, string> }
+  [CHANNELS.secureCancel]: { requestId: string }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -186,15 +218,23 @@ export interface Responses {
   [CHANNELS.skillsList]: SkillsListOutcome
   [CHANNELS.onboardingList]: OnboardingState
   [CHANNELS.onboardingSet]: OnboardingState
+  [CHANNELS.modelsSpec]: ModelSpecOutcome
+  [CHANNELS.modelsAdd]: ModelAddOutcome
+  [CHANNELS.secureOpen]: SecureOpenOutcome
+  /** Null when the request ended (answered, cancelled or expired) or there is none. */
+  [CHANNELS.secureRequest]: SecureRequestView | null
+  [CHANNELS.secureSubmit]: SecureSubmitOutcome
+  [CHANNELS.secureCancel]: null
 }
 
 // ---------------------------------------------------------------- surfaces
 
-/** The two pages of the app. A channel is served only to the surfaces listed for it: the quick-ask window cannot add bots or change settings. */
-export type Surface = "main" | "quick"
+/** The pages of the app. A channel is served only to the surfaces listed for it: the quick-ask window cannot add bots or change settings, and only the secure-input window can submit a secret. */
+export type Surface = "main" | "quick" | "secure"
 const BOTH: readonly Surface[] = ["main", "quick"]
 const MAIN: readonly Surface[] = ["main"]
 const QUICK: readonly Surface[] = ["quick"]
+const SECURE: readonly Surface[] = ["secure"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
@@ -208,6 +248,10 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
   [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
+  // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
+  // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
+  [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.secureOpen]: MAIN,
+  [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
 }
 
 // ---------------------------------------------------------------- validators
@@ -317,6 +361,41 @@ function skillNames(value: unknown): string[] {
 }
 
 const bundleHandle = (value: unknown): string => pattern(value, "handle", BUNDLE_HANDLE)
+
+/** The non-secret arguments of Add a model: names from the schema, each a bounded string or a bounded list of strings. */
+function modelValues(raw: unknown): ModelAddValues {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new IpcValidationError("values: an object is required")
+  const entries = Object.entries(raw as Rec)
+  if (entries.length > MODEL_ARGS_MAX) throw new IpcValidationError("values: too many fields")
+  const out: ModelAddValues = {}
+  for (const [name, value] of entries) {
+    if (!MODEL_ARG_NAME.test(name)) throw new IpcValidationError("values: a field name is not valid")
+    if (typeof value === "string") { out[name] = text(value, name, MODEL_TEXT_MAX, { empty: true }); continue }
+    if (!Array.isArray(value)) throw new IpcValidationError(`${name} must be text or a list of text`)
+    if (value.length > MODEL_LIST_MAX) throw new IpcValidationError(`${name}: at most ${MODEL_LIST_MAX} entries`)
+    out[name] = value.map((entry) => text(entry, name, 200, { empty: true }))
+  }
+  return out
+}
+
+/**
+ * The values a secure-input submit carries: field name to secret, each a string of 1 to 8192 characters. Every error here names a
+ * field or a limit and never a value: the page's typed secret must not come back in a message.
+ */
+function secretValues(raw: unknown): Record<string, string> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new IpcValidationError("values: an object is required")
+  const entries = Object.entries(raw as Rec)
+  if (entries.length === 0 || entries.length > MAX_SECURE_FIELDS) throw new IpcValidationError(`values: between 1 and ${MAX_SECURE_FIELDS} fields are required`)
+  const out: Record<string, string> = {}
+  for (const [name, value] of entries) {
+    if (!FIELD_NAME.test(name)) throw new IpcValidationError("values: a field name is not valid")
+    if (typeof value !== "string") throw new IpcValidationError(`${name} must be a string`)
+    if (value.trim() === "") throw new IpcValidationError(`${name} must not be empty`)
+    if (Array.from(value).length > SECRET_VALUE_MAX) throw new IpcValidationError(`${name} is too long (at most ${SECRET_VALUE_MAX} characters)`)
+    out[name] = value
+  }
+  return out
+}
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
   [CHANNELS.appStatus]: nothing,
@@ -448,6 +527,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (typeof r.on !== "boolean") throw new IpcValidationError("on must be true or false")
     return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
   },
+  [CHANNELS.modelsSpec]: (raw) => ({ botId: opaque(record(raw, "models.spec", ["botId"]).botId, "botId") }),
+  [CHANNELS.modelsAdd]: (raw) => { const r = record(raw, "models.add", ["botId", "values"]); return { botId: opaque(r.botId, "botId"), values: modelValues(r.values) } },
+  [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
+  [CHANNELS.secureRequest]: nothing,
+  [CHANNELS.secureSubmit]: (raw) => { const r = record(raw, "secure.submit", ["requestId", "values"]); return { requestId: pattern(r.requestId, "requestId", SECURE_REQUEST_ID), values: secretValues(r.values) } },
+  [CHANNELS.secureCancel]: (raw) => ({ requestId: pattern(record(raw, "secure.cancel", ["requestId"]).requestId, "requestId", SECURE_REQUEST_ID) }),
   [CHANNELS.quickOpen]: (raw) => {
     const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -510,6 +595,17 @@ export interface FlybotsApi {
   /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */
   onboarding(): Promise<Result<OnboardingState>>
   setOnboarding(conversationId: string, on: boolean): Promise<Result<OnboardingState>>
+  /** Add a model (design D4): the form's fields as the server describes them, then the non-secret values. The key is typed in the secure-input window, never here. */
+  modelSpec(botId: string): Promise<Result<ModelSpecOutcome>>
+  addModel(botId: string, values: ModelAddValues): Promise<Result<ModelAddOutcome>>
+  /** Opens the secure-input window for a pending Change with fields. */
+  openSecureInput(botId: string, changeId: string): Promise<Result<SecureOpenOutcome>>
+  /** Secure-input window only. `secureSubmit` hands the typed values to the main process once; the page keeps nothing of them afterwards. */
+  secureRequest(): Promise<Result<SecureRequestView | null>>
+  secureSubmit(requestId: string, values: Record<string, string>): Promise<Result<SecureSubmitOutcome>>
+  secureCancel(requestId: string): Promise<Result<null>>
+  onSecureRequested(listener: () => void): () => void
+  onSecureEnded(listener: (ended: SecureEndedView) => void): () => void
   onOpenConversation(listener: (target: OpenTarget) => void): () => void
   onQuickShown(listener: () => void): () => void
   onStatus(listener: (status: AppStatus) => void): () => void
@@ -519,9 +615,10 @@ export interface FlybotsApi {
 /** Whether the main process sends this frame's calls to the handlers: only the app's own page. */
 export const isTrustedSenderUrl = (frameUrl: string | undefined, pageUrl: string): boolean => frameUrl !== undefined && frameUrl === pageUrl
 
-/** Which of the app's two pages a frame is, or null for anything else. The answer decides which channels are served. */
-export function surfaceOfUrl(frameUrl: string | undefined, pages: { main: string; quick: string }): Surface | null {
+/** Which of the app's three pages a frame is, or null for anything else. The answer decides which channels are served. */
+export function surfaceOfUrl(frameUrl: string | undefined, pages: { main: string; quick: string; secure: string }): Surface | null {
   if (isTrustedSenderUrl(frameUrl, pages.main)) return "main"
   if (isTrustedSenderUrl(frameUrl, pages.quick)) return "quick"
+  if (isTrustedSenderUrl(frameUrl, pages.secure)) return "secure"
   return null
 }

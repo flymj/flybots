@@ -2,6 +2,10 @@
 import { AgentApiError, type AgentBackend, type AgentInfo, type ChangeInfo, type ChangeState, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
 import type { Bot } from "../src/main/backends.ts"
 import type { SafeStorageLike } from "../src/main/key-store.ts"
+import type { BackendRegistry } from "../src/main/backends.ts"
+import { ModelSetup } from "../src/main/model-setup.ts"
+import { SecureInput } from "../src/main/secure-input.ts"
+import type { SecureEndedView } from "../src/shared/model.ts"
 
 export function runView(partial: Partial<RunView> = {}): RunView {
   return {
@@ -54,7 +58,7 @@ export class FakeBackend implements AgentBackend {
   history: ConversationHistory = { conversation: { id: "c1", agent: { ownerAccountId: "o", agentId: "a" } }, runs: [] }
   protected fail(method: string): void { const next = this.failures[method]?.shift(); if (next !== undefined) throw next }
   /** What `meta()` reports; a test of an older server replaces it (`api.agent.revision` 3 and no `changes`, `management`, `hostApprovals`). */
-  metaValue: Meta = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } }, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true } }
+  metaValue: Meta = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } }, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true } }
   async meta(): Promise<Meta> { this.calls.push("meta"); this.fail("meta"); return this.metaValue }
   async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); this.fail("agents"); return [] }
   starts: StartRunInput[] = []
@@ -89,7 +93,7 @@ export class FakeBackend implements AgentBackend {
 export function changeInfo(partial: Partial<ChangeInfo> = {}): ChangeInfo {
   return {
     changeId: "chg-1", origin: "model", runId: "run-1", tool: "update_agent", summary: "Change the Agent's instructions",
-    items: [{ label: "Instructions", action: "change", before: "Be brief.", after: "Be brief and kind…", text: "Be brief and kind to everyone you meet." }],
+    items: [{ key: "instructions", field: "instructions", label: "Instructions", action: "change", before: "Be brief.", after: "Be brief and kind…", text: "Be brief and kind to everyone you meet." }],
     fields: [], tier: "confirm", state: "pending", digest: "dig-1", createdAt: 1_000, expiresAt: 601_000, undoable: false, undoneAt: null, outcome: null, ...partial,
   }
 }
@@ -110,8 +114,10 @@ export class FakeChangesBackend extends FakeBackend {
     if (change === undefined) throw new AgentApiError("not_found", "No such Change.", 404)
     return change
   }
-  async decideChange(id: string, input: { decision: "approve" | "reject"; digest: string }): Promise<ChangeInfo> {
-    this.calls.push("decideChange"); this.fail("decideChange"); this.decisions.push({ id, ...input })
+  /** The `fields` a decision carried, per call: what a test of the secure-input path asserts on (and what the canary test must never find elsewhere). */
+  decidedFields: Array<Record<string, string> | undefined> = []
+  async decideChange(id: string, input: { decision: "approve" | "reject"; digest: string; fields?: Record<string, string> }): Promise<ChangeInfo> {
+    this.calls.push("decideChange"); this.fail("decideChange"); this.decisions.push({ id, decision: input.decision, digest: input.digest }); this.decidedFields.push(input.fields)
     const change = await this.getChange(id)
     if (input.digest !== change.digest) throw new AgentApiError("confirmation_mismatch", "The Change is not what you were shown.", 409)
     const next = { ...change, state: input.decision === "approve" ? "applied" as const : "rejected" as const, undoable: input.decision === "approve", outcome: input.decision === "approve" ? "Applied." : "Rejected." }
@@ -137,6 +143,8 @@ export class FakeCreationBackend extends FakeChangesBackend {
   created: Array<{ tool: string; args: Record<string, unknown> }> = []
   agentsList: AgentInfo[] = []
   noModel = false
+  /** A server before V4: items without `key`/`field`, and `create_agent` refused with a message only (no `toolCode`). */
+  legacyItems = false
   /** What the attach Change's items say; by default one item per requested skill, labelled the way VoxLoom labels them. */
   labelFor = (name: string): string => `技能 ${name}`
   extraItems: string[] = []
@@ -153,7 +161,7 @@ export class FakeCreationBackend extends FakeChangesBackend {
       const key = String(args.idempotencyKey)
       const replay = this.#byKey.get(key)
       if (replay !== undefined) return { result: replay, change: changeInfo({ origin: "app", tool: "create_agent", tier: "direct", state: "applied", items: [] }) }
-      if (this.noModel) throw new AgentApiError("invalid_request", "default_model_unavailable: No shared default model is available; pass an explicit model.", 400)
+      if (this.noModel) throw new AgentApiError("invalid_request", "default_model_unavailable: No shared default model is available; pass an explicit model.", 400, this.legacyItems ? undefined : "default_model_unavailable")
       const agentId = `agent-${this.#byKey.size + 1}`
       const result = { agentId, revision: 1, ref: `owner/${agentId}`, name: args.name }
       this.#byKey.set(key, result)
@@ -162,7 +170,7 @@ export class FakeCreationBackend extends FakeChangesBackend {
     }
     if (input.tool === "attach_agent_skills") {
       const names = (args.skills as string[]).filter((name) => !this.droppedItems.includes(name))
-      const items = [...names, ...this.extraItems].map((name) => ({ label: this.labelFor(name), action: "change" as const, before: "未启用", after: "启用" }))
+      const items = [...names, ...this.extraItems].map((name) => ({ ...(this.legacyItems ? {} : { key: `skills+:${name}`, field: "skills" }), label: this.labelFor(name), action: "change" as const, before: "未启用", after: "启用" })) as ChangeInfo["items"]
       const change = this.add(changeInfo({ changeId: `attach-${this.created.length}`, origin: "app", runId: undefined as never, tool: "attach_agent_skills", summary: "attach", items, digest: `dig-${this.created.length}` }))
       return { change }
     }
@@ -190,7 +198,7 @@ export class FakeBot implements Bot {
   constructor(readonly id: string, readonly backendInstance: AgentBackend, public refreshResult = true) {}
   async backend(): Promise<AgentBackend> { return this.backendInstance }
   async refreshCredential(): Promise<boolean> { this.refreshes += 1; return this.refreshResult }
-  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true }, removable: false, hasKey: false } }
+  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true }, removable: false, hasKey: false } }
 }
 
 /** What an A2A peer looks like through the SDK: one Agent from the card, no approvals, no conversation list. */
@@ -221,3 +229,27 @@ export function fakeSafeStorage(available = true): SafeStorageLike & { broken: b
   return self
 }
 
+
+/** A sidecar stand-in for the model follow-up: what it reports, and what was asked of it. */
+export function fakeSidecar(partial: { state?: string; executor?: string; hasChild?: boolean } = {}) {
+  const self = {
+    restarts: 0, noted: 0,
+    view: { state: partial.state ?? "running", ready: { executor: partial.executor ?? "connected", model: "missing", agent: "Assistant" } },
+    hasChild: partial.hasChild ?? true, origin: "http://127.0.0.1:4000", dataDir: undefined,
+    noteModelAdded() { self.noted += 1 }, async restart() { self.restarts += 1 }, retry: async () => undefined,
+  }
+  return self
+}
+
+/** The secure-input service and Add a model flow the handlers need, over `registry`, with a shell that records what the window would be told. */
+export function secureDeps(registry: BackendRegistry, sidecar: ReturnType<typeof fakeSidecar> = fakeSidecar(), options: { clock?: { now(): number; setTimeout(handler: () => void, ms: number): unknown; clearTimeout(handle: unknown): void }; log?: (message: string, error: unknown) => void } = {}) {
+  const ended: SecureEndedView[] = []
+  const shell = { shown: 0, closed: 0, ended }
+  let models: ModelSetup
+  const secure = new SecureInput({
+    registry, shell: { show: () => { shell.shown += 1 }, close: () => { shell.closed += 1 }, ended: (view) => { ended.push(view) } },
+    afterModelAdded: () => models.afterApplied(), ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.log === undefined ? {} : { log: options.log }),
+  })
+  models = new ModelSetup({ registry, secure, sidecar: sidecar as never })
+  return { secure, models, shell, sidecar }
+}

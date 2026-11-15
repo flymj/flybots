@@ -5,8 +5,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
-import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
-import type { OpenTarget } from "../shared/model.ts"
+import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
+import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
 import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
 import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
@@ -34,6 +34,7 @@ const paths = appPaths(app.getAppPath())
 const userData = app.getPath("userData")
 let mainWindow: BrowserWindow | null = null
 let quickWindow: BrowserWindow | null = null
+let secureWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let quitting = false
 
@@ -111,6 +112,9 @@ const desktop: DesktopHooks = {
   resizeQuick: (height) => resizeQuick(height),
   showMain: () => { showMain(); hideQuick() },
   openInFlybots: (target) => openInFlybots(target),
+  showSecureInput: () => showSecure(),
+  closeSecureInput: () => closeSecure(),
+  secureEnded: (view) => secureEnded(view),
   async confirmBinaryChange(path) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "warning" as const, buttons: ["Use this binary", "Cancel"], defaultId: 1, cancelId: 1, title: "Change the VoxLoom binary", message: "Flybots will start this program the next time it launches:", detail: path }
@@ -219,6 +223,44 @@ function resizeQuick(height: number): void {
   if (next !== bounds.height) win.setBounds({ ...bounds, height: next })
 }
 
+// ---------------------------------------------------------------- secure-input window (design D4)
+
+/**
+ * A small window of its own for the one thing the chat window must never do: take a secret. Same hardening as the others (sandbox, no
+ * Node, navigation denied); its page is served only the three calls of the secure window. Closing it by hand is a cancel.
+ */
+function createSecureWindow(): BrowserWindow {
+  const parent = dialogParent()
+  const win = createWindow({
+    width: 520, height: 560, minWidth: 420, minHeight: 360, title: "Flybots: enter a value", autoHideMenuBar: true, minimizable: false, maximizable: false, fullscreenable: false,
+    ...(parent === undefined ? {} : { parent }),
+  }, paths.secureIndex)
+  win.setContentProtection(true) // where the system supports it, the typed value is kept out of screenshots and screen sharing
+  win.once("ready-to-show", () => { if (!win.isDestroyed()) { win.show(); win.focus() } })
+  win.on("closed", () => { if (secureWindow === win) secureWindow = null; core.secure.windowClosed() })
+  return win
+}
+
+function showSecure(): void {
+  const created = secureWindow === null || secureWindow.isDestroyed()
+  if (created) secureWindow = createSecureWindow()
+  const win = secureWindow!
+  if (!created) { if (win.isMinimized()) win.restore(); win.show(); win.focus() }
+  // A page that is still loading reads its request when it starts; one that is open is told to read again.
+  const tell = (): void => { if (!win.isDestroyed()) win.webContents.send(EVENT_SECURE_REQUESTED) }
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", tell); else tell()
+}
+
+function closeSecure(): void {
+  const win = secureWindow
+  secureWindow = null
+  if (win !== null && !win.isDestroyed()) win.close()
+}
+
+function secureEnded(view: SecureEndedView): void {
+  if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(EVENT_SECURE_ENDED, view)
+}
+
 // ---------------------------------------------------------------- tray
 
 function trayAction(action: TrayAction): void {
@@ -276,7 +318,7 @@ function registerIpc(): void {
   for (const channel of Object.values(CHANNELS) as InvokeChannel[]) {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
       // Only the app's own two pages may call: not a subframe, not another URL. Which page it is decides what is served.
-      const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl }) : null
+      const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl }) : null
       if (surface === null) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
       return core.handlers[channel](payload, { sink: sinks.get(event.sender) ?? sinkFor(event.sender), surface })
     })
@@ -307,7 +349,7 @@ if (singleInstance) {
     if (process.env.FLYBOTS_E2E === "1") {
       // Test hooks for the headless end-to-end run (`bun run e2e`): the same code the shortcut and the tray menu call.
       ;(globalThis as { __flybots?: unknown }).__flybots = {
-        toggleQuick, showMain, trayAction, hasTray: () => tray !== null, quickVisible: quickIsVisible,
+        toggleQuick, showMain, trayAction, secureOpen: () => secureWindow !== null && !secureWindow.isDestroyed(), secureBounds: () => secureWindow?.getBounds() ?? null, hasTray: () => tray !== null, quickVisible: quickIsVisible,
         quickBounds: () => quickWindow?.getBounds() ?? null, shortcut: () => shortcuts.status, mainVisible: () => mainWindow?.isVisible() === true,
         keyStorage: () => secureStorage.isEncryptionAvailable(), sidecarBinary: () => core.sidecar.binary, sidecarView: () => core.sidecar.view, about: () => aboutContent(), launchAtLogin: () => autostart.state(), appPath: () => app.getAppPath(),
       }

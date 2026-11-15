@@ -13,7 +13,7 @@ import { SettingsService } from "../src/main/settings-service.ts"
 import type { Clock } from "../src/main/sidecar.ts"
 import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers } from "../src/shared/ipc.ts"
 import type { BundleConfirmOutcome, BundleExportOutcome, BundlePreviewOutcome, Result } from "../src/shared/model.ts"
-import { CONFIRM_A, CONFIRM_B, FakeA2aBackend, FakeBackend, FakeBot, fakePlan } from "./fakes.ts"
+import { secureDeps, CONFIRM_A, CONFIRM_B, FakeA2aBackend, FakeBackend, FakeBot, fakePlan } from "./fakes.ts"
 
 class FakeFiles implements BundleFiles {
   save: { path: string; exists: boolean } | null = { path: "/home/u/out.vxagent", exists: false }
@@ -56,6 +56,7 @@ function setup(options: { maxBytes?: number; backend?: FakeBackend } = {}) {
   const store = new SettingsStore(memorySettingsIo())
   const runs = new Runs(registry)
   const handlers = createHandlers({
+    ...secureDeps(registry),
     sidecar: { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, retry: async () => undefined } as never,
     keys: { login: "ok", current: () => ({ account: { accountId: "o" } }) } as never,
     registry, runs, bundles, store, clipboard: { readText: async () => "" }, appVersion: "0", openExternal: () => undefined,

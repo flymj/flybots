@@ -2,8 +2,8 @@
 // beyond picking channel names: the main process validates everything again, because anything in the renderer can call
 // `ipcRenderer` through this bridge with arbitrary values.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_STATUS_CHANGED, OPAQUE_ID, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
-import type { AppStatus, OpenTarget, Result, RunStreamMessage } from "../shared/model.ts"
+import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import type { AppStatus, OpenTarget, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
 
 const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> =>
   ipcRenderer.invoke(channel, payload).catch(() => ({ ok: false, error: { code: "unavailable", message: "The app's main process did not answer." } }))
@@ -50,6 +50,22 @@ const api: FlybotsApi = {
   librarySkills: (botId) => call(CHANNELS.skillsList, { botId }),
   onboarding: () => call(CHANNELS.onboardingList),
   setOnboarding: (conversationId, on) => call(CHANNELS.onboardingSet, { conversationId, on }),
+  modelSpec: (botId) => call(CHANNELS.modelsSpec, { botId }),
+  addModel: (botId, values) => call(CHANNELS.modelsAdd, { botId, values }),
+  openSecureInput: (botId, changeId) => call(CHANNELS.secureOpen, { botId, changeId }),
+  secureRequest: () => call(CHANNELS.secureRequest),
+  secureSubmit: (requestId, values) => call(CHANNELS.secureSubmit, { requestId, values }),
+  secureCancel: (requestId) => call(CHANNELS.secureCancel, { requestId }),
+  onSecureRequested(listener) {
+    const wrapped = (): void => listener()
+    ipcRenderer.on(EVENT_SECURE_REQUESTED, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_SECURE_REQUESTED, wrapped) }
+  },
+  onSecureEnded(listener) {
+    const wrapped = (_event: IpcRendererEvent, ended: SecureEndedView): void => listener(ended)
+    ipcRenderer.on(EVENT_SECURE_ENDED, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_SECURE_ENDED, wrapped) }
+  },
   onOpenConversation(listener) {
     const wrapped = (_event: IpcRendererEvent, target: OpenTarget): void => listener(target)
     ipcRenderer.on(EVENT_OPEN_CONVERSATION, wrapped)

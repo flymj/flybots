@@ -11,6 +11,9 @@ export interface AppPaths {
   quickIndex: string
   /** The `file:` URL of the quick-ask page: the other frame whose (narrower) set of calls is served. */
   quickUrl: string
+  secureIndex: string
+  /** The `file:` URL of the secure-input page: the third frame, served only the calls of the secure window (read its request, submit, cancel). */
+  secureUrl: string
   /** The app icon (Linux window icon; the packager takes the platform icons from assets/ itself). */
   appIcon: string
   settingsFile: (userData: string) => string
@@ -22,7 +25,10 @@ export interface AppPaths {
 export function appPaths(appRoot: string): AppPaths {
   const rendererIndex = join(appRoot, "dist", "renderer", "index.html")
   const quickIndex = join(appRoot, "dist", "renderer", "quick.html")
+  const secureIndex = join(appRoot, "dist", "renderer", "secure.html")
   return {
+    secureIndex,
+    secureUrl: pathToFileURL(secureIndex).href,
     preload: join(appRoot, "dist", "preload.cjs"),
     rendererIndex,
     rendererUrl: pathToFileURL(rendererIndex).href,

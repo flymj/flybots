@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef } from "react"
 import type { IpcError, Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { BotsView } from "./components/BotsView.tsx"
+import { AddModelDialogView } from "./components/AddModelDialog.tsx"
 import { BundleDialogs } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
 import { ChangesView } from "./components/ChangesView.tsx"
@@ -12,6 +13,7 @@ import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
+import { useAddModel } from "./hooks/use-add-model.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
@@ -24,7 +26,7 @@ import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { managementHeader } from "./state/management.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
-import type { NewAgentRef } from "../shared/model.ts"
+import type { ModelAddedView, NewAgentRef, SecureEndedView } from "../shared/model.ts"
 
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
@@ -135,14 +137,39 @@ export function App() {
   // ---- configuration Changes (revision 4): the inbox and the cards' calls; an A2A bot and an old server have none
   const changesSupported = bot?.kind === "voxloom" && bot.capabilities?.changes === true
   const dispatchChange = useCallback((action: ChangesAction) => dispatch({ type: "change", action }), [])
+  const canEnterSecrets = changesSupported && bot?.capabilities?.changeFields === true
   const changes = useChanges({
-    botId, supported: changesSupported, dispatch: dispatchChange,
+    botId, supported: changesSupported, secure: canEnterSecrets, dispatch: dispatchChange,
     // An approved instructions Change ends setup mode in the main process; learn it.
     onDecided: (change) => { if (change.affects === "instructions") void refreshOnboarding() },
   })
   const now = useNow()
   const latest = useRef(state)
   latest.current = state
+
+  // ---- Add a model (design D4): from the status line and from the New Agent dialog's no-model failure. The key is typed in the secure-input window.
+  const addModel = useAddModel({
+    onAdded: (model: ModelAddedView | null, origin) => {
+      void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
+      void refreshBots()
+      // The New Agent dialog that sent the user here can try again.
+      if (origin === "new_agent") newAgent.dispatch({ type: "model_added", message: `A model was added. ${model?.message ?? ""} Press Create again.`.replace(/\s+/gu, " ").trim() })
+    },
+  })
+  const openAddModel = canEnterSecrets && botId !== null ? (origin: "status" | "new_agent"): void => { void addModel.open(botId, origin) } : undefined
+
+  // ---- the secure-input window ended for a Change: learn what became of it, whoever asked
+  const onSecureEnded = useCallback((ended: SecureEndedView) => {
+    addModel.secureEnded(ended)
+    void (async () => {
+      const r = await unwrap(window.flybots.change(ended.botId, ended.changeId))
+      if (r.ok) dispatch({ type: "change", action: { type: "seen", changes: [r.value] } })
+      void changes.refresh()
+    })()
+  }, [addModel, changes])
+  const secureEndedRef = useRef(onSecureEnded)
+  secureEndedRef.current = onSecureEnded
+  useEffect(() => window.flybots.onSecureEnded((ended) => secureEndedRef.current(ended)), [])
 
   // ---- Agents created or deleted by conversation (a card, the inbox or a run's own report): the rail asks for its list again
   const accounted = useRef(new Set<string>())
@@ -219,7 +246,7 @@ export function App() {
       <aside className="sidebar">
         <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={(skills) => { if (botId !== null) newAgent.open(botId, skills) }} />
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={(skills) => { if (botId !== null) newAgent.open(botId, skills, canEnterSecrets) }} />
         <ConversationList rows={rows} selected={conversationId} disabled={agent === null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
         <nav className="views" aria-label="Views">
           {(["chat", "changes", "bots", "settings"] as const).filter((view) => view !== "changes" || bot?.kind === "voxloom").map((view) => {
@@ -248,8 +275,9 @@ export function App() {
             </>)}
       </main>
       <BundleDialogs bundles={bundles} />
-      <NewAgentDialogView state={newAgent} />
-      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar() }} onOpenConsole={() => { void window.flybots.openConsole() }} />
+      <NewAgentDialogView state={newAgent} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
+      <AddModelDialogView state={addModel} />
+      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar() }} onOpenConsole={() => { void window.flybots.openConsole() }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} />
     </div>
   )
 }

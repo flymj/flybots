@@ -35,7 +35,10 @@ export function settledText(state: SettledState): { title: string; next: string 
   }
 }
 
-export const NEEDS_INPUT_TEXT = "This Change needs a value that only you can type, and this version of Flybots cannot collect it yet. Update Flybots when a newer version is out, or make the change in the VoxLoom Console."
+/** Where the server cannot take the value in Flybots (no `changeFields`): the explanation stays, with the way out. */
+export const NEEDS_INPUT_TEXT = "This Change needs a value that only you can type, and this VoxLoom cannot take it in Flybots (it needs Agent API 1.4.3: update it with voxloom update). Make the change in the VoxLoom Console instead."
+/** Where it can: the value is typed in a separate window. */
+export const NEEDS_INPUT_SECURE_TEXT = "This Change needs a value that only you can type, such as an API key. You enter it in a separate window that the chat never sees."
 
 export function formatExpiry(expiresAt: number, now: number): string {
   if (!(expiresAt > 0)) return ""

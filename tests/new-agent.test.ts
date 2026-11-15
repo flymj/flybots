@@ -17,7 +17,7 @@ import { AGENT_NAME_MAX, PURPOSE_MAX, starterPersona } from "../src/main/starter
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, IpcValidationError, MAX_SKILLS, parsers } from "../src/shared/ipc.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT, ONBOARDING_INSTRUCTIONS_TOOL, ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL, ONBOARDING_NOTE_MAX } from "../src/shared/onboarding.ts"
 import type { NewAgentOutcome, RunStartView, SkillsListOutcome } from "../src/shared/model.ts"
-import { changeInfo, FakeA2aBackend, FakeBackend, FakeBot, FakeCreationBackend, runView } from "./fakes.ts"
+import { secureDeps, changeInfo, FakeA2aBackend, FakeBackend, FakeBot, FakeCreationBackend, runView } from "./fakes.ts"
 
 const value = <T>(result: unknown): T => { const r = result as { ok: boolean; value: T; error?: unknown }; if (!r.ok) throw new Error(`not ok: ${JSON.stringify(r.error)}`); return r.value }
 const failure = (result: unknown): { code: string; message: string } => { const r = result as { ok: boolean; error: { code: string; message: string } }; if (r.ok) throw new Error("expected a failure"); return r.error }
@@ -118,38 +118,63 @@ function setup(backend: FakeBackend, kind: "voxloom" | "a2a" = "voxloom") {
   const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
   const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
   const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
-  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "clip text" }, appVersion: "0.0.0", openExternal: () => undefined })
+  const handlers = createHandlers({ ...secureDeps(registry), sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "clip text" }, appVersion: "0.0.0", openExternal: () => undefined })
   const sink = { send: () => true }
   const botId = bot.id
   return { backend: backend as FakeCreationBackend, registry, store, botId, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
 }
+const AGENT = { ownerAccountId: "o", agentId: "a" }
 const SUBMISSION = "0b9d3c52-1111-4222-8333-444455556666"
 const createInput = (extra: Record<string, unknown> = {}) => ({ botId: "voxloom", submission: SUBMISSION, name: "Scout", skills: [] as string[], ...extra })
 
-describe("proposalMatches: the pending Change must list exactly the skills the dialog showed", () => {
-  const attach = (labels: string[], extra: Record<string, unknown> = {}) => changeInfo({ tool: "attach_agent_skills", origin: "app", items: labels.map((label) => ({ label, action: "change" as const, before: "", after: "" })), ...extra })
-  test("matches a set in any order, with VoxLoom's own label spelling", () => {
-    expect(proposalMatches(attach(["技能 b", "技能 a"]), ["a", "b"])).toBe(true)
-    expect(proposalMatches(attach(["Skill a"]), ["a"])).toBe(true)
-    expect(proposalMatches(attach(["a"]), ["a"])).toBe(true)
+describe("proposalMatches: the pending Change must list exactly the skills the dialog showed (machine fields)", () => {
+  const attach = (names: string[], extra: Record<string, unknown> = {}) => changeInfo({ tool: "attach_agent_skills", origin: "app", items: names.map((name) => ({ key: `skills+:${name}`, field: "skills", label: `技能 ${name}`, action: "change" as const, before: "", after: "" })), ...extra })
+  test("matches a set in any order; the label wording is never read", () => {
+    expect(proposalMatches(attach(["b", "a"]), ["a", "b"])).toBe(true)
+    const odd = changeInfo({ tool: "attach_agent_skills", items: [{ key: "skills+:a", field: "skills", label: "whatever the host calls it, in any language", action: "change", before: "", after: "" }] })
+    expect(proposalMatches(odd, ["a"])).toBe(true)
+    // A label that names a shown skill does not make an item match when its key says otherwise.
+    const lying = changeInfo({ tool: "attach_agent_skills", items: [{ key: "skills+:c", field: "skills", label: "技能 a", action: "change", before: "", after: "" }] })
+    expect(proposalMatches(lying, ["a"])).toBe(false)
   })
-  test("refuses anything extra, anything missing, a repeated item, a different name, and unreadable labels", () => {
-    expect(proposalMatches(attach(["技能 a", "技能 c"]), ["a"])).toBe(false)
-    expect(proposalMatches(attach(["技能 a"]), ["a", "b"])).toBe(false)
-    expect(proposalMatches(attach(["技能 a", "技能 a"]), ["a", "b"])).toBe(false)
-    expect(proposalMatches(attach(["技能 c"]), ["a"])).toBe(false)
-    expect(proposalMatches(attach(["something else entirely"]), ["a"])).toBe(false)
+  test("refuses anything extra, anything missing, a repeated item, a different name and an item of another field", () => {
+    expect(proposalMatches(attach(["a", "c"]), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["a"]), ["a", "b"])).toBe(false)
+    expect(proposalMatches(attach(["a", "a"]), ["a", "b"])).toBe(false)
+    expect(proposalMatches(attach(["c"]), ["a"])).toBe(false)
     expect(proposalMatches(attach([]), [])).toBe(true)
+    const wrongField = changeInfo({ tool: "attach_agent_skills", items: [{ key: "skills+:a", field: "instructions", label: "技能 a", action: "change", before: "", after: "" }] })
+    expect(proposalMatches(wrongField, ["a"])).toBe(false)
   })
   test("a name that is the tail of another name is not mistaken for it", () => {
-    expect(proposalMatches(attach(["技能 my pdf", "技能 pdf"]), ["pdf", "my pdf"])).toBe(true)
-    expect(proposalMatches(attach(["技能 my pdf"]), ["pdf", "my pdf"])).toBe(false)
+    expect(proposalMatches(attach(["my pdf", "pdf"]), ["pdf", "my pdf"])).toBe(true)
+    expect(proposalMatches(attach(["my pdf"]), ["pdf", "my pdf"])).toBe(false)
+    expect(proposalMatches(attach(["pdf"]), ["my pdf"])).toBe(false)
   })
   test("only a pending confirm-tier attach Change without owner fields counts", () => {
-    expect(proposalMatches(attach(["技能 a"], { tool: "update_agent" }), ["a"])).toBe(false)
-    expect(proposalMatches(attach(["技能 a"], { state: "applied" }), ["a"])).toBe(false)
-    expect(proposalMatches(attach(["技能 a"], { tier: "direct" }), ["a"])).toBe(false)
-    expect(proposalMatches(attach(["技能 a"], { fields: [{ name: "k" }] }), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["a"], { tool: "update_agent" }), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["a"], { state: "applied" }), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["a"], { tier: "direct" }), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["a"], { fields: [{ name: "k", label: "k", secret: true }] }), ["a"])).toBe(false)
+  })
+  test("items without machine fields never match on a server that has them (no label reading)", () => {
+    const legacy = changeInfo({ tool: "attach_agent_skills", items: [{ label: "技能 a", action: "change", before: "", after: "" }] as never })
+    expect(proposalMatches(legacy, ["a"])).toBe(false)
+  })
+})
+
+describe("proposalMatches on a server without changeFields (VoxLoom before V4): the label fallback, and only there", () => {
+  const legacy = { legacyLabels: true }
+  const attach = (labels: string[], extra: Record<string, unknown> = {}) => changeInfo({ tool: "attach_agent_skills", origin: "app", items: labels.map((label) => ({ label, action: "change" as const, before: "", after: "" })) as never, ...extra })
+  test("matches by the label's tail, the longest shown name winning; refuses what does not fit", () => {
+    expect(proposalMatches(attach(["技能 b", "技能 a"]), ["a", "b"], legacy)).toBe(true)
+    expect(proposalMatches(attach(["技能 my pdf", "技能 pdf"]), ["pdf", "my pdf"], legacy)).toBe(true)
+    expect(proposalMatches(attach(["技能 my pdf"]), ["pdf", "my pdf"], legacy)).toBe(false)
+    expect(proposalMatches(attach(["something else entirely"]), ["a"], legacy)).toBe(false)
+    expect(proposalMatches(attach(["技能 a", "技能 c"]), ["a"], legacy)).toBe(false)
+  })
+  test("without the flag the same labels do not match", () => {
+    expect(proposalMatches(attach(["技能 a"]), ["a"])).toBe(false)
   })
 })
 
@@ -257,6 +282,24 @@ describe("creating an Agent (fakes at the SDK boundary)", () => {
     expect(error.message).toContain("no Agent was created")
     expect(backend.agentsList).toEqual([])
     expect(backend.created.map((c) => c.tool)).toEqual(["create_agent"])
+  })
+
+  test("no model is recognised by the tool's own code; a message that merely starts alike is not enough on a server that has changeFields", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    backend.failures.createChange = [new AgentApiError("invalid_request", "default_model_unavailable: looks the same", 400, "invalid_arguments")]
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput())).code).toBe("invalid_request")
+    backend.failures.createChange = [new AgentApiError("invalid_request", "No shared default model is available", 400, "default_model_unavailable")]
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput())).code).toBe(NO_MODEL_CODE)
+  })
+
+  test("a server without changeFields has no toolCode: the message prefix is the fallback, there only", async () => {
+    const backend = new FakeCreationBackend()
+    backend.legacyItems = true
+    backend.noModel = true
+    backend.metaValue = { ...backend.metaValue, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true } }
+    const s = setup(backend)
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput())).code).toBe(NO_MODEL_CODE)
   })
 
   test("other failures keep their own code (usage key, network)", async () => {
@@ -369,13 +412,13 @@ describe("setup mode in the main process (design D8)", () => {
     const s = setup(backend)
     await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
     backend.run = runView({ taskId: "run-1", conversation: "c1" })
-    const instructions = backend.add(changeInfo({ changeId: "i1", runId: "run-1" }))
-    const other = backend.add(changeInfo({ changeId: "o1", runId: "run-1", tool: "update_agent", items: [{ label: "名称", action: "change", before: "a", after: "b" }], digest: "d2" }))
+    const instructions = backend.add(changeInfo({ changeId: "i1", runId: "run-1", agent: AGENT }))
+    const other = backend.add(changeInfo({ changeId: "o1", runId: "run-1", tool: "update_agent", agent: AGENT, items: [{ key: "name", field: "name", label: "名称", action: "change", before: "a", after: "b" }], digest: "d2" }))
     expect(toChangeView(instructions).affects).toBe("instructions")
     expect(toChangeView(other).affects).toBeNull()
     await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "o1", decision: "approve", digest: "d2" })
     expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
-    backend.add(changeInfo({ changeId: "i2", runId: "run-1", digest: "d3" }))
+    backend.add(changeInfo({ changeId: "i2", runId: "run-1", agent: AGENT, digest: "d3" }))
     await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "i2", decision: "reject", digest: "d3" })
     expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
     await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "i1", decision: "approve", digest: "dig-1" })
@@ -387,15 +430,46 @@ describe("setup mode in the main process (design D8)", () => {
     const s = setup(backend)
     await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
     backend.run = runView({ taskId: "run-9", conversation: "elsewhere" })
-    backend.add(changeInfo({ changeId: "i9", runId: "run-9" }))
+    backend.add(changeInfo({ changeId: "i9", runId: "run-9", agent: AGENT }))
     await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "i9", decision: "approve", digest: "dig-1" })
     expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
+  })
+
+  test("only an instructions Change whose own `agent` is the setup conversation's Agent ends setup mode", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    // The run's Agent is o/a (the fakes' default); this Change edits the instructions of another Agent, or says nothing about its Agent.
+    backend.run = runView({ taskId: "run-1", conversation: "c1" })
+    backend.add(changeInfo({ changeId: "x1", runId: "run-1", agent: { ownerAccountId: "o", agentId: "someone-else" }, digest: "dx1" }))
+    backend.add(changeInfo({ changeId: "x2", runId: "run-1", digest: "dx2" }))
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "x1", decision: "approve", digest: "dx1" })
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "x2", decision: "approve", digest: "dx2" })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
+    backend.add(changeInfo({ changeId: "x3", runId: "run-1", agent: AGENT, digest: "dx3" }))
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "x3", decision: "approve", digest: "dx3" })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual([])
+  })
+
+  test("a server without changeFields cannot name the Agent: the proposing run's conversation is all there is, and the label is read", async () => {
+    const backend = new FakeCreationBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true } }
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    backend.run = runView({ taskId: "run-1", conversation: "c1" })
+    backend.add(changeInfo({ changeId: "l1", runId: "run-1", items: [{ label: "指令", action: "change", before: "a", after: "b" }] as never }))
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "l1", decision: "approve", digest: "dig-1" })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual([])
   })
 
   test("Changes that create or delete an Agent are marked for the rail, and the tool never crosses", () => {
     expect(toChangeView(changeInfo({ tool: "create_agent", items: [] })).affects).toBe("agents")
     expect(toChangeView(changeInfo({ tool: "delete_agent" })).affects).toBe("agents")
-    expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] })).affects).toBe("instructions")
+    const row = (field: string, label: string) => [{ key: field, field, label, action: "change" as const, before: "", after: "x" }]
+    expect(toChangeView(changeInfo({ tool: "update_agent", items: row("instructions", "whatever") })).affects).toBe("instructions")
+    expect(toChangeView(changeInfo({ tool: "update_agent", items: row("name", "指令 instructions") })).affects).toBeNull() // the label is not read when the field is there
+    expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] as never })).affects).toBeNull()
+    expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] as never }), { legacyLabels: true }).affects).toBe("instructions")
     expect(toChangeView(changeInfo({ tool: "remember", items: [] })).affects).toBeNull()
     expect(JSON.stringify(toChangeView(changeInfo({ tool: "create_agent" })))).not.toContain("create_agent")
   })

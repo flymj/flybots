@@ -18,8 +18,8 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     dispatch(r.ok ? { type: "skills_loaded", outcome: r.value, reload } : { type: "skills_failed", error: r.error })
   }, [])
 
-  const open = useCallback((botId: string, skills: boolean) => {
-    dispatch({ type: "open", botId, submission: newSubmission(), dataDir: opts.current.dataDir, skills })
+  const open = useCallback((botId: string, skills: boolean, canAddModel = false) => {
+    dispatch({ type: "open", botId, submission: newSubmission(), dataDir: opts.current.dataDir, skills, canAddModel })
     if (skills) void loadSkills(botId, false)
   }, [loadSkills])
 

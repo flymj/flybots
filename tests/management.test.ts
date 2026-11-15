@@ -12,9 +12,9 @@ import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
 import type { RunStartView } from "../src/shared/model.ts"
-import { FakeA2aBackend, FakeBackend, FakeBot } from "./fakes.ts"
+import { secureDeps, FakeA2aBackend, FakeBackend, FakeBot } from "./fakes.ts"
 
-const FULL = { management: true, changes: true, hostApprovals: true, librarySkills: true }
+const FULL = { management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true }
 const base = { surface: "main" as const, botKind: "voxloom" as const, switchOn: true, context: [], uploads: 0, features: async () => FULL }
 
 describe("management policy (design D5)", () => {
@@ -58,7 +58,7 @@ function setup(backend: FakeBackend, kind: "voxloom" | "a2a" = "voxloom", clipbo
   const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
   const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
   const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
-  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => clipboard }, appVersion: "0.0.0", openExternal: () => undefined })
+  const handlers = createHandlers({ ...secureDeps(registry), sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => clipboard }, appVersion: "0.0.0", openExternal: () => undefined })
   const sink = { send: () => true }
   const botId = bot.id
   const input = { botId, agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation: "c1" }

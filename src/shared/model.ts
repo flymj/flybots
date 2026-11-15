@@ -65,6 +65,8 @@ export interface BotCapabilities {
   hostApprovals: boolean
   /** The server lists the owner's installed library skills (`supportsLibrarySkills`). Always false for an A2A bot. */
   librarySkills: boolean
+  /** A Change can carry owner-typed secret fields and the server lists the tools an app may call (`supportsChangeFields`; Agent API 1.4.3). Always false for an A2A bot. */
+  changeFields: boolean
 }
 
 export interface BotView {
@@ -164,7 +166,7 @@ export type ChangeStateView = ChangeStateName | "unknown"
 export const CHANGE_STATES: readonly ChangeStateName[] = ["pending", "approved", "applied", "rejected", "expired", "stale", "failed"]
 
 export interface ChangeItemView { label: string; action: "set" | "add" | "change" | "remove"; before: string; after: string; /** The full value where `after` was clipped. */ text?: string }
-/** What only the owner can supply (not collectable in this version: the secure-input window is a later slice). */
+/** What only the owner can supply: collected in the secure-input window, never in the chat window. */
 export interface ChangeFieldView { name: string; label: string; secret: boolean }
 
 /** A Change as the card needs it: host-written fields only, whitelisted and bounded. It carries no tool name and no arguments. */
@@ -301,3 +303,58 @@ export type NewAgentOutcome =
 
 /** The conversations in setup mode (a per-viewer convenience kept in settings.json, safe to lose). */
 export interface OnboardingState { conversations: string[] }
+
+// ---------------------------------------------------------------- secure input and Add a model (design D4, slice F5)
+
+/**
+ * What the secure-input window shows for the one Change it was opened for: host-written facts only (the Change's summary and items,
+ * the field labels). No chat content, no tool name, no arguments, no secret. `requestId` is minted by the main process.
+ */
+export interface SecureRequestView { requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number }
+
+/**
+ * What a submit did, when the call itself succeeded. `done`: applied (the window clears and closes). `changed`: the Change was re-frozen
+ * since the window opened; here is what it says now, nothing was applied, the typed values are still in the window. `not_applied`: the
+ * server settled it without applying (failed, stale, rejected, expired...): nothing to retry. `expired`: it timed out here.
+ * A failure of the call itself (network, a value the server refused) is an error Result, and the window lets the user retry.
+ */
+export type SecureSubmitOutcome =
+  | { status: "done" }
+  | { status: "changed"; request: SecureRequestView }
+  | { status: "not_applied"; state: ChangeStateView; message: string }
+  | { status: "expired"; message: string }
+
+/** Asking for the secure window for a pending Change from a card. `busy`: another secure window is open (it is brought forward); nothing was opened. */
+export type SecureOpenOutcome = { status: "opened" } | { status: "busy"; message: string }
+
+/** One argument of a tool as the Add a model dialog draws it, projected from the server's own JSON schema (`GET /changes/tools`). */
+export interface ModelFieldSpec {
+  name: string
+  label: string
+  kind: "text" | "list" | "choice"
+  required: boolean
+  description: string
+  choices?: string[]
+  maxLength?: number
+  maxItems?: number
+}
+/** The Add a model form, or why this server cannot offer it. `secretLabel`: what the server calls the key it will ask for in the secure window. */
+export type ModelSpecOutcome = { status: "ready"; fields: ModelFieldSpec[]; secretLabel: string } | { status: "unsupported"; reason: string }
+/** The non-secret arguments: text, or a list of ids. */
+export type ModelAddValues = Record<string, string | string[]>
+/** `awaiting_key`: the Change exists and the secure window is open for the key. `invalid`: the server refused the arguments (its sentence, shown inline). `busy`: another secure window is open; the Change waits in the inbox. */
+export type ModelAddOutcome =
+  | { status: "awaiting_key"; changeId: string }
+  | { status: "invalid"; message: string }
+  | { status: "busy"; changeId: string; message: string }
+
+/** What happened to VoxLoom's executor after a model was added. `restarted`: this app restarted the sidecar it started. `manual`: the user must (message says what). */
+export interface ModelAddedView { restart: "not_needed" | "restarted" | "manual"; message: string }
+/** Main to the chat window: the secure window ended for a Change. `model` is set when it was an applied Add a model. */
+export interface SecureEndedView {
+  botId: string
+  changeId: string
+  status: "applied" | "cancelled" | "expired" | "not_applied"
+  message: string
+  model?: ModelAddedView
+}

@@ -1,11 +1,13 @@
 import type { ChangeItemView } from "../../shared/model.ts"
 import { canAskAgain } from "../state/onboarding.ts"
-import { cardKind, formatExpiry, NEEDS_INPUT_TEXT, settledState, settledText, type ChangeEntry } from "../state/changes.ts"
+import { cardKind, formatExpiry, NEEDS_INPUT_SECURE_TEXT, NEEDS_INPUT_TEXT, settledState, settledText, type ChangeEntry } from "../state/changes.ts"
 
 export interface ChangeCardActions {
   decide(entry: ChangeEntry, decision: "approve" | "reject"): void
   undo(entry: ChangeEntry): void
   dismissNotice(entry: ChangeEntry): void
+  /** Opens the secure-input window for a Change that needs a value. Absent where the server cannot take one in Flybots (then the card only explains). */
+  openSecure?(entry: ChangeEntry): void
   /** Chat only: sends the one fixed "propose your instructions again" message. Absent where there is no conversation to send it in (the inbox). */
   askAgain?(entry: ChangeEntry): void
   /** Whether the conversation can take a message now (no run in progress). */
@@ -26,7 +28,8 @@ function Item({ item }: { item: ChangeItemView }) {
   )
 }
 
-function Items({ items }: { items: readonly ChangeItemView[] }) {
+/** The items of a Change, shown as text (the secure-input window shows the same ones). */
+export function ChangeItems({ items }: { items: readonly ChangeItemView[] }) {
   return items.length === 0 ? null : <ul className="change-items">{items.map((item, index) => <Item key={index} item={item} />)}</ul>
 }
 
@@ -44,7 +47,7 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
     <div className={`card change change-${kind}`} role="group" aria-label={`Change: ${change.summary}`} data-change-id={change.changeId} data-change-kind={kind}>
       <p className="card-title">{settled !== null ? settled.title : title}<span className="chip">{from}</span></p>
       <p className="card-text">{change.summary}</p>
-      <Items items={change.items} />
+      <ChangeItems items={change.items} />
       {notice !== null && (
         <p className={`note warn`} role="alert">{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></p>
       )}
@@ -59,9 +62,12 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
       )}
       {kind === "needs_input" && (
         <>
-          <p className="card-text">{NEEDS_INPUT_TEXT}</p>
+          <p className="card-text">{actions.openSecure === undefined ? NEEDS_INPUT_TEXT : NEEDS_INPUT_SECURE_TEXT}</p>
           <p className="muted">{formatExpiry(change.expiresAt, now)}</p>
-          <div className="choices"><button disabled={busy !== null} onClick={() => actions.decide(entry, "reject")}>{busy === "reject" ? "Rejecting…" : "Reject"}</button></div>
+          <div className="choices">
+            {actions.openSecure !== undefined && <button className="primary" disabled={busy !== null} onClick={() => actions.openSecure!(entry)}>Enter in secure window…</button>}
+            <button disabled={busy !== null} onClick={() => actions.decide(entry, "reject")}>{busy === "reject" ? "Rejecting…" : "Reject"}</button>
+          </div>
         </>
       )}
       {kind === "receipt" && (

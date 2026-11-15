@@ -55,7 +55,7 @@ async function pageWith(app: ElectronApplication, file: string): Promise<Page> {
   throw new Error(`no window for ${file}`)
 }
 
-type HookName = "toggleQuick" | "showMain" | "trayAction" | "hasTray" | "quickVisible" | "quickBounds" | "shortcut" | "mainVisible" | "keyStorage"
+type HookName = "secureOpen" | "toggleQuick" | "showMain" | "trayAction" | "hasTray" | "quickVisible" | "quickBounds" | "shortcut" | "mainVisible" | "keyStorage"
 const hook = (app: ElectronApplication, name: HookName, ...args: unknown[]): Promise<any> =>
   app.evaluate((_electron, [method, rest]) => (globalThis as any).__flybots[method as string](...(rest as unknown[])), [name, args] as [string, unknown[]])
 async function until(what: string, test: () => Promise<boolean> | boolean, ms = 15_000): Promise<void> {
@@ -342,9 +342,52 @@ async function caseReal(): Promise<void> {
     await page.click("[role=dialog] button.primary:has-text('Create')")
     await page.waitForSelector("[role=dialog] [role=alert]:has-text('no Agent was created')", { timeout: 30_000 })
     const noModel = await page.locator("[role=dialog]").innerText()
-    check(noModel.includes("restart this app") && noModel.includes("press Create again") && noModel.includes("provisions add-provider"), "no model: the dialog says nothing was created, what to do, and shows the command")
+    check(noModel.includes("Add a model here") && noModel.includes("press Create again") && noModel.includes("provisions add-provider"), "no model: the dialog says nothing was created, offers Add a model, and still shows the terminal command")
     check((await page.locator(".agents .row.agent").count()) === 1, "no Agent was added to the rail")
     check(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled(), "Create can be pressed again")
+
+    // ---------------------------------------------------------------- F5: Add a model through the real UI, key typed in the secure-input window
+    check(await page.locator("footer.status button:has-text('Add a model')").count() === 1, "the status line offers Add a model while no model is configured")
+    await page.click("[role=dialog] button:has-text('Add a model')")
+    await page.waitForSelector("[role=dialog] h2:has-text('Add a model')", { timeout: 15_000 })
+    await page.waitForSelector("[role=dialog] label:has-text('Provider id') input", { timeout: 15_000 })
+    await page.fill("[role=dialog] label:has-text('Provider id') input", "bad id")
+    await page.fill("[role=dialog] label:has-text('Label') input", "Local test")
+    await page.fill("[role=dialog] label:has-text('Base url') input", "http://127.0.0.1:9/v1")
+    await page.fill("[role=dialog] label:has-text('Models') textarea", "test-model")
+    await page.click("[role=dialog] button:has-text('Add model')")
+    await page.waitForSelector("[role=dialog] [role=alert]:has-text('providerId must be')", { timeout: 20_000 })
+    check(!(await hook(app, "secureOpen")), "the server's validation is shown inline and no secure window opened")
+    await page.fill("[role=dialog] label:has-text('Provider id') input", "local-test")
+    await page.click("[role=dialog] button:has-text('Add model')")
+    const secureKey = "sk-e2e-canary-91c2"
+    const secure = await pageWith(app, "secure.html")
+    await secure.waitForSelector("input[type=password]", { timeout: 20_000 })
+    check(await hook(app, "secureOpen"), "the secure-input window opened")
+    const surface = await secure.evaluate(async () => ({
+      require: typeof (window as unknown as { require?: unknown }).require, text: document.body.innerText,
+      csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
+      chat: await (window as unknown as { flybots: { status(): Promise<{ ok: boolean; error?: { code: string } }> } }).flybots.status(),
+      fetch: await fetch("http://127.0.0.1:9/").then(() => "allowed", () => "blocked"),
+    }))
+    check(surface.require === "undefined" && surface.fetch === "blocked" && surface.csp.includes("default-src 'none'"), "the secure window has no Node, no network and the strict CSP")
+    check(surface.chat.ok === false && surface.chat.error?.code === "not_granted", "the secure window cannot call the chat window's channels")
+    check(surface.text.includes("Local test") && !surface.text.includes("Assistant"), "the secure window shows the Change's own facts and no chat content")
+    const chatCannot = await page.evaluate(async () => (await (window as unknown as { flybots: { secureSubmit(id: string, v: Record<string, string>): Promise<{ ok: boolean; error?: { code: string } }> } }).flybots.secureSubmit("a".repeat(32), { apiKey: "x" })))
+    check(chatCannot.ok === false && chatCannot.error?.code === "not_granted", "the chat window cannot submit a secret")
+    check((await secure.locator("input[type=password]").count()) === 1, "one masked input for the one declared field")
+    await secure.fill("input[type=password]", secureKey)
+    await secure.click("button:has-text('Approve and send')")
+    await until("the secure window closes after approval", async () => !(await hook(app, "secureOpen")), 30_000)
+    await page.waitForSelector("[role=dialog]:has-text('The model was added')", { timeout: 30_000 })
+    check(!(await page.locator("body").innerText()).includes(secureKey) && !(await page.content()).includes(secureKey), "the key never appears in the chat window")
+    check(!readFileSync(join(userData, "settings.json"), "utf8").includes(secureKey), "the key is not in settings.json")
+    await page.click("[role=dialog] button:has-text('Close')")
+    await page.waitForSelector("[role=dialog]:has-text('A model was added')", { timeout: 15_000 })
+    await until("the status line stops saying there is no model", async () => !(await page.locator("footer.status").innerText()).includes("no shared model"), 30_000)
+    check(await page.locator("footer.status button:has-text('Add a model')").count() === 0, "the Add a model button leaves the status line")
+    check(!(await page.locator("[role=dialog] [role=alert]:has-text('no Agent was created')").count()), "the New Agent dialog dropped the no-model failure and can retry")
+    check(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled(), "Create is enabled again after the model was added")
     await page.click("[role=dialog] button:has-text('Cancel')")
     check((await page.locator("[role=dialog]").count()) === 0, "cancel closes the New Agent dialog")
 

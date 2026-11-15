@@ -24,6 +24,49 @@ export function committedVoxloomProblem(): string | null {
   return null
 }
 
+/**
+ * Explicit opt-in (F5, while VoxLoom's V4 is not committed): `FLYBOTS_VOXLOOM_WORKING_TREE=1` makes a test that asks for it
+ * run against the sibling's WORKING TREE (files as they are on disk, uncommitted edits included) instead of a commit. Only
+ * the F5 integration test asks (`extractVoxloomForTest({ allowWorkingTree: true })`); every other test keeps the committed tree.
+ */
+export const workingTreeRequested = (): boolean => process.env.FLYBOTS_VOXLOOM_WORKING_TREE === "1"
+
+/** What a test run says about the VoxLoom it ran against, for the log: the commit or the working tree. */
+export function voxloomUnderTest(options: { allowWorkingTree?: boolean } = {}): string {
+  return options.allowWorkingTree === true && workingTreeRequested() ? `the ../voxloom WORKING TREE (uncommitted; HEAD ${gitHead()})` : `commit ${vendoredCommit()}`
+}
+
+function gitHead(): string {
+  try { return execFileSync("git", ["-C", sibling, "rev-parse", "--short=12", "HEAD"], { encoding: "utf8" }).trim() } catch { return "unknown" }
+}
+
+/** Why the VoxLoom a test asked for cannot be run here, or null. With the opt-in the working tree needs only node_modules. */
+export function voxloomProblem(options: { allowWorkingTree?: boolean } = {}): string | null {
+  if (options.allowWorkingTree === true && workingTreeRequested()) return existsSync(join(sibling, "node_modules")) ? null : "no ../voxloom/node_modules (dependencies are not installed)"
+  const base = committedVoxloomProblem()
+  if (base !== null || options.allowWorkingTree !== true) return base
+  // The committed tree must be V4 for a test that needs it (the add_model_provider tool); a pre-V4 commit is skipped, never failed.
+  try { execFileSync("git", ["-C", sibling, "cat-file", "-e", `${vendoredCommit()}:src/control/model-provider-tool.ts`], { stdio: "ignore" }) } catch { return "the vendored VoxLoom commit predates V4 (no add_model_provider); set FLYBOTS_VOXLOOM_WORKING_TREE=1 to run against ../voxloom's working tree" }
+  return null
+}
+
+/** Copies the sibling's working tree (no .git, no node_modules) into a temp directory; node_modules is linked. */
+function extractWorkingTree(): string {
+  const parent = tempDir()
+  const dir = join(parent, "voxloom")
+  mkdirSync(dir, { recursive: true })
+  execFileSync("sh", ["-c", `tar -c --exclude=./.git --exclude=./node_modules --exclude=./dist --exclude=./tests --exclude=./docs -C "$1" . | tar -x -C "$2"`, "sh", sibling, dir])
+  symlinkSync(join(sibling, "node_modules"), join(dir, "node_modules"))
+  const aerie = join(root, "..", "aerie")
+  if (existsSync(aerie)) symlinkSync(aerie, join(parent, "aerie"))
+  return join(dir, "src", "main.ts")
+}
+
+/** Like `extractCommittedVoxloom`, but a test that allows it gets the working tree when `FLYBOTS_VOXLOOM_WORKING_TREE=1`. */
+export function extractVoxloomForTest(options: { allowWorkingTree?: boolean } = {}): string {
+  return options.allowWorkingTree === true && workingTreeRequested() ? extractWorkingTree() : extractCommittedVoxloom()
+}
+
 /** Extracts the vendored commit and returns the path of its `src/main.ts`. Call once per test file. */
 export function extractCommittedVoxloom(): string {
   const commit = vendoredCommit()

@@ -2,6 +2,8 @@
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { BackendRegistry, LocalVoxloomBot } from "./backends.ts"
+import { ModelSetup } from "./model-setup.ts"
+import { SecureInput } from "./secure-input.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
@@ -42,6 +44,8 @@ export interface Core {
   store: SettingsStore
   bots: BotsService
   bundles: BundleService
+  /** The secure-input window's service (one open request at a time; the typed values never rest here). */
+  secure: SecureInput
   handlers: Handlers
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
@@ -75,8 +79,17 @@ export function createCore(options: CoreOptions): Core {
   })
   const settings = new SettingsService({ store, keys: keyStore, desktop })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
+  // The secure-input window and what follows an added model. `models` is created after `secure` and read by it only when a request is applied.
+  // eslint-disable-next-line prefer-const
+  let models: ModelSetup
+  const secure = new SecureInput({
+    registry, ...(options.log === undefined ? {} : { log: options.log }),
+    shell: { show: () => desktop.showSecureInput(), close: () => desktop.closeSecureInput(), ended: (view) => desktop.secureEnded(view) },
+    afterModelAdded: () => models.afterApplied(),
+  })
+  models = new ModelSetup({ registry, secure, sidecar })
   const deps = {
-    sidecar, keys, registry, runs, bots, bundles, settings, store, desktop, clipboard: options.clipboard ?? { readText: async () => "" },
+    sidecar, keys, registry, runs, bots, bundles, settings, store, desktop, secure, models, clipboard: options.clipboard ?? { readText: async () => "" },
     appVersion: options.appVersion, openExternal: options.openExternal, ...(options.log === undefined ? {} : { log: options.log }),
   }
   const status = (): AppStatus => buildStatus(deps)
@@ -91,12 +104,12 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots, bundles,
+    sidecar, keys, registry, runs, store, bots, bundles, secure,
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { await sidecar.start() },
-    async stop() { runs.stopAll(); bundles.dispose(); await sidecar.stop() },
+    async stop() { runs.stopAll(); bundles.dispose(); secure.windowClosed(); await sidecar.stop() },
   }
 }

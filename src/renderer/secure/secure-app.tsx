@@ -1,0 +1,84 @@
+// The secure-input window's page (design D4). It shows the host-written facts of one Change and a masked input per declared field, and
+// nothing else: no chat, no other app state. The typed values live in this component's reducer state and are sent once, through the one
+// submit call; every way out of the form empties them (see state/secure-input.ts).
+import { useCallback, useEffect, useReducer, useRef } from "react"
+import { ChangeItems } from "../components/ChangeCard.tsx"
+import { canSubmit, expiryText, initialSecure, secureReducer } from "../state/secure-input.ts"
+import { useNow } from "../hooks/use-now.ts"
+
+export function SecureApp() {
+  const [state, dispatch] = useReducer(secureReducer, initialSecure)
+  const now = useNow(1_000)
+  const latest = useRef(state)
+  latest.current = state
+
+  const load = useCallback(async () => {
+    const r = await window.flybots.secureRequest()
+    dispatch(r.ok ? { type: "loaded", request: r.value } : { type: "load_failed", error: r.error })
+  }, [])
+  useEffect(() => { void load(); return window.flybots.onSecureRequested(() => { void load() }) }, [load])
+  useEffect(() => { dispatch({ type: "tick", now }) }, [now])
+
+  const submit = useCallback(async () => {
+    const current = latest.current
+    if (current.phase !== "form" || !canSubmit(current)) return
+    const requestId = current.request.requestId
+    const values = current.values
+    dispatch({ type: "submit" })
+    const r = await window.flybots.secureSubmit(requestId, values)
+    dispatch(r.ok ? { type: "submitted", outcome: r.value } : { type: "submit_failed", error: r.error })
+  }, [])
+
+  const cancel = useCallback(() => {
+    const current = latest.current
+    if (current.phase === "form" || current.phase === "submitting") { dispatch({ type: "cancel" }); void window.flybots.secureCancel(current.request.requestId) }
+    else if (current.phase === "finished" && current.requestId !== null) void window.flybots.secureCancel(current.requestId)
+  }, [])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") cancel() }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [cancel])
+
+  if (state.phase === "loading") return <main className="secure card"><p role="status">Opening…</p></main>
+  if (state.phase === "none") return <main className="secure card"><h1>Nothing to enter</h1><p>There is nothing to enter here. Close this window and start again from Flybots.</p></main>
+  if (state.phase === "finished") {
+    return (
+      <main className="secure card">
+        <h1>{state.kind === "done" ? "Done" : state.kind === "cancelled" ? "Cancelled" : state.kind === "expired" ? "Expired" : "Not applied"}</h1>
+        <p role="status">{state.message}</p>
+        {state.kind !== "done" && <div className="choices"><button className="primary" onClick={cancel}>Close</button></div>}
+      </main>
+    )
+  }
+  const { request } = state
+  const working = state.phase === "submitting"
+  return (
+    <main className="secure card">
+      <h1>Enter a value only you can type</h1>
+      <p className="muted">This window is separate from the chat. What you type goes to VoxLoom once, when you approve, and is not kept by Flybots.</p>
+      <p className="card-text" data-testid="secure-summary">{request.summary}</p>
+      <ChangeItems items={request.items} />
+      {state.phase === "form" && state.notice !== null && <p className="note warn" role="alert">{state.notice}</p>}
+      <form onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        {request.fields.map((field, index) => (
+          <label key={field.name} className="field">
+            <span>{field.label}</span>
+            <input
+              type="password" name={field.name} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} disabled={working}
+              value={state.values[field.name] ?? ""} {...(index === 0 ? { autoFocus: true } : {})}
+              onChange={(event) => dispatch({ type: "edit", name: field.name, value: event.target.value })}
+            />
+          </label>
+        ))}
+        {state.phase === "form" && state.error !== null && <p className="note warn" role="alert">{state.error}</p>}
+        <p className="muted">{expiryText(request.expiresAt, now)}</p>
+        <div className="choices">
+          <button type="submit" className="primary" disabled={working || !canSubmit(state)}>{working ? "Approving…" : "Approve and send"}</button>
+          <button type="button" disabled={working} onClick={cancel}>Cancel</button>
+        </div>
+      </form>
+    </main>
+  )
+}

@@ -10,8 +10,8 @@ const FOCUS_REFRESH_MIN_MS = 5_000
  * (at most every few seconds), after a run that reported Changes, and on request: there is no timer polling the server.
  * `supported` is false for an A2A bot and for a server without `changes`: nothing is called then.
  */
-export function useChanges(options: { botId: string | null; supported: boolean; dispatch(action: ChangesAction): void; /** A decision came back from the server (whatever it was). */ onDecided?(change: ChangeView): void }): { refresh(): Promise<void>; actions: ChangeCardActions } {
-  const { botId, supported, dispatch, onDecided } = options
+export function useChanges(options: { botId: string | null; supported: boolean; /** The server takes owner-typed values in the secure-input window (`changeFields`): the card then offers it. */ secure?: boolean; dispatch(action: ChangesAction): void; /** A decision came back from the server (whatever it was). */ onDecided?(change: ChangeView): void }): { refresh(): Promise<void>; actions: ChangeCardActions } {
+  const { botId, supported, secure, dispatch, onDecided } = options
   const last = useRef(0)
   const refresh = useCallback(async (): Promise<void> => {
     if (botId === null || !supported) return
@@ -50,6 +50,15 @@ export function useChanges(options: { botId: string | null; supported: boolean; 
       })
     },
     dismissNotice: (entry) => dispatch({ type: "dismiss_notice", id: entry.change.changeId }),
+    ...(secure === true ? {
+      openSecure: (entry) => {
+        if (botId === null) return
+        const id = entry.change.changeId
+        void window.flybots.openSecureInput(botId, id).then((r) => {
+          if (!r.ok) { dispatch({ type: "failed", id, error: r.error }); if (r.error.code === "not_found") void refresh() } else if (r.value.status === "busy") dispatch({ type: "failed", id, error: { code: "busy", message: r.value.message } })
+        })
+      },
+    } : {}),
   }
   return { refresh, actions }
 }

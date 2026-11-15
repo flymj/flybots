@@ -2,12 +2,18 @@ import type { useNewAgent } from "../hooks/use-new-agent.ts"
 import { canAttach, canCreate, halfText, nameProblem, NAME_MAX, NO_SKILLS_TEXT, purposeProblem, PURPOSE_MAX, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
-function ProblemView({ problem }: { problem: Problem }) {
+function ProblemView({ problem, onAddModel }: { problem: Problem; onAddModel?: (() => void) | undefined }) {
   return (
     <div className="note warn" role="alert">
       <p>{problem.text}</p>
+      {problem.fix?.kind === "add_model" && onAddModel !== undefined && (
+        <>
+          <div className="choices"><button className="primary" onClick={onAddModel}>Add a model…</button></div>
+          <p className="muted">Or in a terminal:</p>
+          <pre className="command">{problem.fix.command}</pre>
+        </>
+      )}
       {problem.fix?.kind === "command" && <pre className="command">{problem.fix.command}</pre>}
-      {/* Slice F5: problem.fix.kind === "add_model" renders an in-app "Add a model" button here. */}
     </div>
   )
 }
@@ -34,7 +40,7 @@ function Skills({ dialog, onTick }: { dialog: Dialog; onTick(name: string, on: b
 }
 
 /** The New Agent dialog: name, purpose and the skill list; after Create, the half-created state says plainly what exists and what does not. */
-export function NewAgentDialogView({ state }: { state: ReturnType<typeof useNewAgent> }) {
+export function NewAgentDialogView({ state, onAddModel }: { state: ReturnType<typeof useNewAgent>; onAddModel?: () => void }) {
   const { dialog, dispatch } = state
   if (dialog === null) return null
   const working = dialog.phase === "creating" || dialog.phase === "attaching"
@@ -62,7 +68,8 @@ export function NewAgentDialogView({ state }: { state: ReturnType<typeof useNewA
         </>
       )}
       <Skills dialog={dialog} onTick={(name, on) => dispatch({ type: "tick", name, on })} />
-      {dialog.problem !== null && <ProblemView problem={dialog.problem} />}
+      {dialog.problem !== null && <ProblemView problem={dialog.problem} onAddModel={onAddModel} />}
+      {dialog.note !== null && <p role="status">{dialog.note}</p>}
       {dialog.phase === "creating" && <p role="status">Creating the Agent…</p>}
       {dialog.phase === "attaching" && <p role="status">Attaching the skills…</p>}
       <div className="choices">

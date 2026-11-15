@@ -11,7 +11,7 @@ import { toRunView } from "../src/main/project.ts"
 import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
-import { FakeBackend, FakeBot, runView } from "./fakes.ts"
+import { secureDeps, FakeBackend, FakeBot, runView } from "./fakes.ts"
 
 function setup() {
   const backend = new FakeBackend()
@@ -25,7 +25,7 @@ function setup() {
   const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
   const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
   const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
-  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
+  const handlers = createHandlers({ ...secureDeps(registry), sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
   const sink = { send: () => true }
   return { backend, handlers, opened, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
 }

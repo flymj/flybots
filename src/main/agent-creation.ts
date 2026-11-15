@@ -13,7 +13,7 @@ import { AGENT_NAME_MAX, oneLine, PURPOSE_MAX, starterPersona } from "./starter-
 export const NEEDS_NEWER_CREATE = "Creating an Agent needs a newer VoxLoom (Agent API revision 4). Update it with: voxloom update"
 export const NEEDS_NEWER_SKILLS = "This VoxLoom cannot list your skills yet; it needs a newer version. Update it with: voxloom update. You can still create the Agent without skills."
 
-/** The Agent was refused for want of a model: nothing was created. What the user can do about it is the dialog's sentence (state/new-agent.ts), so F5 can offer an in-app button there. */
+/** The Agent was refused for want of a model: nothing was created. What the user can do about it is the dialog's sentence (state/new-agent.ts), with F5's in-app Add a model button. */
 export const NO_MODEL_MESSAGE = "VoxLoom has no model yet, so no Agent was created."
 /** The error code of that refusal, as the page sees it. */
 export const NO_MODEL_CODE = "default_model_unavailable"
@@ -27,26 +27,48 @@ const skillView = (skill: LibrarySkill): LibrarySkillView => ({
 })
 
 /**
- * Whether a pending attach Change lists exactly `shown`, nothing more and nothing less. The server writes each item's label in its own
- * words, so an item is matched by the skill name it ends with (the longest one, so "pdf" never claims "my pdf"); every item must match
- * one shown name and every shown name exactly one item. Anything unreadable fails: nothing is approved on a guess.
+ * Whether a pending attach Change lists exactly `shown`, nothing more and nothing less. Each item names its skill in the machine fields
+ * the server writes (`field: "skills"`, `key: "skills+:<name>"`); the label is host wording and is not read. Every item must name one
+ * shown skill and every shown skill exactly one item. Anything unreadable fails: nothing is approved on a guess.
+ *
+ * `legacyLabels` is true only for a server that lacks `changeFields` (VoxLoom before V4; its items carry no `key`): there the skill is the
+ * suffix of the label, the longest shown name winning (so "pdf" never claims "my pdf"). A server that has `changeFields` never reaches it.
  */
-export function proposalMatches(change: ChangeInfo, shown: readonly string[]): boolean {
+export function proposalMatches(change: ChangeInfo, shown: readonly string[], reading: { legacyLabels?: boolean } = {}): boolean {
   if (change.tool !== ATTACH_TOOL || change.state !== "pending" || change.tier !== "confirm") return false
   if (Array.isArray(change.fields) && change.fields.length > 0) return false
   const names = [...new Set(shown)]
   if (names.length !== shown.length || change.items.length !== names.length) return false
   const claimed = new Map<string, number>()
   for (const item of change.items) {
-    const label = typeof item.label === "string" ? item.label.trim() : ""
-    const hit = names.filter((name) => label === name || label.endsWith(` ${name}`) || label.endsWith(`:${name}`) || label.endsWith(`：${name}`)).sort((a, b) => b.length - a.length)[0]
-    if (hit === undefined) return false
-    claimed.set(hit, (claimed.get(hit) ?? 0) + 1)
+    const name = reading.legacyLabels === true && typeof item.key !== "string" ? legacyName(item.label, names) : machineName(item, names)
+    if (name === undefined) return false
+    claimed.set(name, (claimed.get(name) ?? 0) + 1)
   }
   return names.every((name) => claimed.get(name) === 1)
 }
 
-const isNoModel = (error: unknown): boolean => error instanceof AgentApiError && error.code === "invalid_request" && error.message.startsWith(NO_MODEL_CODE)
+const SKILL_KEY = "skills+:"
+/** The shown skill an item names by its machine fields, or undefined. */
+function machineName(item: { key?: unknown; field?: unknown }, names: readonly string[]): string | undefined {
+  if (item.field !== "skills" || typeof item.key !== "string" || !item.key.startsWith(SKILL_KEY)) return undefined
+  const name = item.key.slice(SKILL_KEY.length)
+  return names.includes(name) ? name : undefined
+}
+function legacyName(label: unknown, names: readonly string[]): string | undefined {
+  const text = typeof label === "string" ? label.trim() : ""
+  return names.filter((name) => text === name || text.endsWith(` ${name}`) || text.endsWith(`:${name}`) || text.endsWith(`：${name}`)).sort((a, b) => b.length - a.length)[0]
+}
+
+/**
+ * The server refused `create_agent` for want of a model. The tool's own code (`toolCode`) says so; only a server without `changeFields`
+ * (which has no `toolCode`) is recognised by the start of its message, as F4b did.
+ */
+const isNoModel = (error: unknown, legacyLabels: boolean): boolean => {
+  if (!(error instanceof AgentApiError)) return false
+  if (error.toolCode !== undefined) return error.toolCode === NO_MODEL_CODE
+  return legacyLabels && error.code === "invalid_request" && error.message.startsWith(NO_MODEL_CODE)
+}
 /** The library changed under the dialog: the skill is gone or differs from the one the list showed. */
 const listChangedCode = (error: unknown): boolean => error instanceof AgentApiError && (error.code === "skill_changed" || error.code === "confirmation_mismatch")
 
@@ -71,17 +93,18 @@ export class AgentCreation {
     if (input.purpose !== undefined && oneLine(input.purpose).length > PURPOSE_MAX) throw new AgentApiError("invalid_request", `The purpose must be at most ${PURPOSE_MAX} characters.`, 0)
     const features = await this.#registry.features(input.botId, { fresh: true })
     if (!features.changes) throw new AgentApiError("unsupported", NEEDS_NEWER_CREATE, 0)
+    const legacyLabels = !features.changeFields
     const agent = await this.#registry.call(input.botId, async (backend): Promise<NewAgentRef> => {
       if (backend.createChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_CREATE, 0)
       try {
         const { result } = await backend.createChange({ tool: "create_agent", args: { name, instructions: starterPersona(name, input.purpose), idempotencyKey: `${IDEMPOTENCY_PREFIX}${input.submission}` } })
         return refOf(result, name)
       } catch (error) {
-        if (isNoModel(error)) throw new AgentApiError(NO_MODEL_CODE, NO_MODEL_MESSAGE, 0)
+        if (isNoModel(error, legacyLabels)) throw new AgentApiError(NO_MODEL_CODE, NO_MODEL_MESSAGE, 0)
         throw error
       }
     })
-    return input.skills.length === 0 ? { status: "done", agent, attached: [] } : await this.#attach(input.botId, agent, input.skills)
+    return input.skills.length === 0 ? { status: "done", agent, attached: [] } : await this.#attach(input.botId, agent, input.skills, legacyLabels)
   }
 
   /** The second step again, for an Agent that exists without its skills ("Retry attaching skills", or the list was shown again). */
@@ -92,10 +115,10 @@ export class AgentCreation {
     const found = agents.find((candidate) => candidate.ref === input.ref)
     // Only an Agent the owner has: a ref the page made up is not followed.
     if (found === undefined) throw new AgentApiError("not_found", "VoxLoom does not list this Agent any more. Close this dialog and look at the Agent list.", 404)
-    return await this.#attach(input.botId, { ref: found.ref, ownerAccountId: found.ownerAccountId, agentId: found.agentId, name: found.name }, input.skills)
+    return await this.#attach(input.botId, { ref: found.ref, ownerAccountId: found.ownerAccountId, agentId: found.agentId, name: found.name }, input.skills, !features.changeFields)
   }
 
-  async #attach(botId: string, agent: NewAgentRef, skills: string[]): Promise<NewAgentOutcome> {
+  async #attach(botId: string, agent: NewAgentRef, skills: string[], legacyLabels: boolean): Promise<NewAgentOutcome> {
     const half = (error: unknown): NewAgentOutcome =>
       listChangedCode(error) ? { status: "half", agent, reason: "list_changed" } : { status: "half", agent, reason: "failed", error: errorOf(error) }
     try {
@@ -110,7 +133,7 @@ export class AgentCreation {
         const current = (await backend.agents()).find((candidate) => candidate.ref === agent.ref)
         if (current === undefined) throw new AgentApiError("not_found", "VoxLoom does not list this Agent any more.", 404)
         const { change } = await backend.createChange({ tool: ATTACH_TOOL, args: { ref: agent.ref, expectedRevision: current.revision, skills } })
-        if (!proposalMatches(change, skills)) {
+        if (!proposalMatches(change, skills, { legacyLabels })) {
           // Not what the user clicked Create for: never approved. The proposal is withdrawn so it does not wait in the inbox.
           if (change.state === "pending") await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
           return { status: "half", agent, reason: "list_changed" }

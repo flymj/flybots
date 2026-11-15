@@ -12,7 +12,7 @@ import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
 import type { ChangeView } from "../src/shared/model.ts"
-import { changeInfo, FakeA2aBackend, FakeBackend, FakeBot, FakeChangesBackend, runView } from "./fakes.ts"
+import { secureDeps, changeInfo, FakeA2aBackend, FakeBackend, FakeBot, FakeChangesBackend, runView } from "./fakes.ts"
 
 function setup(backend: FakeBackend = new FakeChangesBackend(), options: { a2a?: boolean } = {}) {
   const bot = options.a2a === true
@@ -27,7 +27,7 @@ function setup(backend: FakeBackend = new FakeChangesBackend(), options: { a2a?:
   const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
   const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
   const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
-  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: () => undefined })
+  const handlers = createHandlers({ ...secureDeps(registry), sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: () => undefined })
   const sink = { send: () => true }
   const botId = bot.id
   return { backend, botId, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
@@ -112,7 +112,7 @@ describe("changes handlers", () => {
   test("confirmation_mismatch refetches and re-shows the Change; nothing is applied", async () => {
     const s = setup()
     const backend = s.backend as FakeChangesBackend
-    backend.add(changeInfo({ digest: "dig-2", items: [{ label: "Instructions", action: "change", before: "x", after: "new text", text: "new text, longer" }] }))
+    backend.add(changeInfo({ digest: "dig-2", items: [{ key: "instructions", field: "instructions", label: "Instructions", action: "change", before: "x", after: "new text", text: "new text, longer" }] }))
     const outcome = value<{ status: string; reason: string; change: ChangeView }>(await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "chg-1", decision: "approve", digest: "dig-1" }))
     expect(outcome).toMatchObject({ status: "refreshed", reason: "confirmation_mismatch", change: { state: "pending", digest: "dig-2" } })
     expect(backend.changes.get("chg-1")!.state).toBe("pending")

@@ -1,7 +1,7 @@
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
-import { AgentApiError, API_MAJOR, API_REVISION, type AgentBackend, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, API_MAJOR, API_REVISION, type AgentBackend, type ChangeInfo, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
@@ -15,8 +15,10 @@ import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
 import { decideManagement } from "./management.ts"
 import { MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.ts"
-import { toAgentView, toChangeView, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
+import { changeAgentOf, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
+import { ADD_MODEL_TOOL, type ModelSetup } from "./model-setup.ts"
+import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
 
@@ -32,6 +34,9 @@ export interface HandlerDeps {
   store: SettingsStore
   clipboard: ClipboardLike
   desktop?: DesktopHooks
+  /** The secure-input window's service and the Add a model flow (design D4). */
+  secure: SecureInput
+  models: ModelSetup
   /** Hands an already validated http(s) URL to the system browser. */
   openExternal(url: string): void | Promise<void>
   log?: (message: string, error: unknown) => void
@@ -66,6 +71,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NEEDS_NEWER = "This VoxLoom is too old for configuration Changes; update it (voxloom update), then reopen this page."
   const NO_CHANGES = "This bot has no configuration Changes."
   const NO_CREATE = "This bot does not create Agents from Flybots."
+  const NO_MODELS = "This bot does not take models from Flybots."
+  const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update it with: voxloom update, or finish this change in the VoxLoom Console."
   const creation = new AgentCreation(registry)
   const setOnboarding = (conversationId: string, on: boolean): { conversations: string[] } => {
     const settings = deps.store.update((raw) => {
@@ -75,31 +82,40 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     })
     return { conversations: settings.onboarding }
   }
-  /** An approved instructions Change ends setup mode of the conversation whose run proposed it (design D8). Best effort: setup mode is safe to lose. */
-  const endSetupAfter = async (botId: string, change: ChangeView): Promise<void> => {
+  /**
+   * An approved instructions Change ends setup mode of the conversation whose run proposed it (design D8), and only when the Change's own `agent`
+   * (a machine field) is that conversation's Agent: an edit of some other Agent's instructions does not end it. A server without `changeFields`
+   * does not say which Agent a Change targets; there the run that proposed it is all there is. Best effort: setup mode is safe to lose.
+   */
+  const endSetupAfter = async (botId: string, raw: ChangeInfo, change: ChangeView, reading: ItemReading): Promise<void> => {
     if (change.affects !== "instructions" || change.state !== "applied" || change.runId === undefined) return
     try {
       const run = await registry.call(botId, (backend) => backend.getRun(change.runId!))
-      if (run.conversation !== null && deps.store.read().onboarding.includes(run.conversation)) setOnboarding(run.conversation, false)
+      if (run.conversation === null || !deps.store.read().onboarding.includes(run.conversation)) return
+      if (reading.legacyLabels !== true) {
+        const target = changeAgentOf(raw)
+        if (target === null || target.ownerAccountId !== run.agent.ownerAccountId || target.agentId !== run.agent.agentId) return
+      }
+      setOnboarding(run.conversation, false)
     } catch (error) { deps.log?.("could not end setup mode", error) }
   }
 
   /** Runs `fn` with a backend that has Changes: not an A2A bot, and a server that advertises them (else the app's own words, not a 404). */
   type ChangesBackend = Required<Pick<AgentBackend, "listChanges" | "getChange" | "decideChange" | "undoChange">>
-  const withChanges = async <T>(botId: string, fn: (backend: ChangesBackend) => Promise<T>): Promise<T> => {
+  const withChanges = async <T>(botId: string, fn: (backend: ChangesBackend, reading: ItemReading) => Promise<T>): Promise<T> => {
     if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CHANGES, 0)
     const features = await registry.features(botId, { fresh: true })
     if (!features.changes) throw new AgentApiError("unsupported", NEEDS_NEWER, 0)
     return await registry.call(botId, async (backend) => {
       if (backend.listChanges === undefined || backend.getChange === undefined || backend.decideChange === undefined || backend.undoChange === undefined) throw new AgentApiError("unsupported", NO_CHANGES, 0)
-      return await fn(backend as ChangesBackend)
+      return await fn(backend as ChangesBackend, { legacyLabels: !features.changeFields })
     })
   }
   /** A Change the server no longer holds (decided and aged out, or VoxLoom restarted): said plainly, with what to do. */
   const goneIfMissing = (error: unknown): unknown => (error instanceof AgentApiError && error.code === "not_found" ? new AgentApiError("not_found", "VoxLoom no longer has this Change (it expired, or VoxLoom restarted). Ask the Agent again if you still want it.", 404) : error)
   /** The server refused because the Change moved on: fetch what it is now, so the card can show it. Nothing was applied. */
-  const refreshed = async (backend: ChangesBackend, changeId: string, reason: "confirmation_mismatch" | "revision_conflict"): Promise<ChangeActionOutcome> =>
-    ({ status: "refreshed", reason, change: toChangeView(await backend.getChange(changeId)) })
+  const refreshed = async (backend: ChangesBackend, changeId: string, reason: "confirmation_mismatch" | "revision_conflict", reading: ItemReading): Promise<ChangeActionOutcome> =>
+    ({ status: "refreshed", reason, change: toChangeView(await backend.getChange(changeId), reading) })
   const moved = (error: unknown): "confirmation_mismatch" | "revision_conflict" | null =>
     error instanceof AgentApiError && (error.code === "confirmation_mismatch" || error.code === "revision_conflict") ? error.code : null
 
@@ -213,25 +229,26 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.bundlesImportConfirm]: handler(CHANNELS.bundlesImportConfirm, (payload) => deps.bundles.importConfirm(payload)),
     [CHANNELS.bundlesImportCancel]: handler(CHANNELS.bundlesImportCancel, async ({ handle }) => { deps.bundles.cancel(handle); return null }),
     [CHANNELS.changesList]: handler(CHANNELS.changesList, ({ botId, state }) =>
-      withChanges(botId, async (backend) => (await backend.listChanges({ state: state ?? "pending", limit: 100 }).catch((error: unknown) => { throw goneIfMissing(error) })).map(toChangeView))),
+      withChanges(botId, async (backend, reading) => (await backend.listChanges({ state: state ?? "pending", limit: 100 }).catch((error: unknown) => { throw goneIfMissing(error) })).map((change) => toChangeView(change, reading)))),
     [CHANNELS.changesGet]: handler(CHANNELS.changesGet, ({ botId, changeId }) =>
-      withChanges(botId, async (backend) => toChangeView(await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) })))),
-    [CHANNELS.changesDecide]: handler(CHANNELS.changesDecide, ({ botId, changeId, decision, digest }) => withChanges(botId, async (backend): Promise<ChangeActionOutcome> => {
+      withChanges(botId, async (backend, reading) => toChangeView(await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) }), reading))),
+    [CHANNELS.changesDecide]: handler(CHANNELS.changesDecide, ({ botId, changeId, decision, digest }) => withChanges(botId, async (backend, reading): Promise<ChangeActionOutcome> => {
       try {
-        const change = toChangeView(await backend.decideChange(changeId, { decision, digest }))
-        await endSetupAfter(botId, change)
+        const decided = await backend.decideChange(changeId, { decision, digest })
+        const change = toChangeView(decided, reading)
+        await endSetupAfter(botId, decided, change, reading)
         return { status: "done", change }
       } catch (error) {
         // The Change was re-frozen since the card was drawn (or the Agent moved): show what it is now and let the user decide again.
         const reason = moved(error)
-        if (reason !== null) return await refreshed(backend, changeId, reason)
+        if (reason !== null) return await refreshed(backend, changeId, reason, reading)
         throw goneIfMissing(error)
       }
     })),
-    [CHANNELS.changesUndo]: handler(CHANNELS.changesUndo, ({ botId, changeId }) => withChanges(botId, async (backend): Promise<ChangeActionOutcome> => {
-      try { return { status: "done", change: toChangeView((await backend.undoChange(changeId)).change) } } catch (error) {
+    [CHANNELS.changesUndo]: handler(CHANNELS.changesUndo, ({ botId, changeId }) => withChanges(botId, async (backend, reading): Promise<ChangeActionOutcome> => {
+      try { return { status: "done", change: toChangeView((await backend.undoChange(changeId)).change, reading) } } catch (error) {
         const reason = moved(error)
-        if (reason !== null) return await refreshed(backend, changeId, reason)
+        if (reason !== null) return await refreshed(backend, changeId, reason, reading)
         throw goneIfMissing(error)
       }
     })),
@@ -258,6 +275,25 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }),
     [CHANNELS.onboardingList]: handler(CHANNELS.onboardingList, async () => ({ conversations: deps.store.read().onboarding })),
     [CHANNELS.onboardingSet]: handler(CHANNELS.onboardingSet, async ({ conversationId, on }) => setOnboarding(conversationId, on)),
+    [CHANNELS.modelsSpec]: handler(CHANNELS.modelsSpec, ({ botId }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      return deps.models.spec(botId)
+    }),
+    [CHANNELS.modelsAdd]: handler(CHANNELS.modelsAdd, ({ botId, values }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      return deps.models.add(botId, values)
+    }),
+    // A pending Change with fields is opened in the secure window: the main process reads it from the server (the page names only its id).
+    [CHANNELS.secureOpen]: handler(CHANNELS.secureOpen, async ({ botId, changeId }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      const features = await registry.features(botId, { fresh: true })
+      if (!features.changes || !features.changeFields) throw new AgentApiError("unsupported", NEEDS_NEWER_FIELDS, 0)
+      const change = await withChanges(botId, (backend) => backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) }))
+      return deps.secure.open(botId, change, change.tool === ADD_MODEL_TOOL ? "add_model" : "other", { legacyLabels: false })
+    }),
+    [CHANNELS.secureRequest]: handler(CHANNELS.secureRequest, async () => deps.secure.view()),
+    [CHANNELS.secureSubmit]: handler(CHANNELS.secureSubmit, ({ requestId, values }) => deps.secure.submit(requestId, values)),
+    [CHANNELS.secureCancel]: handler(CHANNELS.secureCancel, async ({ requestId }) => { deps.secure.cancel(requestId); return null }),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { SidecarManager } from "../src/main/sidecar.ts"
 import type { SidecarView } from "../src/shared/model.ts"
@@ -15,8 +15,9 @@ export function tempDir(): string {
 /** Plugin package files under a VoxLoom data directory are read-only: make everything writable before removing it. */
 function makeWritable(path: string): void {
   try {
+    if (lstatSync(path).isSymbolicLink()) return // a link into another checkout (VoxLoom's node_modules) is never touched
     chmodSync(path, 0o700)
-    if (statSync(path).isDirectory()) for (const name of readdirSync(path)) makeWritable(join(path, name))
+    if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) makeWritable(join(path, name))
   } catch { /* gone already */ }
 }
 

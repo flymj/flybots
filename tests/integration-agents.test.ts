@@ -86,12 +86,14 @@ suite("New Agent, skills and setup mode against the real VoxLoom at the vendored
       const made = await door((b) => b.createChange({ tool: "create_agent", args: { name: "Scout", model: "platform:default", idempotencyKey: "f4b-scout" } }))
       const ref: string = made.result.ref
 
-      // 5. The real proposal's labels are what proposalMatches reads: exactly the shown set matches, a superset or subset does not.
+      // 5. The real proposal is what proposalMatches reads (its machine fields on a server that has `changeFields`; its labels only on one that
+      // does not, which is what a pre-V4 commit is): exactly the shown set matches, a superset or subset does not.
+      const reading = { legacyLabels: (await door((b) => b.meta())).capabilities?.changeFields !== true }
       const probe = await door((b) => b.createChange({ tool: "attach_agent_skills", args: { ref, expectedRevision: made.result.revision, skills: ["pdf-reader"] } }))
       expect(probe.change).toMatchObject({ tier: "confirm", state: "pending", tool: "attach_agent_skills" })
-      expect(proposalMatches(probe.change, ["pdf-reader"])).toBe(true)
-      expect(proposalMatches(probe.change, ["pdf-reader", "web-notes"])).toBe(false)
-      expect(proposalMatches(probe.change, ["web-notes"])).toBe(false)
+      expect(proposalMatches(probe.change, ["pdf-reader"], reading)).toBe(true)
+      expect(proposalMatches(probe.change, ["pdf-reader", "web-notes"], reading)).toBe(false)
+      expect(proposalMatches(probe.change, ["web-notes"], reading)).toBe(false)
       await door((b) => b.decideChange(probe.change.changeId, { decision: "reject", digest: probe.change.digest }))
 
       // 6. Attach through the app's path: created for the live revision, checked, approved with the digest, applied; the Agent moved on.

@@ -173,6 +173,19 @@ export class SidecarManager {
     return settled
   }
 
+  /** Stops what this manager started and starts it again (a sidecar it only attached to is left alone by `stop`, and started over by `start`). */
+  async restart(): Promise<SidecarView> {
+    await this.stop()
+    return await this.start()
+  }
+
+  /** A model was added while VoxLoom runs: the "no model" note of the ready event is out of date. Only a view that said `missing` changes. */
+  noteModelAdded(): void {
+    const view = this.#view
+    if (view.ready === undefined || view.ready.model !== "missing") return
+    this.#set({ ...view, ready: { ...view.ready, model: "ready" } })
+  }
+
   /** The user's Retry: a no-op unless the sidecar is in a state that can be left. */
   retry(): Promise<SidecarView> {
     const state = this.#view.state

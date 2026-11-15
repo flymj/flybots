@@ -177,9 +177,11 @@ describe("window security is shared", () => {
 
   test("both pages are known by exact URL; anything else is no surface; every channel has a surface list", () => {
     const paths = appPaths("/app")
-    const pages = { main: paths.rendererUrl, quick: paths.quickUrl }
+    const pages = { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl }
     expect(surfaceOfUrl(paths.rendererUrl, pages)).toBe("main")
     expect(surfaceOfUrl(paths.quickUrl, pages)).toBe("quick")
+    expect(surfaceOfUrl(paths.secureUrl, pages)).toBe("secure")
+    expect(surfaceOfUrl(`${paths.secureUrl}?x=1`, pages)).toBeNull()
     expect(surfaceOfUrl("file:///app/dist/renderer/quick.html?x=1", pages)).toBeNull()
     expect(surfaceOfUrl("https://example.com/", pages)).toBeNull()
     expect(surfaceOfUrl(undefined, pages)).toBeNull()
@@ -291,7 +293,7 @@ describe("chat window state with several bots", () => {
   const agentA = { ref: "p/x", ownerAccountId: "p", agentId: "x", name: "X", enabled: true, owned: false, callable: true }
   const bots = [
     { id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false },
-    { id: "a2a-1", kind: "a2a" as const, name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false }, removable: true, hasKey: false, host: "p" },
+    { id: "a2a-1", kind: "a2a" as const, name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false }, removable: true, hasKey: false, host: "p" },
   ]
 
   test("the first VoxLoom is selected by default; selecting another bot resets its Agents and list but keeps chats", () => {
@@ -357,10 +359,10 @@ describe("bots view helpers", () => {
   })
 
   test("capabilities are described from the flags, never promised from the kind", () => {
-    const a2a = { id: "a", kind: "a2a" as const, name: "P", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false }, removable: true, hasKey: false }
+    const a2a = { id: "a", kind: "a2a" as const, name: "P", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false }, removable: true, hasKey: false }
     expect(describeCapabilities(a2a)).toBe("Answers arrive as whole messages · no approvals in Flybots · does not keep conversation history.")
     expect(describeCapabilities({ ...a2a, capabilities: null })).toContain("unknown")
-    expect(describeCapabilities({ ...a2a, kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true } })).toBe("Answers stream as they are written · approvals can be decided here · keeps conversations.")
+    expect(describeCapabilities({ ...a2a, kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true } })).toBe("Answers stream as they are written · approvals can be decided here · keeps conversations.")
   })
 
   test("test results read as plain sentences", () => {

@@ -149,3 +149,41 @@ Electron e2e (including both dialogs through the real UI, with the native dialog
 (install into a temp HOME, bundled sidecar verified and used, launch at login writing and reading the XDG entry, `--hidden`,
 tamper refusal, uninstall). Not verified: the macOS package and macOS login items, launch at login in a real desktop session, a
 real compiled VoxLoom binary in the package (the smoke used a wrapper script that runs VoxLoom from source), a real model.
+
+## Implementation notes (F4/F5)
+
+F4a/F4b (management policy, Change card and inbox, host approvals, New Agent, setup mode) are described in the onboarding design; the
+parts F5 changes are noted here. F5 adds the secure-input window and Add a model (onboarding design D4) and moves F4b's string matching to
+VoxLoom's machine fields (Agent API 1.4.3, `changeFields`).
+
+File map. Main (Electron-free unless noted): `secure-input.ts` (one open request, submit, cancel, expiry, follow-up), `model-setup.ts` (the
+Add a model form from `GET /changes/tools`, the one Change it creates, what follows an applied model), `agent-creation.ts` and `project.ts`
+(machine-field matching), `sidecar.ts` (`restart`, `noteModelAdded`), `main.ts` (the third window: `createSecureWindow`, content protection,
+`EVENT_SECURE_*`), `paths.ts`. Shared: `ipc.ts` (a third surface `secure`; six channels). Renderer: `secure/` (the window's page),
+`state/{secure-input,add-model}.ts`, `hooks/use-add-model.ts`, `components/AddModelDialog.tsx`; the status line, the Change card's *needs input*
+state and the New Agent dialog's `ProblemFix.add_model` use them.
+
+Rules the code keeps:
+- **Channels.** `secure.request`, `secure.submit`, `secure.cancel` are served to the secure window only (exact page URL); the chat and quick-ask
+  windows get `models.spec`, `models.add`, `secure.open` (chat only) and nothing that reads or submits a secret; the secure window gets nothing else.
+  `models.add` never carries a tool name; the main process refuses an argument the server's schema does not have (an `apiKey` argument included).
+- **The secret.** It is a field of one `secure.submit` payload, passed to `decideChange(approve, digest, fields)` and dropped. It is not put in
+  settings, a log line, an event, a reply or an error: errors are rebuilt and scrubbed of every typed value, validators name fields, never values.
+  The window's reducer empties the inputs on success, cancel, expiry and a settled Change; a failed call keeps them and shows the reason.
+  The window is content-protected where the OS supports it.
+- **One window at a time.** A second request for a different Change is refused as `busy` (the open window is brought forward); the Change waits in
+  the inbox and is opened again with "Enter in secure window...". A queue would raise a secret prompt later, on its own. Cancelling or closing sends
+  nothing and leaves the Change pending until it expires.
+- **After a model is added.** The approval's reply is the Change, not the tool's result, so `restartRequired` is not readable by the app. The app
+  infers it from the ready event: a supervised local executor swaps itself within seconds (no restart); `external` means the executor reads models
+  only at start, so a sidecar flybots started is restarted (and the user is told the executor is theirs); an attached VoxLoom is never touched and
+  the user is told what to do. The status line's "no model" note is cleared when the Change applies (`noteModelAdded`).
+- **Machine fields.** Attach-skill items are matched by `field: "skills"` and `key: "skills+:<name>"`; an instructions Change by `field`; the no-model
+  refusal by `toolCode`; setup mode ends only when an approved instructions Change's `agent` is the setup conversation's Agent. Label and message
+  parsing remain only for a server without `changeFields` (VoxLoom before V4, which can still be connected) and are never reached on one that has it.
+- **Gating (D11).** All of it follows `changeFields`; an A2A bot has none and the handlers refuse it.
+
+Verified: unit tests (validators, per-window lists, both reducers, handlers with fakes, the canary and a mutation that proves it is not vacuous);
+integration against a real `voxloom up` (tests/integration-models.test.ts); the headless e2e through the real UI including the secure window.
+Not verified: a real model answering after the provider is added (the provider points at a closed local port); the real supervised-executor
+swap on a real provider; the external-executor restart path (faked); macOS and the content-protection effect.
