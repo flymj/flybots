@@ -369,11 +369,85 @@ VoxLoom first (each its own commit, contract and SDK in lockstep):
 | V4 | `search` / `invoke`; secret fields with `add_model_provider` as the first tool | V1, V2 |
 | V5 | Parity backlog P0, then P1; exclusions recorded; coverage note | V1–V4 |
 | V6 | Other doors: undo and secret hand-off replies on Workbench and DingTalk; Feishu as a managing door (personal-task source, owner-identity rule, confirm card, the negative tests) | V2–V4 |
+| V7 | Durable pending Changes: persisted instead of in memory, a lifetime long enough for a cross-door hand-off (hours, not 10 minutes), surviving a restart; the model-origin path already ends its tool call with `awaiting_user_approval`, so no run is held open | V2 |
 | F4 | flybots: vendor sync, New Agent, onboarding note, the Change card and inbox, management switch and context rule, capability gating | V1–V3 |
 | F5 | flybots: secure-input window, **Add a model** from the status line and the dialog | V4 |
 
 F4 is useful without V4 and V5; R2 is complete only when V5 closes. V6 is
 independent of flybots and can be scheduled separately.
+
+V7 comes from comparing this design with Anthropic's "Building always-on
+agents" (2026-11-13): a call that needs the owner should end and be resumed by
+the owner's answer as a later event, not wait in memory. Today a pending
+self-approval is in memory with a 10-minute lifetime (`self-approvals.ts`), so
+"finish this in flybots" from DingTalk only works within 10 minutes and
+without a VoxLoom restart. V2 keeps that behaviour; V7 removes the limit.
+
+## As built (2026-11-15)
+
+Local commits, not pushed. VoxLoom branch `flybots-changes`: V1 `515f5cd9`,
+V2 `f62d28a9`, V3 `5d18ce47`, V4 `1d63dd92`. flybots branch `flybots-changes`:
+F4a `13143dc`, F4b `338da4a`, F5 `3dd6ddb`, vendored SDK 1.4.3 `65cc322`.
+V5, V6 and V7 are not started.
+
+Where the build differs from the decisions above:
+
+- **D5 marker.** The run source records `agentApi: {management: true}` only
+  when management was granted, not on every Agent API run: a field on every
+  run would have turned an idempotent replay across the upgrade into a
+  conflict. Audit therefore cannot tell an ordinary Agent API run from a
+  remote MCP run.
+- **D2 storage.** Changes are `SelfApprovals` records in memory. Pending ones
+  live 10 minutes; app-origin ones are kept 24 hours after they end so a
+  receipt can be listed and undone. A VoxLoom restart forgets all of them,
+  undo included (V7).
+- **D2 scope of `update_agent`.** Through `/changes` it takes the chat field
+  set only; skills go through the separate confirm-tier tool
+  `attach_agent_skills` (bound to the library digests the owner saw), with
+  `GET /skills` for the dialog.
+- **D3 is stricter in practice than it reads.** Tools with no clean inverse
+  became confirm tier on every chat door, including mild ones
+  (`set_conversation_mode`, `dream_now`, `update_group`, …): 17 tools that
+  applied directly on Workbench and DingTalk now ask first. The remedy for a
+  chatty tool is to give it an inverse, not to relax the rule.
+  `agent_self.update_config` direct writes are not recorded as receipts.
+- **D4.** A Change with fields can be approved only through `/changes/:id`;
+  DingTalk answers with a pointer to the app. A secret a model was told in
+  chat is refused as an argument but remains in the Runtime's own tool-call
+  trace. In flybots a second secure-input request is refused as busy rather
+  than queued.
+- **Add a model needs no restart.** `voxloom up` now replaces its supervised
+  executor when the model configuration changes; runs in flight at that
+  moment end as `executor_disconnected`. flybots cannot read the tool's
+  `restartRequired` from the approve reply and infers it from the sidecar's
+  executor type.
+- **D6.** The Runtime's cap is 32 operations per provider, not 16.
+  `add_model_provider` is reachable in chat only through `search` / `invoke`.
+- **Wire facts added for the app.** Change items carry `key` and `field`, a
+  Change names its target `agent`, and a refused Change carries the tool's
+  code in `details.toolCode`; flybots matches on these, and parses labels
+  only against a server older than V4.
+- **D8.** The first input is a one-click "Start setup" card, not an automatic
+  message. Setup mode ends when an approved instructions Change targets the
+  setup conversation's Agent, or on "End setup".
+- **Found and fixed in flybots.** The server stores a run's input with its
+  context appended, so quick-ask clipboard text reached the page in the run
+  view; the view now cuts the input at the context marker.
+
+Verified against a real VoxLoom at the vendored commit: management admission;
+Change list / decide / undo, bad digest and stale refusals; skill listing and
+attach; Add a model end to end on a modelless server followed by a successful
+Agent creation; the e2e through the real UI including the secure window.
+flybots: 425 tests pass, typecheck and build clean.
+
+Not verified: anything that needs a real model (the onboarding interview, a
+model proposing a Change, search-then-invoke, a model answering after a
+provider is added); a held MCP approval decided from the app; the
+external-executor restart path; undo of a skills attach against a real
+worker; macOS. VoxLoom's full test suite was not re-run after V4 (it is
+flaky at baseline with about 70 unrelated failures; V4 was committed on a
+179-file targeted set). `docs/contracts/voxloom-aerie-bridge.v1.json` changed
+in V3 and V4 and has not been mirrored into Aerie.
 
 ## Testing
 
