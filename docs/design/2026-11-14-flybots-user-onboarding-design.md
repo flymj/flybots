@@ -388,7 +388,7 @@ without a VoxLoom restart. V2 keeps that behaviour; V7 removes the limit.
 Local commits, not pushed. VoxLoom branch `flybots-changes`: V1 `515f5cd9`,
 V2 `f62d28a9`, V3 `5d18ce47`, V4 `1d63dd92`. flybots branch `flybots-changes`:
 F4a `13143dc`, F4b `338da4a`, F5 `3dd6ddb`, vendored SDK 1.4.3 `65cc322`.
-V5, V6 and V7 are not started.
+V5 and V6 are not started; V7 was built afterwards (see "Follow-up fixes").
 
 Where the build differs from the decisions above:
 
@@ -448,6 +448,41 @@ worker; macOS. VoxLoom's full test suite was not re-run after V4 (it is
 flaky at baseline with about 70 unrelated failures; V4 was committed on a
 179-file targeted set). `docs/contracts/voxloom-aerie-bridge.v1.json` changed
 in V3 and V4 and has not been mirrored into Aerie.
+
+## Follow-up fixes after the merge with main
+
+VoxLoom main gained the always-on / park work while the slices were built.
+The slices were merged onto it (`bf2e0575`, two hunks in `service.ts`), and
+these fixes sit on top, on VoxLoom branch `flybots-fixes` (local, not pushed):
+
+- `ffddc8b0` — a new model provider replaces the supervised executor only
+  when it has no running and no parked task; otherwise the replacement waits.
+  The tool result says which case applies. A parked task can delay it up to
+  the park lifetime.
+- `c9d72133` — `set_conversation_mode`, `set_installation_mode`,
+  `set_channel_default_agent` and `set_channel_task_permission` record the
+  prior value and are direct-and-undoable again. `update_group` stays
+  confirmed (its writes cannot be restored atomically).
+- `d0a31cb4` — a call refused as `secret_detected` leaves no arguments in
+  VoxLoom's trace, receipts or run events. The embedded Runtime's own journal
+  is outside VoxLoom's control and may still hold them.
+- `59323a72`, `0f41c989` — Changes are durable (this is V7): persisted beside
+  the park store, pending for the park lifetime (72 h) instead of 10 minutes,
+  restored after a restart, and decidable after their run has ended. A reply
+  code quoted in DingTalk after the task ended is answered with a pointer to
+  the app or Console. Owner-typed secret values are still never stored. SDK
+  1.4.4 (README only); flybots has not re-vendored it.
+
+flybots (branch `flybots-changes`, local): `32beebc` reads model-proposed
+Changes by their door's tool name (`voxloom_admin.update_agent`), without
+which an approved instructions proposal did not end setup mode; `7120c69`
+adds the opt-in real-model integration test (`FLYBOTS_REAL_MODEL_*`), run so
+far only on its skip path and against a scripted fake model; `9f0dc88` makes
+the setup note name the instructions tool the way the model's tool list
+shows it.
+
+Still open: no run against a real model; the Aerie copy of the bridge
+contract; V5 and V6.
 
 ## Testing
 
