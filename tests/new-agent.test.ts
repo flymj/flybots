@@ -467,6 +467,10 @@ describe("setup mode in the main process (design D8)", () => {
     expect(toChangeView(changeInfo({ tool: "delete_agent" })).affects).toBe("agents")
     const row = (field: string, label: string) => [{ key: field, field, label, action: "change" as const, before: "", after: "x" }]
     expect(toChangeView(changeInfo({ tool: "update_agent", items: row("instructions", "whatever") })).affects).toBe("instructions")
+    // The server names a model-proposed Change after its door; the app reads all of them the same way.
+    for (const tool of ["voxloom_admin.update_agent", "update_config"]) expect(toChangeView(changeInfo({ tool, items: row("instructions", "x") })).affects).toBe("instructions")
+    expect(toChangeView(changeInfo({ tool: "voxloom_admin.delete_agent" })).affects).toBe("agents")
+    expect(toChangeView(changeInfo({ tool: "voxloom_admin.update_agent", items: row("name", "x") })).affects).toBeNull()
     expect(toChangeView(changeInfo({ tool: "update_agent", items: row("name", "指令 instructions") })).affects).toBeNull() // the label is not read when the field is there
     expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] as never })).affects).toBeNull()
     expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] as never }), { legacyLabels: true }).affects).toBe("instructions")

@@ -46,8 +46,11 @@ const isInstructionsItem = (item: unknown, reading: ItemReading): boolean => {
 function affectsOf(raw: Record<string, unknown>, reading: ItemReading): ChangeView["affects"] {
   const tool = raw.tool
   if (typeof tool !== "string") return null
-  if (AGENT_LIST_TOOLS.has(tool)) return "agents"
-  if (tool === "update_agent" && Array.isArray(raw.items) && raw.items.some((item) => isInstructionsItem(item, reading))) return "instructions"
+  // A model-proposed Change carries the name of the door it came through: `voxloom_admin.update_agent` (chat port), `update_config` (the Agent's own
+  // config tool); a direct write and an app-origin Change carry the bare name. Found by tests/integration-real-model-plumbing.test.ts.
+  const name = tool.startsWith("voxloom_admin.") ? tool.slice("voxloom_admin.".length) : tool
+  if (AGENT_LIST_TOOLS.has(name)) return "agents"
+  if ((name === "update_agent" || name === "update_config") && Array.isArray(raw.items) && raw.items.some((item) => isInstructionsItem(item, reading))) return "instructions"
   return null
 }
 
