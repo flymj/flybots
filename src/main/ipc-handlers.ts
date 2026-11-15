@@ -4,15 +4,17 @@
 import { AgentApiError, API_MAJOR, API_REVISION, type AgentBackend, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
-import type { AppStatus, ChangeActionOutcome, Result, RunStartView } from "../shared/model.ts"
+import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
+import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
+import { AgentCreation } from "./agent-creation.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
 import { decideManagement } from "./management.ts"
-import { MAX_MANAGEMENT_OFF } from "./settings.ts"
+import { MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.ts"
 import { toAgentView, toChangeView, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import type { SidecarManager } from "./sidecar.ts"
@@ -63,6 +65,24 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NO_LIST = "This bot does not keep a list of conversations."
   const NEEDS_NEWER = "This VoxLoom is too old for configuration Changes; update it (voxloom update), then reopen this page."
   const NO_CHANGES = "This bot has no configuration Changes."
+  const NO_CREATE = "This bot does not create Agents from Flybots."
+  const creation = new AgentCreation(registry)
+  const setOnboarding = (conversationId: string, on: boolean): { conversations: string[] } => {
+    const settings = deps.store.update((raw) => {
+      const current = Array.isArray(raw.onboarding) ? raw.onboarding.filter((id): id is string => typeof id === "string") : []
+      const without = current.filter((id) => id !== conversationId)
+      raw.onboarding = on ? [...without, conversationId].slice(-MAX_ONBOARDING) : without
+    })
+    return { conversations: settings.onboarding }
+  }
+  /** An approved instructions Change ends setup mode of the conversation whose run proposed it (design D8). Best effort: setup mode is safe to lose. */
+  const endSetupAfter = async (botId: string, change: ChangeView): Promise<void> => {
+    if (change.affects !== "instructions" || change.state !== "applied" || change.runId === undefined) return
+    try {
+      const run = await registry.call(botId, (backend) => backend.getRun(change.runId!))
+      if (run.conversation !== null && deps.store.read().onboarding.includes(run.conversation)) setOnboarding(run.conversation, false)
+    } catch (error) { deps.log?.("could not end setup mode", error) }
+  }
 
   /** Runs `fn` with a backend that has Changes: not an A2A bot, and a server that advertises them (else the app's own words, not a 404). */
   type ChangesBackend = Required<Pick<AgentBackend, "listChanges" | "getChange" | "decideChange" | "undoChange">>
@@ -130,14 +150,21 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (text.length > CONTEXT_ITEM_LIMIT) throw new AgentApiError("payload_too_large", `The clipboard holds ${text.length.toLocaleString("en-US")} characters; at most ${CONTEXT_ITEM_LIMIT.toLocaleString("en-US")} can be attached. Copy less, or turn the clipboard off.`, 0)
         context = [{ kind: "selection", label: "clipboard", text }]
       }
+      // Setup mode (design D8): the interview note is the main process's own text, attached to the runs of a conversation it holds as in setup.
+      // It only makes sense when the Agent can really propose its instructions, so it goes along only when the run asks for management.
+      const botKind = registry.get(botId)?.kind ?? "a2a"
+      const setup = botKind === "voxloom" && surface === "main" && deps.store.read().onboarding.includes(input.conversation)
+      const note: RunContextItem[] = setup ? [{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }] : []
       // The page only says what the conversation's switch shows; whether the run asks for the control plane is decided here.
       const management = await decideManagement({
-        surface, botKind: registry.get(botId)?.kind ?? "a2a", switchOn: switchOn === true, context, uploads: 0,
+        surface, botKind, switchOn: switchOn === true, context: [...context, ...note], uploads: 0,
         features: () => registry.features(botId, { fresh: true }),
       })
+      const attached = management.asked && setup
+      const sent = attached ? [...context, ...note] : context
       try {
-        const run = await runs.start(botId, { ...input, ...(context.length === 0 ? {} : { context }), ...(management.asked ? { management: true as const } : {}) })
-        return { ...run, management }
+        const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }), ...(management.asked ? { management: true as const } : {}) })
+        return { ...run, management, onboarding: attached }
       } catch (error) {
         // A usage key cannot manage VoxLoom. The run was not started, and it is not retried without management behind the user's back.
         if (management.asked && error instanceof AgentApiError && error.code === "scope_required") {
@@ -190,7 +217,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.changesGet]: handler(CHANNELS.changesGet, ({ botId, changeId }) =>
       withChanges(botId, async (backend) => toChangeView(await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) })))),
     [CHANNELS.changesDecide]: handler(CHANNELS.changesDecide, ({ botId, changeId, decision, digest }) => withChanges(botId, async (backend): Promise<ChangeActionOutcome> => {
-      try { return { status: "done", change: toChangeView(await backend.decideChange(changeId, { decision, digest })) } } catch (error) {
+      try {
+        const change = toChangeView(await backend.decideChange(changeId, { decision, digest }))
+        await endSetupAfter(botId, change)
+        return { status: "done", change }
+      } catch (error) {
         // The Change was re-frozen since the card was drawn (or the Agent moved): show what it is now and let the user decide again.
         const reason = moved(error)
         if (reason !== null) return await refreshed(backend, changeId, reason)
@@ -213,6 +244,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       })
       return { off: settings.managementOff }
     }),
+    [CHANNELS.agentsCreate]: handler(CHANNELS.agentsCreate, ({ botId, ...input }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
+      return creation.create({ botId, ...input })
+    }),
+    [CHANNELS.agentsAttachSkills]: handler(CHANNELS.agentsAttachSkills, ({ botId, ...input }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
+      return creation.attachSkills({ botId, ...input })
+    }),
+    [CHANNELS.skillsList]: handler(CHANNELS.skillsList, async ({ botId }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
+      return await creation.listSkills(botId)
+    }),
+    [CHANNELS.onboardingList]: handler(CHANNELS.onboardingList, async () => ({ conversations: deps.store.read().onboarding })),
+    [CHANNELS.onboardingSet]: handler(CHANNELS.onboardingSet, async ({ conversationId, on }) => setOnboarding(conversationId, on)),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

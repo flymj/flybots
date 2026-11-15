@@ -14,7 +14,7 @@ import { CHANNELS } from "../src/shared/ipc.ts"
 import type { RunStartView } from "../src/shared/model.ts"
 import { FakeA2aBackend, FakeBackend, FakeBot } from "./fakes.ts"
 
-const FULL = { management: true, changes: true, hostApprovals: true }
+const FULL = { management: true, changes: true, hostApprovals: true, librarySkills: true }
 const base = { surface: "main" as const, botKind: "voxloom" as const, switchOn: true, context: [], uploads: 0, features: async () => FULL }
 
 describe("management policy (design D5)", () => {
@@ -131,7 +131,7 @@ describe("runs.start and management", () => {
   test("the result is a RunStartView: the run plus the decision", async () => {
     const s = setup(new FakeBackend())
     const result = await s.call(CHANNELS.runsStart, { ...s.input, management: true }) as { ok: true; value: RunStartView }
-    expect(Object.keys(result.value).sort()).toEqual(["approvals", "cancellationRequested", "changes", "conversation", "createdAt", "input", "management", "question", "resultText", "revision", "runId", "status", "title"])
+    expect(Object.keys(result.value).sort()).toEqual(["approvals", "cancellationRequested", "changes", "conversation", "createdAt", "input", "management", "onboarding", "question", "resultText", "revision", "runId", "status", "title"])
   })
 })
 

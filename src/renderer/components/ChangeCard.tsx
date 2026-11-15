@@ -1,10 +1,15 @@
 import type { ChangeItemView } from "../../shared/model.ts"
+import { canAskAgain } from "../state/onboarding.ts"
 import { cardKind, formatExpiry, NEEDS_INPUT_TEXT, settledState, settledText, type ChangeEntry } from "../state/changes.ts"
 
 export interface ChangeCardActions {
   decide(entry: ChangeEntry, decision: "approve" | "reject"): void
   undo(entry: ChangeEntry): void
   dismissNotice(entry: ChangeEntry): void
+  /** Chat only: sends the one fixed "propose your instructions again" message. Absent where there is no conversation to send it in (the inbox). */
+  askAgain?(entry: ChangeEntry): void
+  /** Whether the conversation can take a message now (no run in progress). */
+  canAskAgain?: boolean
 }
 
 const ACTION_WORD: Record<ChangeItemView["action"], string> = { set: "Set", add: "Add", change: "Change", remove: "Remove" }
@@ -70,6 +75,9 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
       {settled !== null && (
         <>
           <p className="muted">{settled.next}</p>
+          {actions.askAgain !== undefined && canAskAgain(change, now) && (
+            <div className="choices"><button disabled={actions.canAskAgain === false} title={actions.canAskAgain === false ? "Wait for the current answer to finish." : undefined} onClick={() => actions.askAgain!(entry)}>Ask again</button></div>
+          )}
           {change.outcome !== null && <p className="muted">VoxLoom says: {change.outcome}</p>}
           {change.failureCode !== undefined && <p className="muted">Reason: {change.failureCode}</p>}
         </>

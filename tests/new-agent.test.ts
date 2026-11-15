@@ -1,0 +1,424 @@
+// F4b, the main-process side: the starter persona, the setup-interview words, creating an Agent with skills (fakes at the SDK
+// boundary), the handlers' setup mode, and the IPC contract of the new channels.
+import { describe, expect, test } from "bun:test"
+import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
+import { AgentCreation, NO_MODEL_CODE, proposalMatches } from "../src/main/agent-creation.ts"
+import { BackendRegistry } from "../src/main/backends.ts"
+import { BotsService } from "../src/main/a2a-bots.ts"
+import { noDesktop } from "../src/main/desktop.ts"
+import { createHandlers } from "../src/main/ipc-handlers.ts"
+import { BotKeyStore } from "../src/main/key-store.ts"
+import { toChangeView } from "../src/main/project.ts"
+import { BundleService } from "../src/main/bundles.ts"
+import { Runs } from "../src/main/runs.ts"
+import { memorySettingsIo, MAX_ONBOARDING, SettingsStore } from "../src/main/settings.ts"
+import { SettingsService } from "../src/main/settings-service.ts"
+import { AGENT_NAME_MAX, PURPOSE_MAX, starterPersona } from "../src/main/starter-persona.ts"
+import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, IpcValidationError, MAX_SKILLS, parsers } from "../src/shared/ipc.ts"
+import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT, ONBOARDING_INSTRUCTIONS_TOOL, ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL, ONBOARDING_NOTE_MAX } from "../src/shared/onboarding.ts"
+import type { NewAgentOutcome, RunStartView, SkillsListOutcome } from "../src/shared/model.ts"
+import { changeInfo, FakeA2aBackend, FakeBackend, FakeBot, FakeCreationBackend, runView } from "./fakes.ts"
+
+const value = <T>(result: unknown): T => { const r = result as { ok: boolean; value: T; error?: unknown }; if (!r.ok) throw new Error(`not ok: ${JSON.stringify(r.error)}`); return r.value }
+const failure = (result: unknown): { code: string; message: string } => { const r = result as { ok: boolean; error: { code: string; message: string } }; if (r.ok) throw new Error("expected a failure"); return r.error }
+
+describe("the starter persona", () => {
+  test("is built from the name and the purpose, neutral, one place", () => {
+    const text = starterPersona("Scout", "Help me plan trips")
+    expect(text).toContain("You are Scout, a personal Agent working for your owner.")
+    expect(text).toContain("What your owner wants you for: Help me plan trips")
+    expect(text).toContain("Never ask your owner for passwords")
+    expect(text.length).toBeLessThan(1_500)
+  })
+  test("without a purpose there is no purpose line; a multi-line input becomes one line and is bounded", () => {
+    expect(starterPersona("Scout", undefined)).not.toContain("wants you for")
+    expect(starterPersona("Scout", "   ")).not.toContain("wants you for")
+    const odd = starterPersona("Sc\nout", `a\n\n  b\t${"x".repeat(500)}`)
+    expect(odd).toContain("You are Sc out,")
+    const line = odd.split("\n").find((l) => l.startsWith("What your owner"))!
+    expect(line.length).toBeLessThanOrEqual("What your owner wants you for: ".length + PURPOSE_MAX)
+    expect(starterPersona("n".repeat(500), undefined).split("\n")[0]!.length).toBeLessThanOrEqual(AGENT_NAME_MAX + 60)
+  })
+})
+
+describe("the setup interview words", () => {
+  test("the note names the tool, asks for the full instructions, never asks for secrets, and is bounded", () => {
+    expect(ONBOARDING_INSTRUCTIONS_TOOL).toBe("update_agent")
+    expect(ONBOARDING_NOTE).toContain("update_agent")
+    expect(ONBOARDING_NOTE).toContain("instructions")
+    expect(ONBOARDING_NOTE).toContain("memory tools")
+    expect(ONBOARDING_NOTE).toContain("in the language the owner writes in")
+    expect(ONBOARDING_NOTE).toContain("Never ask for passwords, API keys, tokens or other secrets")
+    expect(ONBOARDING_NOTE).toContain("approves or rejects")
+    expect(ONBOARDING_NOTE.length).toBeLessThanOrEqual(ONBOARDING_NOTE_MAX)
+    expect(ONBOARDING_NOTE_MAX).toBeLessThan(CONTEXT_ITEM_LIMIT)
+    // The only sentences that mention a secret are the ones that forbid asking for it.
+    for (const sentence of ONBOARDING_NOTE.split(/(?<=[.!?])\s+/u)) if (/password|api key|token|secret/iu.test(sentence)) expect(sentence).toMatch(/never|do not|tell the owner to add it in VoxLoom/iu)
+    expect(ONBOARDING_NOTE_LABEL.length).toBeLessThan(80)
+  })
+  test("the two fixed messages are short single lines the page may send", () => {
+    for (const message of [ONBOARDING_FIRST_INPUT, ONBOARDING_ASK_AGAIN_INPUT]) { expect(message).not.toContain("\n"); expect(message.length).toBeLessThan(200) }
+  })
+})
+
+describe("the new IPC channels", () => {
+  const ok = (channel: keyof typeof parsers, raw: unknown): unknown => parsers[channel](raw)
+  const reject = (channel: keyof typeof parsers, raw: unknown): void => { expect(() => parsers[channel](raw)).toThrow(IpcValidationError) }
+  const create = { botId: "voxloom", submission: "0b9d3c52-1111-4222-8333-444455556666", name: "Scout", skills: ["pdf-reader"] }
+
+  test("agents.create: name required, bounded, one line; skills distinct tokens; extra fields refused (no tool, no arguments)", () => {
+    expect(ok(CHANNELS.agentsCreate, create)).toEqual(create)
+    expect(ok(CHANNELS.agentsCreate, { ...create, name: "  Sc\nout  ", purpose: "  help   me  ", skills: [] })).toEqual({ ...create, name: "Sc out", purpose: "help me", skills: [] })
+    expect(ok(CHANNELS.agentsCreate, { ...create, purpose: "  " })).toEqual(create)
+    reject(CHANNELS.agentsCreate, { ...create, name: "   " })
+    reject(CHANNELS.agentsCreate, { ...create, name: "x".repeat(121) })
+    reject(CHANNELS.agentsCreate, { ...create, purpose: "x".repeat(201) })
+    reject(CHANNELS.agentsCreate, { ...create, submission: "short" })
+    reject(CHANNELS.agentsCreate, { ...create, submission: "has spaces and more characters" })
+    reject(CHANNELS.agentsCreate, { ...create, skills: ["a b"] })
+    reject(CHANNELS.agentsCreate, { ...create, skills: ["a", "a"] })
+    reject(CHANNELS.agentsCreate, { ...create, skills: "pdf-reader" })
+    reject(CHANNELS.agentsCreate, { ...create, skills: Array.from({ length: MAX_SKILLS + 1 }, (_, i) => `s${i}`) })
+    reject(CHANNELS.agentsCreate, { ...create, tool: "delete_agent" })
+    reject(CHANNELS.agentsCreate, { ...create, args: {} })
+    reject(CHANNELS.agentsCreate, { ...create, instructions: "own persona" })
+    reject(CHANNELS.agentsCreate, { botId: "voxloom" })
+  })
+  test("agents.attachSkills, skills.list, onboarding.*", () => {
+    expect(ok(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "o/a", skills: ["s"] })).toEqual({ botId: "voxloom", ref: "o/a", skills: ["s"] })
+    reject(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "o/a", skills: [] })
+    reject(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "o a", skills: ["s"] })
+    reject(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "o/a", skills: ["s"], expectedRevision: 1 })
+    expect(ok(CHANNELS.skillsList, { botId: "voxloom" })).toEqual({ botId: "voxloom" })
+    reject(CHANNELS.skillsList, { botId: "voxloom", extra: 1 })
+    expect(ok(CHANNELS.onboardingSet, { conversationId: "c-1", on: true })).toEqual({ conversationId: "c-1", on: true })
+    reject(CHANNELS.onboardingSet, { conversationId: "a b", on: true })
+    reject(CHANNELS.onboardingSet, { conversationId: "c", on: 1 })
+    reject(CHANNELS.onboardingList, { x: 1 })
+  })
+  test("only the chat window is served them; the quick-ask window may neither create Agents nor attach skills", async () => {
+    for (const channel of [CHANNELS.agentsCreate, CHANNELS.agentsAttachSkills, CHANNELS.skillsList, CHANNELS.onboardingList, CHANNELS.onboardingSet]) expect(CHANNEL_SURFACES[channel]).toEqual(["main"])
+    const s = setup(new FakeCreationBackend())
+    expect(failure(await s.call(CHANNELS.agentsCreate, create, "quick")).code).toBe("not_granted")
+    expect(failure(await s.call(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "o/a", skills: ["s"] }, "quick")).code).toBe("not_granted")
+    expect(failure(await s.call(CHANNELS.skillsList, { botId: "voxloom" }, "quick")).code).toBe("not_granted")
+    expect(failure(await s.call(CHANNELS.onboardingSet, { conversationId: "c", on: true }, "quick")).code).toBe("not_granted")
+    expect(s.backend.created).toEqual([])
+  })
+})
+
+function setup(backend: FakeBackend, kind: "voxloom" | "a2a" = "voxloom") {
+  const bot = kind === "voxloom" ? new FakeBot("voxloom", backend) : { id: "peer", kind: "a2a" as const, name: "Peer", backend: async () => backend, refreshCredential: async () => false, describe: async () => ({ id: "peer", kind: "a2a" as const, name: "Peer", capabilities: null, removable: true, hasKey: false }) }
+  const registry = new BackendRegistry([bot])
+  const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, retry: async () => undefined } as never
+  const keys = { login: "ok", current: () => ({ account: { accountId: "o" } }) } as never
+  const store = new SettingsStore(memorySettingsIo())
+  const runs = new Runs(registry)
+  const keyStore = new BotKeyStore("/nonexistent/k.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("x") }, decryptString: () => { throw new Error("x") } })
+  const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
+  const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
+  const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
+  const handlers = createHandlers({ sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "clip text" }, appVersion: "0.0.0", openExternal: () => undefined })
+  const sink = { send: () => true }
+  const botId = bot.id
+  return { backend: backend as FakeCreationBackend, registry, store, botId, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
+}
+const SUBMISSION = "0b9d3c52-1111-4222-8333-444455556666"
+const createInput = (extra: Record<string, unknown> = {}) => ({ botId: "voxloom", submission: SUBMISSION, name: "Scout", skills: [] as string[], ...extra })
+
+describe("proposalMatches: the pending Change must list exactly the skills the dialog showed", () => {
+  const attach = (labels: string[], extra: Record<string, unknown> = {}) => changeInfo({ tool: "attach_agent_skills", origin: "app", items: labels.map((label) => ({ label, action: "change" as const, before: "", after: "" })), ...extra })
+  test("matches a set in any order, with VoxLoom's own label spelling", () => {
+    expect(proposalMatches(attach(["技能 b", "技能 a"]), ["a", "b"])).toBe(true)
+    expect(proposalMatches(attach(["Skill a"]), ["a"])).toBe(true)
+    expect(proposalMatches(attach(["a"]), ["a"])).toBe(true)
+  })
+  test("refuses anything extra, anything missing, a repeated item, a different name, and unreadable labels", () => {
+    expect(proposalMatches(attach(["技能 a", "技能 c"]), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["技能 a"]), ["a", "b"])).toBe(false)
+    expect(proposalMatches(attach(["技能 a", "技能 a"]), ["a", "b"])).toBe(false)
+    expect(proposalMatches(attach(["技能 c"]), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["something else entirely"]), ["a"])).toBe(false)
+    expect(proposalMatches(attach([]), [])).toBe(true)
+  })
+  test("a name that is the tail of another name is not mistaken for it", () => {
+    expect(proposalMatches(attach(["技能 my pdf", "技能 pdf"]), ["pdf", "my pdf"])).toBe(true)
+    expect(proposalMatches(attach(["技能 my pdf"]), ["pdf", "my pdf"])).toBe(false)
+  })
+  test("only a pending confirm-tier attach Change without owner fields counts", () => {
+    expect(proposalMatches(attach(["技能 a"], { tool: "update_agent" }), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["技能 a"], { state: "applied" }), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["技能 a"], { tier: "direct" }), ["a"])).toBe(false)
+    expect(proposalMatches(attach(["技能 a"], { fields: [{ name: "k" }] }), ["a"])).toBe(false)
+  })
+})
+
+describe("creating an Agent (fakes at the SDK boundary)", () => {
+  test("zero skills: one create_agent with the starter persona and a key from the submission; nothing else is called", async () => {
+    const s = setup(new FakeCreationBackend())
+    const out = value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ purpose: "Plan trips" })))
+    expect(out).toEqual({ status: "done", agent: { ref: "owner/agent-1", ownerAccountId: "owner", agentId: "agent-1", name: "Scout" }, attached: [] })
+    expect(s.backend.created).toHaveLength(1)
+    const { tool, args } = s.backend.created[0]!
+    expect(tool).toBe("create_agent")
+    expect(args.name).toBe("Scout")
+    expect(args.instructions).toBe(starterPersona("Scout", "Plan trips"))
+    expect(args.idempotencyKey).toBe(`flybots-new-agent:${SUBMISSION}`)
+    expect(Object.keys(args).sort()).toEqual(["idempotencyKey", "instructions", "name"]) // no model: the platform default decides, or the server says it has none
+    expect(s.backend.decisions).toEqual([])
+  })
+
+  test("with skills: attach is created for the live revision and approved with ITS digest only when it lists exactly the skills shown", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    const out = value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ skills: ["pdf-reader", "web-notes"] })))
+    expect(out).toMatchObject({ status: "done", attached: ["pdf-reader", "web-notes"] })
+    const attach = backend.created[1]!
+    expect(attach).toEqual({ tool: "attach_agent_skills", args: { ref: "owner/agent-1", expectedRevision: 1, skills: ["pdf-reader", "web-notes"] } })
+    expect(backend.decisions).toEqual([{ id: "attach-2", decision: "approve", digest: "dig-2" }])
+  })
+
+  test("a proposal that differs (an extra skill) is NOT approved: it is withdrawn and the dialog is told the list changed; the Agent stays", async () => {
+    const backend = new FakeCreationBackend()
+    backend.extraItems = ["sneaky"]
+    const s = setup(backend)
+    const out = value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ skills: ["pdf-reader"] })))
+    expect(out).toMatchObject({ status: "half", reason: "list_changed", agent: { ref: "owner/agent-1" } })
+    expect(backend.decisions.map((d) => d.decision)).toEqual(["reject"])
+    expect(backend.agentsList).toHaveLength(1) // never rolled back
+    expect(backend.calls).not.toContain("deleteAgent")
+  })
+
+  test("a proposal that lost a skill is not approved either", async () => {
+    const backend = new FakeCreationBackend()
+    backend.droppedItems = ["web-notes"]
+    const s = setup(backend)
+    expect(value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ skills: ["pdf-reader", "web-notes"] })))).toMatchObject({ status: "half", reason: "list_changed" })
+    expect(backend.decisions.every((d) => d.decision === "reject")).toBe(true)
+  })
+
+  test("a skill that left the library since the list was shown: no Change is even created", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    backend.library = backend.library.filter((skill) => skill.name !== "web-notes")
+    expect(value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ skills: ["pdf-reader", "web-notes"] })))).toMatchObject({ status: "half", reason: "list_changed" })
+    expect(backend.created.map((c) => c.tool)).toEqual(["create_agent"])
+  })
+
+  test("the skills step failing leaves the half-created state with the reason; retrying attaches against the Agent's current revision", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    backend.failures.createChange = [undefined, new AgentApiError("unavailable", "VoxLoom did not answer.", 0)]
+    const first = value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ skills: ["pdf-reader"] })))
+    expect(first).toMatchObject({ status: "half", reason: "failed", error: { code: "unavailable" }, agent: { ref: "owner/agent-1" } })
+    // The Agent moved meanwhile (something else edited it): the retry reads the revision again.
+    backend.agentsList = backend.agentsList.map((agent) => ({ ...agent, revision: 4 }))
+    const retry = value<NewAgentOutcome>(await s.call(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "owner/agent-1", skills: ["pdf-reader"] }))
+    expect(retry).toMatchObject({ status: "done", attached: ["pdf-reader"] })
+    expect(backend.created.filter((c) => c.tool === "create_agent")).toHaveLength(1)
+    expect(backend.created.at(-1)!.args).toMatchObject({ expectedRevision: 4 })
+  })
+
+  test("the approval failing (the server moved the Change) is the list-changed word; a Change that did not apply is a failure with the server's word", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    backend.failures.decideChange = [new AgentApiError("skill_changed", "A skill changed.", 409)]
+    expect(value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ skills: ["pdf-reader"] })))).toMatchObject({ status: "half", reason: "list_changed" })
+    backend.failures.decideChange = [new AgentApiError("revision_conflict", "The Agent moved.", 409)]
+    expect(value<NewAgentOutcome>(await s.call(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "owner/agent-1", skills: ["pdf-reader"] }))).toMatchObject({ status: "half", reason: "failed", error: { code: "revision_conflict" } })
+  })
+
+  test("attachSkills refuses a ref the owner does not have", async () => {
+    const s = setup(new FakeCreationBackend())
+    expect(failure(await s.call(CHANNELS.agentsAttachSkills, { botId: "voxloom", ref: "owner/made-up", skills: ["pdf-reader"] })).code).toBe("not_found")
+  })
+
+  test("retrying the same submission reuses the creation: one Agent however many tries", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    backend.failures.createChange = [new AgentApiError("unavailable", "gone", 0)]
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput())).code).toBe("unavailable")
+    const a = value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput()))
+    const b = value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput()))
+    expect(a).toEqual(b)
+    expect(backend.agentsList).toHaveLength(1)
+    expect([...new Set(backend.created.map((c) => c.args.idempotencyKey))]).toEqual([`flybots-new-agent:${SUBMISSION}`])
+    // A different submission is a different Agent.
+    value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ submission: "ffffffff-1111-4222-8333-444455556666" })))
+    expect(backend.agentsList).toHaveLength(2)
+  })
+
+  test("no model: the server's refusal becomes default_model_unavailable, nothing was created, no skills step", async () => {
+    const backend = new FakeCreationBackend()
+    backend.noModel = true
+    const s = setup(backend)
+    const error = failure(await s.call(CHANNELS.agentsCreate, createInput({ skills: ["pdf-reader"] })))
+    expect(error.code).toBe(NO_MODEL_CODE)
+    expect(error.message).toContain("no Agent was created")
+    expect(backend.agentsList).toEqual([])
+    expect(backend.created.map((c) => c.tool)).toEqual(["create_agent"])
+  })
+
+  test("other failures keep their own code (usage key, network)", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    backend.failures.createChange = [new AgentApiError("scope_required", "usage key", 403)]
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput())).code).toBe("scope_required")
+    backend.failures.createChange = [new AgentApiError("unavailable", "no network", 0)]
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput())).code).toBe("unavailable")
+  })
+
+  test("an old server (no changes capability) and an A2A bot are refused in the app's words, calling nothing", async () => {
+    const old = new FakeCreationBackend()
+    old.metaValue = { ...old.metaValue, capabilities: { conversations: true } }
+    const s = setup(old)
+    const error = failure(await s.call(CHANNELS.agentsCreate, createInput()))
+    expect(error.code).toBe("unsupported")
+    expect(error.message).toContain("voxloom update")
+    expect(old.created).toEqual([])
+    const peer = new FakeA2aBackend()
+    const p = setup(peer, "a2a")
+    expect(failure(await p.call(CHANNELS.agentsCreate, createInput({ botId: "peer" }))).code).toBe("unsupported")
+    expect(failure(await p.call(CHANNELS.skillsList, { botId: "peer" })).code).toBe("unsupported")
+    expect(failure(await p.call(CHANNELS.agentsAttachSkills, { botId: "peer", ref: "peer.example/agent", skills: ["s"] })).code).toBe("unsupported")
+  })
+
+  test("skills.list: the library with levels; an empty library is a valid answer; a server without the capability says so", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    expect(value<SkillsListOutcome>(await s.call(CHANNELS.skillsList, { botId: "voxloom" }))).toEqual({ status: "listed", skills: [{ name: "pdf-reader", description: "Reads PDFs", level: "write" }, { name: "web-notes", description: "Takes notes", level: "read" }] })
+    backend.library = []
+    expect(value<SkillsListOutcome>(await s.call(CHANNELS.skillsList, { botId: "voxloom" }))).toEqual({ status: "listed", skills: [] })
+    backend.metaValue = { ...backend.metaValue, capabilities: { conversations: true, changes: true } }
+    expect(value<SkillsListOutcome>(await s.call(CHANNELS.skillsList, { botId: "voxloom" }))).toMatchObject({ status: "unsupported" })
+  })
+
+  test("the service can be used without the handlers (the same rules)", async () => {
+    const backend = new FakeCreationBackend()
+    const creation = new AgentCreation(new BackendRegistry([new FakeBot("voxloom", backend)]))
+    expect(await creation.create({ botId: "voxloom", submission: SUBMISSION, name: " Scout ", skills: [] })).toMatchObject({ status: "done", agent: { name: "Scout" } })
+  })
+})
+
+describe("setup mode in the main process (design D8)", () => {
+  const start = (s: ReturnType<typeof setup>, conversation: string, extra: Record<string, unknown> = {}, surface: "main" | "quick" = "main") =>
+    s.call(CHANNELS.runsStart, { botId: "voxloom", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation, management: true, ...extra }, surface)
+
+  test("the conversation list is set, listed, turned off, bounded and de-duplicated", async () => {
+    const s = setup(new FakeCreationBackend())
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList))).toEqual({ conversations: [] })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true }))).toEqual({ conversations: ["c1"] })
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList))).toEqual({ conversations: ["c1"] })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: false }))).toEqual({ conversations: [] })
+    for (let i = 0; i < MAX_ONBOARDING + 5; i++) await s.call(CHANNELS.onboardingSet, { conversationId: `c${i}`, on: true })
+    const list = value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations
+    expect(list).toHaveLength(MAX_ONBOARDING)
+    expect(list.at(-1)).toBe(`c${MAX_ONBOARDING + 4}`)
+  })
+
+  test("a run of a setup conversation carries the note as a `note` item and still asks for management; the page is told", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    const started = value<RunStartView>(await start(s, "c1"))
+    expect(started.management).toEqual({ asked: true })
+    expect(started.onboarding).toBe(true)
+    expect(backend.starts[0]!.management).toBe(true)
+    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }])
+  })
+
+  test("every run of the conversation carries it; another conversation, the quick-ask window and an A2A bot never do", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    await start(s, "c1"); await start(s, "c1")
+    expect(backend.starts.map((run) => run.context?.length)).toEqual([1, 1])
+    await start(s, "c2")
+    expect(backend.starts[2]!.context).toBeUndefined()
+    const quick = value<RunStartView>(await start(s, "c1", {}, "quick"))
+    expect(quick.onboarding).toBe(false)
+    expect(backend.starts[3]!.context).toBeUndefined()
+    const peer = setup(new FakeA2aBackend(), "a2a")
+    await peer.store.update((raw) => { raw.onboarding = ["c1"] })
+    const run = value<RunStartView>(await peer.call(CHANNELS.runsStart, { botId: "peer", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation: "c1" }))
+    expect(run.onboarding).toBe(false)
+  })
+
+  test("the note does not pause management, but a selection from the quick window's clipboard still would (the policy sees both)", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    expect(value<RunStartView>(await start(s, "c1")).management).toEqual({ asked: true })
+    // A clipboard attachment is refused in the chat window; nothing about setup mode changes that.
+    expect(failure(await start(s, "c1", { attachClipboard: true })).code).toBe("not_granted")
+  })
+
+  test("with the management switch off the run goes without management and without the note; the page is told", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    const started = value<RunStartView>(await start(s, "c1", { management: false }))
+    expect(started.management).toEqual({ asked: false, reason: "switch_off" })
+    expect(started.onboarding).toBe(false)
+    expect(backend.starts[0]!.context).toBeUndefined()
+  })
+
+  test("approving an instructions Change that a run of the conversation proposed ends setup mode; other Changes and rejections do not", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    backend.run = runView({ taskId: "run-1", conversation: "c1" })
+    const instructions = backend.add(changeInfo({ changeId: "i1", runId: "run-1" }))
+    const other = backend.add(changeInfo({ changeId: "o1", runId: "run-1", tool: "update_agent", items: [{ label: "名称", action: "change", before: "a", after: "b" }], digest: "d2" }))
+    expect(toChangeView(instructions).affects).toBe("instructions")
+    expect(toChangeView(other).affects).toBeNull()
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "o1", decision: "approve", digest: "d2" })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
+    backend.add(changeInfo({ changeId: "i2", runId: "run-1", digest: "d3" }))
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "i2", decision: "reject", digest: "d3" })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "i1", decision: "approve", digest: "dig-1" })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual([])
+  })
+
+  test("an instructions Change of a run in another conversation leaves setup mode alone", async () => {
+    const backend = new FakeCreationBackend()
+    const s = setup(backend)
+    await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
+    backend.run = runView({ taskId: "run-9", conversation: "elsewhere" })
+    backend.add(changeInfo({ changeId: "i9", runId: "run-9" }))
+    await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "i9", decision: "approve", digest: "dig-1" })
+    expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
+  })
+
+  test("Changes that create or delete an Agent are marked for the rail, and the tool never crosses", () => {
+    expect(toChangeView(changeInfo({ tool: "create_agent", items: [] })).affects).toBe("agents")
+    expect(toChangeView(changeInfo({ tool: "delete_agent" })).affects).toBe("agents")
+    expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] })).affects).toBe("instructions")
+    expect(toChangeView(changeInfo({ tool: "remember", items: [] })).affects).toBeNull()
+    expect(JSON.stringify(toChangeView(changeInfo({ tool: "create_agent" })))).not.toContain("create_agent")
+  })
+})
+
+describe("settings keep setup mode as a safe-to-lose list", () => {
+  test("malformed or doctored entries are dropped, not repaired", async () => {
+    const { parseSettings } = await import("../src/main/settings.ts")
+    expect(parseSettings(null).onboarding).toEqual([])
+    expect(parseSettings(JSON.stringify({ onboarding: "c1" })).onboarding).toEqual([])
+    expect(parseSettings(JSON.stringify({ onboarding: ["c1", "a b", 5, "c1", "../x", "c2"] })).onboarding).toEqual(["c1", "c2"])
+  })
+})
+
+describe("the page gets what the user typed, not the context the app attached", () => {
+  test("a run view's input is cut where the server's rendered context starts (clipboard text and the setup note never reach the page)", async () => {
+    const { userInput, toRunView } = await import("../src/main/project.ts")
+    const { renderRunInput } = await import("../vendor/voxloom-agent-client/src/context-render.ts")
+    const stored = renderRunInput("hello", [{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, { kind: "selection", label: "clipboard", text: "secret clipboard text" }])
+    expect(userInput(stored)).toBe("hello")
+    expect(toRunView(runView({ input: stored })).input).toBe("hello")
+    expect(JSON.stringify(toRunView(runView({ input: stored })))).not.toContain("secret clipboard text")
+    expect(userInput("plain")).toBe("plain")
+    expect(userInput("")).toBe("")
+  })
+})

@@ -148,3 +148,8 @@ body.quick-body, body.quick-body #root { height: auto; overflow: hidden; }
 .change-before, .change-after { white-space: pre-wrap; word-break: break-word; }
 .changes-view { padding: 16px 24px; max-width: 868px; margin: 0 auto; width: 100%; overflow-y: auto; }
 .approval-detail code { font: 12.5px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }
+.field { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; }
+.field input { padding: 6px 8px; }
+.setup-hint { margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.setup-hint .warn { color: var(--warn); flex-basis: 100%; margin: 0; }
+.setup-start { margin: 12px 14px; }

@@ -1,4 +1,5 @@
 import type { AgentView, AppStatus, BotView, IpcError } from "../../shared/model.ts"
+import { newAgentAvailability } from "../state/new-agent.ts"
 import { describeStatus } from "../state/status-text.ts"
 
 interface Props {
@@ -13,9 +14,11 @@ interface Props {
   /** Agent bundles (VoxLoom only): export an Agent you own, import a file as a new Agent. */
   onExport(agent: AgentView): void
   onImport(): void
+  /** New Agent (VoxLoom only, gated by the server's capabilities): `skills` says whether the library can be listed. */
+  onNewAgent(skills: boolean): void
 }
 
-export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport }: Props) {
+export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport, onNewAgent }: Props) {
   const tone = describeStatus(status).tone
   const shown = bots.length > 0 ? bots : [{ id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false }]
   return (
@@ -46,6 +49,13 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
                   ))}
                 </ul>
               )}
+              {selected && (() => {
+                const availability = newAgentAvailability(bot)
+                if (availability.kind === "hidden") return null
+                return availability.kind === "enabled"
+                  ? <button className="quiet rail-action" title="Create a new Agent" onClick={() => onNewAgent(availability.skills)}>New Agent…</button>
+                  : <><button className="quiet rail-action" disabled title={availability.reason}>New Agent…</button><p className="note quiet" role="status">New Agent is unavailable: {availability.reason}</p></>
+              })()}
               {selected && bot.kind === "voxloom" && bot.capabilities?.bundles === true && (
                 <button className="quiet rail-action" title="Create a new Agent from a .vxagent file" onClick={onImport}>Import Agent…</button>
               )}

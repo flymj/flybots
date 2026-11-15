@@ -6,7 +6,7 @@ import { checkAccelerator } from "./accelerator.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
-import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SettingsView, TurnView } from "./model.ts"
+import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -25,6 +25,11 @@ export const CONVERSATION_ID = /^[A-Za-z0-9._-]{1,64}$/u
 export const BUNDLE_HANDLE = /^[0-9a-f]{32}$/u
 /** The plan digest the server wants echoed (sha256 hex). */
 export const BUNDLE_CONFIRM = /^[0-9a-f]{64}$/u
+/** A library skill's name as the page sends it back: one printable token, as the server lists it. */
+export const SKILL_NAME = /^[^\s\u0000-\u001f\u007f]{1,128}$/u
+/** A new-Agent submission id: minted by the page per dialog submission, only ever turned into an idempotency key by the main process. */
+export const SUBMISSION_ID = /^[A-Za-z0-9-]{8,64}$/u
+export const MAX_SKILLS = 100
 export const OPAQUE_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
 /** The digest a Change decision quotes: opaque to the page, which passes back exactly what the server gave it. */
 export const CHANGE_DIGEST = /^[A-Za-z0-9._:+/=-]{1,256}$/u
@@ -68,6 +73,11 @@ export const CHANNELS = {
   changesUndo: "flybots:changes.undo",
   managementSwitches: "flybots:management.switches",
   managementSet: "flybots:management.set",
+  agentsCreate: "flybots:agents.create",
+  agentsAttachSkills: "flybots:agents.attachSkills",
+  skillsList: "flybots:skills.list",
+  onboardingList: "flybots:onboarding.list",
+  onboardingSet: "flybots:onboarding.set",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -86,6 +96,7 @@ export interface AgentTarget { ownerAccountId: string; agentId: string }
 export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
 export interface SettingsPatch { shortcut?: string; voxloomBin?: string | null; dataDir?: string | null; launchAtLogin?: boolean }
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
+export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[] }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
   [CHANNELS.botsList]: undefined
@@ -124,6 +135,14 @@ export interface Payloads {
   [CHANNELS.changesUndo]: { botId: string; changeId: string }
   [CHANNELS.managementSwitches]: undefined
   [CHANNELS.managementSet]: { conversationId: string; on: boolean }
+  /** `skills`: the names the dialog showed and the user left ticked. `submission`: the dialog's id for this Create; a retry of the same submission reuses the creation (no second Agent). */
+  [CHANNELS.agentsCreate]: NewAgentPayload
+  /** The second step again for an Agent that exists without its skills. */
+  [CHANNELS.agentsAttachSkills]: { botId: string; ref: string; skills: string[] }
+  [CHANNELS.skillsList]: { botId: string }
+  [CHANNELS.onboardingList]: undefined
+  /** `on`: the conversation is in setup mode (the main process then attaches the interview note to its runs); off ends it. */
+  [CHANNELS.onboardingSet]: { conversationId: string; on: boolean }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -162,6 +181,11 @@ export interface Responses {
   [CHANNELS.changesUndo]: ChangeActionOutcome
   [CHANNELS.managementSwitches]: ManagementSwitches
   [CHANNELS.managementSet]: ManagementSwitches
+  [CHANNELS.agentsCreate]: NewAgentOutcome
+  [CHANNELS.agentsAttachSkills]: NewAgentOutcome
+  [CHANNELS.skillsList]: SkillsListOutcome
+  [CHANNELS.onboardingList]: OnboardingState
+  [CHANNELS.onboardingSet]: OnboardingState
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -182,6 +206,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Configuration Changes are listed, decided and undone in the chat window only: the quick-ask window never asks for management, so it has none to show and no way to decide one.
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
   [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
+  // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -279,6 +305,15 @@ function quickPrefs(raw: unknown): QuickPrefs {
     conversations[key] = pattern(id, "conversation", CONVERSATION_ID)
   }
   return { selection, conversations }
+}
+
+/** The skill names a dialog sends: distinct, bounded, printable tokens. */
+function skillNames(value: unknown): string[] {
+  if (!Array.isArray(value)) throw new IpcValidationError("skills must be a list of names")
+  if (value.length > MAX_SKILLS) throw new IpcValidationError(`skills: at most ${MAX_SKILLS} names`)
+  const names = value.map((name) => pattern(name, "skill", SKILL_NAME))
+  if (new Set(names).size !== names.length) throw new IpcValidationError("skills must not repeat a name")
+  return names
 }
 
 const bundleHandle = (value: unknown): string => pattern(value, "handle", BUNDLE_HANDLE)
@@ -388,6 +423,31 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (typeof r.on !== "boolean") throw new IpcValidationError("on must be true or false")
     return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
   },
+  [CHANNELS.agentsCreate]: (raw) => {
+    const r = record(raw, "agents.create", ["botId", "submission", "name", "purpose", "skills"])
+    const name = text(r.name, "name", 120).replace(/\s+/gu, " ").trim()
+    if (name === "") throw new IpcValidationError("name must not be empty")
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/u.test(name)) throw new IpcValidationError("name must be a single line of text")
+    const purpose = r.purpose === undefined ? "" : text(r.purpose, "purpose", 200, { empty: true }).replace(/\s+/gu, " ").trim()
+    return {
+      botId: opaque(r.botId, "botId"), submission: pattern(r.submission, "submission", SUBMISSION_ID), name,
+      ...(purpose === "" ? {} : { purpose }), skills: skillNames(r.skills),
+    }
+  },
+  [CHANNELS.agentsAttachSkills]: (raw) => {
+    const r = record(raw, "agents.attachSkills", ["botId", "ref", "skills"])
+    const skills = skillNames(r.skills)
+    if (skills.length === 0) throw new IpcValidationError("skills must name at least one skill")
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), skills }
+  },
+  [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.onboardingList]: nothing,
+  [CHANNELS.onboardingSet]: (raw) => {
+    const r = record(raw, "onboarding.set", ["conversationId", "on"])
+    if (typeof r.on !== "boolean") throw new IpcValidationError("on must be true or false")
+    return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
+  },
   [CHANNELS.quickOpen]: (raw) => {
     const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -442,6 +502,14 @@ export interface FlybotsApi {
   /** Which conversations have their management switch off (a per-viewer convenience; default on). */
   managementSwitches(): Promise<Result<ManagementSwitches>>
   setManagement(conversationId: string, on: boolean): Promise<Result<ManagementSwitches>>
+  /** Creates an Agent (a starter persona is built in the main process) and, when skills are named, attaches them. A failure before the Agent exists is an error and nothing was created. */
+  createAgent(input: NewAgentPayload): Promise<Result<NewAgentOutcome>>
+  attachSkills(botId: string, ref: string, skills: string[]): Promise<Result<NewAgentOutcome>>
+  /** The owner's installed library skills (name, description, access level). */
+  librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
+  /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */
+  onboarding(): Promise<Result<OnboardingState>>
+  setOnboarding(conversationId: string, on: boolean): Promise<Result<OnboardingState>>
   onOpenConversation(listener: (target: OpenTarget) => void): () => void
   onQuickShown(listener: () => void): () => void
   onStatus(listener: (status: AppStatus) => void): () => void

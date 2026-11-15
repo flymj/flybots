@@ -236,6 +236,7 @@ async function caseReal(): Promise<void> {
     await page.click("nav.views button:has-text('Chat')")
     await page.click(".bots button.bot:has-text('Fake')")
     await page.waitForSelector(".agents button:has-text('Fake Agent')", { timeout: 15_000 })
+    check((await page.locator("button:has-text('New Agent')").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot shows no New Agent, no management switch and no setup hint")
     check((await page.locator("button.primary.new").innerText()) === "New chat", "an A2A bot offers New chat, not a conversation list")
     check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
     await page.click("button.new")
@@ -328,6 +329,25 @@ async function caseReal(): Promise<void> {
       console.log("info: no tray in this session: the tray hooks were not exercised; closing the window quits (F1 behaviour)")
     }
 
+    // ---------------------------------------------------------------- F4b: New Agent without a model (real VoxLoom; no model is configured)
+    await page.click("nav.views button:has-text('Chat')")
+    await page.click(".bots button.bot:has-text('VoxLoom')")
+    await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 15_000 })
+    await page.click("button:has-text('New Agent')")
+    await page.waitForSelector("[role=dialog] h2:has-text('New Agent')", { timeout: 10_000 })
+    await page.waitForSelector("[role=dialog]:has-text('Your skill library is empty')", { timeout: 15_000 })
+    check(!(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled()), "Create needs a name")
+    await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
+    await page.fill("[role=dialog] label:has-text('What is it for') input", "Plan trips")
+    await page.click("[role=dialog] button.primary:has-text('Create')")
+    await page.waitForSelector("[role=dialog] [role=alert]:has-text('no Agent was created')", { timeout: 30_000 })
+    const noModel = await page.locator("[role=dialog]").innerText()
+    check(noModel.includes("restart this app") && noModel.includes("press Create again") && noModel.includes("provisions add-provider"), "no model: the dialog says nothing was created, what to do, and shows the command")
+    check((await page.locator(".agents .row.agent").count()) === 1, "no Agent was added to the rail")
+    check(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled(), "Create can be pressed again")
+    await page.click("[role=dialog] button:has-text('Cancel')")
+    check((await page.locator("[role=dialog]").count()) === 0, "cancel closes the New Agent dialog")
+
     // ---------------------------------------------------------------- F3: Agent bundles and launch at login (real VoxLoom, native dialogs answered by the test)
     // Last of the functional checks: it adds a second Agent, which changes what the quick-ask selector shows.
     // The native dialogs cannot be clicked headlessly: the main process's `dialog` is told which file to answer with. Everything
@@ -394,10 +414,75 @@ async function caseReal(): Promise<void> {
   } finally { await fake.close(); await app.close().catch(() => undefined) }
 }
 
+/**
+ * F4b with a model: a second app on a data directory that already has a shared default model (a provider that is never called:
+ * creating an Agent needs the default to exist, not to answer). Real VoxLoom (the sibling's working tree), the production path
+ * through the page, IPC and the main process. No model ever runs, so the interview itself is not exercised: the page's side of
+ * setup mode (the hint, the one-click start, End setup) and the skills step (listed, ticked, attached and approved) are.
+ */
+async function caseModel(): Promise<void> {
+  const dir = tmp()
+  const wrapper = join(dir, "voxloom")
+  writeFileSync(wrapper, `#!/bin/sh\nexec bun ${sibling} "$@"\n`)
+  chmodSync(wrapper, 0o755)
+  const data = join(dir, "data")
+  mkdirSync(data)
+  const cli = (...args: string[]): string => {
+    const r = spawnSync("bun", [sibling, "--data-dir", data, ...args], { encoding: "utf8", env: { ...process.env, HOME: join(dir, "cli-home"), VOXLOOM_DATA_DIR: "" } })
+    if (r.status !== 0) throw new Error(`FAILED: voxloom ${args.join(" ")}: ${r.stderr}`)
+    return r.stdout
+  }
+  cli("provisions", "add-provider", "--provider", "fakep", "--label", "Fake", "--base-url", "http://127.0.0.1:9/v1", "--api-key", "k", "--models", "m1", "--json")
+  cli("provisions", "set-default-model", "--provider", "fakep", "--model", "m1", "--json")
+  const { app, page } = await launch({ FLYBOTS_VOXLOOM_BIN: wrapper, FLYBOTS_VOXLOOM_DATA_DIR: data })
+  try {
+    await page.waitForSelector(".status-text:has-text('VoxLoom is running')", { timeout: 60_000 })
+    await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 30_000 })
+    // A library skill, installed through VoxLoom's own CLI for the owner account.
+    const owner = await page.evaluate(async () => ((await (window as any).flybots.agents("voxloom")).value as Array<{ ownerAccountId: string }>)[0]!.ownerAccountId)
+    const skill = join(dir, "skills", "pdf-reader")
+    mkdirSync(skill, { recursive: true })
+    writeFileSync(join(skill, "SKILL.md"), "---\nname: pdf-reader\ndescription: Reads PDFs\n---\nRead PDFs carefully.\n")
+    cli("skill-library", "install", skill, "--account", owner, "--json")
+
+    await page.click("button:has-text('New Agent')")
+    await page.waitForSelector("[role=dialog] label:has-text('pdf-reader')", { timeout: 15_000 })
+    const listText = await page.locator("[role=dialog]").innerText()
+    check(listText.includes("Reads PDFs") && /access: (read|write|high)/u.test(listText), "the library skill is listed with its description and access level")
+    check(await page.locator("[role=dialog] label:has-text('pdf-reader') input").isChecked(), "every skill is ticked by default")
+    await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
+    await page.fill("[role=dialog] label:has-text('What is it for') input", "Plan trips")
+    await page.click("[role=dialog] button.primary:has-text('Create')")
+    await page.waitForSelector(".agents button:has-text('Scout')", { timeout: 60_000 })
+    check((await page.locator("[role=dialog]").count()) === 0, "the dialog closes when the Agent is complete")
+    check((await page.locator(".agents .row.agent.selected").innerText()).includes("Scout"), "the new Agent is in the rail and selected")
+    // The conversation opens in setup mode: a visible hint, a one-click start, nothing sent yet.
+    await page.waitForSelector(".setup-hint:has-text('Scout is getting to know you')", { timeout: 15_000 })
+    check((await page.locator(".bubble.user").count()) === 0, "nothing was sent automatically")
+    check(await page.locator(".setup-start button:has-text('Start setup')").isEnabled(), "Start setup is offered as one click")
+    check((await page.locator(".management-switch").count()) === 1, "the management switch is shown for this VoxLoom")
+    // The skills step was approved by the Create click: nothing waits in the inbox.
+    const pending = await page.evaluate(async () => ((await (window as any).flybots.changes("voxloom")).value as unknown[]).length)
+    check(pending === 0, "the skills Change was approved with the dialog's Create click: nothing is pending")
+    // Starting setup sends the one fixed sentence (the run ends at the missing model: no model ever answers here).
+    await page.click(".setup-start button:has-text('Start setup')")
+    await page.waitForSelector(".bubble.user:has-text('You are brand new')", { timeout: 15_000 })
+    check((await page.locator(".setup-start").count()) === 0, "the start card goes once a message exists")
+    await until("the first run to end", async () => (await page.locator("textarea[aria-label='Message']").isEnabled()), 60_000)
+    check((await page.locator(".setup-hint").count()) === 1, "setup mode lasts across runs")
+    check(!(await page.locator(".bubble.user").innerText()).includes("Setup mode."), "the interview note never shows as the user's message")
+    // Ending setup is one click and sticks.
+    await page.click(".setup-hint button:has-text('End setup')")
+    check((await page.locator(".setup-hint").count()) === 0, "End setup removes the hint")
+    const kept = await page.evaluate(async () => (await (window as any).flybots.onboarding()).value.conversations.length)
+    check(kept === 0, "the main process no longer holds the conversation in setup mode")
+  } finally { await app.close().catch(() => undefined) }
+}
+
 try {
   await caseNotInstalled()
   const haveBun = spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0
-  if (haveBun && existsSync(sibling) && existsSync(join(root, "..", "voxloom", "node_modules"))) await caseReal()
+  if (haveBun && existsSync(sibling) && existsSync(join(root, "..", "voxloom", "node_modules"))) { await caseReal(); await caseModel() }
   else console.log("skipped: real voxloom case (needs bun on PATH and a ../voxloom checkout with its dependencies)")
   console.log("e2e smoke passed")
 } finally {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react"
+import type { ChangeView } from "../../shared/model.ts"
 import type { ChangeCardActions } from "../components/ChangeCard.tsx"
 import type { ChangesAction } from "../state/changes.ts"
 
@@ -9,8 +10,8 @@ const FOCUS_REFRESH_MIN_MS = 5_000
  * (at most every few seconds), after a run that reported Changes, and on request: there is no timer polling the server.
  * `supported` is false for an A2A bot and for a server without `changes`: nothing is called then.
  */
-export function useChanges(options: { botId: string | null; supported: boolean; dispatch(action: ChangesAction): void }): { refresh(): Promise<void>; actions: ChangeCardActions } {
-  const { botId, supported, dispatch } = options
+export function useChanges(options: { botId: string | null; supported: boolean; dispatch(action: ChangesAction): void; /** A decision came back from the server (whatever it was). */ onDecided?(change: ChangeView): void }): { refresh(): Promise<void>; actions: ChangeCardActions } {
+  const { botId, supported, dispatch, onDecided } = options
   const last = useRef(0)
   const refresh = useCallback(async (): Promise<void> => {
     if (botId === null || !supported) return
@@ -35,7 +36,7 @@ export function useChanges(options: { botId: string | null; supported: boolean; 
       dispatch({ type: "busy", id, action: decision })
       // The digest is the one this card showed: if the Change was re-frozen since, the server refuses and the outcome carries the new one.
       void window.flybots.decideChange(botId, id, { decision, digest: entry.change.digest }).then((r) => {
-        if (r.ok) dispatch({ type: "outcome", id, outcome: r.value })
+        if (r.ok) { dispatch({ type: "outcome", id, outcome: r.value }); onDecided?.(r.value.change) }
         else { dispatch({ type: "failed", id, error: r.error }); if (r.error.code === "not_found") void refresh() }
       })
     },

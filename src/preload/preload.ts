@@ -45,6 +45,11 @@ const api: FlybotsApi = {
   undoChange: (botId, changeId) => call(CHANNELS.changesUndo, { botId, changeId }),
   managementSwitches: () => call(CHANNELS.managementSwitches),
   setManagement: (conversationId, on) => call(CHANNELS.managementSet, { conversationId, on }),
+  createAgent: (input) => call(CHANNELS.agentsCreate, input),
+  attachSkills: (botId, ref, skills) => call(CHANNELS.agentsAttachSkills, { botId, ref, skills }),
+  librarySkills: (botId) => call(CHANNELS.skillsList, { botId }),
+  onboarding: () => call(CHANNELS.onboardingList),
+  setOnboarding: (conversationId, on) => call(CHANNELS.onboardingSet, { conversationId, on }),
   onOpenConversation(listener) {
     const wrapped = (_event: IpcRendererEvent, target: OpenTarget): void => listener(target)
     ipcRenderer.on(EVENT_OPEN_CONVERSATION, wrapped)

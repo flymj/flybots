@@ -31,11 +31,13 @@ export interface AppState {
   changes: ChangesState
   /** Conversations whose management switch is off (default on). */
   managementOff: string[]
+  /** Conversations in setup mode, as the main process holds them (it attaches the interview note; the page only mirrors the list). */
+  onboarding: string[]
 }
 
 export const initialState: AppState = {
   status: null, bots: [], selectedBotId: null, view: "chat", agents: [], agentsError: null, selectedAgentRef: null,
-  conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, managementOff: [],
+  conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, managementOff: [], onboarding: [],
 }
 
 export type AppAction =
@@ -53,6 +55,7 @@ export type AppAction =
   | { type: "chat"; conversationId: string; action: ChatAction }
   | { type: "change"; action: ChangesAction }
   | { type: "management_off"; off: string[] }
+  | { type: "onboarding"; conversations: string[] }
 
 const switchBot = (state: AppState, id: string): AppState =>
   state.selectedBotId === id ? state : { ...state, changes: { ...state.changes, inbox: [], inboxStatus: "idle", inboxError: null }, selectedBotId: id, agents: [], agentsError: null, selectedAgentRef: null, conversations: [], selectedConversation: null }
@@ -109,6 +112,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case "change": return { ...state, changes: changesReducer(state.changes, action.action) }
     case "management_off": return { ...state, managementOff: action.off }
+    case "onboarding": return { ...state, onboarding: action.conversations }
   }
 }
 

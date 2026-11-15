@@ -4,7 +4,7 @@ import type { BundleKnowledgeChoice, BundleMemoryChoice } from "../../shared/mod
 import { describeImported, describePlan, formatSize, INTEGRITY_LINE, KNOWLEDGE_OPTIONS, MEMORY_OPTIONS, NEVER_TRAVELS, type ExportAction, type ExportDialog, type ImportDialog } from "../state/bundles.ts"
 
 /** A modal: Esc closes it unless `busy`; focus starts on the first control. */
-function Modal({ title, busy, onClose, children }: { title: string; busy: boolean; onClose(): void; children: ReactNode }) {
+export function Modal({ title, busy, onClose, children }: { title: string; busy: boolean; onClose(): void; children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null)
   useEffect(() => { root.current?.querySelector<HTMLElement>("input, button")?.focus() }, [])
   return (

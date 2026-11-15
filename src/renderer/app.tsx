@@ -8,10 +8,13 @@ import { ChangesView } from "./components/ChangesView.tsx"
 import { ConversationHeader } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
+import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
+import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
+import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
@@ -19,6 +22,9 @@ import { appReducer, conversationRows, initialState, listsConversations, selecte
 import { composerGate, emptyChat, type ChatAction } from "./state/chat.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { managementHeader } from "./state/management.ts"
+import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
+import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
+import type { NewAgentRef } from "../shared/model.ts"
 
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
@@ -42,6 +48,10 @@ export function App() {
 
   // ---- the management switches (a per-viewer convenience kept by the main process; losing them turns the switch back on)
   useEffect(() => { void unwrap(window.flybots.managementSwitches()).then((r) => { if (r.ok) dispatch({ type: "management_off", off: r.value.off }) }) }, [])
+
+  // ---- setup mode: the conversations the main process holds as in setup (it attaches the interview note to their runs)
+  const refreshOnboarding = useCallback(async () => { const r = await unwrap(window.flybots.onboarding()); if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) }, [])
+  useEffect(() => { void refreshOnboarding() }, [refreshOnboarding])
 
   // ---- the quick-ask window can ask for a conversation to be shown
   useEffect(() => window.flybots.onOpenConversation((target) => dispatch({ type: "open_target", target, now: Date.now() })), [])
@@ -84,6 +94,24 @@ export function App() {
     },
   })
 
+  // ---- New Agent: the Agent appears in the rail at once and a conversation in setup mode opens with it
+  const newAgent = useNewAgent({
+    dataDir: status?.dataDir ?? null,
+    onCreated: (created: NewAgentRef, createdBotId: string) => {
+      void (async () => {
+        const id = crypto.randomUUID()
+        loaded.current.add(id)
+        const marked = await unwrap(window.flybots.setOnboarding(id, true))
+        if (marked.ok) dispatch({ type: "onboarding", conversations: marked.value.conversations })
+        const agents = await unwrap(window.flybots.agents(createdBotId))
+        if (agents.ok) dispatch({ type: "agents", agents: agents.value })
+        dispatch({ type: "show_view", view: "chat" })
+        dispatch({ type: "select_agent", ref: created.ref })
+        dispatch({ type: "new_conversation", id, agentRef: created.ref, now: Date.now() })
+      })()
+    },
+  })
+
   const agent = selectedAgent(state)
   const conversationId = state.selectedConversation
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
@@ -107,10 +135,23 @@ export function App() {
   // ---- configuration Changes (revision 4): the inbox and the cards' calls; an A2A bot and an old server have none
   const changesSupported = bot?.kind === "voxloom" && bot.capabilities?.changes === true
   const dispatchChange = useCallback((action: ChangesAction) => dispatch({ type: "change", action }), [])
-  const changes = useChanges({ botId, supported: changesSupported, dispatch: dispatchChange })
+  const changes = useChanges({
+    botId, supported: changesSupported, dispatch: dispatchChange,
+    // An approved instructions Change ends setup mode in the main process; learn it.
+    onDecided: (change) => { if (change.affects === "instructions") void refreshOnboarding() },
+  })
   const now = useNow()
   const latest = useRef(state)
   latest.current = state
+
+  // ---- Agents created or deleted by conversation (a card, the inbox or a run's own report): the rail asks for its list again
+  const accounted = useRef(new Set<string>())
+  useEffect(() => {
+    const fresh = newAgentListChanges(state.changes.entries, accounted.current)
+    if (fresh.length === 0 || botId === null) return
+    for (const id of fresh) accounted.current.add(id)
+    void unwrap(window.flybots.agents(botId)).then((r) => { if (r.ok) dispatch({ type: "agents", agents: r.value }) })
+  }, [state.changes.entries, botId])
 
   // ---- live runs
   useRunFollower({
@@ -165,13 +206,20 @@ export function App() {
   }
 
   const gate = composerGate(chat)
+  const hint = setupHint(bot, state.onboarding, state.managementOff, conversationId, agent?.name ?? null)
+  const endSetup = (): void => {
+    if (conversationId === null) return
+    dispatch({ type: "onboarding", conversations: state.onboarding.filter((id) => id !== conversationId) })
+    void unwrap(window.flybots.setOnboarding(conversationId, false)).then((r) => { if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) })
+  }
+  const askAgain = { askAgain: () => { void send(ONBOARDING_ASK_AGAIN_INPUT) }, canAskAgain: gate.enabled }
   const show = (view: View): void => dispatch({ type: "show_view", view })
   return (
     <div className="app">
       <aside className="sidebar">
         <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} />
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={(skills) => { if (botId !== null) newAgent.open(botId, skills) }} />
         <ConversationList rows={rows} selected={conversationId} disabled={agent === null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
         <nav className="views" aria-label="Views">
           {(["chat", "changes", "bots", "settings"] as const).filter((view) => view !== "changes" || bot?.kind === "voxloom").map((view) => {
@@ -193,11 +241,14 @@ export function App() {
           ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick a conversation, or start a new one."}</p>
           : <>
               <ConversationHeader agentName={agent?.name ?? null} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement} />
-              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: changes.actions } } : {})} />
+              {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
+              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
+              {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} />
             </>)}
       </main>
       <BundleDialogs bundles={bundles} />
+      <NewAgentDialogView state={newAgent} />
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar() }} onOpenConsole={() => { void window.flybots.openConsole() }} />
     </div>
   )

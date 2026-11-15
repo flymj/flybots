@@ -63,6 +63,8 @@ export interface BotCapabilities {
   changes: boolean
   /** The owner door decides the Agent's own configuration proposals and held MCP calls (`supportsHostApprovals`). Always false for an A2A bot. */
   hostApprovals: boolean
+  /** The server lists the owner's installed library skills (`supportsLibrarySkills`). Always false for an A2A bot. */
+  librarySkills: boolean
 }
 
 export interface BotView {
@@ -168,6 +170,11 @@ export interface ChangeFieldView { name: string; label: string; secret: boolean 
 /** A Change as the card needs it: host-written fields only, whitelisted and bounded. It carries no tool name and no arguments. */
 export interface ChangeView {
   changeId: string
+  /**
+   * What the Change is about, as far as the app acts on it (decided in the main process from the tool; the page never sees the tool):
+   * `instructions` is a change of an Agent's instructions (it ends setup mode), `agents` creates or deletes an Agent (the rail is refreshed).
+   */
+  affects: "instructions" | "agents" | null
   origin: "model" | "app"
   runId?: string
   summary: string
@@ -216,7 +223,11 @@ export interface RunViewModel {
 }
 
 /** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */
-export type RunStartView = RunViewModel & { management: ManagementDecision }
+export type RunStartView = RunViewModel & {
+  management: ManagementDecision
+  /** Main attached the setup-interview note to this run (the conversation is in setup mode and the run asks for management). */
+  onboarding: boolean
+}
 
 export interface TurnView { input: string; run: RunViewModel }
 
@@ -268,3 +279,25 @@ export type BundleConfirmOutcome =
   | { status: "imported"; result: BundleImportView }
   /** The plan the server computes now differs from the previewed one (the file or this installation changed): here is the new plan, nothing was imported. */
   | { status: "plan_changed"; handle: string; fileName: string; size: number; plan: BundlePlanView }
+
+// ---------------------------------------------------------------- New Agent (design D1, D7)
+
+/** A skill of the owner's library as the dialog lists it. */
+export interface LibrarySkillView { name: string; description: string; level: "read" | "write" | "high" }
+export type SkillsListOutcome = { status: "listed"; skills: LibrarySkillView[] } | { status: "unsupported"; reason: string }
+
+export interface NewAgentRef { ref: string; ownerAccountId: string; agentId: string; name: string }
+
+/**
+ * What creating an Agent did once the Agent exists. `done`: it exists and has exactly the skills that were ticked (none when none were).
+ * `half`: it exists WITHOUT its skills; nothing was rolled back. `failed`: the attach step went wrong (`error`: why);
+ * `list_changed`: the library or the proposal no longer matches what the dialog showed, nothing was approved: the page shows the list again.
+ * A failure before the Agent exists is an error of the call, never an outcome: nothing was created.
+ */
+export type NewAgentOutcome =
+  | { status: "done"; agent: NewAgentRef; attached: string[] }
+  | { status: "half"; agent: NewAgentRef; reason: "failed"; error: IpcError }
+  | { status: "half"; agent: NewAgentRef; reason: "list_changed" }
+
+/** The conversations in setup mode (a per-viewer convenience kept in settings.json, safe to lose). */
+export interface OnboardingState { conversations: string[] }

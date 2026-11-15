@@ -54,7 +54,7 @@ export class FakeBackend implements AgentBackend {
   history: ConversationHistory = { conversation: { id: "c1", agent: { ownerAccountId: "o", agentId: "a" } }, runs: [] }
   protected fail(method: string): void { const next = this.failures[method]?.shift(); if (next !== undefined) throw next }
   /** What `meta()` reports; a test of an older server replaces it (`api.agent.revision` 3 and no `changes`, `management`, `hostApprovals`). */
-  metaValue: Meta = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } }, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true } }
+  metaValue: Meta = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } }, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true } }
   async meta(): Promise<Meta> { this.calls.push("meta"); this.fail("meta"); return this.metaValue }
   async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); this.fail("agents"); return [] }
   starts: StartRunInput[] = []
@@ -128,6 +128,48 @@ export class FakeChangesBackend extends FakeBackend {
   }
 }
 
+/**
+ * A server that can create Agents and attach library skills, scripted by a test: `library` is what GET /skills lists, `agentsList` what
+ * `agents()` returns; `createChange` records every call. A test sets `noModel` to make `create_agent` fail the way a model-less VoxLoom does.
+ */
+export class FakeCreationBackend extends FakeChangesBackend {
+  library: Array<{ name: string; description: string; level: "read" | "write" | "high" }> = [{ name: "pdf-reader", description: "Reads PDFs", level: "write" }, { name: "web-notes", description: "Takes notes", level: "read" }]
+  created: Array<{ tool: string; args: Record<string, unknown> }> = []
+  agentsList: AgentInfo[] = []
+  noModel = false
+  /** What the attach Change's items say; by default one item per requested skill, labelled the way VoxLoom labels them. */
+  labelFor = (name: string): string => `技能 ${name}`
+  extraItems: string[] = []
+  droppedItems: string[] = []
+  /** Idempotent creations by key, as the server replays them. */
+  readonly #byKey = new Map<string, Record<string, unknown>>()
+  override async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); this.fail("agents"); return this.agentsList }
+  async listLibrarySkills() { this.calls.push("listLibrarySkills"); this.fail("listLibrarySkills"); return this.library }
+  async createChange(input: { tool: string; args?: Record<string, unknown> }): Promise<{ result?: Record<string, unknown>; change: ChangeInfo }> {
+    this.calls.push("createChange"); this.fail("createChange")
+    const args = input.args ?? {}
+    this.created.push({ tool: input.tool, args })
+    if (input.tool === "create_agent") {
+      const key = String(args.idempotencyKey)
+      const replay = this.#byKey.get(key)
+      if (replay !== undefined) return { result: replay, change: changeInfo({ origin: "app", tool: "create_agent", tier: "direct", state: "applied", items: [] }) }
+      if (this.noModel) throw new AgentApiError("invalid_request", "default_model_unavailable: No shared default model is available; pass an explicit model.", 400)
+      const agentId = `agent-${this.#byKey.size + 1}`
+      const result = { agentId, revision: 1, ref: `owner/${agentId}`, name: args.name }
+      this.#byKey.set(key, result)
+      this.agentsList = [...this.agentsList, { ref: `owner/${agentId}`, ownerAccountId: "owner", agentId, revision: 1, name: String(args.name), access: "off", serviceProfile: "x", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true } } as unknown as AgentInfo]
+      return { result, change: changeInfo({ origin: "app", tool: "create_agent", tier: "direct", state: "applied", items: [] }) }
+    }
+    if (input.tool === "attach_agent_skills") {
+      const names = (args.skills as string[]).filter((name) => !this.droppedItems.includes(name))
+      const items = [...names, ...this.extraItems].map((name) => ({ label: this.labelFor(name), action: "change" as const, before: "未启用", after: "启用" }))
+      const change = this.add(changeInfo({ changeId: `attach-${this.created.length}`, origin: "app", runId: undefined as never, tool: "attach_agent_skills", summary: "attach", items, digest: `dig-${this.created.length}` }))
+      return { change }
+    }
+    throw new AgentApiError("invalid_request", "unexpected tool", 400)
+  }
+}
+
 export const CONFIRM_A = "a".repeat(64)
 export const CONFIRM_B = "b".repeat(64)
 export function fakePlan(partial: Partial<BundlePlan> = {}): BundlePlan {
@@ -148,7 +190,7 @@ export class FakeBot implements Bot {
   constructor(readonly id: string, readonly backendInstance: AgentBackend, public refreshResult = true) {}
   async backend(): Promise<AgentBackend> { return this.backendInstance }
   async refreshCredential(): Promise<boolean> { this.refreshes += 1; return this.refreshResult }
-  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true }, removable: false, hasKey: false } }
+  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true }, removable: false, hasKey: false } }
 }
 
 /** What an A2A peer looks like through the SDK: one Agent from the card, no approvals, no conversation list. */

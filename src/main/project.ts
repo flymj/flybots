@@ -27,6 +27,21 @@ function toItems(items: unknown): ChangeItemView[] {
   })
 }
 
+const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set(["create_agent", "delete_agent"])
+/** The instructions row of an Agent edit: the server writes its labels in its own words (Chinese today), so both spellings count. */
+const isInstructionsItem = (item: unknown): boolean => {
+  const label = (item as { label?: unknown } | null)?.label
+  return typeof label === "string" && (label.includes("指令") || /instructions?/iu.test(label))
+}
+/** What the app acts on, from the tool (which never crosses): see ChangeView.affects. */
+function affectsOf(raw: Record<string, unknown>): ChangeView["affects"] {
+  const tool = raw.tool
+  if (typeof tool !== "string") return null
+  if (AGENT_LIST_TOOLS.has(tool)) return "agents"
+  if (tool === "update_agent" && Array.isArray(raw.items) && raw.items.some(isInstructionsItem)) return "instructions"
+  return null
+}
+
 /** A Change as the card shows it: only host-written fields; the tool name and arguments never cross. */
 export function toChangeView(change: ChangeInfo): ChangeView {
   const raw = change as unknown as Record<string, unknown>
@@ -43,6 +58,7 @@ export function toChangeView(change: ChangeInfo): ChangeView {
   const outcome = str(raw.outcome, 2_000)
   return {
     changeId: text(raw.changeId, 128),
+    affects: affectsOf(raw),
     origin: raw.origin === "model" ? "model" : "app",
     ...(runId === undefined ? {} : { runId }),
     summary: text(raw.summary, 2_000),
@@ -93,6 +109,13 @@ function approvals(items: readonly ApprovalInfo[] | undefined, consoleOnly: bool
   })
 }
 
+/** The server stores a run's input with the application's context rendered after it (SDK `renderRunInput`). The page gets what the user typed: a clipboard or the setup note never reaches it. */
+const CONTEXT_MARKER = "\n\n---\nThe calling application attached the following context."
+export function userInput(stored: string): string {
+  const at = stored.indexOf(CONTEXT_MARKER)
+  return at < 0 ? stored : stored.slice(0, at)
+}
+
 export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunViewModel {
   // Without `hostApprovals` the Agent's own configuration and write-tier tools can only be decided in the Console (the server answers `confirmation_required`).
   const consoleOnly = features.hostApprovals !== true
@@ -101,7 +124,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     status: String(run.status),
     revision: run.revision,
     title: String(run.title ?? ""),
-    input: String(run.input ?? ""),
+    input: userInput(String(run.input ?? "")),
     question: typeof run.question === "string" ? run.question : null,
     resultText: typeof run.result?.text === "string" ? run.result.text : null,
     approvals: [...approvals(run.approvals, false, false), ...approvals(run.selfApprovals, consoleOnly, true), ...approvals(run.mcpApprovals, consoleOnly, true)],

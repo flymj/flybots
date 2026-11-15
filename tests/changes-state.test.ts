@@ -6,7 +6,7 @@ import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
 import { managementHeader, pausedNote } from "../src/renderer/state/management.ts"
 
 const change = (partial: Partial<ChangeView> = {}): ChangeView => ({
-  changeId: "chg-1", origin: "model", summary: "Change the instructions", items: [{ label: "Instructions", action: "change", before: "a", after: "b" }], fields: [], tier: "confirm",
+  changeId: "chg-1", affects: null, origin: "model", summary: "Change the instructions", items: [{ label: "Instructions", action: "change", before: "a", after: "b" }], fields: [], tier: "confirm",
   state: "pending", digest: "d1", createdAt: 1_000, expiresAt: 601_000, undoable: false, undoneAt: null, outcome: null, ...partial,
 })
 const NOW = 100_000
@@ -161,8 +161,8 @@ describe("the app state", () => {
 })
 
 describe("management in the header and on a turn", () => {
-  const voxloom = (management: boolean): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management, changes: management, hostApprovals: management }, removable: false, hasKey: false })
-  const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false }, removable: true, hasKey: false }
+  const voxloom = (management: boolean): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management, changes: management, hostApprovals: management, librarySkills: management }, removable: false, hasKey: false })
+  const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false }, removable: true, hasKey: false }
 
   test("default on; off when the conversation is in the list", () => {
     expect(managementHeader(voxloom(true), [], "c1")).toEqual({ kind: "switch", on: true })
