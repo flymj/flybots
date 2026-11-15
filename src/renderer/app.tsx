@@ -4,15 +4,21 @@ import { BotRail } from "./components/BotRail.tsx"
 import { BotsView } from "./components/BotsView.tsx"
 import { BundleDialogs } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
+import { ChangesView } from "./components/ChangesView.tsx"
+import { ConversationHeader } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
 import { useBundles } from "./hooks/use-bundles.ts"
+import { useChanges } from "./hooks/use-changes.ts"
+import { useNow } from "./hooks/use-now.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, type View } from "./state/app-state.ts"
 import { composerGate, emptyChat, type ChatAction } from "./state/chat.ts"
+import { pendingCount, type ChangesAction } from "./state/changes.ts"
+import { managementHeader } from "./state/management.ts"
 
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
@@ -33,6 +39,9 @@ export function App() {
     const off = window.flybots.onStatus((next) => dispatch({ type: "status", status: next }))
     return () => { live = false; off() }
   }, [])
+
+  // ---- the management switches (a per-viewer convenience kept by the main process; losing them turns the switch back on)
+  useEffect(() => { void unwrap(window.flybots.managementSwitches()).then((r) => { if (r.ok) dispatch({ type: "management_off", off: r.value.off }) }) }, [])
 
   // ---- the quick-ask window can ask for a conversation to be shown
   useEffect(() => window.flybots.onOpenConversation((target) => dispatch({ type: "open_target", target, now: Date.now() })), [])
@@ -95,12 +104,29 @@ export function App() {
     void loadHistory(conversationId)
   }, [conversationId, ready, state.drafts, loadHistory])
 
+  // ---- configuration Changes (revision 4): the inbox and the cards' calls; an A2A bot and an old server have none
+  const changesSupported = bot?.kind === "voxloom" && bot.capabilities?.changes === true
+  const dispatchChange = useCallback((action: ChangesAction) => dispatch({ type: "change", action }), [])
+  const changes = useChanges({ botId, supported: changesSupported, dispatch: dispatchChange })
+  const now = useNow()
+  const latest = useRef(state)
+  latest.current = state
+
   // ---- live runs
   useRunFollower({
     chats: state.chats,
     botIdFor: (id) => state.botOf[id] ?? botId,
     dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
-    onEnd: () => { void refreshConversations() },
+    onEnd: (_id, run) => { void refreshConversations(); if (run !== null && run.changes.length > 0) void changes.refresh() },
+    // A managing run reports what its model proposed on the run view: look when a batch of tools finished, not on a timer.
+    onEvent: (id, runId, logged) => {
+      const event = logged.event as { kind: string; code?: unknown }
+      if (event.kind !== "stage" || event.code !== "tool_batch_done") return
+      const turn = latest.current.chats[id]?.turns.find((candidate) => candidate.runId === runId)
+      const target = latest.current.botOf[id]
+      if (turn?.management?.asked !== true || target === undefined) return
+      void window.flybots.getRun(target, runId).then((r) => { if (r.ok) dispatch({ type: "chat", conversationId: id, action: { type: "run", run: r.value } }) })
+    },
   })
 
   // ---- actions
@@ -123,11 +149,19 @@ export function App() {
     if (agent === null || conversationId === null || botId === null) return false
     const key = `local:${counter.current += 1}`
     dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text } })
-    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId }))
+    // Only the switch's state goes along; whether the run really asks for the control plane is decided by the main process, which answers with it.
+    const management = bot?.kind === "voxloom" ? { management: !state.managementOff.includes(conversationId) } : {}
+    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId, ...management }))
     if (!r.ok) { dispatch({ type: "chat", conversationId, action: { type: "send_failed", key, error: r.error } }); return false }
-    dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value } })
+    dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value, management: r.value.management } })
     void refreshConversations()
     return true
+  }
+
+  const toggleManagement = (on: boolean): void => {
+    if (conversationId === null) return
+    dispatch({ type: "management_off", off: on ? state.managementOff.filter((id) => id !== conversationId) : [...state.managementOff.filter((id) => id !== conversationId), conversationId] })
+    void unwrap(window.flybots.setManagement(conversationId, on)).then((r) => { if (r.ok) dispatch({ type: "management_off", off: r.value.off }) })
   }
 
   const gate = composerGate(chat)
@@ -140,18 +174,26 @@ export function App() {
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} />
         <ConversationList rows={rows} selected={conversationId} disabled={agent === null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
         <nav className="views" aria-label="Views">
-          {(["chat", "bots", "settings"] as const).map((view) => (
-            <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>{view === "chat" ? "Chat" : view === "bots" ? "Bots" : "Settings"}</button>
-          ))}
+          {(["chat", "changes", "bots", "settings"] as const).filter((view) => view !== "changes" || bot?.kind === "voxloom").map((view) => {
+            const waiting = view === "changes" ? pendingCount(state.changes, now) : 0
+            return (
+              <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>
+                {view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "bots" ? "Bots" : "Settings"}
+                {waiting > 0 && <span className="badge" aria-label={`${waiting} waiting`}>{waiting}</span>}
+              </button>
+            )
+          })}
         </nav>
       </aside>
       <main className="main">
+        {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changes.actions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "bots" && <BotsView status={status} onChanged={(bots) => dispatch({ type: "bots", bots })} />}
         {state.view === "settings" && <SettingsPage status={status} />}
         {state.view === "chat" && (conversationId === null
           ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick a conversation, or start a new one."}</p>
           : <>
-              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} />
+              <ConversationHeader agentName={agent?.name ?? null} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement} />
+              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: changes.actions } } : {})} />
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} />
             </>)}
       </main>

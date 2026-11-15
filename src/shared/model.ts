@@ -57,6 +57,12 @@ export interface BotCapabilities {
   taskGrouping: boolean
   /** The server can export and import portable Agent bundles (Agent API revision 3; `supportsBundles`). */
   bundles: boolean
+  /** The server accepts `management` on a run (Agent API revision 4; `supportsManagement`). Always false for an A2A bot. */
+  management: boolean
+  /** The server holds Changes the owner can list, confirm and undo (`supportsChanges`). Always false for an A2A bot. */
+  changes: boolean
+  /** The owner door decides the Agent's own configuration proposals and held MCP calls (`supportsHostApprovals`). Always false for an A2A bot. */
+  hostApprovals: boolean
 }
 
 export interface BotView {
@@ -96,6 +102,9 @@ export interface SettingsView {
 export type LaunchAtLoginView = { supported: true; enabled: boolean; note?: string } | { supported: false; enabled: false; reason: string }
 
 /** Where the quick-ask window's last selection and its conversations are remembered (settings.json). */
+/** The conversations whose management switch is off (default on); a per-viewer convenience kept in settings.json, safe to lose. */
+export interface ManagementSwitches { off: string[] }
+
 export interface QuickPrefs {
   selection: { botId: string; agentRef: string } | null
   /** `botId|agentRef` to the conversation id of that bot/Agent's quick-ask conversation. */
@@ -129,13 +138,64 @@ export interface ConversationView {
   busy: boolean
 }
 
+/** What a host approval is about, from the server's typed fields (revision 4). Shown as text, never as markup. */
+export type ApprovalDetail =
+  | { kind: "mcp_tool"; agentName: string; server: string; tool: string; args: string; level: "write" | "high"; reason?: "destructive" | "external_send"; expiresAt: number }
+  | { kind: "agent_config" | "agent_skills" | "control_tool"; items: ChangeItemView[]; expiresAt: number }
+
 export interface ApprovalView {
   approvalId: string
   target?: string
   effect?: string
   /** Only the Console may decide it (the server answers `confirmation_required`). */
   consoleOnly: boolean
+  /** The approval's own CAS revision: a host approval is decided with it, not with the run's (`hostApprovals`). */
+  revision?: number
+  detail?: ApprovalDetail
 }
+
+// ---------------------------------------------------------------- Changes (Agent API revision 4)
+
+export type ChangeStateName = "pending" | "approved" | "applied" | "rejected" | "expired" | "stale" | "failed"
+/** `unknown`: a state a newer server adds; the card says so instead of guessing. */
+export type ChangeStateView = ChangeStateName | "unknown"
+export const CHANGE_STATES: readonly ChangeStateName[] = ["pending", "approved", "applied", "rejected", "expired", "stale", "failed"]
+
+export interface ChangeItemView { label: string; action: "set" | "add" | "change" | "remove"; before: string; after: string; /** The full value where `after` was clipped. */ text?: string }
+/** What only the owner can supply (not collectable in this version: the secure-input window is a later slice). */
+export interface ChangeFieldView { name: string; label: string; secret: boolean }
+
+/** A Change as the card needs it: host-written fields only, whitelisted and bounded. It carries no tool name and no arguments. */
+export interface ChangeView {
+  changeId: string
+  origin: "model" | "app"
+  runId?: string
+  summary: string
+  items: ChangeItemView[]
+  /** Non-empty: the Change needs a value only the owner can type. */
+  fields: ChangeFieldView[]
+  tier: "direct" | "confirm"
+  state: ChangeStateView
+  /** The decision must quote it; the page passes it back unchanged. */
+  digest: string
+  createdAt: number
+  expiresAt: number
+  undoable: boolean
+  undoneAt: number | null
+  outcome: string | null
+  failureCode?: string
+}
+
+/** What a decision or an undo did. `refreshed`: the server refused it because the Change had moved on; here is its current state, nothing was applied. */
+export type ChangeActionOutcome =
+  | { status: "done"; change: ChangeView }
+  | { status: "refreshed"; reason: "confirmation_mismatch" | "revision_conflict"; change: ChangeView }
+
+// ---------------------------------------------------------------- management
+
+/** Why a message went without the control plane. `scope_required` is not here: that run is refused, with the reason in the error. */
+export type ManagementPause = "switch_off" | "quick_ask" | "context" | "upload" | "old_server" | "not_voxloom"
+export type ManagementDecision = { asked: true } | { asked: false; reason: ManagementPause }
 
 /** A run as the UI needs it. `status` is the server's, unknown values included. */
 export interface RunViewModel {
@@ -151,7 +211,12 @@ export interface RunViewModel {
   cancellationRequested: boolean
   conversation: string | null
   createdAt: number
+  /** The Changes this run's model proposed (revision 4). Empty on an older server. */
+  changes: ChangeView[]
 }
+
+/** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */
+export type RunStartView = RunViewModel & { management: ManagementDecision }
 
 export interface TurnView { input: string; run: RunViewModel }
 

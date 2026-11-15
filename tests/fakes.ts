@@ -1,5 +1,5 @@
 // A scriptable AgentBackend for tests of the registry, run streams and handlers.
-import { AgentApiError, type AgentBackend, type AgentInfo, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type AgentInfo, type ChangeInfo, type ChangeState, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
 import type { Bot } from "../src/main/backends.ts"
 import type { SafeStorageLike } from "../src/main/key-store.ts"
 
@@ -53,7 +53,9 @@ export class FakeBackend implements AgentBackend {
   failures: Record<string, unknown[]> = {}
   history: ConversationHistory = { conversation: { id: "c1", agent: { ownerAccountId: "o", agentId: "a" } }, runs: [] }
   protected fail(method: string): void { const next = this.failures[method]?.shift(); if (next !== undefined) throw next }
-  async meta(): Promise<Meta> { this.calls.push("meta"); this.fail("meta"); return { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 3 } }, capabilities: { conversations: true } } }
+  /** What `meta()` reports; a test of an older server replaces it (`api.agent.revision` 3 and no `changes`, `management`, `hostApprovals`). */
+  metaValue: Meta = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } }, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true } }
+  async meta(): Promise<Meta> { this.calls.push("meta"); this.fail("meta"); return this.metaValue }
   async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); this.fail("agents"); return [] }
   starts: StartRunInput[] = []
   async startRun(input: StartRunInput): Promise<RunView> { this.calls.push("startRun"); this.fail("startRun"); this.starts.push(input); return { ...this.run, input: input.input } }
@@ -84,6 +86,48 @@ export class FakeBackend implements AgentBackend {
   }
 }
 
+export function changeInfo(partial: Partial<ChangeInfo> = {}): ChangeInfo {
+  return {
+    changeId: "chg-1", origin: "model", runId: "run-1", tool: "update_agent", summary: "Change the Agent's instructions",
+    items: [{ label: "Instructions", action: "change", before: "Be brief.", after: "Be brief and kind…", text: "Be brief and kind to everyone you meet." }],
+    fields: [], tier: "confirm", state: "pending", digest: "dig-1", createdAt: 1_000, expiresAt: 601_000, undoable: false, undoneAt: null, outcome: null, ...partial,
+  }
+}
+
+/** The owner's Changes, kept in memory by a test (the SDK's optional `createChange`/`listChanges`/... of a revision-4 server). */
+export class FakeChangesBackend extends FakeBackend {
+  changes = new Map<string, ChangeInfo>()
+  decisions: Array<{ id: string; decision: string; digest: string }> = []
+  undone: string[] = []
+  add(change: ChangeInfo): ChangeInfo { this.changes.set(change.changeId, change); return change }
+  async listChanges(options?: { state?: ChangeState; limit?: number }): Promise<ChangeInfo[]> {
+    this.calls.push("listChanges"); this.fail("listChanges")
+    return [...this.changes.values()].filter((change) => options?.state === undefined || change.state === options.state)
+  }
+  async getChange(id: string): Promise<ChangeInfo> {
+    this.calls.push("getChange"); this.fail("getChange")
+    const change = this.changes.get(id)
+    if (change === undefined) throw new AgentApiError("not_found", "No such Change.", 404)
+    return change
+  }
+  async decideChange(id: string, input: { decision: "approve" | "reject"; digest: string }): Promise<ChangeInfo> {
+    this.calls.push("decideChange"); this.fail("decideChange"); this.decisions.push({ id, ...input })
+    const change = await this.getChange(id)
+    if (input.digest !== change.digest) throw new AgentApiError("confirmation_mismatch", "The Change is not what you were shown.", 409)
+    const next = { ...change, state: input.decision === "approve" ? "applied" as const : "rejected" as const, undoable: input.decision === "approve", outcome: input.decision === "approve" ? "Applied." : "Rejected." }
+    this.changes.set(id, next)
+    return next
+  }
+  async undoChange(id: string): Promise<{ change: ChangeInfo; agentRevision: number | null }> {
+    this.calls.push("undoChange"); this.fail("undoChange"); this.undone.push(id)
+    const change = await this.getChange(id)
+    if (!change.undoable) throw new AgentApiError("revision_conflict", "The Agent has changed since.", 409)
+    const next = { ...change, undoable: false, undoneAt: 2_000, outcome: "Undone." }
+    this.changes.set(id, next)
+    return { change: next, agentRevision: 1 }
+  }
+}
+
 export const CONFIRM_A = "a".repeat(64)
 export const CONFIRM_B = "b".repeat(64)
 export function fakePlan(partial: Partial<BundlePlan> = {}): BundlePlan {
@@ -104,7 +148,7 @@ export class FakeBot implements Bot {
   constructor(readonly id: string, readonly backendInstance: AgentBackend, public refreshResult = true) {}
   async backend(): Promise<AgentBackend> { return this.backendInstance }
   async refreshCredential(): Promise<boolean> { this.refreshes += 1; return this.refreshResult }
-  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true }, removable: false, hasKey: false } }
+  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true }, removable: false, hasKey: false } }
 }
 
 /** What an A2A peer looks like through the SDK: one Agent from the card, no approvals, no conversation list. */

@@ -1,5 +1,5 @@
 // State of one conversation's chat and its transitions, as pure functions (tested without a DOM).
-import type { IpcError, LoggedRunEvent, RunViewModel, TurnView } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, ManagementDecision, RunViewModel, TurnView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
 import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, type AnswerState } from "./answer-stream.ts"
 
@@ -23,6 +23,8 @@ export interface Turn {
   streamError: IpcError | null
   streamEnded: boolean
   run: RunViewModel | null
+  /** What main decided about the control plane for this message (known for messages sent here; null for history). */
+  management: ManagementDecision | null
 }
 
 export interface ChatState {
@@ -36,7 +38,7 @@ export const emptyChat: ChatState = { turns: [], notice: null }
 export type ChatAction =
   | { type: "history"; turns: readonly TurnView[] }
   | { type: "sending"; key: string; input: string }
-  | { type: "started"; key: string; run: RunViewModel }
+  | { type: "started"; key: string; run: RunViewModel; management?: ManagementDecision }
   | { type: "send_failed"; key: string; error: IpcError }
   | { type: "event"; runId: string; event: LoggedRunEvent }
   | { type: "end"; runId: string; run: RunViewModel | null; error: IpcError | null }
@@ -62,7 +64,7 @@ export function statusOfView(status: string): TurnStatus {
   return "running"
 }
 
-const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null })
+const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null, management: null })
 
 function fromView(turn: TurnView): Turn {
   const status = statusOfView(turn.run.status)
@@ -139,7 +141,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { notice: state.notice, turns: [...action.turns.map(fromView), ...local] }
     }
     case "sending": return { notice: null, turns: [...state.turns, blank(action.key, action.input)] }
-    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId }, action.run))
+    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null }, action.run))
     case "send_failed": return { notice: action.error, turns: state.turns.filter((turn) => turn.key !== action.key) }
     case "event": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => applyEvent(turn, action.event))
     case "end": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {

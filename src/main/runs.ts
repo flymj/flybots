@@ -9,7 +9,7 @@
 //  - a stream nobody listens to stops: when the last sink is gone, or when nobody attached within a grace period
 //    after `start()`;
 //  - the renderer is untrusted and may vanish: a sink whose `send` reports false is dropped, and the stream with it.
-import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem, RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { runChannel } from "../shared/ipc.ts"
 import type { IpcError, RunStreamMessage, RunViewModel } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
@@ -59,11 +59,11 @@ export class Runs {
   get open(): number { return this.#all.size }
 
   /** Starts a run and begins streaming it. Nothing is sent until a subscriber attaches. */
-  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[] }): Promise<RunViewModel> {
+  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[]; management?: true }): Promise<RunViewModel> {
     const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
     const stream = this.#open(botId, run.taskId, true)
     stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)
-    return toRunView(run)
+    return await this.#view(botId, run)
   }
 
   /** Subscribes a sink to a run: live if it is running, otherwise a replay from the server's log that ends at once. */
@@ -90,7 +90,7 @@ export class Runs {
       if (stream.runId !== runId || stream.cancelTimer !== null) continue
       stream.cancelTimer = setTimeout(() => this.#close(stream), this.#cancelGraceMs)
     }
-    return toRunView(run)
+    return await this.#view(botId, run)
   }
 
   /** The renderer behind `sink` is gone (window closed, reloaded): drop it everywhere, stop streams nobody watches. */
@@ -166,7 +166,12 @@ export class Runs {
   }
 
   async #finalView(stream: LiveStream): Promise<RunViewModel | null> {
-    try { return toRunView(await this.#registry.call(stream.botId, (backend: AgentBackend) => backend.getRun(stream.runId))) } catch { return null }
+    try { return await this.#view(stream.botId, await this.#registry.call(stream.botId, (backend: AgentBackend) => backend.getRun(stream.runId))) } catch { return null }
+  }
+
+  /** The run as the UI shows it: whether its host approvals can be decided here depends on what the server advertises. */
+  async #view(botId: string, run: RunView): Promise<RunViewModel> {
+    return toRunView(run, await this.#registry.features(botId))
   }
 
   /** The stream is over: free it. A retained log lingers briefly so a subscriber arriving now still gets the replay. */

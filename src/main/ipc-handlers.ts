@@ -1,17 +1,19 @@
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
-import { AgentApiError, API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, API_MAJOR, API_REVISION, type AgentBackend, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
-import type { AppStatus, Result } from "../shared/model.ts"
+import type { AppStatus, ChangeActionOutcome, Result, RunStartView } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
-import { toAgentView, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
+import { decideManagement } from "./management.ts"
+import { MAX_MANAGEMENT_OFF } from "./settings.ts"
+import { toAgentView, toChangeView, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -59,6 +61,27 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   /** A2A's ListTasks accepts at most 100 per page (VoxLoom's A2A server answers -32602 above that). */
   const A2A_PAGE = 100
   const NO_LIST = "This bot does not keep a list of conversations."
+  const NEEDS_NEWER = "This VoxLoom is too old for configuration Changes; update it (voxloom update), then reopen this page."
+  const NO_CHANGES = "This bot has no configuration Changes."
+
+  /** Runs `fn` with a backend that has Changes: not an A2A bot, and a server that advertises them (else the app's own words, not a 404). */
+  type ChangesBackend = Required<Pick<AgentBackend, "listChanges" | "getChange" | "decideChange" | "undoChange">>
+  const withChanges = async <T>(botId: string, fn: (backend: ChangesBackend) => Promise<T>): Promise<T> => {
+    if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CHANGES, 0)
+    const features = await registry.features(botId, { fresh: true })
+    if (!features.changes) throw new AgentApiError("unsupported", NEEDS_NEWER, 0)
+    return await registry.call(botId, async (backend) => {
+      if (backend.listChanges === undefined || backend.getChange === undefined || backend.decideChange === undefined || backend.undoChange === undefined) throw new AgentApiError("unsupported", NO_CHANGES, 0)
+      return await fn(backend as ChangesBackend)
+    })
+  }
+  /** A Change the server no longer holds (decided and aged out, or VoxLoom restarted): said plainly, with what to do. */
+  const goneIfMissing = (error: unknown): unknown => (error instanceof AgentApiError && error.code === "not_found" ? new AgentApiError("not_found", "VoxLoom no longer has this Change (it expired, or VoxLoom restarted). Ask the Agent again if you still want it.", 404) : error)
+  /** The server refused because the Change moved on: fetch what it is now, so the card can show it. Nothing was applied. */
+  const refreshed = async (backend: ChangesBackend, changeId: string, reason: "confirmation_mismatch" | "revision_conflict"): Promise<ChangeActionOutcome> =>
+    ({ status: "refreshed", reason, change: toChangeView(await backend.getChange(changeId)) })
+  const moved = (error: unknown): "confirmation_mismatch" | "revision_conflict" | null =>
+    error instanceof AgentApiError && (error.code === "confirmation_mismatch" || error.code === "revision_conflict") ? error.code : null
 
   /** Validate, check the bot, run, and fold every failure into `{code, message}`. */
   const handler = <C extends InvokeChannel>(channel: C, run: (payload: Payloads[C], context: CallContext) => Promise<Responses[C]>): Handler => async (raw, context) => {
@@ -90,28 +113,46 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       try { return (await registry.call(botId, (backend) => backend.conversations({ limit: 200 }))).map(toConversationView) } catch (error) { throw honest(error, NO_LIST) }
     }),
     [CHANNELS.conversationsRuns]: handler(CHANNELS.conversationsRuns, async ({ botId, conversationId }) => {
-      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: isA2a(botId) ? A2A_PAGE : 200 }))).runs.map(toTurnView) } catch (error) {
+      const features = await registry.features(botId)
+      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: isA2a(botId) ? A2A_PAGE : 200 }))).runs.map((turn) => toTurnView(turn, features)) } catch (error) {
         // A conversation that has no run yet does not exist on the server; for the UI it is simply empty.
         if ((error as { code?: unknown } | null)?.code === "not_found") return []
         throw honest(error, "This bot cannot list the earlier runs of a conversation.")
       }
     }),
-    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, async ({ botId, attachClipboard, ...input }, { surface }) => {
-      if (attachClipboard !== true) return await runs.start(botId, input)
-      // The clipboard is read here, at send time, and goes to the bot as a context item: the page never sees its text.
-      if (surface !== "quick") throw new AgentApiError("not_granted", "Only the quick-ask window can attach the clipboard.", 0)
-      const text = await deps.clipboard.readText()
-      if (text.trim() === "") throw new AgentApiError("invalid_request", "The clipboard holds no text to attach. Copy some text, or turn the clipboard off.", 0)
-      if (text.length > CONTEXT_ITEM_LIMIT) throw new AgentApiError("payload_too_large", `The clipboard holds ${text.length.toLocaleString("en-US")} characters; at most ${CONTEXT_ITEM_LIMIT.toLocaleString("en-US")} can be attached. Copy less, or turn the clipboard off.`, 0)
-      return await runs.start(botId, { ...input, context: [{ kind: "selection", label: "clipboard", text }] })
+    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, async ({ botId, attachClipboard, management: switchOn, ...input }, { surface }): Promise<RunStartView> => {
+      let context: RunContextItem[] = []
+      if (attachClipboard === true) {
+        // The clipboard is read here, at send time, and goes to the bot as a context item: the page never sees its text.
+        if (surface !== "quick") throw new AgentApiError("not_granted", "Only the quick-ask window can attach the clipboard.", 0)
+        const text = await deps.clipboard.readText()
+        if (text.trim() === "") throw new AgentApiError("invalid_request", "The clipboard holds no text to attach. Copy some text, or turn the clipboard off.", 0)
+        if (text.length > CONTEXT_ITEM_LIMIT) throw new AgentApiError("payload_too_large", `The clipboard holds ${text.length.toLocaleString("en-US")} characters; at most ${CONTEXT_ITEM_LIMIT.toLocaleString("en-US")} can be attached. Copy less, or turn the clipboard off.`, 0)
+        context = [{ kind: "selection", label: "clipboard", text }]
+      }
+      // The page only says what the conversation's switch shows; whether the run asks for the control plane is decided here.
+      const management = await decideManagement({
+        surface, botKind: registry.get(botId)?.kind ?? "a2a", switchOn: switchOn === true, context, uploads: 0,
+        features: () => registry.features(botId, { fresh: true }),
+      })
+      try {
+        const run = await runs.start(botId, { ...input, ...(context.length === 0 ? {} : { context }), ...(management.asked ? { management: true as const } : {}) })
+        return { ...run, management }
+      } catch (error) {
+        // A usage key cannot manage VoxLoom. The run was not started, and it is not retried without management behind the user's back.
+        if (management.asked && error instanceof AgentApiError && error.code === "scope_required") {
+          throw new AgentApiError("scope_required", "This VoxLoom login cannot manage VoxLoom from a conversation (it is a usage key, not the owner's login). Sign in as the owner (voxloom login), or turn management off for this conversation and send again.", error.status)
+        }
+        throw error
+      }
     }),
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),
-    [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => toRunView(await registry.call(botId, (backend) => backend.getRun(runId)))),
-    [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => toRunView(await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message })))),
+    [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => toRunView(await registry.call(botId, (backend) => backend.getRun(runId)), await registry.features(botId))),
+    [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => toRunView(await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message })), await registry.features(botId))),
     [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision }) => {
       const NO_APPROVE = "This bot's approvals are decided on the bot's own side; Flybots cannot decide them."
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_APPROVE, 0)
-      try { return toRunView(await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision }))) } catch (error) { throw honest(error, NO_APPROVE) }
+      try { return toRunView(await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision })), await registry.features(botId)) } catch (error) { throw honest(error, NO_APPROVE) }
     }),
     [CHANNELS.runsCancel]: handler(CHANNELS.runsCancel, ({ botId, runId }) => runs.cancel(botId, runId)),
     [CHANNELS.openExternal]: handler(CHANNELS.openExternal, async ({ url }) => { await deps.openExternal(url); return null }),
@@ -144,6 +185,34 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.bundlesImportPreview]: handler(CHANNELS.bundlesImportPreview, ({ botId }) => deps.bundles.importPreview(botId)),
     [CHANNELS.bundlesImportConfirm]: handler(CHANNELS.bundlesImportConfirm, (payload) => deps.bundles.importConfirm(payload)),
     [CHANNELS.bundlesImportCancel]: handler(CHANNELS.bundlesImportCancel, async ({ handle }) => { deps.bundles.cancel(handle); return null }),
+    [CHANNELS.changesList]: handler(CHANNELS.changesList, ({ botId, state }) =>
+      withChanges(botId, async (backend) => (await backend.listChanges({ state: state ?? "pending", limit: 100 }).catch((error: unknown) => { throw goneIfMissing(error) })).map(toChangeView))),
+    [CHANNELS.changesGet]: handler(CHANNELS.changesGet, ({ botId, changeId }) =>
+      withChanges(botId, async (backend) => toChangeView(await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) })))),
+    [CHANNELS.changesDecide]: handler(CHANNELS.changesDecide, ({ botId, changeId, decision, digest }) => withChanges(botId, async (backend): Promise<ChangeActionOutcome> => {
+      try { return { status: "done", change: toChangeView(await backend.decideChange(changeId, { decision, digest })) } } catch (error) {
+        // The Change was re-frozen since the card was drawn (or the Agent moved): show what it is now and let the user decide again.
+        const reason = moved(error)
+        if (reason !== null) return await refreshed(backend, changeId, reason)
+        throw goneIfMissing(error)
+      }
+    })),
+    [CHANNELS.changesUndo]: handler(CHANNELS.changesUndo, ({ botId, changeId }) => withChanges(botId, async (backend): Promise<ChangeActionOutcome> => {
+      try { return { status: "done", change: toChangeView((await backend.undoChange(changeId)).change) } } catch (error) {
+        const reason = moved(error)
+        if (reason !== null) return await refreshed(backend, changeId, reason)
+        throw goneIfMissing(error)
+      }
+    })),
+    [CHANNELS.managementSwitches]: handler(CHANNELS.managementSwitches, async () => ({ off: deps.store.read().managementOff })),
+    [CHANNELS.managementSet]: handler(CHANNELS.managementSet, async ({ conversationId, on }) => {
+      const settings = deps.store.update((raw) => {
+        const current = Array.isArray(raw.managementOff) ? raw.managementOff.filter((id): id is string => typeof id === "string") : []
+        const without = current.filter((id) => id !== conversationId)
+        raw.managementOff = on ? without : [...without, conversationId].slice(-MAX_MANAGEMENT_OFF)
+      })
+      return { off: settings.managementOff }
+    }),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

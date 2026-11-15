@@ -1,11 +1,12 @@
 // The chat window's whole state and its reducer. Pure: effects (IPC calls, subscriptions) live in app.tsx.
-import type { AgentView, AppStatus, BotView, ConversationView, IpcError, OpenTarget } from "../../shared/model.ts"
+import type { AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget } from "../../shared/model.ts"
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
+import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
 
 /** A conversation that exists only here so far. `remote`: it is known to exist on the peer (opened from quick ask), so its history is worth loading. */
 export interface Draft { id: string; botId: string; agentRef: string; createdAt: number; remote?: boolean }
 
-export type View = "chat" | "bots" | "settings"
+export type View = "chat" | "changes" | "bots" | "settings"
 
 export interface AppState {
   status: AppStatus | null
@@ -26,11 +27,15 @@ export interface AppState {
   botOf: Record<string, string>
   /** A conversation the quick-ask window asked to show, waiting for the Agents of its bot to load. */
   pendingOpen: OpenTarget | null
+  /** Configuration Changes the server reported (on run views and in the inbox), by id. */
+  changes: ChangesState
+  /** Conversations whose management switch is off (default on). */
+  managementOff: string[]
 }
 
 export const initialState: AppState = {
   status: null, bots: [], selectedBotId: null, view: "chat", agents: [], agentsError: null, selectedAgentRef: null,
-  conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null,
+  conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, managementOff: [],
 }
 
 export type AppAction =
@@ -46,9 +51,11 @@ export type AppAction =
   | { type: "new_conversation"; id: string; agentRef: string; now: number }
   | { type: "open_target"; target: OpenTarget; now: number }
   | { type: "chat"; conversationId: string; action: ChatAction }
+  | { type: "change"; action: ChangesAction }
+  | { type: "management_off"; off: string[] }
 
 const switchBot = (state: AppState, id: string): AppState =>
-  state.selectedBotId === id ? state : { ...state, selectedBotId: id, agents: [], agentsError: null, selectedAgentRef: null, conversations: [], selectedConversation: null }
+  state.selectedBotId === id ? state : { ...state, changes: { ...state.changes, inbox: [], inboxStatus: "idle", inboxError: null }, selectedBotId: id, agents: [], agentsError: null, selectedAgentRef: null, conversations: [], selectedConversation: null }
 
 /** The agent a target names, and the state with its conversation selected (the conversation is added as a remote draft unless the bot already lists it). */
 function resolveOpen(state: AppState, now: number): AppState {
@@ -96,8 +103,22 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case "chat": {
       const chat = chatReducer(state.chats[action.conversationId] ?? emptyChat, action.action)
-      return { ...state, chats: { ...state.chats, [action.conversationId]: chat } }
+      // Changes on a run view show on their turn and join the inbox: the store is where a card's latest state lives.
+      const seen = changesIn(action.action)
+      return { ...state, chats: { ...state.chats, [action.conversationId]: chat }, changes: seen.length === 0 ? state.changes : changesReducer(state.changes, { type: "seen", changes: seen }) }
     }
+    case "change": return { ...state, changes: changesReducer(state.changes, action.action) }
+    case "management_off": return { ...state, managementOff: action.off }
+  }
+}
+
+/** The Changes a chat action carries on its run view(s). */
+function changesIn(action: ChatAction): ChangeView[] {
+  switch (action.type) {
+    case "history": return action.turns.flatMap((turn) => turn.run.changes)
+    case "started": case "run": return action.run.changes
+    case "end": return action.run?.changes ?? []
+    default: return []
   }
 }
 

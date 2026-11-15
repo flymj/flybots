@@ -3,7 +3,11 @@ import type { AppStatus } from "../../shared/model.ts"
 import { displayBlocks } from "../state/answer-stream.ts"
 import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
+import { useNow } from "../hooks/use-now.ts"
+import { entryFor, type ChangesState } from "../state/changes.ts"
+import { pausedNote } from "../state/management.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
+import { ChangeCard, type ChangeCardActions } from "./ChangeCard.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { QuestionCard } from "./QuestionCard.tsx"
 
@@ -22,9 +26,13 @@ export interface TurnActions {
  */
 export type ApprovalMode = "decide" | "external" | "handoff"
 
-interface Props { chat: ChatState; agentName: string | null; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean }
+/** The Change cards of a chat. Only the chat window has them: the quick-ask window never asks for management, so it has none to draw. */
+export interface ChangesUi { state: ChangesState; actions: ChangeCardActions }
 
-export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "decide", compact = false }: Props) {
+interface Props { chat: ChatState; agentName: string | null; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi }
+
+export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "decide", compact = false, changes }: Props) {
+  const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -36,7 +44,9 @@ export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "
       {chat.turns.map((turn) => (
         <article className="turn" key={turn.key}>
           <div className="bubble user">{turn.input}</div>
+          {pausedNote(turn.management) !== null && <p className="note warn" role="status">{pausedNote(turn.management)}</p>}
           <TurnBody turn={turn} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} />
+          {changes !== undefined && (turn.run?.changes ?? []).map((change) => <ChangeCard key={change.changeId} entry={entryFor(changes.state, change)} now={now} actions={changes.actions} />)}
         </article>
       ))}
       <div ref={end} />

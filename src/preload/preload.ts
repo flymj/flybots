@@ -39,6 +39,12 @@ const api: FlybotsApi = {
   importPreview: (botId) => call(CHANNELS.bundlesImportPreview, { botId }),
   importConfirm: (handle, confirm) => call(CHANNELS.bundlesImportConfirm, { handle, confirm }),
   importCancel: (handle) => call(CHANNELS.bundlesImportCancel, { handle }),
+  changes: (botId, state) => call(CHANNELS.changesList, { botId, ...(state === undefined ? {} : { state }) }),
+  change: (botId, changeId) => call(CHANNELS.changesGet, { botId, changeId }),
+  decideChange: (botId, changeId, input) => call(CHANNELS.changesDecide, { botId, changeId, ...input }),
+  undoChange: (botId, changeId) => call(CHANNELS.changesUndo, { botId, changeId }),
+  managementSwitches: () => call(CHANNELS.managementSwitches),
+  setManagement: (conversationId, on) => call(CHANNELS.managementSet, { conversationId, on }),
   onOpenConversation(listener) {
     const wrapped = (_event: IpcRendererEvent, target: OpenTarget): void => listener(target)
     ipcRenderer.on(EVENT_OPEN_CONVERSATION, wrapped)

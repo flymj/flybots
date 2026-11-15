@@ -1,7 +1,7 @@
 // Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
-import { AgentApiError, checkCompatible, createAgentClient, supportsBundles, supportsConversations, type AgentBackend, type EventsOptions, type LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, checkCompatible, createAgentClient, supportsBundles, supportsChanges, supportsConversations, supportsHostApprovals, supportsManagement, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -17,19 +17,47 @@ export interface Bot {
   describe(): Promise<BotView>
 }
 
+/** The Agent API revision 4 capabilities the app's gates follow (design D11). */
+export interface Features { management: boolean; changes: boolean; hostApprovals: boolean }
+export const NO_FEATURES: Features = { management: false, changes: false, hostApprovals: false }
+export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta) })
+const FEATURE_TTL_MS = 30_000
+
 export class BackendRegistry {
   readonly #bots = new Map<string, Bot>()
+  readonly #features = new Map<string, { at: number; features: Features }>()
 
   constructor(bots: readonly Bot[]) { for (const bot of bots) this.#bots.set(bot.id, bot) }
 
   add(bot: Bot): void { this.#bots.set(bot.id, bot) }
-  remove(id: string): boolean { return this.#bots.delete(id) }
+  remove(id: string): boolean { this.#features.delete(id); return this.#bots.delete(id) }
 
   list(): Bot[] { return [...this.#bots.values()] }
   get(id: string): Bot | undefined { return this.#bots.get(id) }
   has(id: string): boolean { return this.#bots.has(id) }
   /** Every bot, described in parallel: a bot that cannot be reached shows a `problem`, it does not hold the others up. */
   describeAll(): Promise<BotView[]> { return Promise.all(this.list().map((bot) => bot.describe())) }
+
+  /**
+   * What the bot's server can do (from `meta()`), as the app's own gates. A VoxLoom answer is reused for `FEATURE_TTL_MS`
+   * (a run view is projected on every poll); `fresh` asks again, for a decision that must not rest on an old answer.
+   * An A2A bot, or one that cannot be asked, has none.
+   */
+  async features(botId: string, options: { fresh?: boolean } = {}): Promise<Features> {
+    const bot = this.#require(botId)
+    if (bot.kind !== "voxloom") return NO_FEATURES
+    const cached = this.#features.get(botId)
+    if (options.fresh !== true && cached !== undefined && Date.now() - cached.at < FEATURE_TTL_MS) return cached.features
+    try {
+      const meta = await this.call(botId, (backend) => backend.meta())
+      const features = featuresOf(meta)
+      this.#features.set(botId, { at: Date.now(), features })
+      return features
+    } catch (error) {
+      if (options.fresh === true) throw error
+      return cached?.features ?? NO_FEATURES
+    }
+  }
 
   /** Runs `fn`; on `unauthorized` refreshes the credential once and runs it again. A second `unauthorized` surfaces. */
   async call<T>(botId: string, fn: (backend: AgentBackend) => Promise<T>): Promise<T> {
@@ -125,7 +153,7 @@ export class LocalVoxloomBot implements Bot {
       const conversations = supportsConversations(meta)
       return {
         ...base,
-        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta) },
+        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta) },
         ...(conversations ? {} : { problem: "This VoxLoom is too old for conversations; update it (voxloom update)." }),
       }
     } catch (error) {

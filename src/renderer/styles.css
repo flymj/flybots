@@ -130,3 +130,21 @@ body.quick-body, body.quick-body #root { height: auto; overflow: hidden; }
 .choice input { margin-top: 3px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .toggle { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
+
+/* ---- configuration Changes, the conversation header and the inbox */
+.conversation-header { display: flex; align-items: center; gap: 14px; padding: 8px 24px; border-bottom: 1px solid var(--line); }
+.conversation-header .title { font-weight: 600; }
+.management-switch { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12.5px; cursor: pointer; }
+.management-reason { margin-left: auto; font-size: 12.5px; }
+.badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--accent-text); font-size: 11px; font-weight: 600; text-align: center; }
+.views { flex-wrap: wrap; }
+.card.change { border-color: var(--line); }
+.card.change-confirm, .card.change-needs_input { border-color: var(--warn); }
+.card.change-receipt { border-color: var(--ok); }
+.change-items { list-style: none; margin: 4px 0 8px; padding: 0; }
+.change-item { padding: 6px 0; border-top: 1px solid var(--line); }
+.change-item:first-child { border-top: none; }
+.change-label { font-weight: 600; display: block; }
+.change-before, .change-after { white-space: pre-wrap; word-break: break-word; }
+.changes-view { padding: 16px 24px; max-width: 868px; margin: 0 auto; width: 100%; overflow-y: auto; }
+.approval-detail code { font: 12.5px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }

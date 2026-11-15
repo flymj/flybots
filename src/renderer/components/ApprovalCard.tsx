@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import type { RunViewModel } from "../../shared/model.ts"
+import type { ApprovalDetail, RunViewModel } from "../../shared/model.ts"
 
 interface Props {
   run: RunViewModel | null
@@ -9,6 +9,33 @@ interface Props {
   onNeedView(): void
   onDecide(approvalId: string, decision: "approve" | "reject"): Promise<{ consoleOnly: boolean }>
   onOpenConsole(): void
+}
+
+const LEVEL: Record<"write" | "high", string> = { write: "Changes data", high: "High impact" }
+const WHY: Record<"destructive" | "external_send", string> = { destructive: "it can destroy data", external_send: "it sends something outside" }
+
+/** What is being approved, from the server's typed fields: text only. */
+function Detail({ detail }: { detail: ApprovalDetail }) {
+  if (detail.kind === "mcp_tool") {
+    return (
+      <div className="approval-detail">
+        <p className="card-text">{detail.agentName === "" ? "The Agent" : detail.agentName} wants to run <code>{detail.tool}</code> on <code>{detail.server}</code>.</p>
+        {detail.args !== "" && <p className="muted">With: {detail.args}</p>}
+        <p className="muted">{LEVEL[detail.level]}{detail.reason === undefined ? "" : `: ${WHY[detail.reason]}`}.</p>
+      </div>
+    )
+  }
+  return (
+    <ul className="change-items">
+      {detail.items.map((item, index) => (
+        <li className="change-item" key={index}>
+          <span className="change-label">{item.label}</span>
+          {item.before !== "" && <div><span className="muted">Before: </span>{item.before}</div>}
+          {item.after !== "" && <div><span className="muted">After: </span>{item.text ?? item.after}</div>}
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 export function ApprovalCard({ run, busy, consoleAvailable, onNeedView, onDecide, onOpenConsole }: Props) {
@@ -25,6 +52,7 @@ export function ApprovalCard({ run, busy, consoleAvailable, onNeedView, onDecide
         <div className="approval-item" key={item.approvalId}>
           {item.target !== undefined && <p className="card-text">{item.target}</p>}
           {item.effect !== undefined && <p className="muted">{item.effect}</p>}
+          {item.detail !== undefined && <Detail detail={item.detail} />}
           <div className="choices">
             <button className="primary" disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "approve")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Approve</button>
             <button disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "reject")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Reject</button>

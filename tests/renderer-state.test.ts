@@ -71,7 +71,7 @@ describe("answer stream", () => {
 })
 
 const ev = (readSeq: number, event: Record<string, unknown> & { kind: string }): LoggedRunEvent => ({ readSeq, at: readSeq, event })
-const view = (partial: Partial<RunViewModel> = {}): RunViewModel => ({ runId: "r1", status: "running", revision: 1, title: "t", input: "hi", question: null, resultText: null, approvals: [], cancellationRequested: false, conversation: "c1", createdAt: 1, ...partial })
+const view = (partial: Partial<RunViewModel> = {}): RunViewModel => ({ runId: "r1", status: "running", revision: 1, title: "t", input: "hi", question: null, resultText: null, approvals: [], cancellationRequested: false, conversation: "c1", createdAt: 1, changes: [], ...partial })
 const run = (actions: ChatAction[], from: ChatState = emptyChat): ChatState => actions.reduce(chatReducer, from)
 const started = (): ChatState => run([{ type: "sending", key: "k1", input: "hi" }, { type: "started", key: "k1", run: view() }])
 

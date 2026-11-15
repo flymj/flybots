@@ -5,7 +5,8 @@
 import { checkAccelerator } from "./accelerator.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
-import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ConversationView, OpenTarget, QuickPrefs, Result, RunViewModel, SettingsView, TurnView } from "./model.ts"
+import { CHANGE_STATES } from "./model.ts"
+import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SettingsView, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -25,6 +26,8 @@ export const BUNDLE_HANDLE = /^[0-9a-f]{32}$/u
 /** The plan digest the server wants echoed (sha256 hex). */
 export const BUNDLE_CONFIRM = /^[0-9a-f]{64}$/u
 export const OPAQUE_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
+/** The digest a Change decision quotes: opaque to the page, which passes back exactly what the server gave it. */
+export const CHANGE_DIGEST = /^[A-Za-z0-9._:+/=-]{1,256}$/u
 
 // ---------------------------------------------------------------- channels
 
@@ -59,6 +62,12 @@ export const CHANNELS = {
   bundlesImportPreview: "flybots:bundles.importPreview",
   bundlesImportConfirm: "flybots:bundles.importConfirm",
   bundlesImportCancel: "flybots:bundles.importCancel",
+  changesList: "flybots:changes.list",
+  changesGet: "flybots:changes.get",
+  changesDecide: "flybots:changes.decide",
+  changesUndo: "flybots:changes.undo",
+  managementSwitches: "flybots:management.switches",
+  managementSet: "flybots:management.set",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -83,7 +92,8 @@ export interface Payloads {
   [CHANNELS.agentsList]: { botId: string }
   [CHANNELS.conversationsList]: { botId: string }
   [CHANNELS.conversationsRuns]: { botId: string; conversationId: string }
-  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true }
+  /** `management`: the conversation's switch. Only a request: the main process decides (window, bot, server, message). */
+  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true; management?: boolean }
   [CHANNELS.runsAttach]: { botId: string; runId: string }
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
@@ -108,6 +118,12 @@ export interface Payloads {
   [CHANNELS.bundlesImportPreview]: { botId: string }
   [CHANNELS.bundlesImportConfirm]: { handle: string; confirm: string }
   [CHANNELS.bundlesImportCancel]: { handle: string }
+  [CHANNELS.changesList]: { botId: string; state?: ChangeStateName }
+  [CHANNELS.changesGet]: { botId: string; changeId: string }
+  [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: "approve" | "reject"; digest: string }
+  [CHANNELS.changesUndo]: { botId: string; changeId: string }
+  [CHANNELS.managementSwitches]: undefined
+  [CHANNELS.managementSet]: { conversationId: string; on: boolean }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -115,7 +131,7 @@ export interface Responses {
   [CHANNELS.agentsList]: AgentView[]
   [CHANNELS.conversationsList]: ConversationView[]
   [CHANNELS.conversationsRuns]: TurnView[]
-  [CHANNELS.runsStart]: RunViewModel
+  [CHANNELS.runsStart]: RunStartView
   [CHANNELS.runsAttach]: null
   [CHANNELS.runsGet]: RunViewModel
   [CHANNELS.runsReply]: RunViewModel
@@ -140,6 +156,12 @@ export interface Responses {
   [CHANNELS.bundlesImportPreview]: BundlePreviewOutcome
   [CHANNELS.bundlesImportConfirm]: BundleConfirmOutcome
   [CHANNELS.bundlesImportCancel]: null
+  [CHANNELS.changesList]: ChangeView[]
+  [CHANNELS.changesGet]: ChangeView
+  [CHANNELS.changesDecide]: ChangeActionOutcome
+  [CHANNELS.changesUndo]: ChangeActionOutcome
+  [CHANNELS.managementSwitches]: ManagementSwitches
+  [CHANNELS.managementSet]: ManagementSwitches
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -157,6 +179,9 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
   [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
+  // Configuration Changes are listed, decided and undone in the chat window only: the quick-ask window never asks for management, so it has none to show and no way to decide one.
+  [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
+  [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -268,11 +293,13 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }
   },
   [CHANNELS.runsStart]: (raw) => {
-    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation", "attachClipboard"])
+    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation", "attachClipboard", "management"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
     if (r.attachClipboard !== undefined && r.attachClipboard !== true) throw new IpcValidationError("attachClipboard must be true when present")
+    if (r.management !== undefined && typeof r.management !== "boolean") throw new IpcValidationError("management must be true or false when present")
     return {
       ...(r.attachClipboard === true ? { attachClipboard: true as const } : {}),
+      ...(r.management === undefined ? {} : { management: r.management }),
       botId: opaque(r.botId, "botId"),
       agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
       input: text(r.input, "input", LIMITS.input),
@@ -343,6 +370,24 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { handle: bundleHandle(r.handle), confirm: pattern(r.confirm, "confirm", BUNDLE_CONFIRM) }
   },
   [CHANNELS.bundlesImportCancel]: (raw) => ({ handle: bundleHandle(record(raw, "bundles.importCancel", ["handle"]).handle) }),
+  [CHANNELS.changesList]: (raw) => {
+    const r = record(raw, "changes.list", ["botId", "state"])
+    if (r.state !== undefined && !(CHANGE_STATES as readonly unknown[]).includes(r.state)) throw new IpcValidationError(`state must be ${CHANGE_STATES.join(", ")}`)
+    return { botId: opaque(r.botId, "botId"), ...(r.state === undefined ? {} : { state: r.state as ChangeStateName }) }
+  },
+  [CHANNELS.changesGet]: (raw) => { const r = record(raw, "changes.get", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
+  [CHANNELS.changesDecide]: (raw) => {
+    const r = record(raw, "changes.decide", ["botId", "changeId", "decision", "digest"])
+    if (r.decision !== "approve" && r.decision !== "reject") throw new IpcValidationError("decision must be approve or reject")
+    return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId"), decision: r.decision, digest: pattern(r.digest, "digest", CHANGE_DIGEST) }
+  },
+  [CHANNELS.changesUndo]: (raw) => { const r = record(raw, "changes.undo", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
+  [CHANNELS.managementSwitches]: nothing,
+  [CHANNELS.managementSet]: (raw) => {
+    const r = record(raw, "management.set", ["conversationId", "on"])
+    if (typeof r.on !== "boolean") throw new IpcValidationError("on must be true or false")
+    return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
+  },
   [CHANNELS.quickOpen]: (raw) => {
     const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -358,7 +403,7 @@ export interface FlybotsApi {
   conversations(botId: string): Promise<Result<ConversationView[]>>
   conversationRuns(botId: string, conversationId: string): Promise<Result<TurnView[]>>
   /** `attachClipboard` is served to the quick-ask window only: the main process reads the clipboard at send time. */
-  startRun(botId: string, input: { agent: AgentTarget; input: string; conversation: string; attachClipboard?: true }): Promise<Result<RunViewModel>>
+  startRun(botId: string, input: { agent: AgentTarget; input: string; conversation: string; attachClipboard?: true; management?: boolean }): Promise<Result<RunStartView>>
   getRun(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** Subscribe with `onRun` first, then `attachRun`: the main process replays the run from its first event. */
   attachRun(botId: string, runId: string): Promise<Result<null>>
@@ -388,6 +433,15 @@ export interface FlybotsApi {
   importPreview(botId: string): Promise<Result<BundlePreviewOutcome>>
   importConfirm(handle: string, confirm: string): Promise<Result<BundleConfirmOutcome>>
   importCancel(handle: string): Promise<Result<null>>
+  /** Configuration Changes of a VoxLoom bot (revision 4). `state` defaults to what is waiting. The page never names a tool or passes arguments. */
+  changes(botId: string, state?: ChangeStateName): Promise<Result<ChangeView[]>>
+  change(botId: string, changeId: string): Promise<Result<ChangeView>>
+  /** `digest` is the one the card showed; the server refuses a decision on anything else (the outcome then carries the current Change). */
+  decideChange(botId: string, changeId: string, input: { decision: "approve" | "reject"; digest: string }): Promise<Result<ChangeActionOutcome>>
+  undoChange(botId: string, changeId: string): Promise<Result<ChangeActionOutcome>>
+  /** Which conversations have their management switch off (a per-viewer convenience; default on). */
+  managementSwitches(): Promise<Result<ManagementSwitches>>
+  setManagement(conversationId: string, on: boolean): Promise<Result<ManagementSwitches>>
   onOpenConversation(listener: (target: OpenTarget) => void): () => void
   onQuickShown(listener: () => void): () => void
   onStatus(listener: (status: AppStatus) => void): () => void

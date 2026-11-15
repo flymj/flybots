@@ -60,7 +60,7 @@ export interface A2aBotDeps {
 
 export function capabilitiesOf(meta: Meta): NonNullable<BotView["capabilities"]> {
   const caps = meta.capabilities ?? {}
-  return { conversations: caps.conversations === true, approvals: caps.approvals === true, streaming: caps.tokenStreaming === true, taskGrouping: caps.taskGrouping === true, bundles: false }
+  return { conversations: caps.conversations === true, approvals: caps.approvals === true, streaming: caps.tokenStreaming === true, taskGrouping: caps.taskGrouping === true, bundles: false, management: false, changes: false, hostApprovals: false }
 }
 
 export class A2aBot implements Bot {

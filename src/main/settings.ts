@@ -20,10 +20,13 @@ export interface Settings {
   /** The quick-ask accelerator; the empty string turns the global shortcut off. Absent: the default. */
   quickAskShortcut?: string
   quickAsk: QuickPrefs
+  /** Conversations whose management switch the user turned off (the default is on). A per-viewer convenience: losing it only turns the switch back on. */
+  managementOff: string[]
 }
 
 const MAX = 4_096
 export const MAX_BOTS = 20
+export const MAX_MANAGEMENT_OFF = 200
 export const emptyQuickPrefs = (): QuickPrefs => ({ selection: null, conversations: {} })
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -52,11 +55,17 @@ function parseQuick(value: unknown): QuickPrefs {
   return { selection, conversations }
 }
 
+function parseManagementOff(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const ids = value.filter((id): id is string => typeof id === "string" && CONVERSATION_ID.test(id))
+  return [...new Set(ids)].slice(-MAX_MANAGEMENT_OFF)
+}
+
 export function parseSettings(text: string | null): Settings {
   let raw: unknown
   try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
   const record = isRecord(raw) ? raw : {}
-  const out: Settings = { bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk) }
+  const out: Settings = { bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff) }
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
   if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
   if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut

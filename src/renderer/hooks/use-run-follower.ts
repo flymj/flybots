@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react"
-import type { IpcError, Result } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, Result, RunViewModel } from "../../shared/model.ts"
 import { runsToFollow, type ChatAction, type ChatState } from "../state/chat.ts"
 
 /**
@@ -10,13 +10,15 @@ export function useRunFollower(options: {
   chats: Record<string, ChatState>
   botIdFor(conversationId: string): string | null
   dispatchChat(conversationId: string, action: ChatAction): void
-  onEnd?(conversationId: string): void
+  onEnd?(conversationId: string, run: RunViewModel | null): void
+  /** Every event of a followed run, after it was applied to the chat. */
+  onEvent?(conversationId: string, runId: string, event: LoggedRunEvent): void
 }): void {
-  const { chats, botIdFor, dispatchChat, onEnd } = options
+  const { chats, botIdFor, dispatchChat, onEnd, onEvent } = options
   const followed = useRef(new Map<string, () => void>())
   // The latest callbacks, without re-subscribing every render.
-  const latest = useRef({ botIdFor, dispatchChat, onEnd })
-  latest.current = { botIdFor, dispatchChat, onEnd }
+  const latest = useRef({ botIdFor, dispatchChat, onEnd, onEvent })
+  latest.current = { botIdFor, dispatchChat, onEnd, onEvent }
   useEffect(() => {
     const wanted = new Map<string, string>()
     for (const [id, chat] of Object.entries(chats)) for (const runId of runsToFollow(chat)) wanted.set(runId, id)
@@ -25,8 +27,8 @@ export function useRunFollower(options: {
       const botId = latest.current.botIdFor(conversationId)
       if (botId === null) continue
       const off = window.flybots.onRun(runId, (message) => {
-        if (message.type === "event") latest.current.dispatchChat(conversationId, { type: "event", runId, event: message.event })
-        else { latest.current.dispatchChat(conversationId, { type: "end", runId, run: message.run, error: message.error }); latest.current.onEnd?.(conversationId) }
+        if (message.type === "event") { latest.current.dispatchChat(conversationId, { type: "event", runId, event: message.event }); latest.current.onEvent?.(conversationId, runId, message.event) }
+        else { latest.current.dispatchChat(conversationId, { type: "end", runId, run: message.run, error: message.error }); latest.current.onEnd?.(conversationId, message.run) }
       })
       followed.current.set(runId, off)
       void window.flybots.attachRun(botId, runId).then((r: Result<null>) => {

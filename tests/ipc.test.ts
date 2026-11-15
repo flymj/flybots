@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { CHANNELS, CONVERSATION_ID, IpcValidationError, LIMITS, OPAQUE_ID, isTrustedSenderUrl, parseExternalUrl, parsers, runChannel } from "../src/shared/ipc.ts"
+import { CHANNELS, CHANNEL_SURFACES, CONVERSATION_ID, IpcValidationError, LIMITS, OPAQUE_ID, isTrustedSenderUrl, parseExternalUrl, parsers, runChannel } from "../src/shared/ipc.ts"
 import { CONVERSATION_ID_PATTERN } from "../vendor/voxloom-agent-client/src/index.ts"
 
 const reject = (channel: keyof typeof parsers, payload: unknown): void => { expect(() => parsers[channel](payload)).toThrow(IpcValidationError) }
@@ -63,5 +63,54 @@ describe("validators", () => {
     expect(isTrustedSenderUrl("file:///tmp/evil.html", page)).toBe(false)
     expect(isTrustedSenderUrl("https://example.com", page)).toBe(false)
     expect(isTrustedSenderUrl(undefined, page)).toBe(false)
+  })
+})
+
+describe("Change and management channels", () => {
+  test("accept the documented shapes", () => {
+    expect(parsers[CHANNELS.changesList]({ botId: "voxloom" })).toEqual({ botId: "voxloom" })
+    expect(parsers[CHANNELS.changesList]({ botId: "voxloom", state: "applied" })).toEqual({ botId: "voxloom", state: "applied" })
+    expect(parsers[CHANNELS.changesGet]({ botId: "voxloom", changeId: "chg_1" })).toEqual({ botId: "voxloom", changeId: "chg_1" })
+    expect(parsers[CHANNELS.changesDecide]({ botId: "voxloom", changeId: "chg_1", decision: "approve", digest: "sha256:ab+/=" })).toMatchObject({ decision: "approve" })
+    expect(parsers[CHANNELS.changesUndo]({ botId: "voxloom", changeId: "chg_1" })).toEqual({ botId: "voxloom", changeId: "chg_1" })
+    expect(parsers[CHANNELS.managementSwitches](undefined)).toBeUndefined()
+    expect(parsers[CHANNELS.managementSet]({ conversationId: "c-1", on: false })).toEqual({ conversationId: "c-1", on: false })
+    expect(parsers[CHANNELS.runsStart]({ botId: "voxloom", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation: "c", management: true })).toMatchObject({ management: true })
+  })
+
+  test("the page cannot name a tool or pass arguments for a Change, and cannot decide without a digest", () => {
+    reject(CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "approve", digest: "d", tool: "update_agent" })
+    reject(CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "approve", digest: "d", args: {} })
+    reject(CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "approve" })
+    reject(CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "maybe", digest: "d" })
+    reject(CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "approve", digest: "has space" })
+    reject(CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "approve", digest: "d".repeat(257) })
+    reject(CHANNELS.changesUndo, { botId: "voxloom", changeId: "c", tool: "x" })
+    reject(CHANNELS.changesGet, { botId: "voxloom", changeId: "a b" })
+    reject(CHANNELS.changesList, { botId: "voxloom", state: "everything" })
+    reject(CHANNELS.changesList, { botId: "voxloom", limit: 5 })
+  })
+
+  test("management validators", () => {
+    reject(CHANNELS.managementSet, { conversationId: "c", on: "yes" })
+    reject(CHANNELS.managementSet, { conversationId: "a b", on: true })
+    reject(CHANNELS.managementSet, { conversationId: "c" })
+    reject(CHANNELS.managementSwitches, { x: 1 })
+    reject(CHANNELS.runsStart, { botId: "voxloom", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation: "c", management: "true" })
+  })
+
+  test("only the chat window is served the Change channels and the switch; the quick-ask window gets none of them", () => {
+    for (const channel of [CHANNELS.changesList, CHANNELS.changesGet, CHANNELS.changesDecide, CHANNELS.changesUndo, CHANNELS.managementSwitches, CHANNELS.managementSet]) {
+      expect(CHANNEL_SURFACES[channel]).toEqual(["main"])
+    }
+    // runs.start stays on both pages: the quick window sends, and the main process refuses it management.
+    expect(CHANNEL_SURFACES[CHANNELS.runsStart]).toEqual(["main", "quick"])
+  })
+
+  test("every channel has a surface list and a validator", () => {
+    for (const channel of Object.values(CHANNELS)) {
+      expect(CHANNEL_SURFACES[channel].length).toBeGreaterThan(0)
+      expect(typeof parsers[channel]).toBe("function")
+    }
   })
 })

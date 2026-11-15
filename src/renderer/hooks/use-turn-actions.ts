@@ -42,7 +42,9 @@ export function useTurnActions(options: {
     decide: (turn, approvalId, decision) => withBusy(turn, async () => {
       const view = await fresh(turn)
       if (view === null || !view.ok || botId === null) return { consoleOnly: false }
-      const r = await window.flybots.approve(botId, view.value.runId, approvalId, { expectedRevision: view.value.revision, decision })
+      // A host approval (the Agent's own configuration, a held write-tier tool) carries its own CAS revision; the others use the run's.
+      const item = view.value.approvals.find((candidate) => candidate.approvalId === approvalId)
+      const r = await window.flybots.approve(botId, view.value.runId, approvalId, { expectedRevision: item?.revision ?? view.value.revision, decision })
       if (r.ok) { dispatchChat({ type: "run", run: r.value }); return { consoleOnly: false } }
       if (r.error.code === "confirmation_required") return { consoleOnly: true }
       refuse(r.error)
