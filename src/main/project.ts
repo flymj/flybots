@@ -1,7 +1,7 @@
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { CHANGE_STATES, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunViewModel, type TurnView } from "../shared/model.ts"
+import { AgentApiError, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunActivity, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, type ActivityItemView, type ActivityToolPhase, type AgentCallView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -182,4 +182,54 @@ export function toIpcError(error: unknown): IpcError {
   const coded = error as { code?: unknown; name?: unknown; message?: unknown } | null
   if (coded !== null && typeof coded === "object" && coded.name === "IpcValidationError" && typeof coded.message === "string") return { code: "invalid_request", message: coded.message }
   return { code: "internal_error", message: "Something went wrong inside the app." }
+}
+
+// ---------------------------------------------------------------- run activity
+
+const ACTIVITY_ITEMS_MAX = 500
+const ACTIVITY_CALLS_MAX = 64
+const ACTIVITY_TEXT_MAX = 4_000
+const ACTIVITY_PREVIEW_MAX = 2_000
+const CALL_STATES: ReadonlySet<string> = new Set(["submitted", "running", "input_required", "auth_required", "completed", "failed", "cancelled", "unknown"])
+const OPAQUE = /^[A-Za-z0-9._:@-]{1,128}$/u
+
+function toActivityItem(raw: unknown): ActivityItemView | null {
+  const item = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  if (typeof item.seq !== "number" || !Number.isSafeInteger(item.seq) || item.seq < 1) return null
+  const base = { seq: item.seq, at: num(item.at) }
+  if (item.kind === "thinking") {
+    const body = str(item.text, ACTIVITY_TEXT_MAX)
+    return body === undefined ? null : { ...base, kind: "thinking", text: body }
+  }
+  if (item.kind === "tool") {
+    if (!(ACTIVITY_TOOL_PHASES as readonly unknown[]).includes(item.phase)) return null
+    const optional = (key: "callId" | "input" | "summary" | "output" | "errorCode", max: number): Record<string, string> => { const value = str(item[key], max); return value === undefined ? {} : { [key]: value } }
+    return {
+      ...base, kind: "tool", phase: item.phase as ActivityToolPhase, name: str(item.name, 128) ?? "tool",
+      ...optional("callId", 128), ...optional("input", ACTIVITY_PREVIEW_MAX), ...optional("summary", 300), ...optional("output", ACTIVITY_PREVIEW_MAX), ...optional("errorCode", 128),
+    }
+  }
+  if (item.kind === "notice" && (item.code === "model_failover" || item.code === "model_retry")) return { ...base, kind: "notice", code: item.code }
+  // A kind a newer server adds is not drawn: the page shows only what it has words for.
+  return null
+}
+
+function toAgentCall(raw: unknown): AgentCallView | null {
+  const call = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  const callId = str(call.callId, 128)
+  if (callId === undefined) return null
+  const agent = (typeof call.agent === "object" && call.agent !== null ? call.agent : {}) as Record<string, unknown>
+  const child = typeof call.childRunId === "string" && OPAQUE.test(call.childRunId) ? call.childRunId : null
+  return {
+    callId, agentName: str(agent.name, 128) ?? null, remote: call.remote === true, state: typeof call.state === "string" && CALL_STATES.has(call.state) ? call.state : "unknown",
+    detached: call.detached === true, childRunId: child, createdAt: num(call.createdAt), updatedAt: num(call.updatedAt), reason: str(call.reason, 300) ?? null,
+    request: text(call.request, ACTIVITY_PREVIEW_MAX), result: str(call.result, ACTIVITY_PREVIEW_MAX) ?? null, question: str(call.question, ACTIVITY_PREVIEW_MAX) ?? null,
+  }
+}
+
+/** A page of a run's activity as the page may hold it: known kinds only, every string bounded, no account or Agent id. */
+export function toActivityView(activity: RunActivity): RunActivityView {
+  const items = (Array.isArray(activity?.items) ? activity.items : []).slice(0, ACTIVITY_ITEMS_MAX).flatMap((raw: unknown) => { const item = toActivityItem(raw); return item === null ? [] : [item] })
+  const agentCalls = (Array.isArray(activity?.agentCalls) ? activity.agentCalls : []).slice(0, ACTIVITY_CALLS_MAX).flatMap((raw: unknown) => { const call = toAgentCall(raw); return call === null ? [] : [call] })
+  return { items, agentCalls, nextAfter: Math.max(0, Math.trunc(num(activity?.nextAfter))), hasMore: activity?.hasMore === true }
 }

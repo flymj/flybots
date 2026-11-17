@@ -9,7 +9,7 @@ import { createCore } from "../src/main/core.ts"
 import type { RunSink } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
 import { ONBOARDING_FIRST_INPUT } from "../src/shared/onboarding.ts"
-import type { ChangeView, ModelAddOutcome, NewAgentOutcome, Result, SecureEndedView, SecureRequestView, SecureSubmitOutcome } from "../src/shared/model.ts"
+import type { ChangeView, RunActivityView, ModelAddOutcome, NewAgentOutcome, Result, SecureEndedView, SecureRequestView, SecureSubmitOutcome } from "../src/shared/model.ts"
 import { noDesktop, type DesktopHooks } from "../src/main/desktop.ts"
 import { sleep, tempDir, waitFor } from "./helpers.ts"
 import { converse, filesContaining, OutputCapture, scrubbedError, scrubSecret, type Conversation, type RealModelConfig } from "./real-model-harness.ts"
@@ -153,6 +153,18 @@ export async function runRealModelFlow(cfg: RealModelConfig, options: { allowWor
     if (renamed === null) fail(`[model] no applied update_agent Change renaming the Agent within ${cfg.budgets.stepTurns} turns`)
     if (renamed!.change.state !== "applied" || renamed!.change.tier !== "direct") fail(`[model] the rename Change is ${renamed!.change.state}/${renamed!.change.tier}, expected an applied direct Change`)
     const receipt = ok<ChangeView>(await call(CHANNELS.changesGet, { botId: "voxloom", changeId: renamed!.change.changeId }))
+    // The steps of that run, on a server that reports them (`activity`): the tool call the rename was made with is on its timeline, paired with its
+    // outcome. A server without the capability is not asked.
+    const reportsSteps = ok<Array<{ capabilities: { activity: boolean } | null }>>(await call(CHANNELS.botsList))[0]?.capabilities?.activity === true
+    if (reportsSteps && renamed!.change.runId !== undefined) {
+      const activity = ok<RunActivityView>(await call(CHANNELS.runsActivity, { botId: "voxloom", runId: renamed!.change.runId }))
+      const tools = activity.items.flatMap((item) => (item.kind === "tool" ? [item] : []))
+      step("4a", `the run's steps: ${activity.items.map((item) => (item.kind === "tool" ? `${item.phase} ${item.name.replace(/_[0-9a-f]{12}$/u, "")}` : item.kind)).join(", ")}`)
+      if (!tools.some((item) => item.phase === "called" && item.input !== undefined)) fail("the run's steps list no tool call with its input")
+      if (!tools.some((item) => item.phase === "completed")) fail("the run's steps list no tool outcome")
+      if (secret(JSON.stringify(activity)) !== JSON.stringify(activity)) fail("the run's steps carry the key")
+      expect(activity.agentCalls).toEqual([])
+    }
     expect(receipt).toMatchObject({ state: "applied", undoable: true })
     expect((await agentsNow()).find((a) => a.ref === pilot.ref)!.name).toBe(newName)
     const undone = ok<{ status: string; change: ChangeView }>(await call(CHANNELS.changesUndo, { botId: "voxloom", changeId: receipt.changeId }))

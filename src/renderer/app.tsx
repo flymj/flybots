@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react"
 import type { IpcError, Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
-import { BotsView } from "./components/BotsView.tsx"
+import { BotsView, type CreateBot } from "./components/BotsView.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
 import { BundleDialogs } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
@@ -13,11 +13,14 @@ import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
+import { WelcomeCard } from "./components/Welcome.tsx"
 import { useAddModel } from "./hooks/use-add-model.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
+import { newAgentAvailability } from "./state/new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
+import { useRunActivity } from "./hooks/use-run-activity.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, type View } from "./state/app-state.ts"
@@ -25,6 +28,7 @@ import { composerGate, emptyChat, type ChatAction } from "./state/chat.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { managementHeader } from "./state/management.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
+import { welcome } from "./state/welcome.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import type { ModelAddedView, NewAgentRef, SecureEndedView } from "../shared/model.ts"
 
@@ -153,7 +157,7 @@ export function App() {
       void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
       void refreshBots()
       // The New Agent dialog that sent the user here can try again.
-      if (origin === "new_agent") newAgent.dispatch({ type: "model_added", message: `A model was added. ${model?.message ?? ""} Press Create again.`.replace(/\s+/gu, " ").trim() })
+      if (origin === "new_agent") newAgent.modelAdded(`A model was added. ${model?.message ?? ""} Press Create again.`.replace(/\s+/gu, " ").trim())
     },
   })
   const openAddModel = canEnterSecrets && botId !== null ? (origin: "status" | "new_agent"): void => { void addModel.open(botId, origin) } : undefined
@@ -196,6 +200,26 @@ export function App() {
       void window.flybots.getRun(target, runId).then((r) => { if (r.ok) dispatch({ type: "chat", conversationId: id, action: { type: "run", run: r.value } }) })
     },
   })
+
+  // ---- what the runs did (thinking, tools, calls to other Agents), for a bot that reports it
+  const reportsSteps = (id: string): boolean => latest.current.bots.find((candidate) => candidate.id === id)?.capabilities?.activity === true
+  useRunActivity({
+    chats: state.chats,
+    botIdFor: (id) => state.botOf[id] ?? botId,
+    supports: reportsSteps,
+    dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
+  })
+
+  // ---- Create a bot (the Bots page): an Agent in the local VoxLoom, made with the New Agent dialog. No address, no key.
+  const ownBot = state.bots.find((candidate) => candidate.kind === "voxloom") ?? null
+  const ownAvailability = newAgentAvailability(ownBot)
+  const createBot: CreateBot = ownBot === null || ownAvailability.kind === "hidden" ? { available: false, reason: "VoxLoom is not reachable yet." }
+    : ownAvailability.kind === "disabled" ? { available: false, reason: ownAvailability.reason }
+    : { available: true, open: () => {
+        // The new bot shows up under the local VoxLoom, so that is where the rail goes.
+        dispatch({ type: "select_bot", id: ownBot.id })
+        newAgent.open(ownBot.id, false, ownBot.capabilities?.changes === true && ownBot.capabilities.changeFields)
+      } }
 
   // ---- actions
   const counter = useRef(0)
@@ -241,12 +265,14 @@ export function App() {
   }
   const askAgain = { askAgain: () => { void send(ONBOARDING_ASK_AGAIN_INPUT) }, canAskAgain: gate.enabled }
   const show = (view: View): void => dispatch({ type: "show_view", view })
+  // ---- the first-run welcome: VoxLoom came with the app and has no model yet
+  const firstRun = welcome(status, bot, { canAddModel: openAddModel !== undefined })
   return (
     <div className="app">
       <aside className="sidebar">
         <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={(skills) => { if (botId !== null) newAgent.open(botId, skills, canEnterSecrets) }} />
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }} />
         <ConversationList rows={rows} selected={conversationId} disabled={agent === null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
         <nav className="views" aria-label="Views">
           {(["chat", "changes", "bots", "settings"] as const).filter((view) => view !== "changes" || bot?.kind === "voxloom").map((view) => {
@@ -262,14 +288,16 @@ export function App() {
       </aside>
       <main className="main">
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changes.actions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
-        {state.view === "bots" && <BotsView status={status} onChanged={(bots) => dispatch({ type: "bots", bots })} />}
+        {state.view === "bots" && <BotsView status={status} onChanged={(bots) => dispatch({ type: "bots", bots })} create={createBot} />}
         {state.view === "settings" && <SettingsPage status={status} />}
         {state.view === "chat" && (conversationId === null
-          ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick a conversation, or start a new one."}</p>
+          ? firstRun !== null
+            ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onOpenConsole={() => { void window.flybots.openConsole() }} />
+            : <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick a conversation, or start a new one."}</p>
           : <>
-              <ConversationHeader agentName={agent?.name ?? null} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement} />
+              <ConversationHeader agentName={agent?.name ?? null} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
+              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} />
             </>)}

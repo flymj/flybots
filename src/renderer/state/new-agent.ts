@@ -1,7 +1,8 @@
 // The New Agent dialog (design D1, D7) as a pure state machine, and every sentence it shows. Effects (the IPC calls, the new
 // conversation) live in hooks/use-new-agent.ts and app.tsx. The page holds names, descriptions and one submission id; the tool
 // calls, the persona text and the proposal check are in the main process.
-import type { BotView, IpcError, LibrarySkillView, NewAgentOutcome, NewAgentRef, SkillsListOutcome } from "../../shared/model.ts"
+import type { BotView, IpcError, LibrarySkillView, ModelChoiceView, ModelListOutcome, NewAgentOutcome, NewAgentRef, SkillsListOutcome } from "../../shared/model.ts"
+import { DEFAULT_AGENT_ICON, isAgentIcon } from "../../shared/agent-icons.ts"
 import { modelFixCommand } from "./failure.ts"
 
 export const NAME_MAX = 120
@@ -48,6 +49,8 @@ export function problemOf(error: IpcError, step: "create" | "attach", dataDir: s
       return { code, text: `VoxLoom did not accept this machine's key. Run voxloom login in a terminal, then ${again}.` }
     case "idempotency_conflict": case "idempotency_reconciliation_required":
       return { code, text: "VoxLoom could not tell whether an earlier attempt already created this Agent. Look at the Agent list; if it is not there, change the name a little and press Create again." }
+    case "model_unavailable":
+      return { code, text: error.message }
     case "unsupported": case "invalid_request": case "not_found": case "internal_error":
       return { code, text: error.message }
     case "unavailable": case "timeout": case "network_error":
@@ -66,6 +69,39 @@ export function halfText(dialog: Pick<NewAgentDialog, "agent" | "half">): string
   return `“${name}” was created, but its skills were not attached. It exists and works without them. Retry attaching them, or continue without skills (you can add them later).`
 }
 
+// ---------------------------------------------------------------- the model
+
+/**
+ * Which model the new Agent gets. `ready`: the server listed its models; `selected` is one of them (null only when there are none,
+ * and then nothing can be created until one is added). `unavailable`: an older server that cannot list them, so the Agent gets
+ * the default model (the reason is shown). `failed`: the list could not be read; Create still works with the default model.
+ */
+export type ModelsState =
+  | { status: "loading" }
+  | { status: "ready"; choices: ModelChoiceView[]; selected: string | null }
+  | { status: "unavailable"; reason: string }
+  | { status: "failed"; text: string }
+
+export const NO_MODEL_YET = "VoxLoom has no model yet, so there is nothing for this Agent to think with. Add your model provider first; it takes a minute and you only do it once."
+export const modelsFailedText = (error: IpcError): string => `Could not read your models: ${error.message} (${error.code}) Create uses your default model.`
+/** The label shown for a choice: the default one says so. */
+export const modelLabel = (choice: ModelChoiceView): string => (choice.isDefault ? `${choice.label} (default)` : choice.label)
+
+/** The default choice, else the first one, else none. */
+const preferred = (choices: readonly ModelChoiceView[]): string | null => (choices.find((choice) => choice.isDefault) ?? choices[0])?.id ?? null
+
+/**
+ * The `model` to send with Create: nothing when the default is kept (VoxLoom then uses its default model, as before the picker
+ * existed), the id when the user chose another one, or when the server marks none as the default.
+ */
+export function chosenModel(models: ModelsState): string | undefined {
+  if (models.status !== "ready" || models.selected === null) return undefined
+  const choice = models.choices.find((candidate) => candidate.id === models.selected)
+  return choice === undefined || choice.isDefault ? undefined : choice.id
+}
+/** There is nothing to create the Agent with: the server listed its models and there are none. */
+export const lacksModel = (models: ModelsState): boolean => models.status === "ready" && models.choices.length === 0
+
 // ---------------------------------------------------------------- state
 
 export interface SkillRow extends LibrarySkillView { ticked: boolean }
@@ -78,10 +114,13 @@ export type SkillsState =
 export interface NewAgentDialog {
   botId: string
   name: string
+  /** The icon picked in the dialog (one of the app's icons); stored by the app once the Agent exists. */
+  icon: string
   purpose: string
   /** Minted by the page for one submission: a retry of the same Create sends the same one (so no second Agent is made), an edit mints a new one. */
   submission: string
   skills: SkillsState
+  models: ModelsState
   /** form: filling in. creating: step 1 running. half: the Agent exists without its skills. attaching: step 2 running again. */
   phase: "form" | "creating" | "half" | "attaching"
   agent: NewAgentRef | null
@@ -101,7 +140,12 @@ export type NewAgentAction =
   | { type: "model_added"; message: string }
   | { type: "skills_loaded"; outcome: SkillsListOutcome; /** After the list changed under the dialog: keep what was ticked. */ reload?: boolean }
   | { type: "skills_failed"; error: IpcError }
+  | { type: "models_loaded"; outcome: ModelListOutcome }
+  | { type: "models_failed"; error: IpcError }
+  /** Choosing another model is another configuration: a new submission, so the idempotency key is never reused with a different model. */
+  | { type: "model"; id: string; submission: string }
   | { type: "name"; value: string; submission: string }
+  | { type: "icon"; value: string }
   | { type: "purpose"; value: string; submission: string }
   | { type: "tick"; name: string; on: boolean }
   | { type: "create" }
@@ -114,12 +158,12 @@ export type NewAgentAction =
 export const tickedNames = (dialog: NewAgentDialog): string[] => (dialog.skills.status === "ready" ? dialog.skills.rows.filter((row) => row.ticked).map((row) => row.name) : [])
 export const nameProblem = (name: string): string | null => (name.trim() === "" ? "Give the Agent a name." : name.trim().length > NAME_MAX ? `The name can have at most ${NAME_MAX} characters.` : null)
 export const purposeProblem = (purpose: string): string | null => (purpose.trim().length > PURPOSE_MAX ? `The purpose can have at most ${PURPOSE_MAX} characters.` : null)
-export const canCreate = (dialog: NewAgentDialog): boolean => dialog.phase === "form" && nameProblem(dialog.name) === null && purposeProblem(dialog.purpose) === null && dialog.skills.status !== "loading"
+export const canCreate = (dialog: NewAgentDialog): boolean => dialog.phase === "form" && nameProblem(dialog.name) === null && purposeProblem(dialog.purpose) === null && dialog.skills.status !== "loading" && dialog.models.status !== "loading" && !lacksModel(dialog.models)
 /** Attaching again needs at least one skill ticked; "Continue without skills" is the way out of none. */
 export const canAttach = (dialog: NewAgentDialog): boolean => dialog.phase === "half" && tickedNames(dialog).length > 0
 
 export function newAgentReducer(state: NewAgentState, action: NewAgentAction): NewAgentState {
-  if (action.type === "open") return { botId: action.botId, name: "", purpose: "", submission: action.submission, skills: action.skills ? { status: "loading" } : { status: "unavailable", reason: "" }, phase: "form", agent: null, half: null, problem: null, note: null, dataDir: action.dataDir, canAddModel: action.canAddModel === true }
+  if (action.type === "open") return { botId: action.botId, name: "", icon: DEFAULT_AGENT_ICON, purpose: "", submission: action.submission, skills: action.skills ? { status: "loading" } : { status: "unavailable", reason: "" }, models: { status: "loading" }, phase: "form", agent: null, half: null, problem: null, note: null, dataDir: action.dataDir, canAddModel: action.canAddModel === true }
   if (state === null || action.type === "close") return null
   switch (action.type) {
     case "skills_loaded": {
@@ -129,9 +173,27 @@ export function newAgentReducer(state: NewAgentState, action: NewAgentAction): N
       const rows = action.outcome.skills.map((skill): SkillRow => ({ ...skill, ticked: action.reload === true ? before.get(skill.name) === true : true }))
       return { ...state, skills: { status: "ready", rows } }
     }
+    case "models_loaded": {
+      if (action.outcome.status === "unsupported") return { ...state, models: { status: "unavailable", reason: action.outcome.reason } }
+      const choices = action.outcome.models
+      // A reload (after a model was added) keeps the user's choice while it is still listed.
+      const previous = state.models.status === "ready" ? state.models.selected : null
+      const kept = previous !== null && choices.some((choice) => choice.id === previous) ? previous : null
+      const models: ModelsState = { status: "ready", choices, selected: kept ?? preferred(choices) }
+      // A model is there now: the "no model" failure of an earlier Create is over.
+      const problem = choices.length > 0 && (state.problem?.code === "default_model_unavailable" || state.problem?.code === "model_unavailable") ? null : state.problem
+      return { ...state, models, problem }
+    }
+    case "models_failed": return { ...state, models: { status: "failed", text: modelsFailedText(action.error) } }
+    case "model": {
+      if (state.phase !== "form" || state.models.status !== "ready" || !state.models.choices.some((choice) => choice.id === action.id)) return state
+      return { ...state, models: { ...state.models, selected: action.id }, submission: action.submission, problem: null }
+    }
     case "skills_failed": return { ...state, skills: { status: "failed", text: `${action.error.message} (${action.error.code}) Close this dialog and try again, or create the Agent without skills.` } }
     // Editing starts a new submission: the same key must not be reused with different content.
     case "name": return state.phase === "form" ? { ...state, name: action.value, submission: action.submission, problem: null } : state
+    // The icon is not part of what the server is asked to create: picking another one is not a new submission.
+    case "icon": return isAgentIcon(action.value) ? { ...state, icon: action.value } : state
     case "purpose": return state.phase === "form" ? { ...state, purpose: action.value, submission: action.submission, problem: null } : state
     case "tick":
       if ((state.phase !== "form" && state.phase !== "half") || state.skills.status !== "ready") return state

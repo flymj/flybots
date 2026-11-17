@@ -160,3 +160,62 @@ main.secure { margin: 0; border: 0; border-radius: 0; min-height: 100vh; box-siz
 main.secure h1 { font-size: 1.1rem; margin: 0 0 8px; }
 .field-hint { font-size: 0.85em; }
 .field textarea { font: inherit; color: inherit; background: var(--agent); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 100%; box-sizing: border-box; }
+
+/* ---- steps of a turn: thinking, tools, notes and calls to other Agents */
+.steps { margin: 6px 0; border-left: 2px solid var(--line); padding-left: 10px; }
+.steps-live { border-left-color: var(--busy); }
+.steps-head { display: flex; align-items: baseline; gap: 6px; border: none; background: none; padding: 2px 0; color: var(--muted); font-size: 12.5px; text-align: left; }
+.steps-head:hover:not(:disabled) { color: var(--text); }
+.steps-caret { display: inline-block; transition: transform 0.12s; }
+.steps-caret.open { transform: rotate(90deg); }
+.steps-live .steps-summary { animation: pulse 1.4s ease-in-out infinite; }
+.steps-ask { margin: 2px 0; font-size: 12.5px; }
+.steps-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
+.step { font-size: 12.5px; margin: 0; overflow-wrap: anywhere; }
+.step-meta { margin: 4px 0 2px; color: var(--muted); font-size: 11.5px; }
+.step-text { margin: 0; color: var(--muted); white-space: pre-wrap; font-style: italic; }
+.step-note { color: var(--text); white-space: pre-wrap; }
+.step-notice { color: var(--warn); }
+.step-tool > summary { cursor: pointer; list-style: none; }
+.step-tool > summary::-webkit-details-marker { display: none; }
+.step-tool > summary:hover .step-label { text-decoration: underline; }
+.step-label { font-weight: 600; }
+.step-subject { color: var(--muted); }
+.step-pre { margin: 0 0 4px; max-height: 220px; overflow: auto; }
+.step-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--muted); vertical-align: middle; }
+.step-dot-running { background: var(--busy); animation: pulse 1.4s ease-in-out infinite; }
+.step-dot-done { background: var(--ok); }
+.step-dot-failed, .step-dot-cancelled { background: var(--bad); }
+.step-dot-waiting_approval { background: var(--warn); }
+.chip-bad { color: var(--bad); border-color: var(--bad); }
+.step-call { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--agent); }
+.step-call-busy { border-color: var(--busy); }
+.step-call-bad { border-color: var(--bad); }
+.step-call-title { margin: 0; font-weight: 600; }
+.step-quote { margin: 0; padding-left: 8px; border-left: 2px solid var(--line); white-space: pre-wrap; }
+.step-call .steps-list { margin-left: 4px; padding-left: 8px; border-left: 2px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { .steps-live .steps-summary, .step-dot-running { animation: none; } .steps-caret { transition: none; } }
+.advanced > summary { cursor: pointer; font-weight: 600; }
+.advanced[open] > summary { margin-bottom: 6px; }
+.steps-head { margin: 0; }
+
+/* ---- the + of the rail, Agent icons and the icon picker */
+.bot-line { display: flex; align-items: center; gap: 4px; }
+.bot-line .row.bot { flex: 1; min-width: 0; }
+.rail-add { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 16px; line-height: 1; color: var(--muted); }
+.rail-add:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+.agent-icon { display: inline-block; width: 1.5em; }
+.icon-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; margin: 8px 0; }
+.icon-choice { padding: 6px 0; font-size: 20px; line-height: 1.2; background: none; border-color: transparent; }
+.icon-choice:hover:not(:disabled) { background: var(--panel); }
+.icon-choice.selected { border-color: var(--accent); background: var(--panel); }
+.conversation-header { position: relative; }
+.header-icon { font-size: 18px; line-height: 1; padding: 2px 4px; background: none; border-color: transparent; }
+span.header-icon { border: 1px solid transparent; }
+.header-icons { position: absolute; top: 100%; left: 16px; z-index: 5; width: 340px; padding: 4px 10px; background: var(--agent); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 30px rgba(0, 0, 0, .2); }
+
+/* the first-run welcome (components/Welcome.tsx) */
+.card.welcome { max-width: 560px; margin: 64px auto; padding: 18px 22px; }
+.card.welcome h2 { margin: 0 0 8px; font-size: 18px; }
+.welcome-terminal { margin: 10px 0; }
+.welcome-terminal summary { cursor: pointer; color: var(--muted); }

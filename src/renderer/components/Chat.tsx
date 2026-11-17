@@ -10,6 +10,7 @@ import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, type ChangeCardActions } from "./ChangeCard.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { QuestionCard } from "./QuestionCard.tsx"
+import { Steps } from "./Steps.tsx"
 
 export interface TurnActions {
   reply(turn: Turn, message: string): void
@@ -29,9 +30,12 @@ export type ApprovalMode = "decide" | "external" | "handoff"
 /** The Change cards of a chat. Only the chat window has them: the quick-ask window never asks for management, so it has none to draw. */
 export interface ChangesUi { state: ChangesState; actions: ChangeCardActions }
 
-interface Props { chat: ChatState; agentName: string | null; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi }
+/** The steps of a turn (thinking, tools, calls to other Agents). Only a bot that reports them has this; `onWant` asks for an earlier turn's. */
+export interface StepsUi { onWant(turn: Turn): void }
 
-export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "decide", compact = false, changes }: Props) {
+interface Props { chat: ChatState; agentName: string | null; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi; steps?: StepsUi }
+
+export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "decide", compact = false, changes, steps }: Props) {
   const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -45,7 +49,7 @@ export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "
         <article className="turn" key={turn.key}>
           <div className="bubble user">{turn.input}</div>
           {pausedNote(turn.management) !== null && <p className="note warn" role="status">{pausedNote(turn.management)}</p>}
-          <TurnBody turn={turn} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} />
+          <TurnBody turn={turn} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps} />
           {changes !== undefined && (turn.run?.changes ?? []).map((change) => <ChangeCard key={change.changeId} entry={entryFor(changes.state, change)} now={now} actions={changes.actions} />)}
         </article>
       ))}
@@ -54,15 +58,20 @@ export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "
   )
 }
 
-function TurnBody({ turn, status, busy, actions, approvals }: { turn: Turn; status: AppStatus | null; busy: boolean; actions: TurnActions; approvals: ApprovalMode }) {
-  const blocks = displayBlocks(turn.answer)
+function TurnBody({ turn, status, busy, actions, approvals, steps }: { turn: Turn; status: AppStatus | null; busy: boolean; actions: TurnActions; approvals: ApprovalMode; steps: StepsUi | undefined }) {
+  const all = displayBlocks(turn.answer)
+  // With steps, what the Agent wrote along the way belongs to their timeline; the bubbles below are the answer alone.
+  const timeline = steps !== undefined && turn.runId !== null
+  const notes = timeline ? all.flatMap((block) => (block.kind === "progress" ? [{ key: block.key, at: block.at ?? 0, text: block.text }] : [])) : []
+  const blocks = timeline ? all.filter((block) => block.kind !== "progress") : all
   const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null)
   return (
     <div className="reply-body">
+      {timeline && <Steps turn={turn} notes={notes} onWant={steps.onWant} />}
       {blocks.map((block) => block.kind === "progress"
         ? <p className="progress" key={block.key}>{block.text}</p>
         : <div className={`bubble agent ${block.streaming ? "streaming" : ""}`} key={block.key}><Markdown text={block.text} /></div>)}
-      {!isTerminalTurn(turn.status) && turn.status !== "waiting_input" && turn.status !== "waiting_approval" && (
+      {!isTerminalTurn(turn.status) && turn.status !== "waiting_input" && turn.status !== "waiting_approval" && !(timeline && turn.activity.wanted && turn.activity.error === null) && (
         <p className="phase" aria-live="polite">{turn.phase ?? (turn.status === "starting" ? "Sending…" : "Working…")}</p>
       )}
       {turn.status === "waiting_input" && turn.question !== null && (

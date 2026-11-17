@@ -58,7 +58,7 @@ export class FakeBackend implements AgentBackend {
   history: ConversationHistory = { conversation: { id: "c1", agent: { ownerAccountId: "o", agentId: "a" } }, runs: [] }
   protected fail(method: string): void { const next = this.failures[method]?.shift(); if (next !== undefined) throw next }
   /** What `meta()` reports; a test of an older server replaces it (`api.agent.revision` 3 and no `changes`, `management`, `hostApprovals`). */
-  metaValue: Meta = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } }, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true } }
+  metaValue: Meta = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } }, capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false } }
   async meta(): Promise<Meta> { this.calls.push("meta"); this.fail("meta"); return this.metaValue }
   async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); this.fail("agents"); return [] }
   starts: StartRunInput[] = []
@@ -198,7 +198,7 @@ export class FakeBot implements Bot {
   constructor(readonly id: string, readonly backendInstance: AgentBackend, public refreshResult = true) {}
   async backend(): Promise<AgentBackend> { return this.backendInstance }
   async refreshCredential(): Promise<boolean> { this.refreshes += 1; return this.refreshResult }
-  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true }, removable: false, hasKey: false } }
+  async describe() { return { id: this.id, kind: this.kind, name: this.name, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false }, removable: false, hasKey: false } }
 }
 
 /** What an A2A peer looks like through the SDK: one Agent from the card, no approvals, no conversation list. */

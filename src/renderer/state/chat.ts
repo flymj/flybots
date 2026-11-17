@@ -1,6 +1,7 @@
 // State of one conversation's chat and its transitions, as pure functions (tested without a DOM).
-import type { IpcError, LoggedRunEvent, ManagementDecision, RunViewModel, TurnView } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, ManagementDecision, RunActivityView, RunViewModel, TurnView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
+import { applyActivityPage, markUnreadable, noActivity, type TurnActivity } from "./activity.ts"
 import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, type AnswerState } from "./answer-stream.ts"
 
 export type TurnStatus = "starting" | "running" | "waiting_input" | "waiting_approval" | "completed" | "failed" | "cancelled"
@@ -25,6 +26,8 @@ export interface Turn {
   run: RunViewModel | null
   /** What main decided about the control plane for this message (known for messages sent here; null for history). */
   management: ManagementDecision | null
+  /** What the run did (thinking, tools, calls to other Agents), as far as it was read. Only a bot that reports it fills this. */
+  activity: TurnActivity
 }
 
 export interface ChatState {
@@ -43,6 +46,14 @@ export type ChatAction =
   | { type: "event"; runId: string; event: LoggedRunEvent }
   | { type: "end"; runId: string; run: RunViewModel | null; error: IpcError | null }
   | { type: "run"; run: RunViewModel }
+  /** A page of the steps of `target` (the turn's own run, or the run of an Agent it called), for the turn whose run is `runId`. */
+  | { type: "activity_page"; runId: string; target: string; page: RunActivityView }
+  /** `target` cannot be read (another account's run): it is not asked for again. */
+  | { type: "activity_unreadable"; runId: string; target: string }
+  /** Everything was read after the run finished, or reading failed for good (`error` says why). */
+  | { type: "activity_done"; runId: string; error?: string }
+  /** The reader opened the steps of an earlier turn. */
+  | { type: "activity_want"; key: string }
   | { type: "notice"; error: IpcError }
   | { type: "dismiss_notice" }
 
@@ -64,7 +75,7 @@ export function statusOfView(status: string): TurnStatus {
   return "running"
 }
 
-const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null, management: null })
+const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null, management: null, activity: noActivity })
 
 function fromView(turn: TurnView): Turn {
   const status = statusOfView(turn.run.status)
@@ -74,6 +85,8 @@ function fromView(turn: TurnView): Turn {
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
     failure: status === "failed" ? { code: "failed" } : null,
     streamEnded: isTerminalTurn(status),
+    // A run that is still going is followed, steps included; the steps of a finished one are read when the reader opens them.
+    activity: { ...noActivity, wanted: !isTerminalTurn(status) },
   }
 }
 
@@ -94,7 +107,7 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
   switch (event.kind) {
     case "body.delta": return { ...resumed(turn), answer: applyDelta(turn.answer, String(event.outputId), String(event.delta)), phase: null }
     case "body.reset": return { ...resumed(turn), answer: applyReset(turn.answer, String(event.outputId)) }
-    case "body.commit": return { ...resumed(turn), answer: applyCommit(turn.answer, String(event.outputId), String(event.text), event.purpose === "progress"), phase: null }
+    case "body.commit": return { ...resumed(turn), answer: applyCommit(turn.answer, String(event.outputId), String(event.text), event.purpose === "progress", typeof logged.at === "number" ? logged.at : undefined), phase: null }
     case "stage": return live ? { ...resumed(turn), phase: phaseLabel(String(event.code)) } : turn
     case "status": {
       if (!live) return turn
@@ -138,10 +151,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const known = new Set(action.turns.map((turn) => turn.run.runId))
       // Turns being sent right now (no run id yet) or already known live are not lost to a reload.
       const local = state.turns.filter((turn) => turn.runId === null || (!known.has(turn.runId) && !isTerminalTurn(turn.status)))
-      return { notice: state.notice, turns: [...action.turns.map(fromView), ...local] }
+      // Steps already read for a run stay with it across a reload.
+      const read = new Map(state.turns.flatMap((turn) => (turn.runId === null ? [] : [[turn.runId, turn.activity] as const])))
+      const loaded = action.turns.map((view) => { const turn = fromView(view); const activity = read.get(view.run.runId); return activity === undefined ? turn : { ...turn, activity: { ...activity, wanted: activity.wanted || turn.activity.wanted } } })
+      return { notice: state.notice, turns: [...loaded, ...local] }
     }
     case "sending": return { notice: null, turns: [...state.turns, blank(action.key, action.input)] }
-    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null }, action.run))
+    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null, activity: { ...turn.activity, wanted: true } }, action.run))
     case "send_failed": return { notice: action.error, turns: state.turns.filter((turn) => turn.key !== action.key) }
     case "event": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => applyEvent(turn, action.event))
     case "end": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {
@@ -149,10 +165,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return action.run === null ? base : applyView(base, action.run)
     })
     case "run": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => applyView(turn, action.run))
+    case "activity_page": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: applyActivityPage(turn.activity, action.target, action.page) }))
+    case "activity_unreadable": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: markUnreadable(turn.activity, action.target) }))
+    case "activity_done": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: { ...turn.activity, complete: true, error: action.error ?? null } }))
+    case "activity_want": return mapTurn(state, (turn) => turn.key === action.key && !turn.activity.wanted, (turn) => ({ ...turn, activity: { ...turn.activity, wanted: true, opened: true } }))
     case "notice": return { ...state, notice: action.error }
     case "dismiss_notice": return state.notice === null ? state : { ...state, notice: null }
   }
 }
+
+/** Turns whose steps should be read now: asked for, not read to the end, and the run has an id. */
+export const turnsWantingActivity = (state: ChatState): Turn[] => state.turns.filter((turn) => turn.runId !== null && turn.activity.wanted && !turn.activity.complete)
 
 /** The turn that is still in progress, if any. */
 export const activeTurn = (state: ChatState): Turn | null => state.turns.find((turn) => !isTerminalTurn(turn.status)) ?? null

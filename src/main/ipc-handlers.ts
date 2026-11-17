@@ -14,9 +14,11 @@ import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
 import { decideManagement } from "./management.ts"
-import { MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.ts"
-import { changeAgentOf, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
+import { MAX_AGENT_ICONS, MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.ts"
+import { agentIconKey } from "../shared/agent-icons.ts"
+import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
+import { ModelCatalog } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, type ModelSetup } from "./model-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
@@ -72,8 +74,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NO_CHANGES = "This bot has no configuration Changes."
   const NO_CREATE = "This bot does not create Agents from Flybots."
   const NO_MODELS = "This bot does not take models from Flybots."
+  const ACTIVITY_PAGE = 500
   const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update it with: voxloom update, or finish this change in the VoxLoom Console."
   const creation = new AgentCreation(registry)
+  const catalog = new ModelCatalog(registry)
   const setOnboarding = (conversationId: string, on: boolean): { conversations: string[] } => {
     const settings = deps.store.update((raw) => {
       const current = Array.isArray(raw.onboarding) ? raw.onboarding.filter((id): id is string => typeof id === "string") : []
@@ -141,7 +145,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.
       const own = registry.get(botId)?.kind === "voxloom" ? deps.keys.current()?.account.accountId ?? null : null
-      return agents.map((agent) => toAgentView(agent, own))
+      const icons = deps.store.read().agentIcons
+      return agents.map((agent) => { const view = toAgentView(agent, own); const icon = icons[agentIconKey(botId, view.ref)]; return icon === undefined ? view : { ...view, icon } })
     }),
     [CHANNELS.conversationsList]: handler(CHANNELS.conversationsList, async ({ botId }) => {
       // Not "no conversations": a bot with no shared session has no list at all, and the UI must be able to tell.
@@ -198,6 +203,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       try { return toRunView(await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision })), await registry.features(botId)) } catch (error) { throw honest(error, NO_APPROVE) }
     }),
     [CHANNELS.runsCancel]: handler(CHANNELS.runsCancel, ({ botId, runId }) => runs.cancel(botId, runId)),
+    // What a run did. The page names a run and a cursor; the answer is projected and bounded here. A bot or server without it says so (the page does not ask then).
+    [CHANNELS.runsActivity]: handler(CHANNELS.runsActivity, async ({ botId, runId, after }) => {
+      const NO_ACTIVITY = "This bot does not report the steps of a run."
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_ACTIVITY, 0)
+      if (!(await registry.features(botId)).activity) throw new AgentApiError("unsupported", "This VoxLoom does not report the steps of a run yet; update it (voxloom update).", 0)
+      return await registry.call(botId, async (backend) => {
+        if (backend.runActivity === undefined) throw new AgentApiError("unsupported", NO_ACTIVITY, 0)
+        return toActivityView(await backend.runActivity(runId, { ...(after === undefined ? {} : { after }), limit: ACTIVITY_PAGE }))
+      })
+    }),
     [CHANNELS.openExternal]: handler(CHANNELS.openExternal, async ({ url }) => { await deps.openExternal(url); return null }),
     [CHANNELS.openConsole]: handler(CHANNELS.openConsole, async () => {
       const origin = sidecar.origin
@@ -261,13 +276,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       })
       return { off: settings.managementOff }
     }),
-    [CHANNELS.agentsCreate]: handler(CHANNELS.agentsCreate, ({ botId, ...input }) => {
+    [CHANNELS.agentsCreate]: handler(CHANNELS.agentsCreate, async ({ botId, ...input }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
-      return creation.create({ botId, ...input })
+      // A chosen model must be one the server lists right now: a stale or made-up id is refused before anything is created.
+      const model = input.model === undefined ? undefined : await catalog.check(botId, input.model)
+      return creation.create({ botId, ...input, ...(model === undefined ? {} : { model }) })
     }),
     [CHANNELS.agentsAttachSkills]: handler(CHANNELS.agentsAttachSkills, ({ botId, ...input }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
       return creation.attachSkills({ botId, ...input })
+    }),
+    // An Agent's icon is this app's own decoration: one of the app's icons (the validator refuses anything else), kept in settings.json.
+    [CHANNELS.agentsSetIcon]: handler(CHANNELS.agentsSetIcon, async ({ botId, ref, icon }) => {
+      deps.store.update((raw) => {
+        const current = Object.entries(deps.store.read().agentIcons).filter(([key]) => key !== agentIconKey(botId, ref))
+        raw.agentIcons = Object.fromEntries((icon === null ? current : [...current, [agentIconKey(botId, ref), icon]]).slice(-MAX_AGENT_ICONS))
+      })
+      return null
     }),
     [CHANNELS.skillsList]: handler(CHANNELS.skillsList, async ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
@@ -282,6 +307,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.modelsAdd]: handler(CHANNELS.modelsAdd, ({ botId, values }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return deps.models.add(botId, values)
+    }),
+    [CHANNELS.modelsList]: handler(CHANNELS.modelsList, ({ botId }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      return catalog.list(botId)
     }),
     // A pending Change with fields is opened in the secure window: the main process reads it from the server (the page names only its id).
     [CHANNELS.secureOpen]: handler(CHANNELS.secureOpen, async ({ botId, changeId }) => {

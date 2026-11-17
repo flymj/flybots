@@ -4,6 +4,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute } from "node:path"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
+import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl } from "../shared/agent-url.ts"
 import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
 import type { QuickPrefs } from "../shared/model.ts"
@@ -24,12 +25,15 @@ export interface Settings {
   managementOff: string[]
   /** Conversations in setup mode (design D8). Safe to lose: the interview note is simply no longer attached. */
   onboarding: string[]
+  /** The icon picked for an Agent, by `botId|agentRef`. This app's own decoration: safe to lose (the default icon shows). */
+  agentIcons: Record<string, string>
 }
 
 const MAX = 4_096
 export const MAX_BOTS = 20
 export const MAX_MANAGEMENT_OFF = 200
 export const MAX_ONBOARDING = 50
+export const MAX_AGENT_ICONS = 500
 export const emptyQuickPrefs = (): QuickPrefs => ({ selection: null, conversations: {} })
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -70,11 +74,17 @@ function parseOnboarding(value: unknown): string[] {
   return [...new Set(ids)].slice(-MAX_ONBOARDING)
 }
 
+function parseAgentIcons(value: unknown): Record<string, string> {
+  if (!isRecord(value)) return {}
+  // Only icons from the app's own list are kept: a doctored entry is dropped, never shown.
+  return Object.fromEntries(Object.entries(value).filter(([key, icon]) => key.length <= 400 && isAgentIcon(icon)).slice(-MAX_AGENT_ICONS)) as Record<string, string>
+}
+
 export function parseSettings(text: string | null): Settings {
   let raw: unknown
   try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
   const record = isRecord(raw) ? raw : {}
-  const out: Settings = { bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding) }
+  const out: Settings = { bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons) }
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
   if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
   if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut

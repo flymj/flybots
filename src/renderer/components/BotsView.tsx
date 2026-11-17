@@ -3,9 +3,12 @@ import type { AppStatus, BotTestResult, BotView, IpcError, SettingsView } from "
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
 import { shortcutNote } from "../state/status-text.ts"
 
-interface Props { status: AppStatus | null; onChanged(bots: BotView[]): void }
+/** Creating a bot in the user's own VoxLoom: `available` opens the dialog; otherwise `reason` says why it cannot be done now. */
+export type CreateBot = { available: true; open(): void } | { available: false; reason: string }
 
-export function BotsView({ status, onChanged }: Props) {
+interface Props { status: AppStatus | null; onChanged(bots: BotView[]): void; create: CreateBot }
+
+export function BotsView({ status, onChanged, create }: Props) {
   const [bots, setBots] = useState<BotView[]>([])
   const [keyStorage, setKeyStorage] = useState<SettingsView["keyStorage"] | null>(null)
   const [form, setForm] = useState({ name: "", agentUrl: "", key: "" })
@@ -67,7 +70,15 @@ export function BotsView({ status, onChanged }: Props) {
     <div className="page">
       <h1>Bots</h1>
       {note !== null && <p className="note warn" role="alert">{note}</p>}
-      <p className="muted">Bots are agents Flybots can talk to. Added bots speak A2A over https; their answers arrive as whole messages.</p>
+      <p className="muted">Bots are the agents you talk to here. Create your own, or connect one that runs somewhere else.</p>
+      <section className="card" aria-label="Create a bot">
+        <p className="card-title">Create a bot</p>
+        <p className="muted">Pick a name and an icon. Flybots creates it in your VoxLoom on this machine and opens a conversation with it, where you tell it what it is for; there is no address or key to enter. The + next to VoxLoom in the left panel does the same.</p>
+        <div className="choices">
+          <button className="primary" disabled={!create.available} onClick={() => { if (create.available) create.open() }}>Create a bot…</button>
+        </div>
+        {!create.available && <p className="note warn" role="status">A bot cannot be created right now: {create.reason}</p>}
+      </section>
       {listError !== null && <p className="note warn" role="alert">{listError.message}</p>}
       <ul className="bot-list">
         {bots.map((bot) => {
@@ -75,7 +86,7 @@ export function BotsView({ status, onChanged }: Props) {
           const shown = test === undefined || test === "running" ? null : describeTest(test)
           return (
             <li className="card" key={bot.id}>
-              <p className="card-title">{bot.name} <span className="chip">{bot.kind === "voxloom" ? "Local VoxLoom" : "A2A"}</span></p>
+              <p className="card-title">{bot.name} <span className="chip">{bot.kind === "voxloom" ? "On this machine" : "Connected"}</span></p>
               {bot.host !== undefined && <p className="muted">{bot.host} · {bot.hasKey ? "a key is stored (encrypted)" : "no key"}</p>}
               {describeCapabilities(bot) !== "" && <p className="muted">{describeCapabilities(bot)}</p>}
               {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
@@ -88,14 +99,16 @@ export function BotsView({ status, onChanged }: Props) {
                     : <button onClick={() => setConfirming(bot.id)}>Remove</button>}
                 </div>
               )}
-              {!bot.removable && <p className="muted">The local VoxLoom is part of this app and cannot be removed.</p>}
+              {!bot.removable && <p className="muted">Your own bots live here. It is part of this app and cannot be removed.</p>}
             </li>
           )
         })}
       </ul>
 
-      <form className="card form" onSubmit={(event) => { event.preventDefault(); void add() }} aria-label="Add a bot">
-        <p className="card-title">Add a bot</p>
+      <details className="card advanced">
+        <summary>Connect a bot that runs somewhere else (advanced)</summary>
+        <p className="muted">For an agent someone else hosts, or one on another machine. It must speak A2A; you need the address its owner gave you. Its answers arrive as whole messages.</p>
+      <form className="form" onSubmit={(event) => { event.preventDefault(); void add() }} aria-label="Add a bot">
         <label>Name<input type="text" value={form.name} maxLength={80} autoComplete="off" onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
         <label>Agent address<input type="text" value={form.agentUrl} placeholder="https://host/a2a/agents/ID" autoComplete="off" spellCheck={false} onChange={(event) => setForm({ ...form, agentUrl: event.target.value })} /></label>
         <label>Key (optional)<input type="password" value={form.key} autoComplete="off" disabled={keyDisabled} onChange={(event) => setForm({ ...form, key: event.target.value })} /></label>
@@ -108,6 +121,7 @@ export function BotsView({ status, onChanged }: Props) {
           <button type="submit" className="primary" disabled={busy}>Add bot</button>
         </div>
       </form>
+      </details>
     </div>
   )
 }

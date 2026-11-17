@@ -72,7 +72,8 @@ const isNoModel = (error: unknown, legacyLabels: boolean): boolean => {
 /** The library changed under the dialog: the skill is gone or differs from the one the list showed. */
 const listChangedCode = (error: unknown): boolean => error instanceof AgentApiError && (error.code === "skill_changed" || error.code === "confirmation_mismatch")
 
-export interface CreateInput { botId: string; submission: string; name: string; purpose?: string; skills: string[] }
+/** `model`: an id the caller already checked against the server's list (model-catalog.ts); absent: VoxLoom's default model. */
+export interface CreateInput { botId: string; submission: string; name: string; purpose?: string; skills: string[]; model?: string }
 export interface AttachInput { botId: string; ref: string; skills: string[] }
 
 export class AgentCreation {
@@ -97,7 +98,7 @@ export class AgentCreation {
     const agent = await this.#registry.call(input.botId, async (backend): Promise<NewAgentRef> => {
       if (backend.createChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_CREATE, 0)
       try {
-        const { result } = await backend.createChange({ tool: "create_agent", args: { name, instructions: starterPersona(name, input.purpose), idempotencyKey: `${IDEMPOTENCY_PREFIX}${input.submission}` } })
+        const { result } = await backend.createChange({ tool: "create_agent", args: { name, ...(input.model === undefined ? {} : { model: input.model }), instructions: starterPersona(name, input.purpose), idempotencyKey: `${IDEMPOTENCY_PREFIX}${input.submission}` } })
         return refOf(result, name)
       } catch (error) {
         if (isNoModel(error, legacyLabels)) throw new AgentApiError(NO_MODEL_CODE, NO_MODEL_MESSAGE, 0)

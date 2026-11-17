@@ -1,5 +1,6 @@
 import type { useNewAgent } from "../hooks/use-new-agent.ts"
-import { canAttach, canCreate, halfText, nameProblem, NAME_MAX, NO_SKILLS_TEXT, purposeProblem, PURPOSE_MAX, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
+import { AGENT_ICONS } from "../../shared/agent-icons.ts"
+import { canAttach, canCreate, halfText, lacksModel, modelLabel, nameProblem, NAME_MAX, NO_MODEL_YET, NO_SKILLS_TEXT, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
 function ProblemView({ problem, onAddModel }: { problem: Problem; onAddModel?: (() => void) | undefined }) {
@@ -39,14 +40,52 @@ function Skills({ dialog, onTick }: { dialog: Dialog; onTick(name: string, on: b
   )
 }
 
-/** The New Agent dialog: name, purpose and the skill list; after Create, the half-created state says plainly what exists and what does not. */
+/**
+ * Which model the Agent thinks with: a choice among the models VoxLoom lists (the default one picked), one model shown as a line,
+ * or, with none yet, the way to add one. Never a free-text field: only models the owner added can be chosen.
+ */
+function ModelField({ dialog, onPick, onAddModel }: { dialog: Dialog; onPick(id: string): void; onAddModel?: (() => void) | undefined }) {
+  const { models } = dialog
+  if (models.status === "loading") return <p className="muted" role="status">Reading your models…</p>
+  if (models.status === "unavailable") return <p className="muted">{models.reason}</p>
+  if (models.status === "failed") return <p className="note warn" role="alert">{models.text}</p>
+  if (lacksModel(models)) {
+    return (
+      <div className="note warn" role="alert">
+        <p>{NO_MODEL_YET}</p>
+        {onAddModel !== undefined && <div className="choices"><button className="primary" onClick={onAddModel}>Add a model provider…</button></div>}
+      </div>
+    )
+  }
+  if (models.choices.length === 1) return <p className="muted">Model: {modelLabel(models.choices[0]!)}</p>
+  return (
+    <label className="field">
+      <span>Model</span>
+      <select value={models.selected ?? ""} disabled={dialog.phase !== "form"} onChange={(event) => onPick(event.target.value)}>
+        {models.choices.map((choice) => <option key={choice.id} value={choice.id}>{modelLabel(choice)}</option>)}
+      </select>
+    </label>
+  )
+}
+
+/** The app's icons as a grid of buttons; exactly one is picked. Also used by the conversation header to change an Agent's icon. */
+export function IconPicker({ value, disabled = false, onPick }: { value: string; disabled?: boolean; onPick(icon: string): void }) {
+  return (
+    <div className="icon-grid" role="radiogroup" aria-label="Icon">
+      {AGENT_ICONS.map((icon) => (
+        <button key={icon} type="button" role="radio" aria-checked={icon === value} aria-label={`Icon ${icon}`} className={`icon-choice ${icon === value ? "selected" : ""}`} disabled={disabled} onClick={() => onPick(icon)}>{icon}</button>
+      ))}
+    </div>
+  )
+}
+
+/** The New Agent dialog: a name and an icon, nothing else (everything else is settled in conversation). A dialog opened with a skill list still shows it; after Create, the half-created state says plainly what exists and what does not. */
 export function NewAgentDialogView({ state, onAddModel }: { state: ReturnType<typeof useNewAgent>; onAddModel?: () => void }) {
   const { dialog, dispatch } = state
   if (dialog === null) return null
   const working = dialog.phase === "creating" || dialog.phase === "attaching"
   const half = dialog.phase === "half" || dialog.phase === "attaching"
   const nameError = dialog.name === "" ? null : nameProblem(dialog.name)
-  const purposeError = purposeProblem(dialog.purpose)
   const fresh = (): string => crypto.randomUUID()
   return (
     <Modal title="New Agent" busy={working} onClose={state.close}>
@@ -54,17 +93,15 @@ export function NewAgentDialogView({ state, onAddModel }: { state: ReturnType<ty
         <p role="status">{halfText(dialog)}</p>
       ) : (
         <>
-          <p className="muted">A new Agent has its own memory and conversations. It is a persona, not a separate account: anything you let it manage, it manages with your rights.</p>
           <label className="field">
             <span>Name</span>
-            <input value={dialog.name} maxLength={NAME_MAX + 20} disabled={dialog.phase !== "form"} aria-invalid={nameError !== null} onChange={(event) => dispatch({ type: "name", value: event.target.value, submission: fresh() })} />
+            <input autoFocus value={dialog.name} maxLength={NAME_MAX + 20} disabled={dialog.phase !== "form"} aria-invalid={nameError !== null} onChange={(event) => dispatch({ type: "name", value: event.target.value, submission: fresh() })}
+              onKeyDown={(event) => { if (event.key === "Enter" && canCreate(dialog)) void state.create() }} />
           </label>
           {nameError !== null && <p className="note warn" role="alert">{nameError}</p>}
-          <label className="field">
-            <span>What is it for? (optional, one line)</span>
-            <input value={dialog.purpose} maxLength={PURPOSE_MAX + 20} disabled={dialog.phase !== "form"} aria-invalid={purposeError !== null} onChange={(event) => dispatch({ type: "purpose", value: event.target.value, submission: fresh() })} />
-          </label>
-          {purposeError !== null && <p className="note warn" role="alert">{purposeError}</p>}
+          <IconPicker value={dialog.icon} disabled={dialog.phase !== "form"} onPick={(icon) => dispatch({ type: "icon", value: icon })} />
+          <ModelField dialog={dialog} onPick={(id) => dispatch({ type: "model", id, submission: fresh() })} onAddModel={onAddModel} />
+          <p className="muted">That is all. What it is for, how it should talk and what it may use are settled by talking to it: its first conversation opens next.</p>
         </>
       )}
       <Skills dialog={dialog} onTick={(name, on) => dispatch({ type: "tick", name, on })} />

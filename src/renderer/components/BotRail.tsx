@@ -1,4 +1,5 @@
 import type { AgentView, AppStatus, BotView, IpcError } from "../../shared/model.ts"
+import { DEFAULT_AGENT_ICON } from "../../shared/agent-icons.ts"
 import { newAgentAvailability } from "../state/new-agent.ts"
 import { describeStatus } from "../state/status-text.ts"
 
@@ -14,8 +15,8 @@ interface Props {
   /** Agent bundles (VoxLoom only): export an Agent you own, import a file as a new Agent. */
   onExport(agent: AgentView): void
   onImport(): void
-  /** New Agent (VoxLoom only, gated by the server's capabilities): `skills` says whether the library can be listed. */
-  onNewAgent(skills: boolean): void
+  /** New Agent (VoxLoom only, gated by the server's capabilities): the small + on the bot's row. */
+  onNewAgent(): void
 }
 
 export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport, onNewAgent }: Props) {
@@ -26,13 +27,19 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
       <ul className="bots">
         {shown.map((bot) => {
           const selected = bot.id === (selectedBotId ?? shown[0]?.id)
+          const availability = newAgentAvailability(bot)
           return (
             <li key={bot.id}>
-              <button className={`row bot ${selected ? "selected" : ""}`} aria-current={selected ? "true" : undefined} onClick={() => onSelectBot(bot.id)}>
-                <span className={`dot ${bot.kind === "voxloom" ? `dot-${tone}` : bot.problem === undefined ? "dot-ok" : "dot-warn"}`} aria-hidden="true" />
-                <span className="title">{bot.name}</span>
-                {bot.kind === "a2a" && <span className="chip">A2A</span>}
-              </button>
+              <div className="bot-line">
+                <button className={`row bot ${selected ? "selected" : ""}`} aria-current={selected ? "true" : undefined} onClick={() => onSelectBot(bot.id)}>
+                  <span className={`dot ${bot.kind === "voxloom" ? `dot-${tone}` : bot.problem === undefined ? "dot-ok" : "dot-warn"}`} aria-hidden="true" />
+                  <span className="title">{bot.name}</span>
+                  {bot.kind === "a2a" && <span className="chip">A2A</span>}
+                </button>
+                {selected && availability.kind !== "hidden" && (
+                  <button className="rail-add" aria-label="New Agent" title={availability.kind === "enabled" ? "New Agent" : `New Agent is unavailable: ${availability.reason}`} disabled={availability.kind !== "enabled"} onClick={onNewAgent}>+</button>
+                )}
+              </div>
               {selected && bot.problem !== undefined && <p className="note">{bot.problem}</p>}
               {selected && agentsError !== null && <p className="note warn">{agentsError.message}</p>}
               {selected && (
@@ -40,7 +47,7 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
                   {agents.map((agent) => (
                     <li key={agent.ref} className="agent-line">
                       <button className={`row agent ${agent.ref === selectedRef ? "selected" : ""}`} disabled={!agent.callable} title={agent.callable ? undefined : (agent.callableReason ?? "You cannot run this Agent")} onClick={() => onSelect(agent.ref)}>
-                        {agent.name}{agent.ownerLabel === undefined ? "" : <span className="muted"> · {agent.ownerLabel}</span>}
+                        <span className="agent-icon" aria-hidden="true">{agent.icon ?? DEFAULT_AGENT_ICON}</span>{agent.name}{agent.ownerLabel === undefined ? "" : <span className="muted"> · {agent.ownerLabel}</span>}
                       </button>
                       {bot.kind === "voxloom" && bot.capabilities?.bundles === true && agent.owned && (
                         <button className="quiet agent-action" aria-label={`Export ${agent.name} as a file`} title="Export this Agent as a .vxagent file" onClick={() => onExport(agent)}>Export…</button>
@@ -49,13 +56,7 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
                   ))}
                 </ul>
               )}
-              {selected && (() => {
-                const availability = newAgentAvailability(bot)
-                if (availability.kind === "hidden") return null
-                return availability.kind === "enabled"
-                  ? <button className="quiet rail-action" title="Create a new Agent" onClick={() => onNewAgent(availability.skills)}>New Agent…</button>
-                  : <><button className="quiet rail-action" disabled title={availability.reason}>New Agent…</button><p className="note quiet" role="status">New Agent is unavailable: {availability.reason}</p></>
-              })()}
+              {selected && availability.kind === "disabled" && <p className="note quiet" role="status">New Agent is unavailable: {availability.reason}</p>}
               {selected && bot.kind === "voxloom" && bot.capabilities?.bundles === true && (
                 <button className="quiet rail-action" title="Create a new Agent from a .vxagent file" onClick={onImport}>Import Agent…</button>
               )}

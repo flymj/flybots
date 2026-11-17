@@ -60,7 +60,7 @@ export interface A2aBotDeps {
 
 export function capabilitiesOf(meta: Meta): NonNullable<BotView["capabilities"]> {
   const caps = meta.capabilities ?? {}
-  return { conversations: caps.conversations === true, approvals: caps.approvals === true, streaming: caps.tokenStreaming === true, taskGrouping: caps.taskGrouping === true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false }
+  return { conversations: caps.conversations === true, approvals: caps.approvals === true, streaming: caps.tokenStreaming === true, taskGrouping: caps.taskGrouping === true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false }
 }
 
 export class A2aBot implements Bot {
@@ -228,6 +228,7 @@ export class BotsService {
       const quick = current.quickAsk
       const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))
       raw.quickAsk = { selection: quick.selection?.botId === botId ? null : quick.selection, conversations }
+      raw.agentIcons = Object.fromEntries(Object.entries(current.agentIcons).filter(([key]) => !key.startsWith(`${botId}|`)))
     })
   }
 

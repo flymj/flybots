@@ -6,7 +6,7 @@
 //    progress note, not part of the answer;
 //  - the server re-commits the final answer under the result output id right after the model turn's own commit: the same
 //    text twice in a row is shown once.
-export interface CommittedBlock { outputId: string; text: string; progress: boolean }
+export interface CommittedBlock { outputId: string; text: string; progress: boolean; /** When the commit was logged (Unix milliseconds), when the event said. */ at?: number }
 export interface AnswerState {
   /** Committed bodies in the order they arrived (duplicates already dropped). */
   blocks: readonly CommittedBlock[]
@@ -18,7 +18,7 @@ export interface AnswerState {
 
 export const emptyAnswer: AnswerState = { blocks: [], pending: [], commits: [] }
 
-export interface DisplayBlock { kind: "answer" | "progress"; text: string; streaming: boolean; key: string }
+export interface DisplayBlock { kind: "answer" | "progress"; text: string; streaming: boolean; key: string; at?: number }
 
 function setPending(state: AnswerState, outputId: string, update: (text: string) => string): AnswerState {
   const found = state.pending.some((item) => item.outputId === outputId)
@@ -31,8 +31,8 @@ function setPending(state: AnswerState, outputId: string, update: (text: string)
 export const applyDelta = (state: AnswerState, outputId: string, delta: string): AnswerState => setPending(state, outputId, (text) => text + delta)
 export const applyReset = (state: AnswerState, outputId: string): AnswerState => setPending(state, outputId, () => "")
 
-export function applyCommit(state: AnswerState, outputId: string, text: string, progress: boolean): AnswerState {
-  const commit: CommittedBlock = { outputId, text, progress }
+export function applyCommit(state: AnswerState, outputId: string, text: string, progress: boolean, at?: number): AnswerState {
+  const commit: CommittedBlock = { outputId, text, progress, ...(at === undefined ? {} : { at }) }
   const pending = state.pending.filter((item) => item.outputId !== outputId)
   const lastAnswer = [...state.blocks].reverse().find((block) => !block.progress)
   const duplicate = !progress && lastAnswer?.text === text
@@ -43,7 +43,7 @@ export function applyCommit(state: AnswerState, outputId: string, text: string, 
 /** What to draw: committed blocks, then whatever is still streaming. */
 export function displayBlocks(state: AnswerState): DisplayBlock[] {
   return [
-    ...state.blocks.map((block, index): DisplayBlock => ({ kind: block.progress ? "progress" : "answer", text: block.text, streaming: false, key: `c${index}:${block.outputId}` })),
+    ...state.blocks.map((block, index): DisplayBlock => ({ kind: block.progress ? "progress" : "answer", text: block.text, streaming: false, key: `c${index}:${block.outputId}`, ...(block.at === undefined ? {} : { at: block.at }) })),
     ...state.pending.filter((item) => item.text !== "").map((item): DisplayBlock => ({ kind: "answer", text: item.text, streaming: true, key: `p:${item.outputId}` })),
   ]
 }

@@ -500,3 +500,61 @@ describe("the page gets what the user typed, not the context the app attached", 
     expect(userInput("")).toBe("")
   })
 })
+
+describe("choosing a model for a new Agent (models.list, agents.create with model)", () => {
+  /** A server that lists its models: the `models` capability and `listModels()` (VoxLoom's next Agent API; not in the vendored SDK yet). */
+  const withModels = (rows: unknown[]) => {
+    const backend = new FakeCreationBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, models: true } }
+    const listed: string[] = []
+    Object.assign(backend, { listModels: async () => { listed.push("listModels"); return { models: rows } } })
+    return { backend, listed }
+  }
+  const ROWS = [{ modelId: "m-default", label: "Fast", providerId: "p", upstreamModel: "secret-upstream", default: true }, { modelId: "m-big", label: "Big", providerId: "p" }]
+
+  test("today's VoxLoom cannot list models: unsupported with the reason, and Create without a model works as before", async () => {
+    const s = setup(new FakeCreationBackend())
+    const out = value<{ status: string; reason?: string }>(await s.call(CHANNELS.modelsList, { botId: "voxloom" }))
+    expect(out.status).toBe("unsupported")
+    expect(out.reason).toContain("default model")
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput({ model: "m-big" }))).code).toBe("unsupported")
+    expect(s.backend.created).toEqual([]) // a chosen model is never dropped silently
+  })
+
+  test("a server with the capability but no listModels is still unsupported (the SDK is what decides)", async () => {
+    const backend = new FakeCreationBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, models: true } }
+    expect(value<{ status: string }>(await setup(backend).call(CHANNELS.modelsList, { botId: "voxloom" })).status).toBe("unsupported")
+  })
+
+  test("the list carries ids, labels and the default only: no provider, no upstream model", async () => {
+    const { backend } = withModels(ROWS)
+    const out = value<{ status: string; models: unknown[] }>(await setup(backend).call(CHANNELS.modelsList, { botId: "voxloom" }))
+    expect(out).toEqual({ status: "listed", models: [{ id: "m-default", label: "Fast", isDefault: true }, { id: "m-big", label: "Big", isDefault: false }] })
+    expect(JSON.stringify(out)).not.toContain("secret-upstream")
+  })
+
+  test("a listed model is passed to create_agent; an unlisted one is refused before anything is created", async () => {
+    const { backend, listed } = withModels(ROWS)
+    const s = setup(backend)
+    value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ model: "m-big" })))
+    expect(listed).toEqual(["listModels"]) // checked against a fresh list
+    expect(s.backend.created[0]!.args.model).toBe("m-big")
+    const refused = failure(await s.call(CHANNELS.agentsCreate, createInput({ submission: "0b9d3c52-1111-4222-8333-444455556667", model: "m-gone" })))
+    expect(refused.code).toBe("model_unavailable")
+    expect(s.backend.created).toHaveLength(1)
+  })
+
+  test("A2A bots have no model list; the quick-ask window cannot ask for it", async () => {
+    expect(failure(await setup(new FakeA2aBackend(), "a2a").call(CHANNELS.modelsList, { botId: "peer" })).code).toBe("unsupported")
+    expect(CHANNEL_SURFACES[CHANNELS.modelsList]).toEqual(["main"])
+  })
+
+  test("validators: models.list takes a bot id only; agents.create's model is one printable line of at most 200 characters", () => {
+    expect(parsers[CHANNELS.modelsList]({ botId: "voxloom" })).toEqual({ botId: "voxloom" })
+    expect(() => parsers[CHANNELS.modelsList]({ botId: "voxloom", model: "x" })).toThrow(IpcValidationError)
+    expect(parsers[CHANNELS.agentsCreate](createInput({ model: "m-big" }))).toMatchObject({ model: "m-big" })
+    expect(parsers[CHANNELS.agentsCreate](createInput())).not.toHaveProperty("model")
+    for (const bad of ["", "a\nb", "x".repeat(201), 3]) expect(() => parsers[CHANNELS.agentsCreate](createInput({ model: bad }))).toThrow(IpcValidationError)
+  })
+})
