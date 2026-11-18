@@ -8,6 +8,7 @@ export type AddModelOrigin = "status" | "new_agent"
 export interface AddModelDialog {
   botId: string
   origin: AddModelOrigin
+  preset?: "t-one"
   /** loading: reading the form. unsupported: this server cannot. form: filling in. creating: the Change is being made. awaiting_key: the secure window is open. done: applied. */
   phase: "loading" | "unsupported" | "form" | "creating" | "awaiting_key" | "done"
   fields: ModelFieldSpec[]
@@ -24,7 +25,7 @@ export interface AddModelDialog {
 export type AddModelState = AddModelDialog | null
 
 export type AddModelAction =
-  | { type: "open"; botId: string; origin: AddModelOrigin }
+  | { type: "open"; botId: string; origin: AddModelOrigin; preset?: "t-one" }
   | { type: "spec_loaded"; outcome: ModelSpecOutcome }
   | { type: "spec_failed"; error: IpcError }
   | { type: "edit"; name: string; value: string }
@@ -52,10 +53,11 @@ export function valuesOf(dialog: Pick<AddModelDialog, "fields" | "values">): Mod
 
 /** The button is enabled when every required argument has something in it. The server decides whether it is valid. */
 export const canAdd = (dialog: AddModelDialog): boolean =>
-  dialog.phase === "form" && dialog.fields.length > 0 && dialog.fields.every((field) => !field.required || (field.kind === "list" ? listEntries(dialog.values[field.name] ?? "").length > 0 : (dialog.values[field.name] ?? "").trim() !== ""))
+  dialog.phase === "form" && (dialog.preset === "t-one" || (dialog.fields.length > 0 && dialog.fields.every((field) => !field.required || (field.kind === "list" ? listEntries(dialog.values[field.name] ?? "").length > 0 : (dialog.values[field.name] ?? "").trim() !== ""))))
 
 export function addModelReducer(state: AddModelState, action: AddModelAction): AddModelState {
-  if (action.type === "open") return { botId: action.botId, origin: action.origin, phase: "loading", fields: [], secretLabel: "", values: {}, serverError: null, notice: null, changeId: null, model: null }
+  if (action.type === "open") return { botId: action.botId, origin: action.origin, phase: action.preset === "t-one" ? "creating" : "loading",
+    ...(action.preset === undefined ? {} : { preset: action.preset }), fields: [], secretLabel: action.preset === "t-one" ? "T-One API Key" : "", values: {}, serverError: null, notice: null, changeId: null, model: null }
   if (state === null || action.type === "close") return null
   switch (action.type) {
     case "spec_loaded":

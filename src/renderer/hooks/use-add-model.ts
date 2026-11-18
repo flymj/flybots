@@ -12,6 +12,26 @@ export function useAddModel(options: { onAdded(model: ModelAddedView | null, ori
   const pending = useRef<{ changeId: string; origin: AddModelOrigin } | null>(null)
   const opts = useRef(options)
   opts.current = options
+  const creating = useRef(false)
+
+  const requestModel = useCallback(async (target: { botId: string; origin: AddModelOrigin }, send: () => ReturnType<typeof window.flybots.addModel>) => {
+    try {
+      const r = await send()
+      if (r.ok && r.value.status === "awaiting_key") pending.current = { changeId: r.value.changeId, origin: target.origin }
+      dispatch(r.ok ? { type: "submitted", outcome: r.value } : { type: "submit_failed", error: r.error })
+    } catch {
+      dispatch({ type: "submit_failed", error: { code: "unavailable", message: "Could not start model setup. Check that VoxLoom is running and try again." } })
+    } finally {
+      creating.current = false
+    }
+  }, [])
+
+  const openTOne = useCallback((botId: string, origin: AddModelOrigin) => {
+    if (creating.current || pending.current !== null) return
+    creating.current = true
+    dispatch({ type: "open", botId, origin, preset: "t-one" })
+    void requestModel({ botId, origin }, () => window.flybots.connectTOne(botId))
+  }, [requestModel])
 
   const open = useCallback(async (botId: string, origin: AddModelOrigin) => {
     dispatch({ type: "open", botId, origin })
@@ -21,12 +41,11 @@ export function useAddModel(options: { onAdded(model: ModelAddedView | null, ori
 
   const submit = useCallback(async () => {
     const state = latest.current
-    if (state === null || state.phase !== "form") return
+    if (state === null || state.phase !== "form" || creating.current) return
+    creating.current = true
     dispatch({ type: "submit" })
-    const r = await window.flybots.addModel(state.botId, valuesOf(state))
-    if (r.ok && r.value.status === "awaiting_key") pending.current = { changeId: r.value.changeId, origin: state.origin }
-    dispatch(r.ok ? { type: "submitted", outcome: r.value } : { type: "submit_failed", error: r.error })
-  }, [])
+    await requestModel(state, () => state.preset === "t-one" ? window.flybots.connectTOne(state.botId) : window.flybots.addModel(state.botId, valuesOf(state)))
+  }, [requestModel])
 
   /** The secure window ended for a Change: the dialog that made it learns how, and its opener learns when a model was added. */
   const secureEnded = useCallback((ended: SecureEndedView) => {
@@ -37,5 +56,5 @@ export function useAddModel(options: { onAdded(model: ModelAddedView | null, ori
     if (ended.status === "applied") opts.current.onAdded(ended.model ?? null, mine.origin)
   }, [])
 
-  return { dialog, dispatch, open, submit, secureEnded, close: () => dispatch({ type: "close" }) }
+  return { dialog, dispatch, open, openTOne, submit, secureEnded, close: () => dispatch({ type: "close" }) }
 }

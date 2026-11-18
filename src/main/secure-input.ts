@@ -13,6 +13,13 @@ import type { ChangeFieldView, ModelAddedView, SecureEndedView, SecureOpenOutcom
 import { toChangeView, type ItemReading } from "./project.ts"
 import type { BackendRegistry } from "./backends.ts"
 
+const modelSetupFailures: Readonly<Record<string, string>> = {
+  t_one_key_rejected: "T-One declined this API key. Check the key and try again.",
+  t_one_discovery_failed: "Could not read the T-One model list. Check that the T-One gateway is reachable, then try again.",
+  t_one_no_models: "T-One returned no chat models for this key. Check the key’s model access, then try again.",
+  model_already_configured: "A default model or T-One is already configured. Use the current model or review providers in VoxLoom Console.",
+}
+
 /** What it was for: the Add a model Change gets its follow-up (refresh, restart); anything else is only decided. */
 export type SecureKind = "add_model" | "other"
 
@@ -159,7 +166,9 @@ export class SecureInput {
       this.#finish(open, "applied", "Applied.", { close: true })
       return { status: "done" }
     }
-    const message = typeof decided.outcome === "string" && decided.outcome !== "" ? `${MESSAGES.settled(state)} VoxLoom says: ${decided.outcome}` : MESSAGES.settled(state)
+    const code = decided.failure?.code
+    const reason = code !== undefined && Object.hasOwn(modelSetupFailures, code) ? modelSetupFailures[code] : undefined
+    const message = reason ?? (typeof decided.outcome === "string" && decided.outcome !== "" ? `${MESSAGES.settled(state)} VoxLoom says: ${decided.outcome}` : MESSAGES.settled(state))
     // Settled without being applied: nothing to retry. The window shows why and is closed by the user.
     this.#finish(open, "not_applied", message, { close: false })
     return { status: "not_applied", state: toChangeView(decided, open.reading).state, message }

@@ -104,6 +104,7 @@ export const CHANNELS = {
   modelsDiscover: "flybots:models.discover",
   modelsUseLocal: "flybots:models.useLocal",
   modelsAdd: "flybots:models.add",
+  modelsConnectTOne: "flybots:models.connectTOne",
   modelsList: "flybots:models.list",
   secureOpen: "flybots:secure.open",
   secureRequest: "flybots:secure.request",
@@ -194,6 +195,7 @@ export interface Payloads {
   [CHANNELS.modelsUseLocal]: LocalModelChoice
   /** The non-secret arguments. The page never names a tool: this call is the one Change the main process creates, then it opens the secure-input window for the key. */
   [CHANNELS.modelsAdd]: { botId: string; values: ModelAddValues }
+  [CHANNELS.modelsConnectTOne]: { botId: string }
   /** The models a new Agent can be given (ids and labels only). */
   [CHANNELS.modelsList]: { botId: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
@@ -257,6 +259,7 @@ export interface Responses {
   [CHANNELS.modelsDiscover]: LocalModelChoice[]
   [CHANNELS.modelsUseLocal]: ModelAddedView
   [CHANNELS.modelsAdd]: ModelAddOutcome
+  [CHANNELS.modelsConnectTOne]: ModelAddOutcome
   [CHANNELS.modelsList]: ModelListOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
   /** Null when the request ended (answered, cancelled or expired) or there is none. */
@@ -294,6 +297,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
+  [CHANNELS.modelsConnectTOne]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
   [CHANNELS.imeAsset]: BOTH,
@@ -612,6 +616,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { service, model: text(model, "model", 200) }
   },
   [CHANNELS.modelsAdd]: (raw) => { const r = record(raw, "models.add", ["botId", "values"]); return { botId: opaque(r.botId, "botId"), values: modelValues(r.values) } },
+  [CHANNELS.modelsConnectTOne]: (raw) => ({ botId: opaque(record(raw, "models.connectTOne", ["botId"]).botId, "botId") }),
   [CHANNELS.modelsList]: (raw) => ({ botId: opaque(record(raw, "models.list", ["botId"]).botId, "botId") }),
   [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.secureRequest]: nothing,
@@ -698,6 +703,7 @@ export interface FlybotsApi {
   discoverLocalModels(): Promise<Result<LocalModelChoice[]>>
   useLocalModel(choice: LocalModelChoice): Promise<Result<ModelAddedView>>
   addModel(botId: string, values: ModelAddValues): Promise<Result<ModelAddOutcome>>
+  connectTOne(botId: string): Promise<Result<ModelAddOutcome>>
   /** The models a new Agent can be given, or why this server cannot say. */
   listModels(botId: string): Promise<Result<ModelListOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */

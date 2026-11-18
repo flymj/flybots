@@ -20,7 +20,7 @@ import { agentIconKey } from "../shared/agent-icons.ts"
 import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import { ModelCatalog, setAgentModel } from "./model-catalog.ts"
-import { ADD_MODEL_TOOL, type ModelSetup } from "./model-setup.ts"
+import { ADD_MODEL_TOOL, CONNECT_T_ONE_TOOL, type ModelSetup } from "./model-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -360,6 +360,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }),
     [CHANNELS.modelsDiscover]: handler(CHANNELS.modelsDiscover, () => deps.models.discoverLocal()),
     [CHANNELS.modelsUseLocal]: handler(CHANNELS.modelsUseLocal, (choice) => deps.models.useLocal(choice)),
+    [CHANNELS.modelsConnectTOne]: handler(CHANNELS.modelsConnectTOne, ({ botId }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      return deps.models.connectTOne(botId)
+    }),
     [CHANNELS.modelsAdd]: handler(CHANNELS.modelsAdd, ({ botId, values }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return deps.models.add(botId, values)
@@ -374,7 +378,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const features = await registry.features(botId, { fresh: true })
       if (!features.changes || !features.changeFields) throw new AgentApiError("unsupported", NEEDS_NEWER_FIELDS, 0)
       const change = await withChanges(botId, (backend) => backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) }))
-      return deps.secure.open(botId, change, change.tool === ADD_MODEL_TOOL ? "add_model" : "other", { legacyLabels: false })
+      return deps.secure.open(botId, change, change.tool === ADD_MODEL_TOOL || change.tool === CONNECT_T_ONE_TOOL ? "add_model" : "other", { legacyLabels: false })
     }),
     [CHANNELS.secureRequest]: handler(CHANNELS.secureRequest, async () => deps.secure.view()),
     [CHANNELS.secureSubmit]: handler(CHANNELS.secureSubmit, ({ requestId, values }) => deps.secure.submit(requestId, values)),

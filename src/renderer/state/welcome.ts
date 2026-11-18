@@ -29,7 +29,7 @@ export function welcome(status: AppStatus | null, bot: BotView | null, options: 
   const discoverModels = sidecar.state === "running" && sidecar.bundled !== undefined && bot.capabilities.changes && bot.capabilities.changeFields
   const step = options.canAddModel
     ? discoverModels
-      ? "Choose a model for your first Agent. You can use a model found on this computer or connect a provider through a secure window."
+      ? "Enter a T-One API key in the secure window, or choose a model found on this computer."
       : "Connect a model provider to start chatting. Enter its API key in the secure window when prompted."
     : "One step is left: add a model provider. This VoxLoom cannot take one from Flybots, so run the command below in a terminal, then restart Flybots."
   return { title: WELCOME_TITLE, text: `${engine} ${step}`, discoverModels, addModel: options.canAddModel, command: modelFixCommand(status.dataDir), console: status.consoleAvailable }

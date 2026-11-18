@@ -327,7 +327,9 @@ export function App() {
         {state.view === "bots" && <BotsView status={status} onChanged={(bots) => dispatch({ type: "bots", bots })} create={createBot} />}
         {state.view === "settings" && <SettingsPage status={status} />}
         {state.view === "chat" && (firstRun !== null && (conversationId === null || (!earlier && firstRun.discoverModels && chat.turns.length === 0))
-          ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onModelEnabled={reloadAfterModel} onOpenConsole={() => { void window.flybots.openConsole() }} />
+          ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
+            onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
+            onModelEnabled={reloadAfterModel} onOpenConsole={() => { void window.flybots.openConsole() }} />
           : conversationId === null
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>

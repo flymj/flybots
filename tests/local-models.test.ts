@@ -19,4 +19,6 @@ test("a malformed, oversized, or stopped service leaves manual setup available",
   }
   expect(() => parsers[CHANNELS.modelsUseLocal]({ service: "ollama", model: "model", baseUrl: "https://example.test" })).toThrow()
   expect(() => parsers[CHANNELS.modelsUseLocal]({ service: "external", model: "model" })).toThrow()
+  expect(parsers[CHANNELS.modelsConnectTOne]({ botId: "voxloom" })).toEqual({ botId: "voxloom" })
+  expect(() => parsers[CHANNELS.modelsConnectTOne]({ botId: "voxloom", apiKey: "example" })).toThrow()
 })

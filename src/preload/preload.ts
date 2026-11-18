@@ -60,6 +60,7 @@ const api: FlybotsApi = {
   discoverLocalModels: () => call(CHANNELS.modelsDiscover, undefined),
   useLocalModel: (choice) => call(CHANNELS.modelsUseLocal, choice),
   addModel: (botId, values) => call(CHANNELS.modelsAdd, { botId, values }),
+  connectTOne: (botId) => call(CHANNELS.modelsConnectTOne, { botId }),
   listModels: (botId) => call(CHANNELS.modelsList, { botId }),
   openSecureInput: (botId, changeId) => call(CHANNELS.secureOpen, { botId, changeId }),
   secureRequest: () => call(CHANNELS.secureRequest),

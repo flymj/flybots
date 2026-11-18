@@ -29,7 +29,7 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
   const d: Dialog = dialog
   const working = d.phase === "creating" || d.phase === "awaiting_key"
   return (
-    <Modal title="Add a model" busy={working} onClose={state.close}>
+    <Modal title={d.preset === "t-one" ? "Connect T-One" : "Add a model"} busy={working} onClose={state.close}>
       {d.phase === "loading" && <p role="status">Asking VoxLoom what it needs…</p>}
       {d.phase === "unsupported" && <p className="note warn" role="alert">{d.notice}</p>}
       {d.phase === "done" && (
@@ -40,7 +40,7 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
       )}
       {(d.phase === "form" || d.phase === "creating" || d.phase === "awaiting_key") && (
         <>
-          <p className="muted">Adds a model provider to VoxLoom and shares its models with your Agents. {SECURE_HINT}</p>
+          <p className="muted">{d.preset === "t-one" ? "VoxLoom reads the models available to your T-One key and uses the first chat model as the default." : `Adds a model provider to VoxLoom and shares its models with your Agents. ${SECURE_HINT}`}</p>
           {d.fields.map((field) => <Field key={field.name} field={field} value={d.values[field.name] ?? ""} disabled={d.phase !== "form"} onChange={(value) => dispatch({ type: "edit", name: field.name, value })} />)}
           {d.serverError !== null && <p className="note warn" role="alert">{d.serverError}</p>}
           {d.notice !== null && <p className="note warn" role="alert">{d.notice}</p>}
@@ -49,7 +49,7 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
         </>
       )}
       <div className="choices">
-        {d.phase === "form" && <button className="primary" disabled={!canAdd(d)} onClick={() => { void state.submit() }}>Add model…</button>}
+        {d.phase === "form" && <button className="primary" disabled={!canAdd(d)} onClick={() => { void state.submit() }}>{d.preset === "t-one" ? "Enter T-One API Key…" : "Add model…"}</button>}
         {d.phase === "done" || d.phase === "unsupported" ? <button className="primary" onClick={state.close}>Close</button> : <button disabled={d.phase === "creating"} onClick={state.close}>{d.phase === "awaiting_key" ? "Close (the change keeps waiting)" : "Cancel"}</button>}
       </div>
     </Modal>

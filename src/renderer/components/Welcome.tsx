@@ -62,12 +62,13 @@ function DiscoveredModels({ onEnabled }: { onEnabled(): void }) {
   </section>
 }
 
-export function WelcomeCard({ welcome, onAddModel, onModelEnabled, onOpenConsole }: { welcome: Welcome; onAddModel?: (() => void) | undefined; onModelEnabled(): void; onOpenConsole(): void }) {
+export function WelcomeCard({ welcome, onAddModel, onConnectTOne, onModelEnabled, onOpenConsole }: { welcome: Welcome; onAddModel?: (() => void) | undefined; onConnectTOne?: (() => void) | undefined; onModelEnabled(): void; onOpenConsole(): void }) {
   const button = welcome.addModel && onAddModel !== undefined
   return (
     <section className="card welcome" aria-label={welcome.title}>
       <h2>{welcome.title}</h2>
       <p className="card-text">{welcome.text}</p>
+      {onConnectTOne !== undefined && <div className="choices"><button className="primary" onClick={onConnectTOne}>Connect T-One…</button></div>}
       {welcome.discoverModels && <DiscoveredModels onEnabled={onModelEnabled} />}
       {button && <div className="choices"><button className={welcome.discoverModels ? "quiet" : "primary"} onClick={onAddModel}>{welcome.discoverModels ? "Connect a provider manually…" : "Add a model provider…"}</button></div>}
       <details className="welcome-terminal" open={!button}>

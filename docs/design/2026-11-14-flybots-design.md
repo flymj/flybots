@@ -264,6 +264,9 @@ bounded, credential-free catalog read and checks the selection again before crea
 Change. The renderer can select a service and model ID. The backend fixes the provider endpoint and checks under the provisions lock
 that the choice will not overwrite a provider or replace a default. Manual provider setup and the Console are available from the welcome.
 A configured default goes directly to chat. The package includes the engine and `voxloom up` creates the first Agent.
+The first-run T-One button creates an operator-approved `connect_t_one` Change with only the T-One API Key field. VoxLoom uses
+the Flyclaw provider preset to read the model catalog after approval, shares the discovered models and chooses the first listed chat
+model as the initial default. A rejected credential or failed discovery leaves provisions unchanged.
 
 Verified: unit tests (`tests/model-choice.test.ts`, the model blocks of `tests/new-agent.test.ts`); VoxLoom's
 `tests/agent-api-models.test.ts`; `tests/integration-models.test.ts` against a real `voxloom up`: no model → an empty list, a provider with

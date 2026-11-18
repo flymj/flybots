@@ -2,7 +2,7 @@
 // asks the server what the tool takes (`GET /changes/tools`, nothing about the arguments is hard-coded here), creates the app-origin
 // Change, and opens the secure-input window for the key. The page never names a tool. After the Change applied it says what
 // happened to VoxLoom's executor (refresh, restart or what the user must do).
-import { AgentApiError, type AgentBackend, type ChangeTool } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type ChangeInfo, type ChangeTool } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { LocalModelChoice, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelFieldSpec, ModelSpecOutcome } from "../shared/model.ts"
 import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
 import { discoverModelsAt } from "./local-models.ts"
@@ -11,6 +11,7 @@ import type { SidecarManager } from "./sidecar.ts"
 
 /** The catalog tool behind Add a model. Named here, in the main process only; it never crosses to the page. */
 export const ADD_MODEL_TOOL = "add_model_provider"
+export const CONNECT_T_ONE_TOOL = "connect_t_one"
 const USE_LOCAL_MODEL_TOOL = "use_discovered_local_model"
 export const NEEDS_NEWER_MODELS = "Adding a model from Flybots needs a newer VoxLoom (Agent API 1.4.3). Update it with: voxloom update"
 export const NOT_OPERATOR = "This VoxLoom login cannot add model providers (it needs the owner's operator login). Sign in as the owner (voxloom login), or add one in the VoxLoom Console."
@@ -120,7 +121,24 @@ export class ModelSetup {
       if (error instanceof AgentApiError && error.code === "invalid_request" && error.toolCode === "invalid_arguments") return { status: "invalid", message: error.message }
       throw error
     }
-    const change = created.change
+    return this.#openKey(botId, created.change)
+  }
+
+  async connectTOne(botId: string): Promise<ModelAddOutcome> {
+    const change = await this.#registry.call(botId, async backend => {
+      const tool = (await backend.listChangeTools?.())?.find(item => item.name === CONNECT_T_ONE_TOOL)
+      if (tool?.scope !== "operator" || tool.tier !== "confirm" || backend.createChange === undefined) {
+        throw new AgentApiError("unsupported", "T-One setup needs an operator login and a VoxLoom that supports the preset. Update VoxLoom or connect the provider manually.", 0)
+      }
+      return (await backend.createChange({ tool: CONNECT_T_ONE_TOOL, args: {} })).change
+    })
+    if (change.tool !== CONNECT_T_ONE_TOOL || change.fields?.length !== 1 || change.fields[0]?.name !== "apiKey" || change.fields[0].secret !== true) {
+      throw new AgentApiError("proposal_changed", "VoxLoom did not ask for the T-One API key. Start setup again.", 0)
+    }
+    return this.#openKey(botId, change)
+  }
+
+  #openKey(botId: string, change: ChangeInfo): ModelAddOutcome {
     if (change.state !== "pending" || !Array.isArray(change.fields) || change.fields.length === 0) {
       throw new AgentApiError("internal_error", `VoxLoom did not hold this change for your key (state: ${change.state}). Look at Changes in the sidebar, or use the VoxLoom Console.`, 0)
     }
