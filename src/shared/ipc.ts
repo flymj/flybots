@@ -3,10 +3,11 @@
 // pass through the matching `parse*` function here. This module must stay free of Node and DOM APIs (it is bundled
 // into the preload script and the renderer too).
 import { checkAccelerator } from "./accelerator.ts"
+import { isAgentIcon } from "./agent-icons.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
-import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ImeAssetView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ImeAssetView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -62,6 +63,7 @@ export const CHANNELS = {
   runsReply: "flybots:runs.reply",
   runsApprove: "flybots:runs.approve",
   runsCancel: "flybots:runs.cancel",
+  runsActivity: "flybots:runs.activity",
   openExternal: "flybots:app.openExternal",
   openConsole: "flybots:app.openConsole",
   sidecarRetry: "flybots:sidecar.retry",
@@ -89,11 +91,14 @@ export const CHANNELS = {
   managementSet: "flybots:management.set",
   agentsCreate: "flybots:agents.create",
   agentsAttachSkills: "flybots:agents.attachSkills",
+  agentsSetIcon: "flybots:agents.setIcon",
+  agentsSetModel: "flybots:agents.setModel",
   skillsList: "flybots:skills.list",
   onboardingList: "flybots:onboarding.list",
   onboardingSet: "flybots:onboarding.set",
   modelsSpec: "flybots:models.spec",
   modelsAdd: "flybots:models.add",
+  modelsList: "flybots:models.list",
   secureOpen: "flybots:secure.open",
   secureRequest: "flybots:secure.request",
   secureSubmit: "flybots:secure.submit",
@@ -121,7 +126,7 @@ export interface AgentTarget { ownerAccountId: string; agentId: string }
 export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
 export interface SettingsPatch { shortcut?: string; voxloomBin?: string | null; dataDir?: string | null; launchAtLogin?: boolean }
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
-export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[] }
+export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
   [CHANNELS.botsList]: undefined
@@ -135,6 +140,8 @@ export interface Payloads {
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
   [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: "approve" | "reject" }
   [CHANNELS.runsCancel]: { botId: string; runId: string }
+  /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
+  [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
   [CHANNELS.openExternal]: { url: string }
   [CHANNELS.openConsole]: undefined
   [CHANNELS.sidecarRetry]: undefined
@@ -164,6 +171,10 @@ export interface Payloads {
   [CHANNELS.agentsCreate]: NewAgentPayload
   /** The second step again for an Agent that exists without its skills. */
   [CHANNELS.agentsAttachSkills]: { botId: string; ref: string; skills: string[] }
+  /** `icon`: one of the app's own icons, or null to go back to the default. */
+  [CHANNELS.agentsSetIcon]: { botId: string; ref: string; icon: string | null }
+  /** `model`: an id from `models.list`, or null to follow the default model again. The pick is the owner's confirmation of that one change. */
+  [CHANNELS.agentsSetModel]: { botId: string; ref: string; model: string | null }
   [CHANNELS.skillsList]: { botId: string }
   [CHANNELS.onboardingList]: undefined
   /** `on`: the conversation is in setup mode (the main process then attaches the interview note to its runs); off ends it. */
@@ -172,6 +183,8 @@ export interface Payloads {
   [CHANNELS.modelsSpec]: { botId: string }
   /** The non-secret arguments. The page never names a tool: this call is the one Change the main process creates, then it opens the secure-input window for the key. */
   [CHANNELS.modelsAdd]: { botId: string; values: ModelAddValues }
+  /** The models a new Agent can be given (ids and labels only). */
+  [CHANNELS.modelsList]: { botId: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
   [CHANNELS.secureOpen]: { botId: string; changeId: string }
   /** Secure-input window only: the one request it was opened for. */
@@ -193,6 +206,7 @@ export interface Responses {
   [CHANNELS.runsReply]: RunViewModel
   [CHANNELS.runsApprove]: RunViewModel
   [CHANNELS.runsCancel]: RunViewModel
+  [CHANNELS.runsActivity]: RunActivityView
   [CHANNELS.openExternal]: null
   [CHANNELS.openConsole]: null
   [CHANNELS.sidecarRetry]: AppStatus
@@ -220,11 +234,14 @@ export interface Responses {
   [CHANNELS.managementSet]: ManagementSwitches
   [CHANNELS.agentsCreate]: NewAgentOutcome
   [CHANNELS.agentsAttachSkills]: NewAgentOutcome
+  [CHANNELS.agentsSetIcon]: null
+  [CHANNELS.agentsSetModel]: AgentModelOutcome
   [CHANNELS.skillsList]: SkillsListOutcome
   [CHANNELS.onboardingList]: OnboardingState
   [CHANNELS.onboardingSet]: OnboardingState
   [CHANNELS.modelsSpec]: ModelSpecOutcome
   [CHANNELS.modelsAdd]: ModelAddOutcome
+  [CHANNELS.modelsList]: ModelListOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
   /** Null when the request ended (answered, cancelled or expired) or there is none. */
   [CHANNELS.secureRequest]: SecureRequestView | null
@@ -244,6 +261,8 @@ const SECURE: readonly Surface[] = ["secure"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
+  // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
+  [CHANNELS.runsActivity]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.openConsole]: MAIN, [CHANNELS.sidecarRetry]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
@@ -253,10 +272,10 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
   [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
-  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
-  [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.secureOpen]: MAIN,
+  [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
   [CHANNELS.imeAsset]: BOTH,
@@ -305,6 +324,14 @@ export function parseExternalUrl(raw: unknown): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new IpcValidationError("only http and https links can be opened")
   if (url.username !== "" || url.password !== "") throw new IpcValidationError("links with credentials are not opened")
   return url.href
+}
+
+/** A model id as VoxLoom names it (1 to 200 characters, one printable line). Whether the server has it is checked in the main process. */
+function modelId(value: unknown): string {
+  const id = text(value, "model", 200)
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/u.test(id)) throw new IpcValidationError("model must be a single line of text")
+  return id
 }
 
 /** A bot's display name: one printable line. */
@@ -440,6 +467,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), approvalId: opaque(r.approvalId, "approvalId"), expectedRevision: revision(r.expectedRevision), decision: r.decision }
   },
   [CHANNELS.runsCancel]: (raw) => { const r = record(raw, "runs.cancel", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
+  [CHANNELS.runsActivity]: (raw) => {
+    const r = record(raw, "runs.activity", ["botId", "runId", "after"])
+    if (r.after !== undefined && (typeof r.after !== "number" || !Number.isSafeInteger(r.after) || r.after < 0)) throw new IpcValidationError("after must be a non-negative integer")
+    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), ...(r.after === undefined ? {} : { after: r.after }) }
+  },
   [CHANNELS.openExternal]: (raw) => ({ url: parseExternalUrl(record(raw, "app.openExternal", ["url"]).url) }),
   [CHANNELS.openConsole]: nothing,
   [CHANNELS.sidecarRetry]: nothing,
@@ -511,7 +543,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
   },
   [CHANNELS.agentsCreate]: (raw) => {
-    const r = record(raw, "agents.create", ["botId", "submission", "name", "purpose", "skills"])
+    const r = record(raw, "agents.create", ["botId", "submission", "name", "purpose", "skills", "model"])
     const name = text(r.name, "name", 120).replace(/\s+/gu, " ").trim()
     if (name === "") throw new IpcValidationError("name must not be empty")
     // eslint-disable-next-line no-control-regex
@@ -519,7 +551,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const purpose = r.purpose === undefined ? "" : text(r.purpose, "purpose", 200, { empty: true }).replace(/\s+/gu, " ").trim()
     return {
       botId: opaque(r.botId, "botId"), submission: pattern(r.submission, "submission", SUBMISSION_ID), name,
-      ...(purpose === "" ? {} : { purpose }), skills: skillNames(r.skills),
+      ...(purpose === "" ? {} : { purpose }), skills: skillNames(r.skills), ...(r.model === undefined ? {} : { model: modelId(r.model) }),
     }
   },
   [CHANNELS.agentsAttachSkills]: (raw) => {
@@ -527,6 +559,16 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const skills = skillNames(r.skills)
     if (skills.length === 0) throw new IpcValidationError("skills must name at least one skill")
     return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), skills }
+  },
+  [CHANNELS.agentsSetIcon]: (raw) => {
+    const r = record(raw, "agents.setIcon", ["botId", "ref", "icon"])
+    if (r.icon !== null && !isAgentIcon(r.icon)) throw new IpcValidationError("icon must be one of the app's icons, or null")
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), icon: r.icon }
+  },
+  [CHANNELS.agentsSetModel]: (raw) => {
+    const r = record(raw, "agents.setModel", ["botId", "ref", "model"])
+    if (!("model" in r)) throw new IpcValidationError("model is required (an id, or null for the default)")
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), model: r.model === null ? null : modelId(r.model) }
   },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
   [CHANNELS.onboardingList]: nothing,
@@ -537,6 +579,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.modelsSpec]: (raw) => ({ botId: opaque(record(raw, "models.spec", ["botId"]).botId, "botId") }),
   [CHANNELS.modelsAdd]: (raw) => { const r = record(raw, "models.add", ["botId", "values"]); return { botId: opaque(r.botId, "botId"), values: modelValues(r.values) } },
+  [CHANNELS.modelsList]: (raw) => ({ botId: opaque(record(raw, "models.list", ["botId"]).botId, "botId") }),
   [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.secureRequest]: nothing,
   [CHANNELS.secureSubmit]: (raw) => { const r = record(raw, "secure.submit", ["requestId", "values"]); return { requestId: pattern(r.requestId, "requestId", SECURE_REQUEST_ID), values: secretValues(r.values) } },
@@ -568,6 +611,8 @@ export interface FlybotsApi {
   reply(botId: string, runId: string, input: { expectedRevision: number; message: string }): Promise<Result<RunViewModel>>
   approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: "approve" | "reject" }): Promise<Result<RunViewModel>>
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
+  /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */
+  runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
   openExternal(url: string): Promise<Result<null>>
   openConsole(): Promise<Result<null>>
   retrySidecar(): Promise<Result<AppStatus>>
@@ -603,6 +648,10 @@ export interface FlybotsApi {
   /** Creates an Agent (a starter persona is built in the main process) and, when skills are named, attaches them. A failure before the Agent exists is an error and nothing was created. */
   createAgent(input: NewAgentPayload): Promise<Result<NewAgentOutcome>>
   attachSkills(botId: string, ref: string, skills: string[]): Promise<Result<NewAgentOutcome>>
+  /** The icon shown for an Agent in this app (kept by the main process in settings.json); null: the default. */
+  setAgentIcon(botId: string, ref: string, icon: string | null): Promise<Result<null>>
+  /** Pins an Agent to one of the listed models, or (null) lets it follow the default again. */
+  setAgentModel(botId: string, ref: string, model: string | null): Promise<Result<AgentModelOutcome>>
   /** The owner's installed library skills (name, description, access level). */
   librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
   /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */
@@ -611,6 +660,8 @@ export interface FlybotsApi {
   /** Add a model (design D4): the form's fields as the server describes them, then the non-secret values. The key is typed in the secure-input window, never here. */
   modelSpec(botId: string): Promise<Result<ModelSpecOutcome>>
   addModel(botId: string, values: ModelAddValues): Promise<Result<ModelAddOutcome>>
+  /** The models a new Agent can be given, or why this server cannot say. */
+  listModels(botId: string): Promise<Result<ModelListOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */
   openSecureInput(botId: string, changeId: string): Promise<Result<SecureOpenOutcome>>
   /** Secure-input window only. `secureSubmit` hands the typed values to the main process once; the page keeps nothing of them afterwards. */

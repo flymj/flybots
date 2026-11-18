@@ -1,0 +1,47 @@
+// The effects behind the header's model choice: the models a VoxLoom bot lists, and changing one Agent's model. The decision of what
+// is approved is the main process's (agents.setModel); this hook only asks and reports.
+import { useCallback, useEffect, useState } from "react"
+import type { ModelChoiceView } from "../../shared/model.ts"
+import { FOLLOW_DEFAULT_VALUE, modelChangeText } from "../state/agent-model.ts"
+
+export function useAgentModel(options: { botId: string | null; enabled: boolean; agentRef: string | null; onChanged(): Promise<void> }) {
+  const { botId, enabled, agentRef, onChanged } = options
+  const [choices, setChoices] = useState<ModelChoiceView[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const reload = useCallback(async () => {
+    if (botId === null || !enabled) { setChoices(null); return }
+    const r = await window.flybots.listModels(botId)
+    setChoices(r.ok && r.value.status === "listed" ? r.value.models : null)
+  }, [botId, enabled])
+  useEffect(() => { void reload() }, [reload])
+
+  /** After a model was added: VoxLoom lists it within seconds, so read again (about 20 s at most) until the list is not empty. */
+  const waitForModels = useCallback(async () => {
+    if (botId === null || !enabled) return
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const r = await window.flybots.listModels(botId)
+      const listed = r.ok && r.value.status === "listed" ? r.value.models : null
+      setChoices(listed)
+      if (listed === null || listed.length > 0) return
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+    }
+  }, [botId, enabled])
+  // A failure belongs to the Agent it happened on.
+  useEffect(() => { setError(null) }, [agentRef])
+
+  const pick = useCallback(async (ref: string, value: string) => {
+    if (botId === null) return
+    setBusy(true)
+    setError(null)
+    const r = await window.flybots.setAgentModel(botId, ref, value === FOLLOW_DEFAULT_VALUE ? null : value)
+    if (!r.ok) setError(modelChangeText(r.error))
+    await onChanged()
+    // The list may have moved too (a model removed elsewhere): read it again with the Agent.
+    await reload()
+    setBusy(false)
+  }, [botId, onChanged, reload])
+
+  return { choices, busy, error, reload, waitForModels, pick }
+}

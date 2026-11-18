@@ -59,13 +59,13 @@ Renderer (sandboxed, no Node): chat window · quick-ask window
 
 ## Surfaces
 
-1. **Chat window.** Left: bots, their Agents, conversations (from the
-   backend). Right: the conversation — streamed answer with retraction
+1. **Chat window.** Left: bots and their Agents. Selecting an Agent opens its one long-term conversation (F8); conversations
+   from before that stay readable under "Earlier conversations". Right: the conversation — streamed answer with retraction
    handled, progress notes, questions with choices, approvals with
    approve/reject (VoxLoom only), cancel. A status line reports sidecar,
    executor and model state.
 2. **Quick ask.** A global shortcut opens a small always-on-top input; the
-   answer streams in place; Enter continues the same conversation, Esc hides.
+   answer streams in place; it talks to the selected Agent's long-term conversation (the same one the chat window shows), Esc hides.
    It can attach the clipboard text as a `selection` context item (explicit
    toggle, off by default).
 3. **Tray.** Show/hide, quick ask, sidecar state, quit.
@@ -85,6 +85,9 @@ beyond React.
 |---|---|
 | F1 | **Done** (665829b). Scaffold, vendored SDK + sync + freshness test, sidecar manager, key holder, backend registry, IPC, chat window with streaming, questions, approvals, cancel, conversations |
 | F2 | **Done.** Quick-ask window + global shortcut + tray; A2A bots settings (add/remove/test) with safeStorage; Bots and Settings views |
+| F6 | **Done** (2026-11-16; VoxLoom side a0ec8253). The steps of an answer (thinking, tool calls, calls to other Agents) from VoxLoom's `GET /runs/:id/activity`; *Create a bot* on the Bots page without an address |
+| F7 | **Done** (2026-11-18). A model choice in the New Agent dialog and the conversation header (VoxLoom `GET /models`), and the first-run welcome |
+| F8 | **Done** (2026-11-18). One long-term conversation per Agent instead of a conversation list; with VoxLoom (branch `flybots-chat-skills-mcp`): skills, plugin folders and the account library installed from chat |
 | F3 | **Done on Linux; macOS package UNVERIFIED** (written from the family's working setup, built only as far as electron-builder's unsigned `.app` could be on Linux; never run or signed on macOS). Linux tar.gz with launcher, install/uninstall and a bundled VoxLoom as an input; launch at login; bundle import/export UI |
 
 ## Implementation notes (F2)
@@ -147,8 +150,11 @@ Decisions and rules:
 What was verified on Linux: unit/integration tests (including the real `voxloom up` for export, preview and confirm), the headless
 Electron e2e (including both dialogs through the real UI, with the native dialogs answered by the test), the packaged-app smoke
 (install into a temp HOME, bundled sidecar verified and used, launch at login writing and reading the XDG entry, `--hidden`,
-tamper refusal, uninstall). Not verified: the macOS package and macOS login items, launch at login in a real desktop session, a
-real compiled VoxLoom binary in the package (the smoke used a wrapper script that runs VoxLoom from source), a real model.
+tamper refusal, uninstall). On 2026-11-18 the smoke ran with a real compiled VoxLoom (`bun run compile` of VoxLoom 0773deb4, 0.1.6
+self-contained, 209 MB) in the package: it starts, is verified, opens on the first-run welcome and lists its (no) models. That binary
+was built in a worktree whose generated Console / Workbench bundles were rebuilt first: VoxLoom's compile refuses committed bundles
+built by another Bun version or from another `../aerie` checkout, and VoxLoom pins no Bun version. Not verified: the macOS package
+and macOS login items, launch at login in a real desktop session, a real model.
 
 ## Implementation notes (F4/F5)
 
@@ -187,3 +193,94 @@ Verified: unit tests (validators, per-window lists, both reducers, handlers with
 integration against a real `voxloom up` (tests/integration-models.test.ts); the headless e2e through the real UI including the secure window.
 Not verified: a real model answering after the provider is added (the provider points at a closed local port); the real supervised-executor
 swap on a real provider; the external-executor restart path (faked); macOS and the content-protection effect.
+
+## Implementation notes (F6): the steps of an answer, and creating a bot without an address
+
+What the user asked for (2026-11-16): creating a bot must not ask for an A2A link; a call from one Agent to another must be visible; and a
+conversation should show what the Agent is doing, not only that tools ran.
+
+**VoxLoom side (Agent API capability `activity`, SDK 1.4.4, additive on revision 4).** `GET /runs/:id/activity?after=&limit=` projects two
+owner-only records the host already keeps: the step trace (`model.reasoning`, `model.tool.request.completed`, `tool.completed / failed /
+cancelled / waiting_approval`, `model.failover`, `model.request.attempt.failed`; every other step is dropped and no step detail is passed
+through) and the collaboration store (the calls a run made to other Agents, with the request, the result, a question asked back, and the
+callee's own run id). Management preset only; another account's run is `not_found`. The run event stream was deliberately NOT widened: it also
+feeds channel cards and group conversations, whose rule is that tool names and model reasoning never reach them. Reasoning arrives per model
+turn (the trace coalesces it), not token by token.
+
+**Flybots.** Main: `runs.activity` (chat window only; refused for an A2A bot and for a server without the capability, without a request),
+`project.ts#toActivityView` (known kinds only, every string bounded, no account or Agent id crosses). Renderer: `state/activity.ts` (merge of
+pages, which runs to read, the rows and every sentence), `hooks/use-run-activity.ts` (one pass a second per unfinished turn: the turn's run,
+then the runs of the Agents it called, at most three levels and twelve runs; one last pass after the run ends), `components/Steps.tsx`.
+`BotCapabilities.activity` gates all of it.
+
+Rules the code keeps:
+- **One timeline.** Steps, the Agent's own progress notes (`body.commit` with `purpose: "progress"`, placed by the event's `at`) and call cards
+  are sorted by time; the bubbles under them are the answer alone. Without the capability the chat is drawn exactly as before.
+- **Calls to other Agents are cards, not tool rows.** The `agent_call` call/submit/wait/get rows are hidden when the run has call cards. A
+  callee that runs elsewhere (A2A) or under another account says why its own steps are not shown; it is not asked again.
+- **Text, never markup.** Thinking, tool input and output are shown as text (React text nodes, `<pre>`); they do not go through the Markdown
+  renderer.
+- **Earlier answers** read their steps only when *Show steps* is pressed; a reload of the history keeps what was read.
+- **Create a bot.** A small **+** on the VoxLoom row of the rail (and *Create a bot* on the Bots page) opens the New Agent dialog, which asks
+  for a name and an icon and nothing else: no purpose line and no skill list (the dialog is always opened without the library; the state
+  machine's skill steps remain for a caller that opens it with one). Everything else is settled in the setup conversation that opens next.
+  The A2A form is unchanged and sits under a closed *Connect a bot that runs somewhere else (advanced)*.
+- **Icons** are this app's own decoration, not VoxLoom's: a fixed list (`shared/agent-icons.ts`), stored by the main process in
+  `settings.json` under `botId|agentRef` (`agents.setIcon`, chat window only; the validator refuses anything outside the list, so an icon is
+  never markup, a path or a URL) and returned on `agents.list`. Another machine, or a wiped settings file, shows the default.
+
+Verified: unit tests (`tests/activity.test.ts`); VoxLoom's `tests/agent-api-activity.test.ts` over its real server; the real-model flow
+against the VoxLoom working tree with the scripted endpoint (`FLYBOTS_VOXLOOM_WORKING_TREE=1`: a run's tool calls come back paired with
+their outcomes); the headless e2e for the Bots page. Not verified: a real model's reasoning text on the timeline, a real Agent-to-Agent call
+on screen (the call card is covered by unit tests and VoxLoom's projection test, not by a live call), and macOS. The vendored SDK was synced
+from VoxLoom's commit a0ec8253 (the activity change, committed 2026-11-17).
+
+## Implementation notes (F7): choosing a model, and the first-run welcome
+
+What the user asked for (2026-11-17): install Flybots (VoxLoom inside), give it a model provider, and everything works; the full VoxLoom
+stays reachable; a new bot is never configured by hand, at most its model is picked from a list.
+
+**VoxLoom side (Agent API capability `models`, SDK 1.4.5, additive on revision 4).** `GET /models` lists the caller's catalog as
+`{modelId, label, default}` (management preset; never an endpoint, an upstream name or a key); `default` is resolved from the account's
+provisions exactly as `create_agent` resolves an omitted model, and a fresh install without a catalog answers an empty list. The owner's
+own Agent rows carry `modelId` when the Agent pinned a model (absent: it follows the default, `modelSource: "platform_default"`).
+`create_agent` / `update_agent` with a model the account cannot use answer `invalid_arguments` with the reason (was an internal error).
+
+**Flybots.** Main: `model-catalog.ts`. `models.list` (chat window only) gives `{id, label, isDefault}`. `agents.create` takes an optional
+`model`, checked against a fresh list before `create_agent` sees it (`model_unavailable` when gone, `unsupported` on an older server;
+nothing is created in either case). `agents.setModel {ref, model | null}` changes an owned Agent's model: `update_agent` with the live
+revision is a confirm-tier Change, and the user's pick in the header is its confirmation, so it is approved only when it sets exactly that
+model (one item, field `modelId`, `after` = the pick, no owner fields); anything else is rejected and reported. `null` is VoxLoom's
+"follow the default" value, named only in the main process. `toAgentView` adds `model` (pinned id or default) for the owner's own Agents.
+Renderer: the New Agent dialog's *Model* (a select with the default picked, one line for a single model; with none Create is off and
+*Add a model provider…* is offered; the list is read again after a model is added). Keeping the default sends no `model`, so the Agent
+follows the default when it changes; another choice pins it and mints a new submission. Never a free-text model field. The conversation
+header's *Model* select (`state/agent-model.ts`, `hooks/use-agent-model.ts`): *Default (now X)* and every listed model; a pinned model the
+server no longer lists stays visible, marked and not choosable. `state/welcome.ts` + `components/Welcome.tsx`: while the local VoxLoom
+runs signed in with `ready.model === "missing"`, the empty chat is replaced by a welcome that says VoxLoom came with the app, offers
+*Add a model provider…* (or the terminal command) and the Console. `voxloom up` already creates the owner's first Agent, so a model is the
+only first-run step.
+
+Verified: unit tests (`tests/model-choice.test.ts`, the model blocks of `tests/new-agent.test.ts`); VoxLoom's
+`tests/agent-api-models.test.ts`; `tests/integration-models.test.ts` against a real `voxloom up`: no model → an empty list, a provider with
+two models → both listed with one default, a bot created with the other model stores it, an unlisted id is refused with nothing created,
+the header's pin / unchanged / back-to-default, nothing left pending; the headless e2e through the real UI (dialog and header).
+Not verified: a real model answering with the chosen model (the provider points at a closed local port), the welcome on a real install, macOS.
+
+## Implementation notes (F8): one long-term conversation per Agent
+
+- **The Agent is what the owner talks to.** `shared/agent-thread.ts` derives one conversation id per Agent and bot
+  (`agent.<agentId>` for the local VoxLoom; a hashed form naming the bot otherwise, so two peers' "main" never share a chat).
+  Selecting an Agent (or the Agents list arriving) selects it; the chat window, quick ask and a new Agent's setup interview
+  all use it. Nothing invents or remembers a conversation id any more (quick ask's saved ids from older versions are ignored).
+- **Why it holds up server-side.** VoxLoom keeps one durable Runtime session per Agent API conversation id (history,
+  executor working directory) and the Runtime compacts a session as it grows; the Agent's personal memory is per Agent
+  already. `GET /conversations/:id/runs` returns the newest runs (we ask for 200), so a long conversation shows its latest
+  turns. The working directory being per conversation is what makes it the Agent's home for skills it builds itself.
+- **Earlier conversations** (random ids from before F8, old quick-ask ones) are listed under the Agent, collapsed, and are
+  read-only: one line of context per Agent. "Back to <Agent>" or choosing the Agent again returns to its conversation.
+- **Two windows, one conversation.** The chat window reads the Agent's conversation again when it regains focus, quick ask
+  when it is shown, and "Open in Flybots" reads it before showing it; the `history` merge keeps live turns and each turn's
+  own failure reason. A run in progress in one window answers `conversation_busy` to the other, and the notice says so.
+- **Not done here:** paging further back than the newest 200 turns; a "start fresh" action (the Runtime's compaction is
+  relied on instead).

@@ -19,6 +19,8 @@ export interface AgentInfo {
   callable: { submitTask: boolean; getTask: boolean; update: boolean; reason?: string };
   entry?: unknown;
   modelSource?: unknown;
+  /** The pinned model's id (one `listModels()` lists), on the owner's own Agents only; absent when the Agent follows the default model. */
+  modelId?: string;
   [key: string]: unknown;
 }
 
@@ -152,6 +154,21 @@ export interface RunView {
   cancellationRequested: boolean;
   /** The conversation this run belongs to, or null (Agent API revision 2). */
   conversation: string | null;
+  /**
+   * What the run came to, once it is final or waiting; absent while it runs. `notify`: something worth the person's attention;
+   * `silent`: done with nothing to interrupt for (only proactive work, such as a schedule occurrence, ends this way: do not show it);
+   * `needs_decision`: a question or approval is open; `failed` and `uncertain` must be checked and are never silent success.
+   * Unknown values may appear; treat them as `notify`.
+   */
+  outcomeKind?: "notify" | "silent" | "needs_decision" | "failed" | "uncertain";
+  /**
+   * What the channel can prove about this run's outcome (Agent API revision 4, additive; present only on a final or waiting run, and only when the
+   * server can ask its delivery records). `queued`: held or in flight; `accepted`: the channel (or this API's own view) took it, which is not
+   * "read"; `uncertain`: a send may have happened and its result is lost, so check before assuming either way; `failed`: nothing reached the
+   * channel; `suppressed`: the host chose to send nothing (a silent or repeated result). `resentAfterUnknown`: an earlier send was in doubt and
+   * the result was offered again, so the channel may hold a duplicate. Unknown states may appear; treat them as `uncertain`.
+   */
+  delivery?: { state: "queued" | "accepted" | "uncertain" | "failed" | "suppressed"; resentAfterUnknown: boolean };
   files?: Array<{ name: string; mediaType: string; sizeBytes: number }>;
   [key: string]: unknown;
 }
@@ -301,7 +318,54 @@ export interface AgentBackend {
   undoChange?(id: string): Promise<{ change: ChangeInfo; agentRevision: number | null }>;
   /** The skills in the owner's library an Agent can be given (revision 4, `capabilities.librarySkills`; see supportsLibrarySkills). Management-preset key. */
   listLibrarySkills?(): Promise<LibrarySkill[]>;
+  /** The models an Agent can be given, the default marked (`capabilities.models`; see supportsModels). Management-preset key. */
+  listModels?(): Promise<ModelChoice[]>;
+  /**
+   * What a run did: the model's thinking, its tool calls and the calls it made to other Agents (`capabilities.activity`; see supportsActivity).
+   * Management-preset key, the caller's own run. Poll with `after: nextAfter` while the run is going. Optional: another backend does not have it.
+   */
+  runActivity?(id: string, options?: { after?: number; limit?: number; signal?: AbortSignal }): Promise<RunActivity>;
 }
+
+/** One thing a run did (`capabilities.activity`). `seq` orders the items of one run; `at` is Unix milliseconds. Kinds a newer server adds arrive as they are. */
+export type RunActivityItem =
+  | { seq: number; at: number; kind: "thinking"; text: string }
+  | {
+    seq: number; at: number; kind: "tool";
+    /** `called`: the model asked for the tool (with `input`); the others are how that call ended or where it waits. */
+    phase: "called" | "completed" | "failed" | "cancelled" | "waiting_approval";
+    name: string;
+    /** The model's id of the call: the same on `called` and on its outcome. */
+    callId?: string; input?: string; summary?: string; output?: string; errorCode?: string;
+  }
+  | { seq: number; at: number; kind: "notice"; code: "model_failover" | "model_retry" }
+  | { seq: number; at: number; kind: string; [key: string]: unknown };
+
+/** A call the run made to another Agent. `childRunId` is that Agent's own run (its activity can be read the same way) when it runs on this server for the same account. */
+export interface RunAgentCall {
+  callId: string;
+  agent: { ownerAccountId: string; agentId: string; name: string | null };
+  remote: boolean;
+  /** submitted, running, input_required, auth_required, completed, failed, cancelled or unknown. */
+  state: string;
+  detached: boolean;
+  childRunId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  reason: string | null;
+  request: string;
+  result: string | null;
+  question: string | null;
+}
+
+/** A page of a run's activity. Pass `nextAfter` as `after` to read on; `agentCalls` is always the whole current list. */
+export interface RunActivity { items: RunActivityItem[]; nextAfter: number; hasMore: boolean; agentCalls: RunAgentCall[] }
 
 /** A skill in the owner's library: never a path. `level` is its effective access level. */
 export interface LibrarySkill { name: string; description: string; level: "read" | "write" | "high" }
+
+/**
+ * A model an Agent can be given: `modelId` is what `create_agent` / `update_agent` take as `model`. `default`: the model an Agent created
+ * without `model` follows now (such an Agent keeps following the default when it changes). Never an endpoint, an upstream name or a key.
+ */
+export interface ModelChoice { modelId: string; label: string; default: boolean }

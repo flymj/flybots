@@ -2,14 +2,15 @@
 // window's per-conversation reducer, so answers stream, retract and fail exactly the same way.
 //
 // Rules:
-//  - one quick-ask conversation per bot/Agent (`botId|agentRef`); its id is remembered (settings.json, through
-//    quick.save) so it continues after a restart; "New" replaces it, the old one stays on the bot;
-//  - Enter continues the current conversation: nothing here ever invents a new id except on the first send or on New;
+//  - quick ask talks to the Agent itself: its conversation is the Agent's one long-term conversation (shared/agent-thread.ts),
+//    the same one the chat window shows, so nothing here invents or remembers a conversation id (an id saved by an older
+//    version is ignored, and that conversation stays on the bot as an earlier one);
 //  - the clipboard toggle is OFF by default, is switched off again once a send was accepted and whenever the window is
 //    shown, and is never part of what is saved. The page only ever learns the clipboard's character count;
 //  - hiding the window changes nothing here: a run in progress keeps streaming into its chat.
 import type { AgentView, AppStatus, BotView, IpcError, QuickPrefs } from "../../shared/model.ts"
 import { chatReducer, composerGate, emptyChat, type ChatAction, type ChatState, type ComposerGate } from "./chat.ts"
+import { agentThreadId } from "../../shared/agent-thread.ts"
 
 export interface QuickOption { key: string; botId: string; botName: string; kind: BotView["kind"]; agent: AgentView }
 
@@ -25,7 +26,7 @@ export interface QuickState {
   selectedKey: string | null
   /** The remembered selection from the previous session, used until the options confirm it exists. */
   rememberedKey: string | null
-  /** `botId|agentRef` to conversation id. */
+  /** `botId|agentRef` to conversation id, as saved by an older version; kept in the saved prefs, never used to choose a conversation. */
   conversations: Record<string, string>
   chats: Record<string, ChatState>
   clipboard: { on: boolean; chars: number | null }
@@ -38,8 +39,6 @@ export type QuickAction =
   | { type: "prefs"; prefs: QuickPrefs }
   | { type: "options"; options: QuickOption[]; error: string | null }
   | { type: "select"; key: string }
-  | { type: "ensure_conversation"; key: string; id: string }
-  | { type: "new_conversation"; key: string; id: string }
   | { type: "toggle_clipboard" }
   | { type: "clipboard_chars"; chars: number | null }
   | { type: "clipboard_consumed" }
@@ -65,8 +64,6 @@ export function quickReducer(state: QuickState, action: QuickAction): QuickState
       return { ...state, options: action.options, optionsError: action.error, selectedKey: keep ? state.selectedKey : (state.loaded ? defaultSelection(action.options, state.rememberedKey) : null) }
     }
     case "select": return state.options.some((option) => option.key === action.key) ? { ...state, selectedKey: action.key, rememberedKey: action.key } : state
-    case "ensure_conversation": return state.conversations[action.key] === undefined ? { ...state, conversations: { ...state.conversations, [action.key]: action.id } } : state
-    case "new_conversation": return { ...state, conversations: { ...state.conversations, [action.key]: action.id } }
     case "toggle_clipboard": return { ...state, clipboard: { on: !state.clipboard.on, chars: null } }
     case "clipboard_chars": return state.clipboard.on ? { ...state, clipboard: { on: true, chars: action.chars } } : state
     case "clipboard_consumed": return state.clipboard.on ? { ...state, clipboard: { on: false, chars: null } } : state
@@ -77,9 +74,14 @@ export function quickReducer(state: QuickState, action: QuickAction): QuickState
 }
 
 export const selectedOption = (state: QuickState): QuickOption | null => state.options.find((option) => option.key === state.selectedKey) ?? null
-export const currentConversationId = (state: QuickState): string | null => (state.selectedKey === null ? null : state.conversations[state.selectedKey] ?? null)
+/** The selected Agent's long-term conversation. */
+export const currentConversationId = (state: QuickState): string | null => { const option = selectedOption(state); return option === null ? null : agentThreadId(option.agent, option.botId) }
 export const currentChat = (state: QuickState): ChatState => { const id = currentConversationId(state); return id === null ? emptyChat : state.chats[id] ?? emptyChat }
 export const quickGate = (state: QuickState): ComposerGate => composerGate(currentChat(state))
+/** The bot a conversation of this window belongs to (for following its runs): the bot whose Agent it is the long-term conversation of. */
+export function botOfConversation(state: QuickState, conversationId: string): string | null {
+  return state.options.find((option) => agentThreadId(option.agent, option.botId) === conversationId)?.botId ?? null
+}
 /** The run in progress in the current conversation, for the Cancel control. */
 export const hasRunningTurn = (state: QuickState): boolean => currentChat(state).turns.some((turn) => turn.status !== "completed" && turn.status !== "failed" && turn.status !== "cancelled")
 
@@ -93,14 +95,14 @@ export function toPrefs(state: QuickState): QuickPrefs {
 
 export interface StartRequest { botId: string; agent: { ownerAccountId: string; agentId: string }; input: string; conversation: string; attachClipboard?: true }
 
-/** The `runs.start` call for a send, or null when nothing can be sent. `newId` is used only when the conversation has no id yet. */
-export function startRequest(state: QuickState, text: string, newId: string): StartRequest | null {
+/** The `runs.start` call for a send, or null when nothing can be sent. */
+export function startRequest(state: QuickState, text: string): StartRequest | null {
   const option = selectedOption(state)
   const input = text.trim()
   if (option === null || input === "" || !quickGate(state).enabled) return null
   return {
     botId: option.botId, agent: { ownerAccountId: option.agent.ownerAccountId, agentId: option.agent.agentId }, input,
-    conversation: currentConversationId(state) ?? newId,
+    conversation: agentThreadId(option.agent, option.botId),
     ...(state.clipboard.on ? { attachClipboard: true as const } : {}),
   }
 }

@@ -76,8 +76,8 @@ if (supportsManagement(await client.meta())) await run(client, { agent, input: "
 
 A **Change** is the host-held, frozen record of one configuration write. Everything in it is written by the host (never by a
 model): `summary`, `items` (`label`, `action`, `before`, `after`, and `text` = the full value where `after` was clipped, such as an
-Agent's instructions), `tier` (`direct` applied at once, `confirm` waits for you), `state`, `digest`, `expiresAt` (10 minutes while
-pending) and `undoable`. `fields` is reserved and always empty. Needs a management-preset key and your own account
+Agent's instructions), `tier` (`direct` applied at once, `confirm` waits for you), `state`, `digest`, `expiresAt` (72 hours while
+pending: as long as a parked question waits) and `undoable`. `fields` is reserved and always empty. Needs a management-preset key and your own account
 (`supportsChanges(meta)`); a usage key gets `scope_required`.
 
 ```ts
@@ -97,8 +97,11 @@ if (supportsChanges(await client.meta())) {
 
 `update_agent` through a Change takes the fields a conversation may change (name, model, instructions, serviceProfile,
 thinkingEffort, knowloomKbs, mcpServers, enabled). Only an applied Agent definition change is undoable; others report
-`undoable: false`. Applied Changes are kept for 24 hours and pending ones expire after 10 minutes; they live in the server's
-memory, so a server restart forgets them. A run that asked for `management` also reports the Changes its model proposed as
+`undoable: false`. Changes are kept in the server's database, so a server restart keeps them: pending ones stay decidable
+(by id, with their digest) for 72 hours and then end `expired`, never applied; ended ones stay listable and undoable for 24 hours
+(your own app's) or 72 hours (those a run's model proposed). A Change can be decided after the run that proposed it has ended or
+the server restarted: it is applied as frozen, with the same stale and digest checks, and its `outcome` says the run was not told.
+A run that asked for `management` also reports the Changes its model proposed as
 `run.changes` (the older `run.selfApprovals` is unchanged); the model never sees a Change id or digest.
 
 **Instructions need you, skills need you.** A model's change to an Agent's `instructions` (in a conversation, or the Agent editing
@@ -108,6 +111,10 @@ is your click, so it applies at once and stays undoable. Tools that cannot be un
 withdrawing a share, unbinding a conversation, ...) are pending Changes too, and a direct write a model made in a run appears in
 `run.changes` as an applied receipt, with `undoable` where the write has an inverse (restoring the Agent revision, or
 pausing and resuming, enabling and disabling, retiring and restoring a memory).
+
+**Choosing a model.** `client.listModels!()` (`supportsModels(meta)`) lists the models an Agent can be given as
+`{ modelId, label, default }`; never an endpoint or a key. Pass a `modelId` as `model` to `create_agent` or `update_agent`; leave
+`model` out and the Agent follows the default (the row marked `default`), also after the default changes.
 
 **Attaching library skills.** `client.listLibrarySkills!()` (`supportsLibrarySkills(meta)`) lists the owner's installed library
 skills as `{ name, description, level }`; there is never a path. Attaching them is a Change that waits for you:
@@ -145,6 +152,24 @@ approval route, a DingTalk confirm code, the Workbench card and the Console task
 **Host approvals.** With `supportsHostApprovals(meta)` a management-preset key may decide `run.selfApprovals` and
 `run.mcpApprovals` with `client.approve(runId, approvalId, { expectedRevision: item.revision, decision })`. A usage key, or any
 decision at all from remote MCP `approve_task`, is still refused with `confirmation_required`.
+
+## What a run did: thinking, tools and calls to other Agents
+
+With `supportsActivity(meta)` (the `activity` capability) a management-preset key can read what one of its own runs did, while it runs
+and afterwards:
+
+```ts
+let after = 0;
+const { items, nextAfter, agentCalls } = await client.runActivity!(runId, { after });
+after = nextAfter; // poll again with it while the run is going
+```
+
+`items` are ordered by `seq`: `thinking` (the model's reasoning text of one turn), `tool` (`phase: "called"` with the `input`, then
+`completed` / `failed` / `cancelled` / `waiting_approval` with `summary`, `output` or `errorCode`; pair them by `callId`) and `notice`
+(`model_failover`, `model_retry`). `agentCalls` is the whole current list of calls the run made to other Agents: who, the state, what
+was asked and answered, and `childRunId`, the other Agent's own run, whose activity is read the same way. Text is bounded and was
+masked for credentials when it was recorded; it is the owner's own record and is not shown to anyone else. A usage key gets
+`scope_required`, somebody else's run `not_found`. The A2A backend has no `runActivity`.
 
 ## Talking to an A2A agent
 

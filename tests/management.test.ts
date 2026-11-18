@@ -14,7 +14,7 @@ import { CHANNELS } from "../src/shared/ipc.ts"
 import type { RunStartView } from "../src/shared/model.ts"
 import { secureDeps, FakeA2aBackend, FakeBackend, FakeBot } from "./fakes.ts"
 
-const FULL = { management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true }
+const FULL = { management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false }
 const base = { surface: "main" as const, botKind: "voxloom" as const, switchOn: true, context: [], uploads: 0, features: async () => FULL }
 
 describe("management policy (design D5)", () => {

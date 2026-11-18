@@ -11,14 +11,15 @@ const change = (partial: Partial<ChangeView> = {}): ChangeView => ({
   changeId: "chg-1", affects: null, origin: "model", summary: "s", items: [], fields: [], tier: "confirm", state: "pending", digest: "d1", createdAt: 1, expiresAt: 601_000, undoable: false, undoneAt: null, outcome: null, ...partial,
 })
 const NOW = 100_000
-const caps = (over: Partial<NonNullable<BotView["capabilities"]>> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, ...over }, removable: false, hasKey: false })
-const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false }, removable: true, hasKey: false }
+const caps = (over: Partial<NonNullable<BotView["capabilities"]>> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false, ...over }, removable: false, hasKey: false })
+const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, models: false }, removable: true, hasKey: false }
 
 const agent = { ref: "o/a1", ownerAccountId: "o", agentId: "a1", name: "Scout" }
 const run = (actions: Array<Parameters<typeof newAgentReducer>[1]>, from: NewAgentState = null): NewAgentState => actions.reduce(newAgentReducer, from)
 const open = { type: "open" as const, botId: "voxloom", submission: "sub-1", dataDir: null, skills: true }
 const loaded = { type: "skills_loaded" as const, outcome: { status: "listed" as const, skills: [{ name: "pdf-reader", description: "Reads PDFs", level: "write" as const }, { name: "web-notes", description: "Notes", level: "read" as const }] } }
-const ready = (): NewAgentDialog => run([open, loaded, { type: "name", value: "Scout", submission: "sub-2" }]) as NewAgentDialog
+const models = { type: "models_loaded" as const, outcome: { status: "listed" as const, models: [{ id: "m-default", label: "Default model", isDefault: true }, { id: "m-other", label: "Other model", isDefault: false }] } }
+const ready = (): NewAgentDialog => run([open, models, loaded, { type: "name", value: "Scout", submission: "sub-2" }]) as NewAgentDialog
 
 describe("New Agent availability (design D11)", () => {
   test("hidden for an A2A bot and for no bot; disabled with the reason on an old server; enabled otherwise", () => {
@@ -28,7 +29,7 @@ describe("New Agent availability (design D11)", () => {
     expect(NEEDS_NEWER_NEW_AGENT).toContain("voxloom update")
     expect(newAgentAvailability({ ...caps(), capabilities: null, problem: "VoxLoom is not installed." })).toEqual({ kind: "disabled", reason: "VoxLoom is not installed." })
     expect(newAgentAvailability(caps())).toEqual({ kind: "enabled", skills: true })
-    expect(newAgentAvailability(caps({ librarySkills: false, changeFields: false }))).toEqual({ kind: "enabled", skills: false })
+    expect(newAgentAvailability(caps({ librarySkills: false, changeFields: false, activity: false, models: false }))).toEqual({ kind: "enabled", skills: false })
   })
 })
 
@@ -47,19 +48,22 @@ describe("the New Agent dialog", () => {
   })
 
   test("zero skills is valid, and an empty library says so plainly", () => {
-    const empty = run([open, { type: "skills_loaded", outcome: { status: "listed", skills: [] } }, { type: "name", value: "Scout", submission: "s" }]) as NewAgentDialog
+    const empty = run([open, models, { type: "skills_loaded", outcome: { status: "listed", skills: [] } }, { type: "name", value: "Scout", submission: "s" }]) as NewAgentDialog
     expect(tickedNames(empty)).toEqual([])
     expect(canCreate(empty)).toBe(true)
     expect(NO_SKILLS_TEXT).toContain("library is empty")
+    // It says how to add one, not only that it can be done "later".
+    expect(NO_SKILLS_TEXT).toContain("ask the Agent")
+    expect(NO_SKILLS_TEXT).toContain("Console")
     const unticked = run([{ type: "tick", name: "pdf-reader", on: false }, { type: "tick", name: "web-notes", on: false }], ready()) as NewAgentDialog
     expect(canCreate(unticked)).toBe(true)
   })
 
   test("a server that cannot list skills, or a list that failed, still lets the Agent be created", () => {
-    const old = run([open, { type: "skills_loaded", outcome: { status: "unsupported", reason: "needs newer" } }, { type: "name", value: "S", submission: "s" }]) as NewAgentDialog
+    const old = run([open, models, { type: "skills_loaded", outcome: { status: "unsupported", reason: "needs newer" } }, { type: "name", value: "S", submission: "s" }]) as NewAgentDialog
     expect(old.skills).toEqual({ status: "unavailable", reason: "needs newer" })
     expect(canCreate(old)).toBe(true)
-    const failed = run([open, { type: "skills_failed", error: { code: "unavailable", message: "down" } }, { type: "name", value: "S", submission: "s" }]) as NewAgentDialog
+    const failed = run([open, models, { type: "skills_failed", error: { code: "unavailable", message: "down" } }, { type: "name", value: "S", submission: "s" }]) as NewAgentDialog
     expect(failed.skills).toMatchObject({ status: "failed" })
     expect(canCreate(failed)).toBe(true)
     expect(run([{ ...open, skills: false }]) as NewAgentDialog).toMatchObject({ skills: { status: "unavailable" } })

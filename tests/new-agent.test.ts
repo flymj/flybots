@@ -500,3 +500,120 @@ describe("the page gets what the user typed, not the context the app attached", 
     expect(userInput("")).toBe("")
   })
 })
+
+describe("choosing a model for a new Agent (models.list, agents.create with model)", () => {
+  /** A server that lists its models: the `models` capability and `listModels()` (VoxLoom's next Agent API; not in the vendored SDK yet). */
+  const withModels = (rows: unknown[]) => {
+    const backend = new FakeCreationBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, models: true } }
+    const listed: string[] = []
+    Object.assign(backend, { listModels: async () => { listed.push("listModels"); return { models: rows } } })
+    return { backend, listed }
+  }
+  const ROWS = [{ modelId: "m-default", label: "Fast", providerId: "p", upstreamModel: "secret-upstream", default: true }, { modelId: "m-big", label: "Big", providerId: "p" }]
+
+  test("today's VoxLoom cannot list models: unsupported with the reason, and Create without a model works as before", async () => {
+    const s = setup(new FakeCreationBackend())
+    const out = value<{ status: string; reason?: string }>(await s.call(CHANNELS.modelsList, { botId: "voxloom" }))
+    expect(out.status).toBe("unsupported")
+    expect(out.reason).toContain("default model")
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput({ model: "m-big" }))).code).toBe("unsupported")
+    expect(s.backend.created).toEqual([]) // a chosen model is never dropped silently
+  })
+
+  test("a server with the capability but no listModels is still unsupported (the SDK is what decides)", async () => {
+    const backend = new FakeCreationBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, models: true } }
+    expect(value<{ status: string }>(await setup(backend).call(CHANNELS.modelsList, { botId: "voxloom" })).status).toBe("unsupported")
+  })
+
+  test("the list carries ids, labels and the default only: no provider, no upstream model", async () => {
+    const { backend } = withModels(ROWS)
+    const out = value<{ status: string; models: unknown[] }>(await setup(backend).call(CHANNELS.modelsList, { botId: "voxloom" }))
+    expect(out).toEqual({ status: "listed", models: [{ id: "m-default", label: "Fast", isDefault: true }, { id: "m-big", label: "Big", isDefault: false }] })
+    expect(JSON.stringify(out)).not.toContain("secret-upstream")
+  })
+
+  test("a listed model is passed to create_agent; an unlisted one is refused before anything is created", async () => {
+    const { backend, listed } = withModels(ROWS)
+    const s = setup(backend)
+    value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ model: "m-big" })))
+    expect(listed).toEqual(["listModels"]) // checked against a fresh list
+    expect(s.backend.created[0]!.args.model).toBe("m-big")
+    const refused = failure(await s.call(CHANNELS.agentsCreate, createInput({ submission: "0b9d3c52-1111-4222-8333-444455556667", model: "m-gone" })))
+    expect(refused.code).toBe("model_unavailable")
+    expect(s.backend.created).toHaveLength(1)
+  })
+
+  test("A2A bots have no model list; the quick-ask window cannot ask for it", async () => {
+    expect(failure(await setup(new FakeA2aBackend(), "a2a").call(CHANNELS.modelsList, { botId: "peer" })).code).toBe("unsupported")
+    expect(CHANNEL_SURFACES[CHANNELS.modelsList]).toEqual(["main"])
+  })
+
+  test("validators: models.list takes a bot id only; agents.create's model is one printable line of at most 200 characters", () => {
+    expect(parsers[CHANNELS.modelsList]({ botId: "voxloom" })).toEqual({ botId: "voxloom" })
+    expect(() => parsers[CHANNELS.modelsList]({ botId: "voxloom", model: "x" })).toThrow(IpcValidationError)
+    expect(parsers[CHANNELS.agentsCreate](createInput({ model: "m-big" }))).toMatchObject({ model: "m-big" })
+    expect(parsers[CHANNELS.agentsCreate](createInput())).not.toHaveProperty("model")
+    for (const bad of ["", "a\nb", "x".repeat(201), 3]) expect(() => parsers[CHANNELS.agentsCreate](createInput({ model: bad }))).toThrow(IpcValidationError)
+  })
+})
+
+describe("changing an Agent's model (agents.setModel)", () => {
+  /** A server with the model list, one owned Agent, and update_agent proposing a confirm-tier Change; `extra` makes it propose more than asked. */
+  const server = (options: { extra?: boolean; modelId?: string } = {}) => {
+    const backend = new FakeCreationBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, models: true } }
+    Object.assign(backend, { listModels: async () => [{ modelId: "m-default", label: "Fast", default: true }, { modelId: "m-big", label: "Big", default: false }] })
+    backend.agentsList = [{ ref: "owner/a1", ownerAccountId: "owner", agentId: "a1", revision: 3, name: "Scout", access: "off", serviceProfile: "x", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true },
+      ...(options.modelId === undefined ? { modelSource: "platform_default" } : { modelSource: "explicit", modelId: options.modelId }) } as never]
+    const proposed: Array<Record<string, unknown>> = []
+    const base = backend.createChange.bind(backend)
+    backend.createChange = async (input) => {
+      if (input.tool !== "update_agent") return await base(input)
+      const args = input.args ?? {}
+      proposed.push(args)
+      const items = [{ key: "modelId", field: "modelId", label: "模型", action: "set" as const, before: "x", after: String(args.model) }, ...(options.extra === true ? [{ key: "instructions", field: "instructions", label: "说明", action: "set" as const, before: "a", after: "b" }] : [])]
+      return { change: backend.add(changeInfo({ changeId: `upd-${proposed.length}`, origin: "app", runId: undefined as never, tool: "update_agent", summary: "修改配置", items, digest: `dig-upd-${proposed.length}` })) }
+    }
+    return { backend, proposed, s: setup(backend) }
+  }
+
+  test("a listed model: one update_agent for the live revision, approved with its own digest", async () => {
+    const { backend, proposed, s } = server()
+    expect(value<{ status: string }>(await s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-big" }))).toEqual({ status: "done" })
+    expect(proposed).toEqual([{ ref: "owner/a1", expectedRevision: 3, model: "m-big" }])
+    expect(backend.decisions).toEqual([{ id: "upd-1", decision: "approve", digest: "dig-upd-1" }])
+  })
+
+  test("null follows the default again; nothing is written when the Agent already uses that model", async () => {
+    const pinned = server({ modelId: "m-big" })
+    expect(value<{ status: string }>(await pinned.s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: null }))).toEqual({ status: "done" })
+    expect(pinned.proposed[0]!.model).toBe("platform:default")
+    expect(value<{ status: string }>(await pinned.s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-big" }))).toEqual({ status: "unchanged" })
+    const following = server()
+    expect(value<{ status: string }>(await following.s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: null }))).toEqual({ status: "unchanged" })
+    expect(following.proposed).toEqual([])
+  })
+
+  test("a proposal that does more than set the model is never approved, and is withdrawn", async () => {
+    const { backend, s } = server({ extra: true })
+    expect(failure(await s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-big" })).code).toBe("proposal_changed")
+    expect(backend.decisions).toEqual([{ id: "upd-1", decision: "reject", digest: "dig-upd-1" }])
+  })
+
+  test("an unlisted model, an unknown Agent and an A2A bot are refused before any write", async () => {
+    const { proposed, s } = server()
+    expect(failure(await s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-gone" })).code).toBe("model_unavailable")
+    expect(failure(await s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/zz", model: "m-big" })).code).toBe("not_found")
+    expect(proposed).toEqual([])
+    expect(failure(await setup(new FakeA2aBackend(), "a2a").call(CHANNELS.agentsSetModel, { botId: "peer", ref: "o/a", model: null })).code).toBe("unsupported")
+  })
+
+  test("validator: model is an id or null and must be present; chat window only", () => {
+    expect(parsers[CHANNELS.agentsSetModel]({ botId: "voxloom", ref: "o/a", model: null })).toEqual({ botId: "voxloom", ref: "o/a", model: null })
+    expect(() => parsers[CHANNELS.agentsSetModel]({ botId: "voxloom", ref: "o/a" })).toThrow(IpcValidationError)
+    expect(() => parsers[CHANNELS.agentsSetModel]({ botId: "voxloom", ref: "o/a", model: "a\nb" })).toThrow(IpcValidationError)
+    expect(CHANNEL_SURFACES[CHANNELS.agentsSetModel]).toEqual(["main"])
+  })
+})

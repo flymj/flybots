@@ -67,6 +67,10 @@ export interface BotCapabilities {
   librarySkills: boolean
   /** A Change can carry owner-typed secret fields and the server lists the tools an app may call (`supportsChangeFields`; Agent API 1.4.3). Always false for an A2A bot. */
   changeFields: boolean
+  /** The server answers what a run did: thinking, tool calls and calls to other Agents (`supportsActivity`; Agent API 1.4.4). Always false for an A2A bot. */
+  activity: boolean
+  /** The server lists the models an Agent can be given (`supportsModels`; Agent API capability `models`). Always false for an A2A bot. */
+  models: boolean
 }
 
 export interface BotView {
@@ -127,6 +131,10 @@ export interface AgentView {
   enabled: boolean
   /** The signed-in account owns this Agent (only an owner can export it). Always false for an A2A bot's Agent. */
   owned: boolean
+  /** The icon the user picked for this Agent in this app (one of `AGENT_ICONS`); absent: none was picked. */
+  icon?: string
+  /** Which model it uses: only for the signed-in owner's own VoxLoom Agents, and only when the server says. */
+  model?: AgentModelView
   /** The user may start runs on this Agent. */
   callable: boolean
   callableReason?: string
@@ -232,6 +240,36 @@ export type RunStartView = RunViewModel & {
 }
 
 export interface TurnView { input: string; run: RunViewModel }
+
+// ---------------------------------------------------------------- run activity (what a run did)
+
+export const ACTIVITY_TOOL_PHASES = ["called", "completed", "failed", "cancelled", "waiting_approval"] as const
+export type ActivityToolPhase = typeof ACTIVITY_TOOL_PHASES[number]
+/** One step of a run, whitelisted and bounded by the main process: shown as text, never as markup. `seq` orders the steps of one run; `at` is Unix milliseconds. */
+export type ActivityItemView =
+  | { seq: number; at: number; kind: "thinking"; text: string }
+  | { seq: number; at: number; kind: "tool"; phase: ActivityToolPhase; name: string; callId?: string; input?: string; summary?: string; output?: string; errorCode?: string }
+  | { seq: number; at: number; kind: "notice"; code: "model_failover" | "model_retry" }
+
+/** A call the run made to another Agent. `childRunId`: that Agent's own run, whose activity can be asked for the same way. */
+export interface AgentCallView {
+  callId: string
+  agentName: string | null
+  /** The other Agent runs somewhere else (A2A): there is no run of it here to look into. */
+  remote: boolean
+  state: string
+  detached: boolean
+  childRunId: string | null
+  createdAt: number
+  updatedAt: number
+  reason: string | null
+  request: string
+  result: string | null
+  question: string | null
+}
+
+/** A page of a run's activity. `nextAfter` goes back as `after`; `agentCalls` is always the whole current list. */
+export interface RunActivityView { items: ActivityItemView[]; agentCalls: AgentCallView[]; nextAfter: number; hasMore: boolean }
 
 /** Messages on a run's channel. `end` is last: the final run view, or why the stream broke. */
 export type RunStreamMessage =
@@ -340,6 +378,17 @@ export interface ModelFieldSpec {
 }
 /** The Add a model form, or why this server cannot offer it. `secretLabel`: what the server calls the key it will ask for in the secure window. */
 export type ModelSpecOutcome = { status: "ready"; fields: ModelFieldSpec[]; secretLabel: string } | { status: "unsupported"; reason: string }
+/** One model a new Agent can use, as the main process projects VoxLoom's model list: an id, the label to show, and whether it is the default. Never an endpoint or a key. */
+export interface ModelChoiceView { id: string; label: string; isDefault: boolean }
+/**
+ * The models a new Agent can be given (`models.list`), or why this server cannot say. `listed` with no models: none was added yet.
+ * `unsupported`: the server is older than the model list (Agent API capability `models`); a new Agent then gets the default model.
+ */
+export type ModelListOutcome = { status: "listed"; models: ModelChoiceView[] } | { status: "unsupported"; reason: string }
+/** `done`: the Agent now uses the chosen model (or follows the default again). `unchanged`: it already did; nothing was written. */
+export type AgentModelOutcome = { status: "done" } | { status: "unchanged" }
+/** Which model an owned VoxLoom Agent uses: one it pinned (an id `models.list` gives), or the default (it follows the default when that changes). */
+export type AgentModelView = { kind: "pinned"; id: string } | { kind: "default" }
 /** The non-secret arguments: text, or a list of ids. */
 export type ModelAddValues = Record<string, string | string[]>
 /** `awaiting_key`: the Change exists and the secure window is open for the key. `invalid`: the server refused the arguments (its sentence, shown inline). `busy`: another secure window is open; the Change waits in the inbox. */

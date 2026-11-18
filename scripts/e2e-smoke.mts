@@ -4,8 +4,8 @@
 // itself under `xvfb-run`. Run `bun run build` first; case 2 also needs `bun` on PATH (the sibling voxloom runs on it).
 //
 // Case 1: no `voxloom` anywhere: the status line says so and offers Retry.
-// Case 2: the real `voxloom up` from the sibling checkout (when it exists): the status line, the default Agent, a new
-//         conversation, a message, and the "no usable model" failure card; plus the renderer's isolation properties.
+// Case 2: the real `voxloom up` from the sibling checkout (when it exists): the status line, the default Agent and its one
+//         long-term conversation (shared with quick ask), a message, and the "no usable model" failure card; plus the renderer's isolation properties.
 //         F2, in the same app: the quick-ask window (opened by the real global shortcut through xdotool when the X server
 //         delivers it, else through the hook that runs the shortcut's own code path), its security properties, input,
 //         the failure state, Esc, the clipboard toggle; the Bots view adding an A2A bot that points at a local fake agent
@@ -108,7 +108,9 @@ async function caseReal(): Promise<void> {
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 30_000 })
     check(true, "the default Agent is listed")
 
-    await page.click("button:has-text('New conversation')")
+    // Selecting the Agent is talking to it: its one long-term conversation is open, there is no "New conversation".
+    check((await page.locator("button:has-text('New conversation')").count()) === 0, "the Agent is the conversation: no New conversation button")
+    await page.waitForSelector("textarea[aria-label='Message']:not([disabled])", { timeout: 30_000 })
     await page.fill("textarea[aria-label='Message']", "hello")
     await page.press("textarea[aria-label='Message']", "Enter")
     await page.waitForSelector(".card.failure", { timeout: 60_000 })
@@ -159,22 +161,30 @@ async function caseReal(): Promise<void> {
     // Input, send, the failure state, the same conversation continuing.
     await quick.waitForSelector("textarea[aria-label='Ask']:not([disabled])", { timeout: 40_000 })
     check((await quick.locator(".quick-title").innerText()).includes("Assistant"), "quick ask defaults to the local VoxLoom's Assistant")
+    // Quick ask talks to the same Agent conversation: the message sent in the chat window is there.
+    await until("quick ask shows the Agent's conversation (the chat window's message)", async () => (await quick.locator(".bubble.user:has-text('hello')").count()) === 1, 30_000)
+    check(true, "quick ask continues the Agent's long-term conversation started in the chat window")
+    const failuresBefore = await quick.locator(".card.failure").count()
     await quick.fill("textarea[aria-label='Ask']", "hello from quick ask")
     await quick.press("textarea[aria-label='Ask']", "Enter")
-    await quick.waitForSelector(".card.failure", { timeout: 60_000 })
-    check((await quick.locator(".card.failure").innerText()).includes("no usable model"), "quick ask streams the failure state when no model is configured")
+    // The chat window's turn may already show its failure card; this send adds one more.
+    try { await quick.waitForFunction((before) => document.querySelectorAll(".card.failure").length === before + 1, failuresBefore, { timeout: 60_000 }) }
+    catch (error) { console.error(`quick ask after send (failure cards before: ${failuresBefore}):\n${(await quick.locator(".quick").innerHTML()).replace(/<svg[\s\S]*?<\/svg>/gu, "").slice(0, 4000)}`); throw error }
+    check((await quick.locator(".card.failure").last().innerText()).includes("no usable model"), "quick ask streams the failure state when no model is configured")
     const grown = await hook(app, "quickBounds")
     check(grown.height > 96, `the window grew with its content (height ${grown.height})`)
     await quick.fill("textarea[aria-label='Ask']", "second message")
     await quick.press("textarea[aria-label='Ask']", "Enter")
-    await until("two turns in the same conversation", async () => (await quick.locator(".bubble.user").count()) === 2, 60_000)
-    await quick.waitForFunction(() => document.querySelectorAll(".card.failure").length === 2, undefined, { timeout: 60_000 })
-    check(true, "Enter again continues the same conversation (two turns)")
+    await until("two more turns in the same conversation", async () => (await quick.locator(".bubble.user").count()) === 3, 60_000)
+    await quick.waitForFunction(() => document.querySelectorAll(".card.failure").length === 3, undefined, { timeout: 60_000 })
+    check(true, "Enter again continues the same conversation (two more turns)")
     const savedQuick = JSON.parse(readFileSync(join(userData, "settings.json"), "utf8")).quickAsk
-    const savedId = Object.values(savedQuick.conversations as Record<string, string>)[0]
-    check(typeof savedId === "string" && savedId.startsWith("qa-") && JSON.stringify(savedQuick).indexOf("hello") < 0, `the quick-ask conversation id is persisted in settings (${savedId})`)
-    // The chat window sees it too, as the same conversation of the bot (listed by VoxLoom).
+    check(JSON.stringify(savedQuick).indexOf("hello") < 0 && Object.keys(savedQuick.conversations ?? {}).length === 0, "quick ask saves no conversation id (the Agent's conversation is derived) and no message text")
+    // The chat window shows the same conversation: what quick ask added is there once the window is back in front.
     await page.click("button.row:has-text('Chat')")
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+    await until("the chat window shows the quick-ask turns", async () => (await page.locator(".bubble.user").count()) === 3, 30_000)
+    check(true, "the chat window shows the turns sent from quick ask (one conversation per Agent)")
 
     // Clipboard: off by default; only a count; sent through the main process.
     await app.evaluate(({ clipboard }) => clipboard.writeText("0123456789 clipboard words"))
@@ -185,7 +195,7 @@ async function caseReal(): Promise<void> {
     await until("the run to finish", async () => (await quick.locator("textarea[aria-label='Ask']:not([disabled])").count()) === 1, 30_000)
     await quick.fill("textarea[aria-label='Ask']", "with clipboard")
     await quick.press("textarea[aria-label='Ask']", "Enter")
-    await until("third turn", async () => (await quick.locator(".bubble.user").count()) === 3, 60_000)
+    await until("fourth turn", async () => (await quick.locator(".bubble.user").count()) === 4, 60_000)
     await until("the toggle to switch itself off", async () => !(await quick.locator(".clip input").isChecked()), 10_000)
     check(true, "the clipboard toggle switched itself off after the send was accepted")
 
@@ -195,15 +205,17 @@ async function caseReal(): Promise<void> {
     check(true, "Esc hides the quick-ask window")
     await hook(app, "toggleQuick")
     await until("quick ask shown again", () => hook(app, "quickVisible"))
-    check((await quick.locator(".bubble.user").count()) === 3, "shown again, the conversation is as it was")
+    check((await quick.locator(".bubble.user").count()) === 4, "shown again, the conversation is as it was")
     check(await quick.locator("button:has-text('Open in Flybots')").isEnabled(), "Open in Flybots is available for the quick-ask conversation")
-    await quick.click("button:has-text('New')")
-    check((await quick.locator(".bubble.user").count()) === 0, "New starts a fresh conversation")
+    check((await quick.locator("button:has-text('New')").count()) === 0, "quick ask has no New: it always talks to the Agent's one conversation")
     await quick.press("textarea[aria-label='Ask']", "Escape")
     await until("hidden", async () => !(await hook(app, "quickVisible")))
 
     // ---------------------------------------------------------------- F2: the Bots view with an A2A bot
     await page.click("nav.views button:has-text('Bots')")
+    check(await page.locator("section[aria-label='Create a bot'] button:has-text('Create a bot')").count() === 1, "the Bots view offers Create a bot without an address")
+    check(!(await page.locator("form[aria-label='Add a bot']").isVisible()), "the address form of a bot hosted elsewhere is folded away until asked for")
+    await page.click("details.advanced > summary")
     await page.waitForSelector("form[aria-label='Add a bot']")
     const storageUsable: boolean = await hook(app, "keyStorage")
     await until("the key field to reflect safeStorage", async () => (await page.locator("input[type='password']").isDisabled()) === !storageUsable)
@@ -220,7 +232,7 @@ async function caseReal(): Promise<void> {
     await page.waitForSelector("form[aria-label='Add a bot'] [role='status']:has-text('Fake Agent')", { timeout: 15_000 })
     check(true, "Test reads the agent card of the local fake agent")
     await page.click("form[aria-label='Add a bot'] button:has-text('Add bot')")
-    await page.waitForSelector(".bot-list .card:has-text('Fake') .chip:has-text('A2A')", { timeout: 15_000 })
+    await page.waitForSelector(".bot-list .card:has-text('Fake') .chip:has-text('Connected')", { timeout: 15_000 })
     check((await page.locator("input[type='password']").inputValue()) === "", "the key field is cleared after submit")
     const settingsText = readFileSync(join(userData, "settings.json"), "utf8")
     check(settingsText.includes(fake.url) && !settingsText.includes("e2e-secret-key-value"), "the bot is in settings.json and no key is")
@@ -236,10 +248,10 @@ async function caseReal(): Promise<void> {
     await page.click("nav.views button:has-text('Chat')")
     await page.click(".bots button.bot:has-text('Fake')")
     await page.waitForSelector(".agents button:has-text('Fake Agent')", { timeout: 15_000 })
-    check((await page.locator("button:has-text('New Agent')").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot shows no New Agent, no management switch and no setup hint")
-    check((await page.locator("button.primary.new").innerText()) === "New chat", "an A2A bot offers New chat, not a conversation list")
+    check((await page.locator("button[aria-label='New Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot shows no New Agent, no management switch and no setup hint")
+    check((await page.locator("button.primary.new").count()) === 0, "an A2A bot's Agent is one conversation too: no New chat, no conversation list")
     check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
-    await page.click("button.new")
+    await page.waitForSelector("textarea[aria-label='Message']:not([disabled])", { timeout: 15_000 })
     await page.fill("textarea[aria-label='Message']", "hi bot")
     await page.press("textarea[aria-label='Message']", "Enter")
     await page.waitForSelector(".bubble.agent:has-text('Echo: hi bot')", { timeout: 30_000 })
@@ -333,18 +345,16 @@ async function caseReal(): Promise<void> {
     await page.click("nav.views button:has-text('Chat')")
     await page.click(".bots button.bot:has-text('VoxLoom')")
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 15_000 })
-    await page.click("button:has-text('New Agent')")
+    check((await page.locator(".rail button.rail-add").innerText()).trim() === "+", "New Agent is a small + next to VoxLoom in the left panel")
+    await page.click("button[aria-label='New Agent']")
     await page.waitForSelector("[role=dialog] h2:has-text('New Agent')", { timeout: 10_000 })
-    await page.waitForSelector("[role=dialog]:has-text('Your skill library is empty')", { timeout: 15_000 })
+    check((await page.locator("[role=dialog] input").count()) === 1 && (await page.locator("[role=dialog] [role=radiogroup][aria-label='Icon'] [role=radio]").count()) >= 8, "the dialog asks for a name and an icon, nothing else")
     check(!(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled()), "Create needs a name")
     await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
-    await page.fill("[role=dialog] label:has-text('What is it for') input", "Plan trips")
-    await page.click("[role=dialog] button.primary:has-text('Create')")
-    await page.waitForSelector("[role=dialog] [role=alert]:has-text('no Agent was created')", { timeout: 30_000 })
-    const noModel = await page.locator("[role=dialog]").innerText()
-    check(noModel.includes("Add a model here") && noModel.includes("press Create again") && noModel.includes("provisions add-provider"), "no model: the dialog says nothing was created, offers Add a model, and still shows the terminal command")
+    // VoxLoom lists its models, so the dialog knows before Create that there is none: it says so and offers the fix instead.
+    await page.waitForSelector("[role=dialog] [role=alert]:has-text('VoxLoom has no model yet')", { timeout: 30_000 })
+    check(!(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled()) && (await page.locator("[role=dialog] button:has-text('Add a model provider')").count()) === 1, "no model: the dialog says so up front, Create is off, and Add a model provider is offered")
     check((await page.locator(".agents .row.agent").count()) === 1, "no Agent was added to the rail")
-    check(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled(), "Create can be pressed again")
 
     // ---------------------------------------------------------------- F5: Add a model through the real UI, key typed in the secure-input window
     check(await page.locator("footer.status button:has-text('Add a model')").count() === 1, "the status line offers Add a model while no model is configured")
@@ -387,7 +397,8 @@ async function caseReal(): Promise<void> {
     await until("the status line stops saying there is no model", async () => !(await page.locator("footer.status").innerText()).includes("no shared model"), 30_000)
     check(await page.locator("footer.status button:has-text('Add a model')").count() === 0, "the Add a model button leaves the status line")
     check(!(await page.locator("[role=dialog] [role=alert]:has-text('no Agent was created')").count()), "the New Agent dialog dropped the no-model failure and can retry")
-    check(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled(), "Create is enabled again after the model was added")
+    await page.waitForSelector("[role=dialog] button.primary:has-text('Create'):not([disabled])", { timeout: 30_000 })
+    check(true, "Create is enabled again once the added model is listed")
     await page.click("[role=dialog] button:has-text('Cancel')")
     check((await page.locator("[role=dialog]").count()) === 0, "cancel closes the New Agent dialog")
 
@@ -475,7 +486,7 @@ async function caseModel(): Promise<void> {
     if (r.status !== 0) throw new Error(`FAILED: voxloom ${args.join(" ")}: ${r.stderr}`)
     return r.stdout
   }
-  cli("provisions", "add-provider", "--provider", "fakep", "--label", "Fake", "--base-url", "http://127.0.0.1:9/v1", "--api-key", "k", "--models", "m1", "--json")
+  cli("provisions", "add-provider", "--provider", "fakep", "--label", "Fake", "--base-url", "http://127.0.0.1:9/v1", "--api-key", "k", "--models", "m1,m2", "--json")
   cli("provisions", "set-default-model", "--provider", "fakep", "--model", "m1", "--json")
   const { app, page } = await launch({ FLYBOTS_VOXLOOM_BIN: wrapper, FLYBOTS_VOXLOOM_DATA_DIR: data })
   try {
@@ -488,25 +499,38 @@ async function caseModel(): Promise<void> {
     writeFileSync(join(skill, "SKILL.md"), "---\nname: pdf-reader\ndescription: Reads PDFs\n---\nRead PDFs carefully.\n")
     cli("skill-library", "install", skill, "--account", owner, "--json")
 
-    await page.click("button:has-text('New Agent')")
-    await page.waitForSelector("[role=dialog] label:has-text('pdf-reader')", { timeout: 15_000 })
-    const listText = await page.locator("[role=dialog]").innerText()
-    check(listText.includes("Reads PDFs") && /access: (read|write|high)/u.test(listText), "the library skill is listed with its description and access level")
-    check(await page.locator("[role=dialog] label:has-text('pdf-reader') input").isChecked(), "every skill is ticked by default")
+    await page.click("button[aria-label='New Agent']")
+    check((await page.locator("[role=dialog] label:has-text('pdf-reader')").count()) === 0, "the dialog does not list skills: they are given in conversation")
     await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
-    await page.fill("[role=dialog] label:has-text('What is it for') input", "Plan trips")
+    await page.click("[role=dialog] [role=radio][aria-label='Icon 🦊']")
+    // The model is chosen from what VoxLoom lists, the default picked; never typed.
+    const modelSelect = page.locator("[role=dialog] label:has-text('Model') select")
+    await modelSelect.waitFor({ timeout: 15_000 })
+    const options = await modelSelect.locator("option").allInnerTexts()
+    check(options.length === 2 && options.filter((text) => text.endsWith("(default)")).length === 1 && (await page.locator("[role=dialog] input:not([type=radio])").count()) === 1, "the dialog offers the two models, the default picked, and no model text field")
+    const pinnedId = await modelSelect.locator("option:not(:checked)").getAttribute("value")
+    await modelSelect.selectOption(pinnedId!)
     await page.click("[role=dialog] button.primary:has-text('Create')")
     await page.waitForSelector(".agents button:has-text('Scout')", { timeout: 60_000 })
     check((await page.locator("[role=dialog]").count()) === 0, "the dialog closes when the Agent is complete")
     check((await page.locator(".agents .row.agent.selected").innerText()).includes("Scout"), "the new Agent is in the rail and selected")
+    check((await page.locator(".agents .row.agent.selected .agent-icon").innerText()) === "🦊" && (await page.locator(".conversation-header .header-icon").innerText()) === "🦊", "the picked icon shows in the rail and the conversation header")
+    const headerModel = page.locator(".conversation-header select[aria-label='Model']")
+    await headerModel.waitFor({ timeout: 15_000 })
+    check((await headerModel.inputValue()) === pinnedId, "the header shows the model chosen in the dialog")
+    await headerModel.selectOption("")
+    await page.waitForFunction(async (ref) => ((await (window as any).flybots.agents("voxloom")).value as Array<{ name: string; model?: { kind: string } }>).find((a) => a.name === ref)?.model?.kind === "default", "Scout", { timeout: 30_000 })
+    await page.waitForFunction(() => (document.querySelector(".conversation-header select[aria-label='Model']") as HTMLSelectElement | null)?.value === "", undefined, { timeout: 15_000 })
+      .catch(async () => { throw new Error(`the header did not show Default; error: ${await page.locator(".header-model-error").allInnerTexts()}`) })
+    check((await page.locator(".header-model-error").count()) === 0, "switching to Default in the header lets the Agent follow the default model")
     // The conversation opens in setup mode: a visible hint, a one-click start, nothing sent yet.
     await page.waitForSelector(".setup-hint:has-text('Scout is getting to know you')", { timeout: 15_000 })
     check((await page.locator(".bubble.user").count()) === 0, "nothing was sent automatically")
     check(await page.locator(".setup-start button:has-text('Start setup')").isEnabled(), "Start setup is offered as one click")
     check((await page.locator(".management-switch").count()) === 1, "the management switch is shown for this VoxLoom")
-    // The skills step was approved by the Create click: nothing waits in the inbox.
+    // Creating an Agent proposes nothing: no Change waits in the inbox.
     const pending = await page.evaluate(async () => ((await (window as any).flybots.changes("voxloom")).value as unknown[]).length)
-    check(pending === 0, "the skills Change was approved with the dialog's Create click: nothing is pending")
+    check(pending === 0, "creating the Agent left no Change pending")
     // Starting setup sends the one fixed sentence (the run ends at the missing model: no model ever answers here).
     await page.click(".setup-start button:has-text('Start setup')")
     await page.waitForSelector(".bubble.user:has-text('You are brand new')", { timeout: 15_000 })

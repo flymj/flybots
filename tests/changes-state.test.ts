@@ -161,8 +161,8 @@ describe("the app state", () => {
 })
 
 describe("management in the header and on a turn", () => {
-  const voxloom = (management: boolean): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management, changes: management, hostApprovals: management, librarySkills: management, changeFields: management }, removable: false, hasKey: false })
-  const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false }, removable: true, hasKey: false }
+  const voxloom = (management: boolean): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management, changes: management, hostApprovals: management, librarySkills: management, changeFields: management, activity: false, models: false }, removable: false, hasKey: false })
+  const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, models: false }, removable: true, hasKey: false }
 
   test("default on; off when the conversation is in the list", () => {
     expect(managementHeader(voxloom(true), [], "c1")).toEqual({ kind: "switch", on: true })

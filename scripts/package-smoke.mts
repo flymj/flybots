@@ -1,6 +1,7 @@
 // Smoke test of the Linux package: unpack the tar.gz into a temp dir, run its install.sh into a temp HOME, start the
 // INSTALLED app through its launcher under xvfb and look at it with Playwright (run with node, like `bun run e2e`):
 //   - the window loads from app.asar; the sidecar is the bundled VoxLoom, its checksum was verified, the status line says so;
+//   - a fresh install opens on the welcome (add a model provider), and the bundled VoxLoom lists its (no) models;
 //   - Settings -> launch at login writes the XDG autostart entry for the installed launcher, and reads it back;
 //   - `--hidden` keeps the window away when a tray exists; the About text names the bundled VoxLoom;
 //   - a tampered bundled binary is refused (explicit failed state) and never runs;
@@ -84,6 +85,19 @@ try {
     check((await hook(first.app, "sidecarBinary")) === join(app, "resources", "voxloom", "voxloom"), "the sidecar resolver picked the bundled binary")
     const view = await hook(first.app, "sidecarView")
     check(view.state === "running" && view.bundled !== undefined && view.bundled.version === manifest.version, "its checksum was verified (state running, bundled version from the manifest)")
+    // The first run as a new user sees it: VoxLoom came with the app, and the one step left is a model provider.
+    const welcome = first.page.locator(".card.welcome")
+    await welcome.waitFor({ timeout: 60_000 })
+    const welcomeText = (await welcome.innerText()).replace(/\s+/gu, " ")
+    check(welcomeText.includes("came with Flybots") && (await welcome.locator("button:has-text('Add a model provider')").count()) === 1, `a fresh install opens on the welcome: VoxLoom came with Flybots, add a model provider ("${welcomeText.slice(0, 160)}")`)
+    const listed = await first.page.evaluate(async () => await (window as any).flybots.listModels("voxloom"))
+    check(listed.ok === true && listed.value.status === "listed" && listed.value.models.length === 0, "the bundled VoxLoom lists its models, and there are none yet")
+    await welcome.locator("button:has-text('Add a model provider')").click()
+    await first.page.waitForSelector("[role=dialog] input", { timeout: 30_000 })
+    check((await first.page.locator("[role=dialog] input[type=password]").count()) === 0, "the welcome's button opens the Add a model provider form, which never asks for the key in the page")
+    await first.page.locator("[role=dialog] input").first().focus()
+    await first.page.keyboard.press("Escape")
+    await first.page.waitForSelector("[role=dialog]", { state: "detached", timeout: 10_000 })
     const about = await hook(first.app, "about")
     check(about.message === `Flybots ${version}` && about.detail.includes("Electron ") && about.detail.includes("contract revision") && about.detail.includes(`Bundled VoxLoom: ${manifest.version ?? "version unknown"}`) && !about.detail.includes("running from source"), `About reports the versions and the bundled VoxLoom (${about.detail.split("\n").join(" / ")})`)
 

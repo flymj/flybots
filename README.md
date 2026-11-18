@@ -18,7 +18,9 @@ signing or notarization, and no Windows build. See `docs/release.md`.
   `voxloom up --exit-with-parent --json` for you and stops it when it quits; a VoxLoom you started yourself is used as it
   is and is never stopped.
 - A VoxLoom login on this machine (`voxloom up` creates the owner and a local key; `voxloom login` if the app says so)
-  and a shared model (the status line shows the `provisions add-provider` command when it is missing).
+  and a model provider. On a fresh install the chat opens on a welcome that offers *Add a model provider…* (the key is typed in a
+  separate secure window and goes to VoxLoom only); the status line offers the same, with the `provisions add-provider` command as
+  the terminal way.
 - Bun 1.3.14 (`.bun-version`) for install, test and build; Node 22.6+ only for `bun run e2e`.
 
 The app's own files live in its user-data directory (`~/.config/Flybots` on Linux; `FLYBOTS_USER_DATA` moves it):
@@ -36,6 +38,12 @@ setting, `FLYBOTS_VOXLOOM_BIN`, the bundled one (checksum verified), `voxloom` o
 
 - **Chat window.** Bots on the left (the local VoxLoom and any A2A bots you added), their Agents, conversations; streamed
   answers, questions, approvals (VoxLoom only), cancel. The rail's *Chat / Bots / Settings* switch the view.
+- **Steps of an answer.** With a VoxLoom that reports them (Agent API capability `activity`, SDK 1.4.4), each answer has its
+  steps above it: the model's thinking, each tool it used (open a row for the input and the result), what the Agent wrote
+  along the way, and a card for every call to another Agent (who was asked, what, what came back, and that Agent's own
+  steps inside). Open while the run is going, folded to one line (*Worked for 12s · 3 tool calls · asked Researcher*) when
+  it is done; an earlier answer shows *Show steps*. The steps are the owner's own record on that VoxLoom and are read through
+  the main process, bounded and as text. An older VoxLoom, a usage key and an A2A bot show the answer as before.
 - **Quick ask.** A small always-on-top window on a global shortcut (default `CommandOrControl+Shift+Space`). Type, Enter,
   the answer streams in place; Enter again continues the same conversation (one per bot/Agent, remembered across
   restarts); *New* starts a fresh one; Esc hides it (a run in progress keeps running; cancel it with *Cancel*). A selector
@@ -47,7 +55,13 @@ setting, `FLYBOTS_VOXLOOM_BIN`, the bundled one (checksum verified), `voxloom` o
   `selection` context item labelled `clipboard`. The window shows only the character count, never the text. More than
   32 000 characters is refused with a message (nothing is cut); an empty clipboard is refused too. For an A2A bot the
   SDK renders the item into the message text.
-- **Bots (A2A).** *Bots* lists them, adds (name, address, optional key), tests (reads the agent card, bounded to 10 s; with
+- **Bots.** The small **+** next to VoxLoom in the left panel (or *Create a bot* on the Bots page) makes one in your own
+  VoxLoom: a name, an icon and, when VoxLoom has more than one, which of your models it uses (the default is picked; models are
+  only ever chosen from the list VoxLoom gives, never typed), and no address and no key. Its first conversation opens in setup mode, and what it
+  is for, how it talks and what it may use are settled there. The icon is this app's own (one of a fixed list, kept in
+  `settings.json`); press it in the conversation header to pick another. The header's *Model* changes an
+  Agent's model later: *Default* follows your default model, also when it changes; any other choice pins that model. A bot that runs somewhere else is connected under *Connect a bot that runs somewhere else (advanced)*, which is the
+  only place an A2A address is asked for. *Bots* lists them, adds a connected one (name, address, optional key), tests (reads the agent card, bounded to 10 s; with
   a key it also makes one harmless authenticated call, because most cards are public) and removes (with confirmation;
   the key goes too). An A2A bot shows what its card allows: answers arrive as whole messages (no token streaming), there is
   no approval card (a question card works), no conversation list: chats live in the window for this session and the bot
@@ -134,8 +148,8 @@ is told in words how to fix it.
   each knowledge description as "not available here" (content never travels: set the knowledge up again in VoxLoom and attach
   it), warnings, and the unsigned-integrity line. *Import* sends the handle and the plan's digest; the Agent is always a NEW one
   in your account and appears in the rail, selected. If the plan changed in the meantime (the file or this installation), the
-  new plan is shown with a notice and nothing is imported until you confirm again. There is no model picker (the Agent API
-  exposes no model list to the app) and no knowledge mapping (VoxLoom's local KB references are not listed either): the plan's
+  new plan is shown with a notice and nothing is imported until you confirm again. There is no model picker on import (change the imported
+  Agent's model in its conversation header afterwards) and no knowledge mapping (VoxLoom's local KB references are not listed either): the plan's
   substitutions are shown and accepted as they are, and knowledge is re-bound in VoxLoom.
 
 ## Commands
