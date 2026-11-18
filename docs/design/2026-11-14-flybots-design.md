@@ -258,9 +258,12 @@ Renderer: the New Agent dialog's *Model* (a select with the default picked, one 
 follows the default when it changes; another choice pins it and mints a new submission. Never a free-text model field. The conversation
 header's *Model* select (`state/agent-model.ts`, `hooks/use-agent-model.ts`): *Default (now X)* and every listed model; a pinned model the
 server no longer lists stays visible, marked and not choosable. `state/welcome.ts` + `components/Welcome.tsx`: while the local VoxLoom
-runs signed in with `ready.model === "missing"`, the empty chat is replaced by a welcome that says VoxLoom came with the app, offers
-*Add a model provider…* (or the terminal command) and the Console. `voxloom up` already creates the owner's first Agent, so a model is the
-only first-run step.
+runs signed in with `ready.model === "missing"`, the welcome appears even if the first Agent is already selected.
+A fresh bundled VoxLoom shows models reported by Ollama and LM Studio at their default loopback ports. The main process does a
+bounded, credential-free catalog read and checks the selection again before creating the operator-only `use_discovered_local_model`
+Change. The renderer can select a service and model ID. The backend fixes the provider endpoint and checks under the provisions lock
+that the choice will not overwrite a provider or replace a default. Manual provider setup and the Console are available from the welcome.
+A configured default goes directly to chat. The package includes the engine and `voxloom up` creates the first Agent.
 
 Verified: unit tests (`tests/model-choice.test.ts`, the model blocks of `tests/new-agent.test.ts`); VoxLoom's
 `tests/agent-api-models.test.ts`; `tests/integration-models.test.ts` against a real `voxloom up`: no model → an empty list, a provider with

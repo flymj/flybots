@@ -264,6 +264,8 @@ span.header-icon { border: 1px solid transparent; }
 /* the first-run welcome (components/Welcome.tsx) */
 .card.welcome { max-width: 560px; margin: 64px auto; padding: 18px 22px; }
 .card.welcome h2 { margin: 0 0 8px; font-size: 18px; }
+.welcome-models { margin: 12px 0; }
+.welcome-models select { width: 100%; }
 .welcome-terminal { margin: 10px 0; }
 .welcome-terminal summary { cursor: pointer; color: var(--muted); }
 

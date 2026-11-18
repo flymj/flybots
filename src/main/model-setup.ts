@@ -3,13 +3,15 @@
 // Change, and opens the secure-input window for the key. The page never names a tool. After the Change applied it says what
 // happened to VoxLoom's executor (refresh, restart or what the user must do).
 import { AgentApiError, type AgentBackend, type ChangeTool } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { ModelAddedView, ModelAddOutcome, ModelAddValues, ModelFieldSpec, ModelSpecOutcome } from "../shared/model.ts"
-import type { BackendRegistry } from "./backends.ts"
+import type { LocalModelChoice, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelFieldSpec, ModelSpecOutcome } from "../shared/model.ts"
+import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
+import { discoverModelsAt } from "./local-models.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 
 /** The catalog tool behind Add a model. Named here, in the main process only; it never crosses to the page. */
 export const ADD_MODEL_TOOL = "add_model_provider"
+const USE_LOCAL_MODEL_TOOL = "use_discovered_local_model"
 export const NEEDS_NEWER_MODELS = "Adding a model from Flybots needs a newer VoxLoom (Agent API 1.4.3). Update it with: voxloom update"
 export const NOT_OPERATOR = "This VoxLoom login cannot add model providers (it needs the owner's operator login). Sign in as the owner (voxloom login), or add one in the VoxLoom Console."
 
@@ -38,6 +40,42 @@ export class ModelSetup {
   readonly #sidecar: SidecarManager
 
   constructor(deps: { registry: BackendRegistry; secure: SecureInput; sidecar: SidecarManager }) { this.#registry = deps.registry; this.#secure = deps.secure; this.#sidecar = deps.sidecar }
+
+  async #checkLocalSetup(): Promise<void> {
+    const view = this.#sidecar.view
+    if (view.state !== "running" || view.bundled === undefined || view.ready?.model !== "missing") {
+      throw new AgentApiError("unsupported", "Local model setup is available when the bundled VoxLoom needs its first default model.", 0)
+    }
+    const supported = await this.#registry.call(LOCAL_VOXLOOM_ID, async backend =>
+      (await backend.listChangeTools?.())?.some(tool => tool.name === USE_LOCAL_MODEL_TOOL && tool.scope === "operator" && tool.tier === "confirm" && tool.fields.length === 0))
+    if (!supported) throw new AgentApiError("unsupported", "This VoxLoom login cannot set up a discovered model. Sign in as its operator or connect a provider manually.", 0)
+  }
+
+  async discoverLocal(): Promise<LocalModelChoice[]> {
+    await this.#checkLocalSetup()
+    return (await Promise.all([discoverModelsAt("ollama"), discoverModelsAt("lm-studio")])).flat()
+  }
+
+  async useLocal(choice: LocalModelChoice): Promise<ModelAddedView> {
+    await this.#checkLocalSetup()
+    if (!(await discoverModelsAt(choice.service)).some(candidate => candidate.model === choice.model)) {
+      throw new AgentApiError("not_found", "That model is no longer listed by its local service. Check that the service is running and scan again.", 0)
+    }
+    await this.#registry.call(LOCAL_VOXLOOM_ID, async backend => {
+      if (backend.createChange === undefined || backend.decideChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_MODELS, 0)
+      const { change } = await backend.createChange({ tool: USE_LOCAL_MODEL_TOOL, args: { ...choice } })
+      const expected = change.tool === USE_LOCAL_MODEL_TOOL && change.state === "pending" && change.fields?.length === 0
+        && change.items.length === 2 && change.items.some(item => item.key === "service" && item.after === choice.service)
+        && change.items.some(item => item.key === "model" && item.after === choice.model)
+      if (!expected) {
+        if (change.state === "pending") await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+        throw new AgentApiError("proposal_changed", "VoxLoom's proposed change did not match the selected local model. Choose it again.", 0)
+      }
+      const decided = await backend.decideChange(change.changeId, { decision: "approve", digest: change.digest })
+      if (decided.state !== "applied") throw new AgentApiError(decided.failure?.code ?? "not_applied", decided.outcome ?? "VoxLoom could not use this model. Scan again or connect a provider manually.", 0)
+    })
+    return this.afterApplied()
+  }
 
   async #tool(botId: string): Promise<{ status: "ready"; tool: ChangeTool } | { status: "unsupported"; reason: string }> {
     const features = await this.#registry.features(botId, { fresh: true })

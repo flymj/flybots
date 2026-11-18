@@ -1,18 +1,78 @@
+import { useCallback, useEffect, useState } from "react"
+import type { LocalModelChoice } from "../../shared/model.ts"
 import type { Welcome } from "../state/welcome.ts"
 
-/** The first-run card (state/welcome.ts): add a model provider, and where the rest of VoxLoom is. */
+const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" }
+
+function DiscoveredModels() {
+  const [models, setModels] = useState<LocalModelChoice[] | null>(null)
+  const [selected, setSelected] = useState("")
+  const [applying, setApplying] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [scan, setScan] = useState(0)
+  useEffect(() => {
+    let active = true
+    void window.flybots.discoverLocalModels().then(result => {
+      if (!active) return
+      setModels(result.ok ? result.value : [])
+      if (!result.ok) setProblem(result.error.message)
+    }).catch(() => {
+      if (active) {
+        setModels([])
+        setProblem("Could not scan for local models. Try again or connect a provider.")
+      }
+    })
+    return () => { active = false }
+  }, [scan])
+  const rescan = useCallback(() => {
+    setModels(null)
+    setSelected("")
+    setProblem(null)
+    setScan(value => value + 1)
+  }, [])
+  const selectedModel = selected === "" ? undefined : models?.[Number(selected)]
+  async function useSelectedModel() {
+    if (selectedModel === undefined || applying) return
+    setApplying(true)
+    setProblem(null)
+    try {
+      const result = await window.flybots.useLocalModel(selectedModel)
+      if (!result.ok) setProblem(result.error.message)
+    } catch {
+      setProblem("Could not finish model setup. Check the VoxLoom status and try again.")
+    } finally {
+      setApplying(false)
+    }
+  }
+  return <section aria-label="Local models" className="welcome-models">
+    {models === null && <p role="status">Looking for models in Ollama and LM Studio…</p>}
+    {models?.length === 0 && problem === null && <p role="status">No models found. Start Ollama or the LM Studio local server with a model available, then scan again.</p>}
+    {models !== null && models.length > 0 && <label className="field">Models found on this computer
+      <select value={selected} onChange={event => setSelected(event.target.value)} disabled={applying}>
+        <option value="">Choose a model</option>
+        {models.map((choice, index) => <option key={`${choice.service}/${choice.model}`} value={index}>{serviceLabels[choice.service]} · {choice.model}</option>)}
+      </select>
+    </label>}
+    {problem !== null && <p className="note warn" role="alert">{problem}</p>}
+    {models !== null && <div className="choices">
+      {models.length > 0 && <button className="primary" type="button" disabled={selectedModel === undefined || applying} onClick={() => { void useSelectedModel() }}>{applying ? "Setting up…" : "Use this model"}</button>}
+      <button className="quiet" type="button" disabled={applying} onClick={rescan}>Scan again</button>
+    </div>}
+  </section>
+}
+
 export function WelcomeCard({ welcome, onAddModel, onOpenConsole }: { welcome: Welcome; onAddModel?: (() => void) | undefined; onOpenConsole(): void }) {
   const button = welcome.addModel && onAddModel !== undefined
   return (
     <section className="card welcome" aria-label={welcome.title}>
       <h2>{welcome.title}</h2>
       <p className="card-text">{welcome.text}</p>
-      {button && <div className="choices"><button className="primary" onClick={onAddModel}>Add a model provider…</button></div>}
+      {welcome.discoverModels && <DiscoveredModels />}
+      {button && <div className="choices"><button className={welcome.discoverModels ? "quiet" : "primary"} onClick={onAddModel}>{welcome.discoverModels ? "Connect a provider manually…" : "Add a model provider…"}</button></div>}
       <details className="welcome-terminal" open={!button}>
         <summary>{button ? "Or add it in a terminal" : "In a terminal"}</summary>
         <pre className="command">{welcome.command}</pre>
       </details>
-      <p className="muted">Then your first bot is ready to talk to, and you can create more from the + next to VoxLoom. Everything else VoxLoom can do (knowledge, schedules, channels, sharing) is in its Console.</p>
       {welcome.console && <div className="choices"><button className="quiet" onClick={onOpenConsole}>Open the VoxLoom Console</button></div>}
     </section>
   )

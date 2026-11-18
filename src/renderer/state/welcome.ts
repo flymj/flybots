@@ -9,6 +9,7 @@ export interface Welcome {
   text: string
   /** The in-app Add a model provider button is offered (the server can take a model from Flybots). */
   addModel: boolean
+  discoverModels: boolean
   /** The terminal way: the only way when the button is not offered, and named as the alternative when it is. */
   command: string
   /** The VoxLoom Console can be opened, for everything Flybots does not show. */
@@ -25,8 +26,11 @@ export function welcome(status: AppStatus | null, bot: BotView | null, options: 
   if ((sidecar.state !== "running" && sidecar.state !== "attached") || status.login === "not_logged_in") return null
   if (sidecar.ready?.model !== "missing") return null
   const engine = sidecar.bundled !== undefined ? "VoxLoom, the engine your bots run on, came with Flybots and is running." : "VoxLoom, the engine your bots run on, is running."
+  const discoverModels = sidecar.state === "running" && sidecar.bundled !== undefined && bot.capabilities.changes && bot.capabilities.changeFields
   const step = options.canAddModel
-    ? "One step is left: add a model provider (its address, the models you want, and an API key). The key is typed in a separate secure window and goes straight to VoxLoom; Flybots never keeps it."
+    ? discoverModels
+      ? "Choose a model for your first Agent. You can use a model found on this computer or connect a provider through a secure window."
+      : "Connect a model provider to start chatting. Enter its API key in the secure window when prompted."
     : "One step is left: add a model provider. This VoxLoom cannot take one from Flybots, so run the command below in a terminal, then restart Flybots."
-  return { title: WELCOME_TITLE, text: `${engine} ${step}`, addModel: options.canAddModel, command: modelFixCommand(status.dataDir), console: status.consoleAvailable }
+  return { title: WELCOME_TITLE, text: `${engine} ${step}`, discoverModels, addModel: options.canAddModel, command: modelFixCommand(status.dataDir), console: status.consoleAvailable }
 }

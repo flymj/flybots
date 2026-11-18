@@ -358,6 +358,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return deps.models.spec(botId)
     }),
+    [CHANNELS.modelsDiscover]: handler(CHANNELS.modelsDiscover, () => deps.models.discoverLocal()),
+    [CHANNELS.modelsUseLocal]: handler(CHANNELS.modelsUseLocal, (choice) => deps.models.useLocal(choice)),
     [CHANNELS.modelsAdd]: handler(CHANNELS.modelsAdd, ({ botId, values }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return deps.models.add(botId, values)

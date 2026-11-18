@@ -88,9 +88,10 @@ describe("the first-run welcome", () => {
     expect(shown.title).toBe(WELCOME_TITLE)
     expect(shown.text).toContain("came with Flybots")
     expect(shown.text).toContain("secure window")
-    expect(shown).toMatchObject({ addModel: true, console: true })
+    expect(shown).toMatchObject({ addModel: true, console: true, discoverModels: true })
     expect(shown.command).toContain("provisions add-provider")
     const { bundled: _bundled, ...unbundled } = status().sidecar
+    expect(welcome({ ...status(), sidecar: unbundled }, bot, { canAddModel: true })?.discoverModels).toBe(false)
     expect(welcome({ ...status(), sidecar: unbundled }, bot, { canAddModel: false })!.text).toContain("restart Flybots")
   })
 

@@ -8,7 +8,7 @@ import type { AgentExchangeView } from "./model.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
-import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ImeAssetView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ImeAssetView, LocalModelChoice, ManagementSwitches, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -101,6 +101,8 @@ export const CHANNELS = {
   onboardingList: "flybots:onboarding.list",
   onboardingSet: "flybots:onboarding.set",
   modelsSpec: "flybots:models.spec",
+  modelsDiscover: "flybots:models.discover",
+  modelsUseLocal: "flybots:models.useLocal",
   modelsAdd: "flybots:models.add",
   modelsList: "flybots:models.list",
   secureOpen: "flybots:secure.open",
@@ -188,6 +190,8 @@ export interface Payloads {
   [CHANNELS.onboardingSet]: { conversationId: string; on: boolean }
   /** The Add a model form, built from what the server says the tool takes. */
   [CHANNELS.modelsSpec]: { botId: string }
+  [CHANNELS.modelsDiscover]: undefined
+  [CHANNELS.modelsUseLocal]: LocalModelChoice
   /** The non-secret arguments. The page never names a tool: this call is the one Change the main process creates, then it opens the secure-input window for the key. */
   [CHANNELS.modelsAdd]: { botId: string; values: ModelAddValues }
   /** The models a new Agent can be given (ids and labels only). */
@@ -250,6 +254,8 @@ export interface Responses {
   [CHANNELS.onboardingList]: OnboardingState
   [CHANNELS.onboardingSet]: OnboardingState
   [CHANNELS.modelsSpec]: ModelSpecOutcome
+  [CHANNELS.modelsDiscover]: LocalModelChoice[]
+  [CHANNELS.modelsUseLocal]: ModelAddedView
   [CHANNELS.modelsAdd]: ModelAddOutcome
   [CHANNELS.modelsList]: ModelListOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
@@ -287,6 +293,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.secureOpen]: MAIN,
+  [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
   [CHANNELS.imeAsset]: BOTH,
@@ -598,6 +605,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
   },
   [CHANNELS.modelsSpec]: (raw) => ({ botId: opaque(record(raw, "models.spec", ["botId"]).botId, "botId") }),
+  [CHANNELS.modelsDiscover]: () => undefined,
+  [CHANNELS.modelsUseLocal]: (raw) => {
+    const { service, model } = record(raw, "models.useLocal", ["service", "model"])
+    if (service !== "ollama" && service !== "lm-studio") throw new IpcValidationError("Unknown local model service.")
+    return { service, model: text(model, "model", 200) }
+  },
   [CHANNELS.modelsAdd]: (raw) => { const r = record(raw, "models.add", ["botId", "values"]); return { botId: opaque(r.botId, "botId"), values: modelValues(r.values) } },
   [CHANNELS.modelsList]: (raw) => ({ botId: opaque(record(raw, "models.list", ["botId"]).botId, "botId") }),
   [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
@@ -682,6 +695,8 @@ export interface FlybotsApi {
   setOnboarding(conversationId: string, on: boolean): Promise<Result<OnboardingState>>
   /** Add a model (design D4): the form's fields as the server describes them, then the non-secret values. The key is typed in the secure-input window, never here. */
   modelSpec(botId: string): Promise<Result<ModelSpecOutcome>>
+  discoverLocalModels(): Promise<Result<LocalModelChoice[]>>
+  useLocalModel(choice: LocalModelChoice): Promise<Result<ModelAddedView>>
   addModel(botId: string, values: ModelAddValues): Promise<Result<ModelAddOutcome>>
   /** The models a new Agent can be given, or why this server cannot say. */
   listModels(botId: string): Promise<Result<ModelListOutcome>>

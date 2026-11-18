@@ -393,6 +393,8 @@ export interface ModelFieldSpec {
 }
 /** The Add a model form, or why this server cannot offer it. `secretLabel`: what the server calls the key it will ask for in the secure window. */
 export type ModelSpecOutcome = { status: "ready"; fields: ModelFieldSpec[]; secretLabel: string } | { status: "unsupported"; reason: string }
+export type LocalModelService = "ollama" | "lm-studio"
+export interface LocalModelChoice { service: LocalModelService; model: string }
 /** One model a new Agent can use, as the main process projects VoxLoom's model list: an id, the label to show, and whether it is the default. Never an endpoint or a key. */
 export interface ModelChoiceView { id: string; label: string; isDefault: boolean }
 /**
