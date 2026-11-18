@@ -288,6 +288,14 @@ export function App() {
     }
     const inputId = crypto.randomUUID()
     const result = await window.flybots.steer(botId, active.runId, { inputId, message: text })
+    if (result.ok && typeof result.value === "object") {
+      const key = `run:${result.value.run.runId}`
+      chatDispatch({ type: "reconciled", run: result.value.previous })
+      chatDispatch({ type: "sending", key, input: text })
+      chatDispatch({ type: "started", key, run: result.value.run })
+      void refreshConversations()
+      return true
+    }
     if (!result.ok || result.value !== "accepted") {
       const message = !result.ok ? "Could not confirm delivery to this run. Check the conversation before sending again."
         : result.value === "unsupported" ? "This bot cannot accept messages during a run. Your draft is ready to send when it finishes."

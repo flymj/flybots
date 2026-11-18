@@ -202,7 +202,14 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => toRunView(await registry.call(botId, (backend) => backend.getRun(runId)), await registry.features(botId))),
     [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => toRunView(await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message })), await registry.features(botId))),
     [CHANNELS.runsSteer]: handler(CHANNELS.runsSteer, ({ botId, runId, inputId, message }) => registry.call(botId, async backend => {
-      if (backend.steer === undefined || (await backend.meta()).capabilities.steer !== true) return "unsupported" as const
+      const { capabilities } = await backend.meta()
+      if (capabilities.deliverySteer === true && backend.steerDelivery !== undefined) {
+        const receipt = await backend.steerDelivery(runId, { inputId, message })
+        if (receipt.status !== "continued") return receipt.status
+        const features = await registry.features(botId)
+        return { previous: toRunView(receipt.previous, features), run: toRunView(receipt.run, features) }
+      }
+      if (backend.steer === undefined || capabilities.steer !== true) return "unsupported" as const
       return await backend.steer(runId, { inputId, message })
     })),
     [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision }) => {

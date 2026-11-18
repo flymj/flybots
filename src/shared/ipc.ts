@@ -219,7 +219,7 @@ export interface Responses {
   [CHANNELS.runsAttach]: null
   [CHANNELS.runsGet]: RunViewModel
   [CHANNELS.runsReply]: RunViewModel
-  [CHANNELS.runsSteer]: "accepted" | "deferred" | "unsupported"
+  [CHANNELS.runsSteer]: "accepted" | "deferred" | "unsupported" | { previous: RunViewModel; run: RunViewModel }
   [CHANNELS.runsApprove]: RunViewModel
   [CHANNELS.runsCancel]: RunViewModel
   [CHANNELS.runsActivity]: RunActivityView

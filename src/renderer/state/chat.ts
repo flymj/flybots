@@ -148,7 +148,7 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
  */
 function applyView(turn: Turn, run: RunViewModel): Turn {
   const status = isTerminalTurn(turn.status) ? turn.status : statusOfView(run.status)
-  const answer = turn.streamEnded && status === "completed" && !hasAnswer(turn.answer) && run.resultText ? applyCommit(turn.answer, "result", run.resultText, false, run.completedAt) : turn.answer
+  const answer = turn.streamEnded && (status === "completed" || status === "cancelled") && !hasAnswer(turn.answer) && run.resultText ? applyCommit(turn.answer, "result", run.resultText, false, run.completedAt) : turn.answer
   const question = status === "waiting_input" ? (turn.question ?? (run.question === null ? null : { text: run.question, choices: [] })) : null
   return { ...turn, run, status, answer, question, failure: turn.failure ?? (turn.streamEnded && status === "failed" ? { code: "failed" } : null) }
 }
@@ -190,9 +190,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return action.run === null ? base : applyView(base, action.run)
     })
     case "reconciled": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => {
-      if (!isTerminalStatus(action.run.status) || (turn.streamEnded && isTerminalTurn(turn.status))) return turn
+      if (!isTerminalStatus(action.run.status) || (turn.streamEnded && isTerminalTurn(turn.status) && (action.run.status !== "cancelled" || action.run.resultText === null))) return turn
       let answer: AnswerState = { ...turn.answer, pending: [] }
-      if (action.run.status === "completed" && action.run.resultText !== null) {
+      if ((action.run.status === "completed" || action.run.status === "cancelled") && action.run.resultText !== null) {
         const progress = answer.blocks.filter(block => block.progress)
         answer = applyCommit({ ...emptyAnswer, blocks: progress, commits: progress }, "result", action.run.resultText, false, action.run.completedAt)
       }

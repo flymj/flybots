@@ -112,7 +112,7 @@ function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals
         <ApprovalCard run={turn.run} busy={busy} consoleAvailable={status?.consoleAvailable === true}
           onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision) => actions.decide(turn, id, decision)} onOpenConsole={actions.openConsole} />
       )}
-      {turn.status === "cancelled" && <p className="note">Cancelled.</p>}
+      {turn.status === "cancelled" && <p className="note">{turn.run?.resultText ? "Interrupted." : "Cancelled."}</p>}
       {failure !== null && (
         <div className="card failure" role="alert"><p className="card-text">{failure.title}</p>{failure.fix !== undefined && <pre className="command">{failure.fix}</pre>}</div>
       )}

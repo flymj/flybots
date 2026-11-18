@@ -355,3 +355,24 @@ describe("chat reducer: a run view that is ahead of its events", () => {
     expect(runsToFollow(s)).toEqual([])
   })
 })
+
+test("an interruption snapshot keeps the previous prefix above the new turn even after a terminal event", () => {
+  const prior = view({ status: "cancelled", resultText: "Already spoken." })
+  const next = view({ runId: "r2", status: "running" })
+  const state = run([
+    { type: "sending", key: "one", input: "Original request" },
+    { type: "started", key: "one", run: view({ status: "running" }) },
+    { type: "event", runId: "r1", event: ev(1, { kind: "body.delta", outputId: "reply", delta: "Already" }) },
+    { type: "event", runId: "r1", event: ev(2, { kind: "terminal", code: "cancelled" }) },
+    { type: "end", runId: "r1", run: null, error: null },
+    { type: "reconciled", run: prior },
+    { type: "sending", key: "two", input: "New direction" },
+    { type: "started", key: "two", run: next },
+    { type: "event", runId: "r2", event: ev(1, { kind: "body.delta", outputId: "new", delta: "Following you." }) },
+  ])
+  expect(state.turns.map(turn => [turn.input, ...text(turn.answer)])).toEqual([
+    ["Original request", "answer:Already spoken."],
+    ["New direction", "answer~:Following you."],
+  ])
+  expect(runsToFollow(state)).toEqual(["r2"])
+})
