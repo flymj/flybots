@@ -16,8 +16,12 @@ import { SettingsService } from "../src/main/settings-service.ts"
 import { AGENT_NAME_MAX, PURPOSE_MAX, starterPersona } from "../src/main/starter-persona.ts"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, IpcValidationError, MAX_SKILLS, parsers } from "../src/shared/ipc.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT, ONBOARDING_INSTRUCTIONS_TOOL, ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL, ONBOARDING_NOTE_MAX } from "../src/shared/onboarding.ts"
+import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../src/shared/conversation-style.ts"
 import type { NewAgentOutcome, RunStartView, SkillsListOutcome } from "../src/shared/model.ts"
 import { secureDeps, changeInfo, FakeA2aBackend, FakeBackend, FakeBot, FakeCreationBackend, runView } from "./fakes.ts"
+
+/** The base conversation style the main process attaches to every VoxLoom run. */
+const STYLE = { kind: "note" as const, label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }
 
 const value = <T>(result: unknown): T => { const r = result as { ok: boolean; value: T; error?: unknown }; if (!r.ok) throw new Error(`not ok: ${JSON.stringify(r.error)}`); return r.value }
 const failure = (result: unknown): { code: string; message: string } => { const r = result as { ok: boolean; error: { code: string; message: string } }; if (r.ok) throw new Error("expected a failure"); return r.error }
@@ -368,7 +372,7 @@ describe("setup mode in the main process (design D8)", () => {
     expect(started.management).toEqual({ asked: true })
     expect(started.onboarding).toBe(true)
     expect(backend.starts[0]!.management).toBe(true)
-    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }])
+    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, STYLE])
   })
 
   test("every run of the conversation carries it; another conversation, the quick-ask window and an A2A bot never do", async () => {
@@ -376,12 +380,12 @@ describe("setup mode in the main process (design D8)", () => {
     const s = setup(backend)
     await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
     await start(s, "c1"); await start(s, "c1")
-    expect(backend.starts.map((run) => run.context?.length)).toEqual([1, 1])
+    expect(backend.starts.map((run) => run.context?.length)).toEqual([2, 2])
     await start(s, "c2")
-    expect(backend.starts[2]!.context).toBeUndefined()
+    expect(backend.starts[2]!.context).toEqual([STYLE])
     const quick = value<RunStartView>(await start(s, "c1", {}, "quick"))
     expect(quick.onboarding).toBe(false)
-    expect(backend.starts[3]!.context).toBeUndefined()
+    expect(backend.starts[3]!.context).toEqual([STYLE])
     const peer = setup(new FakeA2aBackend(), "a2a")
     await peer.store.update((raw) => { raw.onboarding = ["c1"] })
     const run = value<RunStartView>(await peer.call(CHANNELS.runsStart, { botId: "peer", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation: "c1" }))
@@ -404,7 +408,7 @@ describe("setup mode in the main process (design D8)", () => {
     const started = value<RunStartView>(await start(s, "c1", { management: false }))
     expect(started.management).toEqual({ asked: false, reason: "switch_off" })
     expect(started.onboarding).toBe(false)
-    expect(backend.starts[0]!.context).toBeUndefined()
+    expect(backend.starts[0]!.context).toEqual([STYLE])
   })
 
   test("approving an instructions Change that a run of the conversation proposed ends setup mode; other Changes and rejections do not", async () => {

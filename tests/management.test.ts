@@ -11,6 +11,7 @@ import { decideManagement } from "../src/main/management.ts"
 import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
+import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../src/shared/conversation-style.ts"
 import type { RunStartView } from "../src/shared/model.ts"
 import { secureDeps, FakeA2aBackend, FakeBackend, FakeBot } from "./fakes.ts"
 
@@ -90,7 +91,7 @@ describe("runs.start and management", () => {
     const clip = await s.call(CHANNELS.runsStart, { ...s.input, management: true, attachClipboard: true }, "quick")
     expect(clip).toMatchObject({ ok: true, value: { management: { asked: false, reason: "quick_ask" } } })
     expect(backend.starts.map((start) => "management" in start)).toEqual([false, false])
-    expect(backend.starts[1]!.context).toEqual([{ kind: "selection", label: "clipboard", text: "some text" }])
+    expect(backend.starts[1]!.context).toEqual([{ kind: "selection", label: "clipboard", text: "some text" }, { kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }])
   })
 
   test("a server without the capability says so and the run goes without", async () => {

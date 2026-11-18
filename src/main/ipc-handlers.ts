@@ -8,6 +8,7 @@ import { AgentApiError, API_MAJOR, API_REVISION, type AgentBackend, type ChangeI
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
+import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import type { ServersService } from "./servers.ts"
@@ -198,7 +199,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         features: () => registry.features(botId, { fresh: true }),
       })
       const attached = management.asked && setup
-      const sent = attached ? [...context, ...note] : context
+      // The base conversation style goes with every VoxLoom run, in either window; it is not context from outside, so it pauses nothing.
+      const style: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }] : []
+      const sent = [...context, ...(attached ? note : []), ...style]
       try {
         const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }), ...(management.asked ? { management: true as const } : {}) })
         return { ...run, management, onboarding: attached }

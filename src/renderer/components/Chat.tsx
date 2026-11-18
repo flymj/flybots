@@ -14,6 +14,7 @@ import { QuestionCard } from "./QuestionCard.tsx"
 import { Steps } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { exchangeNotes, timelineBlocks, type ExchangeNote } from "../state/chat-timeline.ts"
+import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
 
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
@@ -46,6 +47,18 @@ function ExchangeLine({ note }: { note: ExchangeNote }) {
   return <p className="agent-exchange"><span>{note.text}</span><AgentAvatar icon={builtinAgentIcon(undefined, note.peerRef)} /><span>{note.peerName}</span>{note.status !== undefined && <span className="exchange-status">{note.status}</span>}</p>
 }
 
+/** One part of an Agent message: the answer in its bubble, a progress note as a quiet line, earlier notes folded to one line. */
+function GroupPart({ part }: { part: GroupItem }) {
+  if (part.kind === "answer") return <div className={`bubble agent${part.block.streaming ? " streaming" : ""}`}><Markdown text={part.block.text} /></div>
+  if (part.kind === "note") return <div className="agent-note"><Markdown text={part.block.text} /></div>
+  return (
+    <details className="agent-notes">
+      <summary>{foldSummary(part.notes.length)}</summary>
+      {part.notes.map((note) => <div className="agent-note" key={note.key}><Markdown text={note.text} /></div>)}
+    </details>
+  )
+}
+
 const noExchanges: readonly AgentExchangeView[] = []
 export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", compact = false, changes, steps, exchanges = noExchanges }: Props) {
   const now = useNow()
@@ -74,73 +87,26 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
   )
 }
 
-function groupBlocks<T extends { kind: string; key: string; text?: string }>(blocks: readonly T[]): Array<T | { kind: "progress_group"; key: string; items: Extract<T, { kind: "progress" }>[] }> {
-  const out: Array<T | { kind: "progress_group"; key: string; items: Extract<T, { kind: "progress" }>[] }> = []
-  for (const block of blocks) {
-    if (block.kind === "progress") {
-      const prev = out.at(-1)
-      if (prev !== undefined && prev.kind === "progress_group" && "items" in prev) {
-        prev.items.push(block as Extract<T, { kind: "progress" }>)
-      } else {
-        out.push({ kind: "progress_group", key: block.key, items: [block as Extract<T, { kind: "progress" }>] })
-      }
-    } else {
-      out.push(block)
-    }
-  }
-  return out
-}
-
-function ProgressLog({ items, live }: { items: ReadonlyArray<{ key: string; text: string }>; live: boolean }) {
-  if (items.length === 1) {
-    return <div className="progress-log"><div className="progress-item"><Markdown text={items[0]!.text} /></div></div>
-  }
-  const last = items[items.length - 1]!
-  if (live) {
-    return (
-      <div className="progress-log">
-        <details>
-          <summary>{items.length - 1} earlier step{items.length - 1 === 1 ? "" : "s"}</summary>
-          <div className="progress-log-list">
-            {items.slice(0, -1).map((item) => <div key={item.key} className="progress-item"><Markdown text={item.text} /></div>)}
-          </div>
-        </details>
-        <div className="progress-item current"><Markdown text={last.text} /></div>
-      </div>
-    )
-  }
-  return (
-    <details className="progress-log">
-      <summary>Progress ({items.length} steps)</summary>
-      <div className="progress-log-list">
-        {items.map((item) => <div key={item.key} className="progress-item"><Markdown text={item.text} /></div>)}
-      </div>
-    </details>
-  )
-}
-
 function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals, steps, notices }: { turn: Turn; agentName: string; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busy: boolean; actions: TurnActions; approvals: ApprovalMode; steps: StepsUi | undefined; notices: readonly ExchangeNote[] }) {
   const all = displayBlocks(turn.answer)
   const steers = (turn.steers ?? []).map(item => ({ kind: "steer" as const, key: item.id, at: item.at, text: item.input }))
-  const blocks = groupBlocks(timelineBlocks(all, [...notices, ...steers], turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1))
-  const hasReply = all.some(block => block.kind === "answer") || turn.status === "waiting_input" || isTerminalTurn(turn.status)
+  const timeline = groupTimeline(timelineBlocks(all, [...notices, ...steers], turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status))
   const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null)
+  const showPhase = (turn.status === "starting" || turn.status === "running") && !all.some(block => block.kind === "answer") && turn.streamError === null
+  const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}</p> : null
+  // The phase line joins the Agent's last message when that message ends the timeline, so a working run stays one message.
+  const phaseJoins = phase !== null && timeline.at(-1)?.kind === "agent"
   return (
     <div className="reply-body">
-      {blocks.map((block) => block.kind === "exchange"
-        ? <ExchangeLine key={block.key} note={block} />
-        : block.kind === "steer"
-        ? <div className="bubble user" key={block.key}>{block.text}</div>
-        : block.kind === "progress_group"
-        ? <ProgressLog key={block.key} items={block.items} live={!hasReply} />
-        : <AgentMessage key={block.key} icon={agentIcon} name={agentName}>
-          <div className={`bubble agent${block.streaming ? " streaming" : ""}`}><Markdown text={block.text} /></div>
+      {timeline.map((item, index) => item.kind === "exchange"
+        ? <ExchangeLine key={item.key} note={item} />
+        : item.kind === "steer"
+        ? <div className="bubble user" key={item.key}>{item.text}</div>
+        : <AgentMessage key={item.key} icon={agentIcon} name={agentName}>
+          {item.items.map((part) => <GroupPart key={part.kind === "fold" ? part.key : part.block.key} part={part} />)}
+          {phaseJoins && index === timeline.length - 1 && phase}
         </AgentMessage>)}
-      {(turn.status === "starting" || turn.status === "running") && !all.some(block => block.kind === "answer") && turn.streamError === null && (
-        <AgentMessage icon={agentIcon} name={agentName}>
-          <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}</p>
-        </AgentMessage>
-      )}
+      {phase !== null && !phaseJoins && <AgentMessage icon={agentIcon} name={agentName}>{phase}</AgentMessage>}
       {turn.status === "waiting_input" && turn.question !== null && (
         <AgentMessage icon={agentIcon} name={agentName}>
           <QuestionCard text={turn.question.text} choices={turn.question.choices} busy={busy} onReply={(message) => actions.reply(turn, message)} />
