@@ -91,7 +91,7 @@ export function Steps({ turn, notes, onWant }: { turn: Turn; notes: readonly Not
     if (!turn.activity.complete) return turn.activity.opened ? <p className="steps-ask muted" role="status">Reading the steps…</p> : null
     return turn.activity.opened ? <p className="steps-ask muted" role="status">{NO_STEPS_TEXT}</p> : null
   }
-  const open = choice ?? live
+  const open = choice ?? (live || turn.activity.opened)
   return (
     <section className={`steps ${live ? "steps-live" : ""}`} aria-label="Steps">
       <button className="steps-head" aria-expanded={open} onClick={() => setChoice(!open)}>

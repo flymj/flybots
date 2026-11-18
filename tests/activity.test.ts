@@ -202,19 +202,20 @@ describe("the timeline", () => {
 describe("the chat keeps a turn's steps", () => {
   const view = (status: string, runId = "run-1"): RunViewModel => toRunView(runView({ taskId: runId, status }))
 
-  test("a turn sent here is followed; an earlier finished turn only when the reader opens it; reading ends after the run", () => {
+  test("technical details are read only when opened and retained on reload", () => {
     let chat = chatReducer(emptyChat, { type: "history", turns: [{ input: "old", run: view("completed", "old-1") }, { input: "going", run: view("running", "live-1") }] })
-    expect(turnsWantingActivity(chat).map((turn) => turn.runId)).toEqual(["live-1"])
+    expect(turnsWantingActivity(chat)).toEqual([])
     chat = chatReducer(chat, { type: "activity_want", key: "run:old-1" })
     expect(chat.turns[0]!.activity).toMatchObject({ wanted: true, opened: true })
+    expect(turnsWantingActivity(chat).map((turn) => turn.runId)).toEqual(["old-1"])
     chat = chatReducer(chat, { type: "activity_page", runId: "old-1", target: "old-1", page: page({ items: [{ seq: 1, at: 1, kind: "thinking", text: "x" }], nextAfter: 1 }) })
     chat = chatReducer(chat, { type: "activity_done", runId: "old-1" })
-    expect(turnsWantingActivity(chat).map((turn) => turn.runId)).toEqual(["live-1"])
+    expect(turnsWantingActivity(chat)).toEqual([])
     // A reload of the history keeps what was read.
     chat = chatReducer(chat, { type: "history", turns: [{ input: "old", run: view("completed", "old-1") }] })
     expect(chat.turns[0]!.activity.runs["old-1"]!.items.length).toBe(1)
     chat = chatReducer(chatReducer(emptyChat, { type: "sending", key: "k", input: "hi" }), { type: "started", key: "k", run: view("running") })
-    expect(chat.turns[0]!.activity.wanted).toBe(true)
+    expect(chat.turns[0]!.activity.wanted).toBe(false)
     chat = chatReducer(chat, { type: "activity_done", runId: "run-1", error: "no" })
     expect(chat.turns[0]!.activity).toMatchObject({ complete: true, error: "no" })
   })

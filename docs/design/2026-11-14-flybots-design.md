@@ -218,13 +218,10 @@ then the runs of the Agents it called, at most three levels and twelve runs; one
 `BotCapabilities.activity` gates all of it.
 
 Rules the code keeps:
-- **One timeline.** Steps, the Agent's own progress notes (`body.commit` with `purpose: "progress"`, placed by the event's `at`) and call cards
-  are sorted by time; the bubbles under them are the answer alone. Without the capability the chat is drawn exactly as before.
-- **Calls to other Agents are cards, not tool rows.** The `agent_call` call/submit/wait/get rows are hidden when the run has call cards. A
-  callee that runs elsewhere (A2A) or under another account says why its own steps are not shown; it is not asked again.
-- **Text, never markup.** Thinking, tool input and output are shown as text (React text nodes, `<pre>`); they do not go through the Markdown
-  renderer.
-- **Earlier answers** read their steps only when *Show steps* is pressed; a reload of the history keeps what was read.
+- **One timeline.** Public progress (`body.commit` with `purpose: "progress"`), confirmed Agent exchanges and the answer appear in time order.
+  The `chatTimeline` capability supplies historical progress and exchange summaries for conversations owned by the connected account.
+- **Run details.** Opening *Run details* on a completed turn loads activity, including call cards and their outcomes. Thinking, tool input
+  and tool output display as plain text. Closing and reopening the same details reuses the loaded activity.
 - **Create a bot.** A small **+** on the VoxLoom row of the rail (and *Create a bot* on the Bots page) opens the New Agent dialog, which asks
   for a name and an icon and nothing else: no purpose line and no skill list (the dialog is always opened without the library; the state
   machine's skill steps remain for a caller that opens it with one). Everything else is settled in the setup conversation that opens next.

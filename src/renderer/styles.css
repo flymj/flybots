@@ -70,6 +70,12 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .bubble.user { background: var(--user); margin-left: auto; width: fit-content; max-width: 85%; white-space: pre-wrap; }
 .bubble.agent { background: var(--agent); border: 1px solid var(--line); }
 .bubble.agent.streaming { border-style: dashed; }
+.bubble.agent-progress { width: fit-content; max-width: min(100%, 68ch); color: var(--muted); }
+.agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
+.agent-exchange .agent-avatar { width: 16px; }
+.exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }
+.run-inspection { margin: 6px 12px; font-size: 12px; color: var(--muted); }
+.run-inspection > summary { cursor: pointer; width: fit-content; }
 .progress { color: var(--muted); font-size: 12.5px; margin: 4px 12px; white-space: pre-wrap; }
 .phase { color: var(--muted); font-size: 12.5px; margin: 4px 12px; }
 .markdown > :first-child { margin-top: 0; } .markdown > :last-child { margin-bottom: 0; }

@@ -23,6 +23,7 @@ import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { newAgentAvailability } from "./state/new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
+import { useAgentExchanges } from "./hooks/use-agent-exchanges.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, viewingEarlier, type View } from "./state/app-state.ts"
@@ -137,6 +138,9 @@ export function App() {
   const agentModel = useAgentModel({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents })
   const conversationId = state.selectedConversation
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
+  const allExchanges = useAgentExchanges(agent?.ownerAccountId, agent?.agentId, state.view === "chat" && agent?.owned === true && bot?.capabilities?.chatTimeline === true)
+  const threadId = agent === null ? null : agentThreadId(agent)
+  const exchanges = useMemo(() => allExchanges.filter(exchange => (exchange.conversationId ?? threadId) === conversationId), [allExchanges, threadId, conversationId])
   const rows = useMemo(() => conversationRows(state, Date.now()), [state])
 
   // ---- history of the selected conversation, loaded once per conversation (chats started here are already current)
@@ -327,7 +331,7 @@ export function App() {
               <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
+              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} />
             </>)}

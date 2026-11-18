@@ -58,15 +58,10 @@ export type ChatAction =
   | { type: "dismiss_notice" }
 
 const PHASES: Record<string, string> = {
-  received: "Received",
   running: "Working…",
-  waiting_account: "Waiting for the VoxLoom account…",
-  run_started: "Started",
-  reply_started: "Writing the reply…",
-  tool_batch: "Using tools…",
-  tool_batch_done: "Tools finished",
+  waiting_account: "Waiting for sign-in…",
 }
-const phaseLabel = (code: string): string => PHASES[code] ?? code.replace(/_/gu, " ")
+const phaseLabel = (code: string): string | null => PHASES[code] ?? null
 
 export function statusOfView(status: string): TurnStatus {
   if (status === "completed" || status === "failed" || status === "cancelled") return status
@@ -79,14 +74,13 @@ const blank = (key: string, input: string): Turn => ({ key, runId: null, input, 
 
 function fromView(turn: TurnView): Turn {
   const status = statusOfView(turn.run.status)
-  const answer = isTerminalTurn(status) && turn.run.resultText ? applyCommit(emptyAnswer, "result", turn.run.resultText, false) : emptyAnswer
+  const progress = (turn.progress ?? []).reduce((answer, note) => applyCommit(answer, note.id, note.text, true, note.at), emptyAnswer)
+  const answer = isTerminalTurn(status) && turn.run.resultText ? applyCommit(progress, "result", turn.run.resultText, false, turn.run.completedAt) : progress
   return {
     ...blank(`run:${turn.run.runId}`, turn.input), runId: turn.run.runId, answer, status, run: turn.run,
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
     failure: status === "failed" ? { code: "failed" } : null,
     streamEnded: isTerminalTurn(status),
-    // A run that is still going is followed, steps included; the steps of a finished one are read when the reader opens them.
-    activity: { ...noActivity, wanted: !isTerminalTurn(status) },
   }
 }
 
@@ -140,7 +134,7 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
  */
 function applyView(turn: Turn, run: RunViewModel): Turn {
   const status = isTerminalTurn(turn.status) ? turn.status : statusOfView(run.status)
-  const answer = turn.streamEnded && status === "completed" && !hasAnswer(turn.answer) && run.resultText ? applyCommit(turn.answer, "result", run.resultText, false) : turn.answer
+  const answer = turn.streamEnded && status === "completed" && !hasAnswer(turn.answer) && run.resultText ? applyCommit(turn.answer, "result", run.resultText, false, run.completedAt) : turn.answer
   const question = status === "waiting_input" ? (turn.question ?? (run.question === null ? null : { text: run.question, choices: [] })) : null
   return { ...turn, run, status, answer, question, failure: turn.failure ?? (turn.streamEnded && status === "failed" ? { code: "failed" } : null) }
 }
@@ -158,12 +152,21 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         const prior = before.get(view.run.runId)
         if (prior === undefined) return turn
         const failure = turn.failure !== null && prior.failure !== null ? prior.failure : turn.failure
-        return { ...turn, failure, activity: { ...prior.activity, wanted: prior.activity.wanted || turn.activity.wanted } }
+        const hasLiveText = prior.answer.blocks.length !== 0 || prior.answer.pending.length !== 0
+        let answer = turn.answer
+        if (hasLiveText && !isTerminalTurn(turn.status)) answer = prior.answer
+        else if (view.progress === undefined) {
+          const publicNotes = prior.answer.blocks.filter(block => block.progress)
+          answer = [...publicNotes, ...turn.answer.blocks].reduce(
+            (state, block) => applyCommit(state, block.outputId, block.text, block.progress, block.at), emptyAnswer,
+          )
+        }
+        return { ...turn, failure, answer, activity: prior.activity }
       })
       return { notice: state.notice, turns: [...loaded, ...local] }
     }
     case "sending": return { notice: null, turns: [...state.turns, blank(action.key, action.input)] }
-    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null, activity: { ...turn.activity, wanted: true } }, action.run))
+    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null }, action.run))
     case "send_failed": return { notice: action.error, turns: state.turns.filter((turn) => turn.key !== action.key) }
     case "event": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => applyEvent(turn, action.event))
     case "end": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {

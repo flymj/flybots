@@ -4,6 +4,7 @@
 // into the preload script and the renderer too).
 import { checkAccelerator } from "./accelerator.ts"
 import { isAgentIcon } from "./agent-icons.ts"
+import type { AgentExchangeView } from "./model.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
@@ -64,6 +65,7 @@ export const CHANNELS = {
   runsApprove: "flybots:runs.approve",
   runsCancel: "flybots:runs.cancel",
   runsActivity: "flybots:runs.activity",
+  agentExchanges: "flybots:agents.exchanges",
   openExternal: "flybots:app.openExternal",
   openConsole: "flybots:app.openConsole",
   sidecarRetry: "flybots:sidecar.retry",
@@ -144,6 +146,7 @@ export interface Payloads {
   [CHANNELS.runsCancel]: { botId: string; runId: string }
   /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
+  [CHANNELS.agentExchanges]: AgentTarget
   [CHANNELS.openExternal]: { url: string }
   [CHANNELS.openConsole]: undefined
   [CHANNELS.sidecarRetry]: undefined
@@ -211,6 +214,7 @@ export interface Responses {
   [CHANNELS.runsApprove]: RunViewModel
   [CHANNELS.runsCancel]: RunViewModel
   [CHANNELS.runsActivity]: RunActivityView
+  [CHANNELS.agentExchanges]: AgentExchangeView[]
   [CHANNELS.openExternal]: null
   [CHANNELS.openConsole]: null
   [CHANNELS.sidecarRetry]: AppStatus
@@ -269,7 +273,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
-  [CHANNELS.runsActivity]: MAIN,
+  [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.openConsole]: MAIN, [CHANNELS.sidecarRetry]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
@@ -518,6 +522,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { height: Math.round(height) }
   },
   [CHANNELS.quickShowMain]: nothing,
+  [CHANNELS.agentExchanges]: (raw) => {
+    const agent = record(raw, "agents.exchanges", ["ownerAccountId", "agentId"])
+    return { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
+  },
   [CHANNELS.a2aPublish]: (raw) => {
     const agent = record(raw, "a2a.publish", ["ownerAccountId", "agentId"])
     return { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
@@ -625,6 +633,7 @@ export interface FlybotsApi {
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
+  agentExchanges(agent: AgentTarget): Promise<Result<AgentExchangeView[]>>
   openExternal(url: string): Promise<Result<null>>
   openConsole(): Promise<Result<null>>
   retrySidecar(): Promise<Result<AppStatus>>

@@ -69,6 +69,7 @@ export interface BotCapabilities {
   changeFields: boolean
   /** The server answers what a run did: thinking, tool calls and calls to other Agents (`supportsActivity`; Agent API 1.4.4). Always false for an A2A bot. */
   activity: boolean
+  chatTimeline?: boolean
   /** The server lists the models an Agent can be given (`supportsModels`; Agent API capability `models`). Always false for an A2A bot. */
   models: boolean
 }
@@ -230,6 +231,7 @@ export interface RunViewModel {
   createdAt: number
   /** The Changes this run's model proposed (revision 4). Empty on an older server. */
   changes: ChangeView[]
+  completedAt?: number
 }
 
 /** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */
@@ -239,7 +241,20 @@ export type RunStartView = RunViewModel & {
   onboarding: boolean
 }
 
-export interface TurnView { input: string; run: RunViewModel }
+export interface ChatProgressNote { id: string; at: number; text: string }
+export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[] }
+
+export interface AgentExchangeView {
+  id: string
+  direction: "outgoing" | "incoming"
+  conversationId: string | null
+  peerRef: string
+  peerName: string | null
+  firstAt: number
+  lastAt: number
+  count: number
+  state: string
+}
 
 // ---------------------------------------------------------------- run activity (what a run did)
 

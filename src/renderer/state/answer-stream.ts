@@ -35,7 +35,8 @@ export function applyCommit(state: AnswerState, outputId: string, text: string, 
   const commit: CommittedBlock = { outputId, text, progress, ...(at === undefined ? {} : { at }) }
   const pending = state.pending.filter((item) => item.outputId !== outputId)
   const lastAnswer = [...state.blocks].reverse().find((block) => !block.progress)
-  const duplicate = !progress && lastAnswer?.text === text
+  const previousProgress = state.blocks.at(-1)
+  const duplicate = progress ? previousProgress?.progress === true && previousProgress.text === text : lastAnswer?.text === text
   const blocks = duplicate || text.trim() === "" ? state.blocks : [...state.blocks, commit]
   return { blocks, pending, commits: [...state.commits, commit] }
 }

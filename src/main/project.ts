@@ -149,6 +149,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     cancellationRequested: run.cancellationRequested === true,
     conversation: typeof run.conversation === "string" ? run.conversation : null,
     createdAt: Number(run.createdAt) || 0,
+    ...(typeof run.result?.completedAt === "number" && Number.isFinite(run.result.completedAt) ? { completedAt: run.result.completedAt } : {}),
     changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true })),
   }
 }
@@ -183,7 +184,13 @@ export function toConversationView(info: ConversationInfo): ConversationView {
   }
 }
 
-export const toTurnView = (turn: ConversationTurn, features: ProjectionFeatures = {}): TurnView => ({ input: turn.input, run: toRunView(turn.run, features) })
+export function toTurnView(turn: ConversationTurn, features: ProjectionFeatures = {}): TurnView {
+  const progress = Array.isArray(turn.progress) ? turn.progress.slice(-20).flatMap((note) => {
+    const id = str(note?.id, 128), text = str(note?.text, 1_500), at = num(note?.at)
+    return id === undefined || text === undefined || at < 1 ? [] : [{ id, text, at }]
+  }) : []
+  return { input: turn.input, run: toRunView(turn.run, features), ...(progress.length === 0 ? {} : { progress }) }
+}
 
 /** `{code, message}` only. Anything that is not an AgentApiError is reported as a generic failure (and logged by the caller). */
 export function toIpcError(error: unknown): IpcError {
