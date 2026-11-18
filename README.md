@@ -203,6 +203,15 @@ local endpoint (`tests/fake-model.ts`) to check the test's own plumbing; it says
 
 ### A2A bots and their keys
 
+- **Share an Agent.** Select your own VoxLoom Agent and click **Share…**. The native confirmation copies a connection
+  containing its HTTPS address, a 14-day key scoped to that Agent and the server's certificate fingerprint. Send the
+  connection to the intended recipient. In Flybots they copy it, open **Bots → Connect a bot that runs somewhere else
+  (advanced)**, and choose **Paste Flybots connection**. The clipboard contents include a credential.
+- **Local hosting.** With the A2A-enabled bundled VoxLoom, Flybots serves A2A on `0.0.0.0:47822` over TLS and advertises
+  its local IPv4 address. The Console remains on loopback. Keep Flybots running while others use the Agent. If your
+  address changes, restart Flybots and create a new connection. The owner can revoke an issued key under **My Account →
+  Access Keys** in the VoxLoom Console.
+
 - **Where keys live.** A bot's key is encrypted with Electron `safeStorage` (the OS keychain / DPAPI / a Linux keyring)
   and stored as base64 ciphertext in `bot-keys.json` in the user-data directory, mode 0600. It is never in `settings.json`,
   never logged, never in an error message, never sent to the page: the renderer only learns *whether* a key is stored.

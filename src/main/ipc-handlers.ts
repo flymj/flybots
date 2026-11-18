@@ -8,6 +8,7 @@ import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import { AgentCreation } from "./agent-creation.ts"
+import { readConnection } from "./a2a-connection.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
@@ -231,6 +232,33 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => deps.bots.add(input)),
     [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { deps.bots.remove(botId); return null }),
     [CHANNELS.botsTest]: handler(CHANNELS.botsTest, (target) => deps.bots.test(target)),
+    [CHANNELS.a2aImport]: handler(CHANNELS.a2aImport, async () => {
+      const connection = readConnection(await deps.clipboard.readText())
+      const result = await deps.bots.test(connection)
+      if (!result.ok) throw new AgentApiError(result.code, result.message, 0)
+      if (!result.keyVerified) throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)
+      return deps.bots.add(connection)
+    }),
+    [CHANNELS.a2aPublish]: handler(CHANNELS.a2aPublish, async (ref) => {
+      const sharing = desktop.a2aSharing
+      if (sharing === undefined) throw new AgentApiError("unavailable", "A2A sharing needs an active local network connection. Reopen Flybots after connecting.", 0)
+      return registry.call("voxloom", async (backend) => {
+        if (backend.createA2aInvite === undefined || (await backend.meta()).capabilities.a2aSharing !== true) {
+          throw new AgentApiError("unavailable", "This VoxLoom does not have a Flybots A2A listener. Use the bundled VoxLoom and restart Flybots.", 0)
+        }
+        const agent = (await backend.agents()).find(row => row.ownerAccountId === ref.ownerAccountId && row.agentId === ref.agentId)
+        if (agent === undefined || agent.ownerAccountId !== deps.keys.current()?.account.accountId || agent.kind !== "local" || !agent.enabled) {
+          throw new AgentApiError("not_granted", "Only your own enabled local Agent can be shared.", 0)
+        }
+        if (!await sharing.confirm(agent.name)) return false
+        const invite = await backend.createA2aInvite(ref, agent.revision)
+        const address = new URL(invite.address)
+        if (address.origin !== sharing.origin) throw new AgentApiError("unavailable", "The published address changed. Restart Flybots and try again.", 0)
+        const connection = { format: "flybots.a2a.v1", name: agent.name.slice(0, 80), agentUrl: address.href, key: invite.key, pin: sharing.pin }
+        await sharing.copy(JSON.stringify(connection))
+        return true
+      })
+    }),
     [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => deps.settings.view()),
     [CHANNELS.settingsUpdate]: handler(CHANNELS.settingsUpdate, (patch) => deps.settings.update(patch)),
     [CHANNELS.quickLoad]: handler(CHANNELS.quickLoad, async () => deps.store.read().quickAsk),

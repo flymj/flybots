@@ -17,6 +17,7 @@ import { BotKeyStore, KEY_STORAGE_UNAVAILABLE, KeyStoreError } from "./key-store
 import { redact } from "./origin.ts"
 import type { Runs } from "./runs.ts"
 import { MAX_BOTS, type BotRecord, type SettingsStore } from "./settings.ts"
+import { pinnedFetch } from "./a2a-connection.ts"
 
 export type A2aBackendFactory = (options: A2aBackendOptions) => AgentBackend
 export type FetchLike = (input: Request | string | URL, init?: RequestInit) => Promise<Response>
@@ -68,11 +69,12 @@ export class A2aBot implements Bot {
   readonly id: string
   readonly name: string
   readonly agentUrl: string
+  readonly pin: string | undefined
   readonly #deps: A2aBotDeps
   #backend: AgentBackend | null = null
   #described: { at: number; view: BotView } | null = null
 
-  constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.#deps = deps }
+  constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.pin = record.pin; this.#deps = deps }
 
   get host(): string { return new URL(this.agentUrl).host }
 
@@ -83,7 +85,7 @@ export class A2aBot implements Bot {
       if (isKeyStoreError(error)) throw new AgentApiError("unauthorized", error.message, 401)
       throw error
     }
-    const fetchImpl = guardedFetch(this.#deps.fetch ?? ((input, init) => fetch(input, init)), { origin: new URL(this.agentUrl).origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
+    const fetchImpl = guardedFetch(this.pin === undefined ? (this.#deps.fetch ?? fetch) : pinnedFetch(this.pin), { origin: new URL(this.agentUrl).origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
     this.#backend = (this.#deps.createBackend ?? createA2aBackend)({ agentUrl: this.agentUrl, ...(key === undefined ? {} : { token: key }), fetch: fetchImpl as typeof fetch })
     return this.#backend
   }
@@ -121,6 +123,7 @@ export class A2aBot implements Bot {
 export interface TestOptions {
   agentUrl: string
   key?: string
+  pin?: string
   createBackend?: A2aBackendFactory
   fetch?: FetchLike
   timeoutMs?: number
@@ -159,7 +162,7 @@ export async function testAgent(options: TestOptions): Promise<BotTestResult> {
   const deadline = new Promise<BotTestResult>((resolve) => {
     timer = setTimeout(() => { resolve({ ok: false, code: "timeout", message: `The bot did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }); controller.abort(new Error("deadline")) }, timeoutMs)
   })
-  const fetchImpl = guardedFetch(options.fetch ?? ((input, init) => fetch(input, init)), { origin: new URL(checked.url).origin, signal: controller.signal })
+  const fetchImpl = guardedFetch(options.pin === undefined ? (options.fetch ?? fetch) : pinnedFetch(options.pin), { origin: new URL(checked.url).origin, signal: controller.signal })
   const check = (async (): Promise<BotTestResult> => {
     try {
       const backend = (options.createBackend ?? createA2aBackend)({ agentUrl: checked.url, ...(options.key === undefined ? {} : { token: options.key }), fetch: fetchImpl as typeof fetch })
@@ -194,14 +197,14 @@ export class BotsService {
 
   keyStorageAvailable(): boolean { return this.#deps.keys.available() }
 
-  add(input: { name: string; agentUrl: string; key?: string }): BotView {
+  add(input: { name: string; agentUrl: string; key?: string; pin?: string }): BotView {
     const { store, keys, registry } = this.#deps
     const settings = store.read()
     if (settings.bots.length >= MAX_BOTS) throw new AgentApiError("invalid_request", `At most ${MAX_BOTS} bots can be added. Remove one first.`, 0)
     const existing = settings.bots.find((bot) => bot.agentUrl === input.agentUrl)
     if (existing !== undefined) throw new AgentApiError("invalid_request", `This address is already added as "${existing.name}".`, 0)
     if (input.key !== undefined && !keys.available()) throw new AgentApiError("key_storage_unavailable", KEY_STORAGE_UNAVAILABLE, 0)
-    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl }
+    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.pin === undefined ? {} : { pin: input.pin }) }
     if (input.key !== undefined) {
       try { keys.set(record.id, input.key) } catch (error) {
         if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)
@@ -232,7 +235,7 @@ export class BotsService {
     })
   }
 
-  async test(target: { agentUrl: string; key?: string } | { botId: string }): Promise<BotTestResult> {
+  async test(target: { agentUrl: string; key?: string; pin?: string } | { botId: string }): Promise<BotTestResult> {
     const createBackend = this.#deps.test?.createBackend ?? this.#deps.bot.createBackend
     const fetchImpl = this.#deps.test?.fetch ?? this.#deps.bot.fetch
     const timeoutMs = this.#deps.test?.timeoutMs
@@ -242,7 +245,7 @@ export class BotsService {
       if (!(bot instanceof A2aBot)) return { ok: false, code: "invalid_request", message: "Only an added bot can be tested here." }
       let key: string | undefined
       try { key = this.#deps.keys.get(bot.id) } catch (error) { return { ok: false, code: "unauthorized", message: isKeyStoreError(error) ? error.message : "The stored key could not be read." } }
-      return await testAgent({ ...options, agentUrl: bot.agentUrl, ...(key === undefined ? {} : { key }) })
+      return await testAgent({ ...options, agentUrl: bot.agentUrl, ...(key === undefined ? {} : { key }), ...(bot.pin === undefined ? {} : { pin: bot.pin }) })
     }
     return await testAgent({ ...options, ...target })
   }

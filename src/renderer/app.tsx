@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import type { IpcError, Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { BotsView, type CreateBot } from "./components/BotsView.tsx"
@@ -39,6 +39,8 @@ import type { ModelAddedView, NewAgentRef, SecureEndedView } from "../shared/mod
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
 export function App() {
+  const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
+  const sharingInProgress = useRef(false)
   const [state, dispatch] = useReducer(appReducer, initialState)
   const bot = selectedBot(state)
   const botId = state.selectedBotId
@@ -290,7 +292,16 @@ export function App() {
       <aside className="sidebar">
         <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }} />
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }}
+          sharing={sharing} onPublish={(target) => {
+            if (sharingInProgress.current) return
+            sharingInProgress.current = true
+            setSharing(null)
+            void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
+              if (!result.ok) setSharing({ message: result.error.message, error: true })
+              else if (result.value) setSharing({ message: "Connection copied. The recipient can use Paste Flybots connection on the Bots page.", error: false })
+            }).finally(() => { sharingInProgress.current = false })
+          }} />
         <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />
         <nav className="views" aria-label="Views">
           {(["chat", "changes", "bots", "settings"] as const).filter((view) => view !== "changes" || bot?.kind === "voxloom").map((view) => {

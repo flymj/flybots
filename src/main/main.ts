@@ -8,6 +8,7 @@ import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
+import { prepareA2aIdentity } from "./a2a-connection.ts"
 import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
 import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
 import type { BundleFiles } from "./bundles.ts"
@@ -41,6 +42,11 @@ let quitting = false
 const settingsFile = paths.settingsFile(userData)
 const settings = readSettings(settingsFile)
 const dataDir = resolveDataDir(settings, process.env)
+let a2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
+if (singleInstance && app.isPackaged) {
+  try { a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), process.env.FLYBOTS_A2A_HOST) }
+  catch { console.error("[flybots] Could not prepare the TLS identity for A2A sharing.") }
+}
 
 /** Electron's safeStorage, except that Linux's plain-text fallback ("basic_text", no keyring) does not count as secure. */
 const secureStorage: SafeStorageLike = {
@@ -123,10 +129,30 @@ const desktop: DesktopHooks = {
   },
   launchAtLogin: () => autostart.state(),
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
+  ...(a2aIdentity === null ? {} : { a2aSharing: {
+    origin: a2aIdentity.origin,
+    pin: a2aIdentity.pin,
+    async confirm(agent: string) {
+      const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+      const options = { type: "warning" as const, buttons: ["Publish and copy", "Cancel"], defaultId: 1, cancelId: 1,
+        title: "Share Agent over A2A", message: `Allow other people to call ${agent}?`,
+        detail: "Flybots will copy a connection address and a key for this Agent. The key is valid for 14 days. Send it only to people you want to grant access." }
+      const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+      return answer.response === 0
+    },
+    copy: (text: string) => clipboard.writeText(text),
+  } }),
 }
 
 const core: Core = createCore({
-  sidecar: { binSetting: settings.voxloomBin, dataDir, env: process.env, bundled: bundledVoxloom },
+  sidecar: { binSetting: settings.voxloomBin, dataDir, bundled: bundledVoxloom, env: {
+    ...process.env,
+    ...(a2aIdentity === null ? {} : {
+      VOXLOOM_PERSONAL_A2A_ORIGIN: a2aIdentity.origin,
+      VOXLOOM_PERSONAL_A2A_CERT: a2aIdentity.cert,
+      VOXLOOM_PERSONAL_A2A_KEY: a2aIdentity.key,
+    }),
+  } },
   bundleFiles,
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),

@@ -70,6 +70,8 @@ export const CHANNELS = {
   botsAdd: "flybots:bots.add",
   botsRemove: "flybots:bots.remove",
   botsTest: "flybots:bots.test",
+  a2aPublish: "flybots:a2a.publish",
+  a2aImport: "flybots:a2a.import",
   settingsGet: "flybots:settings.get",
   settingsUpdate: "flybots:settings.update",
   quickLoad: "flybots:quick.load",
@@ -148,6 +150,8 @@ export interface Payloads {
   [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
   [CHANNELS.botsRemove]: { botId: string }
   [CHANNELS.botsTest]: BotTestPayload
+  [CHANNELS.a2aPublish]: AgentTarget
+  [CHANNELS.a2aImport]: undefined
   [CHANNELS.settingsGet]: undefined
   [CHANNELS.settingsUpdate]: SettingsPatch
   [CHANNELS.quickLoad]: undefined
@@ -213,6 +217,8 @@ export interface Responses {
   [CHANNELS.botsAdd]: BotView
   [CHANNELS.botsRemove]: null
   [CHANNELS.botsTest]: BotTestResult
+  [CHANNELS.a2aPublish]: boolean
+  [CHANNELS.a2aImport]: BotView
   [CHANNELS.settingsGet]: SettingsView
   [CHANNELS.settingsUpdate]: SettingsView
   [CHANNELS.quickLoad]: QuickPrefs
@@ -259,6 +265,7 @@ const MAIN: readonly Surface[] = ["main"]
 const QUICK: readonly Surface[] = ["quick"]
 const SECURE: readonly Surface[] = ["secure"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
+  [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aImport]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
@@ -511,6 +518,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { height: Math.round(height) }
   },
   [CHANNELS.quickShowMain]: nothing,
+  [CHANNELS.a2aPublish]: (raw) => {
+    const agent = record(raw, "a2a.publish", ["ownerAccountId", "agentId"])
+    return { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
+  },
+  [CHANNELS.a2aImport]: nothing,
   [CHANNELS.bundlesExport]: (raw) => {
     const r = record(raw, "bundles.export", ["botId", "agent", "memory", "knowledge"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -632,6 +644,8 @@ export interface FlybotsApi {
   quickShowMain(): Promise<Result<null>>
   /** Asks the main process to save the Agent as a `.vxagent` file through a native save dialog: the page gets the outcome, not the bytes. */
   exportAgent(payload: BundleExportPayload): Promise<Result<BundleExportOutcome>>
+  publishA2a(agent: AgentTarget): Promise<Result<boolean>>
+  importA2a(): Promise<Result<BotView>>
   /** Native open dialog, then the plan of what importing the chosen file would create. The bytes stay in the main process under `handle`. */
   importPreview(botId: string): Promise<Result<BundlePreviewOutcome>>
   importConfirm(handle: string, confirm: string): Promise<Result<BundleConfirmOutcome>>

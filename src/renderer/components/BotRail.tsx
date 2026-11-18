@@ -14,12 +14,14 @@ interface Props {
   onSelect(ref: string): void
   /** Agent bundles (VoxLoom only): export an Agent you own, import a file as a new Agent. */
   onExport(agent: AgentView): void
+  onPublish(agent: AgentView): void
+  sharing: { message: string; error: boolean } | null
   onImport(): void
   /** New Agent (VoxLoom only, gated by the server's capabilities): the small + on the bot's row. */
   onNewAgent(): void
 }
 
-export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport, onNewAgent }: Props) {
+export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport, onNewAgent, onPublish, sharing }: Props) {
   const tone = describeStatus(status).tone
   const shown = bots.length > 0 ? bots : [{ id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false }]
   return (
@@ -52,10 +54,14 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
                       {bot.kind === "voxloom" && bot.capabilities?.bundles === true && agent.owned && (
                         <button className="quiet agent-action" aria-label={`Export ${agent.name} as a file`} title="Export this Agent as a .vxagent file" onClick={() => onExport(agent)}>Export…</button>
                       )}
+                      {bot.kind === "voxloom" && agent.owned && agent.callable && (
+                        <button className="quiet agent-action" aria-label={`Share ${agent.name} over A2A`} onClick={() => onPublish(agent)}>Share…</button>
+                      )}
                     </li>
                   ))}
                 </ul>
               )}
+              {selected && bot.kind === "voxloom" && sharing !== null && <p className={`note ${sharing.error ? "warn" : ""}`} role="status">{sharing.message}</p>}
               {selected && availability.kind === "disabled" && <p className="note quiet" role="status">New Agent is unavailable: {availability.reason}</p>}
               {selected && bot.kind === "voxloom" && bot.capabilities?.bundles === true && (
                 <button className="quiet rail-action" title="Create a new Agent from a .vxagent file" onClick={onImport}>Import Agent…</button>

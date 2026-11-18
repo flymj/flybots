@@ -46,6 +46,10 @@ Renderer (sandboxed, no Node): chat window · quick-ask window
 - **Keys.** The VoxLoom key is fetched with `voxloom endpoint --with-token`,
   kept in memory, refreshed on `unauthorized`. Keys of user-added A2A bots are
   stored with Electron `safeStorage`. Neither ever crosses IPC.
+- **A2A sharing.** The desktop process prepares a TLS identity in its user-data directory and passes its paths and advertised
+  LAN address to the sidecar. VoxLoom serves only A2A on the separate TLS listener. A native owner confirmation precedes the
+  typed Agent API request to publish and issue a scoped key. The main process writes the connection to the clipboard once.
+  Recipients import from the clipboard in the main process and authenticate the TLS certificate before sending any HTTP data.
 - **Backends.** A registry of `AgentBackend`s: the local VoxLoom (kind
   `voxloom`) and zero or more A2A bots (kind `a2a`, `{name, agentUrl, key}`).
   The UI reads each backend's capabilities from `meta()` and shows only what

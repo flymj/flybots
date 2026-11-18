@@ -14,6 +14,12 @@ export interface DesktopHooks {
   openInFlybots(target: OpenTarget): void
   /** A native confirmation that the page cannot click: used before the app is pointed at another binary. */
   confirmBinaryChange(path: string): Promise<boolean>
+  a2aSharing?: {
+    origin: string
+    pin: string
+    confirm(agent: string): Promise<boolean>
+    copy(text: string): Promise<void>
+  }
   /** The secure-input window (design D4): show it (creating it) and have it read its request; close it; tell the chat window how it ended. */
   showSecureInput(): void
   closeSecureInput(): void

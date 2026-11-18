@@ -107,6 +107,14 @@ export function BotsView({ status, onChanged, create }: Props) {
 
       <details className="card advanced">
         <summary>Connect a bot that runs somewhere else (advanced)</summary>
+        <button type="button" disabled={busy || keyDisabled} onClick={async () => {
+          setBusy(true)
+          setFormError(null)
+          const result = await window.flybots.importA2a()
+          setBusy(false)
+          if (result.ok) await refresh()
+          else setFormError(result.error.message)
+        }}>Paste Flybots connection</button>
         <p className="muted">For an agent someone else hosts, or one on another machine. It must speak A2A; you need the address its owner gave you. Its answers arrive as whole messages.</p>
       <form className="form" onSubmit={(event) => { event.preventDefault(); void add() }} aria-label="Add a bot">
         <label>Name<input type="text" value={form.name} maxLength={80} autoComplete="off" onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>

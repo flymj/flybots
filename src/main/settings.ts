@@ -10,7 +10,7 @@ import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
 import type { QuickPrefs } from "../shared/model.ts"
 
 /** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
-export interface BotRecord { id: string; name: string; agentUrl: string }
+export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string }
 
 export interface Settings {
   /** Path (or command name) of the voxloom binary. */
@@ -45,7 +45,8 @@ function parseBots(value: unknown): BotRecord[] {
     if (!isRecord(item) || typeof item.id !== "string" || !OPAQUE_ID.test(item.id) || typeof item.name !== "string" || item.name.trim() === "" || item.name.length > 80) continue
     const checked = checkAgentUrl(item.agentUrl)
     if (!checked.ok || out.some((bot) => bot.id === item.id || bot.agentUrl === checked.url)) continue // a doctored entry is dropped, not repaired
-    out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url })
+    if (item.pin !== undefined && (typeof item.pin !== "string" || !/^[a-f0-9]{64}$/u.test(item.pin) || !checked.url.startsWith("https:"))) continue
+    out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url, ...(item.pin === undefined ? {} : { pin: item.pin }) })
     if (out.length >= MAX_BOTS) break
   }
   return out
