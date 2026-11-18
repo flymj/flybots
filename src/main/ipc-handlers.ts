@@ -18,7 +18,7 @@ import { MAX_AGENT_ICONS, MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.
 import { agentIconKey } from "../shared/agent-icons.ts"
 import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
-import { ModelCatalog } from "./model-catalog.ts"
+import { ModelCatalog, setAgentModel } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, type ModelSetup } from "./model-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
@@ -293,6 +293,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         raw.agentIcons = Object.fromEntries((icon === null ? current : [...current, [agentIconKey(botId, ref), icon]]).slice(-MAX_AGENT_ICONS))
       })
       return null
+    }),
+    [CHANNELS.agentsSetModel]: handler(CHANNELS.agentsSetModel, async ({ botId, ref, model }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      return await setAgentModel(registry, catalog, { botId, ref, model })
     }),
     [CHANNELS.skillsList]: handler(CHANNELS.skillsList, async ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)

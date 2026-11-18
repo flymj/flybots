@@ -15,6 +15,7 @@ import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
 import { WelcomeCard } from "./components/Welcome.tsx"
 import { useAddModel } from "./hooks/use-add-model.ts"
+import { useAgentModel } from "./hooks/use-agent-model.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
@@ -29,6 +30,7 @@ import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { managementHeader } from "./state/management.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { welcome } from "./state/welcome.ts"
+import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import type { ModelAddedView, NewAgentRef, SecureEndedView } from "../shared/model.ts"
 
@@ -119,6 +121,13 @@ export function App() {
   })
 
   const agent = selectedAgent(state)
+  // ---- the Agent's model in the conversation header: the owner's own VoxLoom Agents, on a server that lists models
+  const refreshAgents = useCallback(async () => {
+    if (botId === null) return
+    const agents = await unwrap(window.flybots.agents(botId))
+    if (agents.ok) dispatch({ type: "agents", agents: agents.value })
+  }, [botId])
+  const agentModel = useAgentModel({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents })
   const conversationId = state.selectedConversation
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
   const rows = useMemo(() => conversationRows(state, Date.now()), [state])
@@ -156,6 +165,7 @@ export function App() {
     onAdded: (model: ModelAddedView | null, origin) => {
       void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
       void refreshBots()
+      void agentModel.waitForModels()
       // The New Agent dialog that sent the user here can try again.
       if (origin === "new_agent") newAgent.modelAdded(`A model was added. ${model?.message ?? ""} Press Create again.`.replace(/\s+/gu, " ").trim())
     },
@@ -295,7 +305,8 @@ export function App() {
             ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onOpenConsole={() => { void window.flybots.openConsole() }} />
             : <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick a conversation, or start a new one."}</p>
           : <>
-              <ConversationHeader agentName={agent?.name ?? null} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement} />
+              <ConversationHeader agentName={agent?.name ?? null} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
+                model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
               <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}

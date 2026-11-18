@@ -7,7 +7,7 @@ import { isAgentIcon } from "./agent-icons.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
-import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -89,6 +89,7 @@ export const CHANNELS = {
   agentsCreate: "flybots:agents.create",
   agentsAttachSkills: "flybots:agents.attachSkills",
   agentsSetIcon: "flybots:agents.setIcon",
+  agentsSetModel: "flybots:agents.setModel",
   skillsList: "flybots:skills.list",
   onboardingList: "flybots:onboarding.list",
   onboardingSet: "flybots:onboarding.set",
@@ -168,6 +169,8 @@ export interface Payloads {
   [CHANNELS.agentsAttachSkills]: { botId: string; ref: string; skills: string[] }
   /** `icon`: one of the app's own icons, or null to go back to the default. */
   [CHANNELS.agentsSetIcon]: { botId: string; ref: string; icon: string | null }
+  /** `model`: an id from `models.list`, or null to follow the default model again. The pick is the owner's confirmation of that one change. */
+  [CHANNELS.agentsSetModel]: { botId: string; ref: string; model: string | null }
   [CHANNELS.skillsList]: { botId: string }
   [CHANNELS.onboardingList]: undefined
   /** `on`: the conversation is in setup mode (the main process then attaches the interview note to its runs); off ends it. */
@@ -227,6 +230,7 @@ export interface Responses {
   [CHANNELS.agentsCreate]: NewAgentOutcome
   [CHANNELS.agentsAttachSkills]: NewAgentOutcome
   [CHANNELS.agentsSetIcon]: null
+  [CHANNELS.agentsSetModel]: AgentModelOutcome
   [CHANNELS.skillsList]: SkillsListOutcome
   [CHANNELS.onboardingList]: OnboardingState
   [CHANNELS.onboardingSet]: OnboardingState
@@ -262,7 +266,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
   [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
-  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.secureOpen]: MAIN,
@@ -553,6 +557,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (r.icon !== null && !isAgentIcon(r.icon)) throw new IpcValidationError("icon must be one of the app's icons, or null")
     return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), icon: r.icon }
   },
+  [CHANNELS.agentsSetModel]: (raw) => {
+    const r = record(raw, "agents.setModel", ["botId", "ref", "model"])
+    if (!("model" in r)) throw new IpcValidationError("model is required (an id, or null for the default)")
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), model: r.model === null ? null : modelId(r.model) }
+  },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
   [CHANNELS.onboardingList]: nothing,
   [CHANNELS.onboardingSet]: (raw) => {
@@ -628,6 +637,8 @@ export interface FlybotsApi {
   attachSkills(botId: string, ref: string, skills: string[]): Promise<Result<NewAgentOutcome>>
   /** The icon shown for an Agent in this app (kept by the main process in settings.json); null: the default. */
   setAgentIcon(botId: string, ref: string, icon: string | null): Promise<Result<null>>
+  /** Pins an Agent to one of the listed models, or (null) lets it follow the default again. */
+  setAgentModel(botId: string, ref: string, model: string | null): Promise<Result<AgentModelOutcome>>
   /** The owner's installed library skills (name, description, access level). */
   librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
   /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */

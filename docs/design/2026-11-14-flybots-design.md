@@ -86,7 +86,7 @@ beyond React.
 | F1 | **Done** (665829b). Scaffold, vendored SDK + sync + freshness test, sidecar manager, key holder, backend registry, IPC, chat window with streaming, questions, approvals, cancel, conversations |
 | F2 | **Done.** Quick-ask window + global shortcut + tray; A2A bots settings (add/remove/test) with safeStorage; Bots and Settings views |
 | F6 | **Done** (2026-11-16; VoxLoom side a0ec8253). The steps of an answer (thinking, tool calls, calls to other Agents) from VoxLoom's `GET /runs/:id/activity`; *Create a bot* on the Bots page without an address |
-| F7 | **Flybots side done** (2026-11-17). A model choice in the New Agent dialog (`models.list`, waits for VoxLoom's `GET /models`) and the first-run welcome |
+| F7 | **Done** (2026-11-18). A model choice in the New Agent dialog and the conversation header (VoxLoom `GET /models`), and the first-run welcome |
 | F3 | **Done on Linux; macOS package UNVERIFIED** (written from the family's working setup, built only as far as electron-builder's unsigned `.app` could be on Linux; never run or signed on macOS). Linux tar.gz with launcher, install/uninstall and a bundled VoxLoom as an input; launch at login; bundle import/export UI |
 
 ## Implementation notes (F2)
@@ -231,28 +231,34 @@ their outcomes); the headless e2e for the Bots page. Not verified: a real model'
 on screen (the call card is covered by unit tests and VoxLoom's projection test, not by a live call), and macOS. The vendored SDK was synced
 from VoxLoom's commit a0ec8253 (the activity change, committed 2026-11-17).
 
-## Implementation notes (F7, Flybots side): choosing a model, and the first-run welcome
+## Implementation notes (F7): choosing a model, and the first-run welcome
 
 What the user asked for (2026-11-17): install Flybots (VoxLoom inside), give it a model provider, and everything works; the full VoxLoom
 stays reachable; a new bot is never configured by hand, at most its model is picked from a list.
 
-**Flybots (done).** Main: `model-catalog.ts` (`models.list`, chat window only; `agents.create` takes an optional `model` that is checked
-against a fresh list before `create_agent` sees it, refused as `model_unavailable` when gone and as `unsupported` when the server cannot
-list models; nothing is created in either case). The page gets `{id, label, isDefault}` only, never a provider, an upstream model name or
-an endpoint. Renderer: the New Agent dialog's `models` state (`state/new-agent.ts`) and *Model* field: a select with the default picked,
-one line for a single model, and with none Create is off and *Add a model provider…* is offered; the list is read again after a model is
-added. Keeping the default sends no `model` (VoxLoom resolves its default, as before); another choice is sent and mints a new
-submission, so an idempotency key is never reused with a different model. Never a free-text model field. `state/welcome.ts` +
-`components/Welcome.tsx`: while the local VoxLoom runs signed in with `ready.model === "missing"`, the empty chat is replaced by a welcome
-that says VoxLoom came with the app, offers *Add a model provider…* (or the terminal command) and the Console for the rest of VoxLoom.
-`voxloom up` already creates the owner's first Agent, so a model is the only first-run step.
+**VoxLoom side (Agent API capability `models`, SDK 1.4.5, additive on revision 4).** `GET /models` lists the caller's catalog as
+`{modelId, label, default}` (management preset; never an endpoint, an upstream name or a key); `default` is resolved from the account's
+provisions exactly as `create_agent` resolves an omitted model, and a fresh install without a catalog answers an empty list. The owner's
+own Agent rows carry `modelId` when the Agent pinned a model (absent: it follows the default, `modelSource: "platform_default"`).
+`create_agent` / `update_agent` with a model the account cannot use answer `invalid_arguments` with the reason (was an internal error).
 
-**VoxLoom side (not started).** Agent API capability `models` and `GET /models`:
-the caller's model catalog as `{models: [{modelId, label, default}]}` (the projection of `list_models` plus a default marker; no
-provider endpoints or keys), and SDK `listModels()`. Until the SDK is synced, `model-catalog.ts` reads `listModels` structurally and
-every server answers `unsupported` (the dialog says a new Agent uses the default model). After the sync, replace the structural read
-with the SDK method and `supportsModelList` with the SDK's helper. Open: whether to list the "follow the default" sentinel that
-`voxloom up` gives the first Agent; showing and changing an Agent's model in the conversation header (`update_agent` with `model`).
+**Flybots.** Main: `model-catalog.ts`. `models.list` (chat window only) gives `{id, label, isDefault}`. `agents.create` takes an optional
+`model`, checked against a fresh list before `create_agent` sees it (`model_unavailable` when gone, `unsupported` on an older server;
+nothing is created in either case). `agents.setModel {ref, model | null}` changes an owned Agent's model: `update_agent` with the live
+revision is a confirm-tier Change, and the user's pick in the header is its confirmation, so it is approved only when it sets exactly that
+model (one item, field `modelId`, `after` = the pick, no owner fields); anything else is rejected and reported. `null` is VoxLoom's
+"follow the default" value, named only in the main process. `toAgentView` adds `model` (pinned id or default) for the owner's own Agents.
+Renderer: the New Agent dialog's *Model* (a select with the default picked, one line for a single model; with none Create is off and
+*Add a model provider…* is offered; the list is read again after a model is added). Keeping the default sends no `model`, so the Agent
+follows the default when it changes; another choice pins it and mints a new submission. Never a free-text model field. The conversation
+header's *Model* select (`state/agent-model.ts`, `hooks/use-agent-model.ts`): *Default (now X)* and every listed model; a pinned model the
+server no longer lists stays visible, marked and not choosable. `state/welcome.ts` + `components/Welcome.tsx`: while the local VoxLoom
+runs signed in with `ready.model === "missing"`, the empty chat is replaced by a welcome that says VoxLoom came with the app, offers
+*Add a model provider…* (or the terminal command) and the Console. `voxloom up` already creates the owner's first Agent, so a model is the
+only first-run step.
 
-Verified: unit tests (`tests/model-choice.test.ts`, the model block of `tests/new-agent.test.ts`), the headless e2e (the unsupported
-path against the real VoxLoom working tree). Not verified: a server that lists models (none exists yet), the welcome on a real install.
+Verified: unit tests (`tests/model-choice.test.ts`, the model blocks of `tests/new-agent.test.ts`); VoxLoom's
+`tests/agent-api-models.test.ts`; `tests/integration-models.test.ts` against a real `voxloom up`: no model → an empty list, a provider with
+two models → both listed with one default, a bot created with the other model stores it, an unlisted id is refused with nothing created,
+the header's pin / unchanged / back-to-default, nothing left pending; the headless e2e through the real UI (dialog and header).
+Not verified: a real model answering with the chosen model (the provider points at a closed local port), the welcome on a real install, macOS.

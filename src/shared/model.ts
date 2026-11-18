@@ -69,6 +69,8 @@ export interface BotCapabilities {
   changeFields: boolean
   /** The server answers what a run did: thinking, tool calls and calls to other Agents (`supportsActivity`; Agent API 1.4.4). Always false for an A2A bot. */
   activity: boolean
+  /** The server lists the models an Agent can be given (`supportsModels`; Agent API capability `models`). Always false for an A2A bot. */
+  models: boolean
 }
 
 export interface BotView {
@@ -131,6 +133,8 @@ export interface AgentView {
   owned: boolean
   /** The icon the user picked for this Agent in this app (one of `AGENT_ICONS`); absent: none was picked. */
   icon?: string
+  /** Which model it uses: only for the signed-in owner's own VoxLoom Agents, and only when the server says. */
+  model?: AgentModelView
   /** The user may start runs on this Agent. */
   callable: boolean
   callableReason?: string
@@ -381,6 +385,10 @@ export interface ModelChoiceView { id: string; label: string; isDefault: boolean
  * `unsupported`: the server is older than the model list (Agent API capability `models`); a new Agent then gets the default model.
  */
 export type ModelListOutcome = { status: "listed"; models: ModelChoiceView[] } | { status: "unsupported"; reason: string }
+/** `done`: the Agent now uses the chosen model (or follows the default again). `unchanged`: it already did; nothing was written. */
+export type AgentModelOutcome = { status: "done" } | { status: "unchanged" }
+/** Which model an owned VoxLoom Agent uses: one it pinned (an id `models.list` gives), or the default (it follows the default when that changes). */
+export type AgentModelView = { kind: "pinned"; id: string } | { kind: "default" }
 /** The non-secret arguments: text, or a list of ids. */
 export type ModelAddValues = Record<string, string | string[]>
 /** `awaiting_key`: the Change exists and the secure window is open for the key. `invalid`: the server refused the arguments (its sentence, shown inline). `busy`: another secure window is open; the Change waits in the inbox. */

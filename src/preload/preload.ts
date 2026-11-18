@@ -49,6 +49,7 @@ const api: FlybotsApi = {
   createAgent: (input) => call(CHANNELS.agentsCreate, input),
   attachSkills: (botId, ref, skills) => call(CHANNELS.agentsAttachSkills, { botId, ref, skills }),
   setAgentIcon: (botId, ref, icon) => call(CHANNELS.agentsSetIcon, { botId, ref, icon }),
+  setAgentModel: (botId, ref, model) => call(CHANNELS.agentsSetModel, { botId, ref, model }),
   librarySkills: (botId) => call(CHANNELS.skillsList, { botId }),
   onboarding: () => call(CHANNELS.onboardingList),
   setOnboarding: (conversationId, on) => call(CHANNELS.onboardingSet, { conversationId, on }),

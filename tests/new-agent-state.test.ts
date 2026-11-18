@@ -11,8 +11,8 @@ const change = (partial: Partial<ChangeView> = {}): ChangeView => ({
   changeId: "chg-1", affects: null, origin: "model", summary: "s", items: [], fields: [], tier: "confirm", state: "pending", digest: "d1", createdAt: 1, expiresAt: 601_000, undoable: false, undoneAt: null, outcome: null, ...partial,
 })
 const NOW = 100_000
-const caps = (over: Partial<NonNullable<BotView["capabilities"]>> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, ...over }, removable: false, hasKey: false })
-const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false }, removable: true, hasKey: false }
+const caps = (over: Partial<NonNullable<BotView["capabilities"]>> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false, ...over }, removable: false, hasKey: false })
+const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, models: false }, removable: true, hasKey: false }
 
 const agent = { ref: "o/a1", ownerAccountId: "o", agentId: "a1", name: "Scout" }
 const run = (actions: Array<Parameters<typeof newAgentReducer>[1]>, from: NewAgentState = null): NewAgentState => actions.reduce(newAgentReducer, from)
@@ -29,7 +29,7 @@ describe("New Agent availability (design D11)", () => {
     expect(NEEDS_NEWER_NEW_AGENT).toContain("voxloom update")
     expect(newAgentAvailability({ ...caps(), capabilities: null, problem: "VoxLoom is not installed." })).toEqual({ kind: "disabled", reason: "VoxLoom is not installed." })
     expect(newAgentAvailability(caps())).toEqual({ kind: "enabled", skills: true })
-    expect(newAgentAvailability(caps({ librarySkills: false, changeFields: false, activity: false }))).toEqual({ kind: "enabled", skills: false })
+    expect(newAgentAvailability(caps({ librarySkills: false, changeFields: false, activity: false, models: false }))).toEqual({ kind: "enabled", skills: false })
   })
 })
 

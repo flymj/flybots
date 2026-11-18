@@ -10,7 +10,7 @@ import { createCore } from "../src/main/core.ts"
 import type { DesktopHooks } from "../src/main/desktop.ts"
 import { noDesktop } from "../src/main/desktop.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
-import type { ChangeView, ModelAddOutcome, ModelSpecOutcome, NewAgentOutcome, Result, SecureEndedView, SecureRequestView, SecureSubmitOutcome } from "../src/shared/model.ts"
+import type { ChangeView, ModelAddOutcome, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, Result, SecureEndedView, SecureRequestView, SecureSubmitOutcome } from "../src/shared/model.ts"
 import { describeStatus } from "../src/renderer/state/status-text.ts"
 import { cleanup, tempDir, waitFor } from "./helpers.ts"
 import { extractVoxloomForTest, voxloomProblem, voxloomUnderTest } from "./voxloom-source.ts"
@@ -53,6 +53,8 @@ suite(`Add a model against the real VoxLoom (${voxloomUnderTest(options)})`, () 
       // 1. The app's creation path on a modelless server: the tool's own code, no message parsing.
       const refused = bad(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "11111111-aaaa-bbbb-cccc-000000000001", name: "Scout", skills: [] }))
       expect(refused.code).toBe("default_model_unavailable")
+      // ...and the model list says why: there is no model to choose (the dialog turns Create off and offers Add a model provider).
+      expect(ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))).toEqual({ status: "listed", models: [] })
 
       // 2. The form comes from the server's own schema.
       const spec = ok<ModelSpecOutcome>(await main(CHANNELS.modelsSpec, { botId: "voxloom" }))
@@ -67,7 +69,7 @@ suite(`Add a model against the real VoxLoom (${voxloomUnderTest(options)})`, () 
       expect(shell.shown).toBe(0)
 
       // 4. A valid request: an app-origin Change with fields, always pending, and the window opened for it.
-      const added = ok<ModelAddOutcome>(await main(CHANNELS.modelsAdd, { botId: "voxloom", values: { providerId: "local", label: "Local", baseUrl: "http://127.0.0.1:9/v1", models: ["m1"] } }))
+      const added = ok<ModelAddOutcome>(await main(CHANNELS.modelsAdd, { botId: "voxloom", values: { providerId: "local", label: "Local", baseUrl: "http://127.0.0.1:9/v1", models: ["m1", "m2"] } }))
       expect(added.status).toBe("awaiting_key")
       if (added.status !== "awaiting_key") return
       expect(shell.shown).toBe(1)
@@ -107,6 +109,42 @@ suite(`Add a model against the real VoxLoom (${voxloomUnderTest(options)})`, () 
       // 8. The server has a model now: creating an Agent through the app path succeeds where step 1 was refused.
       const created = ok<NewAgentOutcome>(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "11111111-aaaa-bbbb-cccc-000000000001", name: "Scout", skills: [] }))
       expect(created).toMatchObject({ status: "done", agent: { name: "Scout" } })
+      if (created.status !== "done") return
+
+      // 9. The models the app can offer: both, one of them the default, ids and labels only.
+      const models = ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))
+      expect(models.status).toBe("listed")
+      if (models.status !== "listed") return
+      expect(models.models).toHaveLength(2)
+      expect(models.models.filter((m) => m.isDefault)).toHaveLength(1)
+      expect(JSON.stringify(models)).not.toContain("127.0.0.1")
+      expect(JSON.stringify(models)).not.toContain(KEY)
+      const other = models.models.find((m) => !m.isDefault)!
+      // 10. A bot with the other model: the server stores exactly that model; an id it does not list is refused before anything is created.
+      const pinned = ok<NewAgentOutcome>(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "11111111-aaaa-bbbb-cccc-000000000002", name: "Pinned", skills: [], model: other.id }))
+      expect(pinned.status).toBe("done")
+      if (pinned.status !== "done") return
+      const rows = await door<Array<{ ref: string; modelId?: string; modelSource?: unknown }>>((b) => b.agents())
+      expect(rows.find((a) => a.ref === pinned.agent.ref)).toMatchObject({ modelSource: "explicit", modelId: other.id })
+      // The Agent made without a model follows the default and pins nothing.
+      expect(rows.find((a) => a.ref === created.agent.ref)).toMatchObject({ modelSource: "platform_default" })
+      expect(rows.find((a) => a.ref === created.agent.ref)).not.toHaveProperty("modelId")
+      const before = (await door<unknown[]>((b) => b.agents())).length
+      expect(bad(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "11111111-aaaa-bbbb-cccc-000000000003", name: "Nope", skills: [], model: "local:not-listed" })).code).toBe("model_unavailable")
+      expect((await door<unknown[]>((b) => b.agents())).length).toBe(before)
+
+      // 11. The header's model choice on the real server: pin the default-following Agent, then let it follow the default again.
+      const row = async (ref: string) => (await door<Array<{ ref: string; modelId?: string; modelSource?: unknown }>>((b) => b.agents())).find((a) => a.ref === ref)
+      expect(ok<{ status: string }>(await main(CHANNELS.agentsSetModel, { botId: "voxloom", ref: created.agent.ref, model: other.id }))).toEqual({ status: "done" })
+      expect(await row(created.agent.ref)).toMatchObject({ modelSource: "explicit", modelId: other.id })
+      const views = ok<Array<{ ref: string; model?: unknown }>>(await main(CHANNELS.agentsList, { botId: "voxloom" }))
+      expect(views.find((v) => v.ref === created.agent.ref)?.model).toEqual({ kind: "pinned", id: other.id })
+      expect(ok<{ status: string }>(await main(CHANNELS.agentsSetModel, { botId: "voxloom", ref: created.agent.ref, model: other.id }))).toEqual({ status: "unchanged" })
+      expect(ok<{ status: string }>(await main(CHANNELS.agentsSetModel, { botId: "voxloom", ref: created.agent.ref, model: null }))).toEqual({ status: "done" })
+      expect(await row(created.agent.ref)).toMatchObject({ modelSource: "platform_default" })
+      expect(await row(created.agent.ref)).not.toHaveProperty("modelId")
+      // Nothing waits in the inbox: each pick was one Change, approved.
+      expect(ok<ChangeView[]>(await main(CHANNELS.changesList, { botId: "voxloom" })).filter((c) => c.state === "pending")).toEqual([])
     } finally { await core.stop() }
   }, 180_000)
 })

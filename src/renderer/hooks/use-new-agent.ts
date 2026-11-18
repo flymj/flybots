@@ -5,6 +5,9 @@ import type { NewAgentRef } from "../../shared/model.ts"
 import { chosenModel, newAgentReducer, tickedNames, type NewAgentState } from "../state/new-agent.ts"
 
 const newSubmission = (): string => crypto.randomUUID()
+/** After a model was added: how often, and how long apart, the model list is read again while it is still empty (about 20 s). */
+const MODEL_WAIT_TRIES = 20
+const MODEL_WAIT_MS = 1_000
 
 export function useNewAgent(options: { dataDir: string | null; onCreated(agent: NewAgentRef, botId: string, attached: string[]): void }) {
   const [dialog, dispatch] = useReducer(newAgentReducer, null)
@@ -31,13 +34,27 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     void loadModels(botId)
   }, [loadSkills, loadModels])
 
-  /** A model was added from this dialog: say so and read the list again (the new model becomes a choice, and Create works). */
+  /**
+   * A model was added from this dialog: say so and read the list again until the model is there (the new model becomes a choice, and
+   * Create works). VoxLoom puts a new provider into the account's catalog within seconds, not at once, so the list is read again a few
+   * times; if it is still empty after that, the dialog keeps saying there is no model, which is then true.
+   */
   const modelAdded = useCallback((message: string) => {
     const state = latest.current
     if (state === null) return
     dispatch({ type: "model_added", message })
-    void loadModels(state.botId)
-  }, [loadModels])
+    const botId = state.botId
+    void (async () => {
+      for (let attempt = 0; attempt < MODEL_WAIT_TRIES; attempt += 1) {
+        if (latest.current?.botId !== botId) return
+        const r = await window.flybots.listModels(botId)
+        if (latest.current?.botId !== botId) return
+        dispatch(r.ok ? { type: "models_loaded", outcome: r.value } : { type: "models_failed", error: r.error })
+        if (!r.ok || r.value.status !== "listed" || r.value.models.length > 0) return
+        await new Promise((resolve) => setTimeout(resolve, MODEL_WAIT_MS))
+      }
+    })()
+  }, [])
 
   const settle = useCallback(async (r: Awaited<ReturnType<typeof window.flybots.createAgent>>, botId: string, onError: "create_failed" | "attach_failed") => {
     if (!r.ok) { dispatch({ type: onError, error: r.error }); return }

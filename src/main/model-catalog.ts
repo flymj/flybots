@@ -1,11 +1,9 @@
 // Which models a new Agent can be given, in the main process. The page gets ids and labels (never a provider endpoint, an
 // upstream model name or a key) and sends back one id; that id is checked against a fresh list here before `create_agent` sees it.
-//
-// The list comes from VoxLoom's Agent API (capability `models`, `GET /models`, SDK `listModels()`). That endpoint is not in the
-// vendored SDK yet: until it is, the backend is read structurally and every server answers `unsupported` with the reason, and a new
-// Agent gets VoxLoom's default model exactly as before. Once the SDK is synced, `ModelLister` is the SDK's own method.
-import { AgentApiError, type AgentBackend, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { ModelChoiceView, ModelListOutcome } from "../shared/model.ts"
+// The list is VoxLoom's `GET /models` (Agent API capability `models`, SDK `listModels()`); an older server answers `unsupported` with
+// the reason, and a new Agent then gets the default model.
+import { AgentApiError, supportsModels, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { AgentModelOutcome, ModelChoiceView, ModelListOutcome } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 export const NEEDS_NEWER_MODEL_LIST = "This VoxLoom cannot list its models yet, so a new Agent uses your default model. Choosing a model needs a newer VoxLoom (voxloom update)."
@@ -13,15 +11,6 @@ export const MODEL_GONE = "That model is no longer available in VoxLoom. Choose 
 export const MODEL_LIST_MAX = 200
 const ID_MAX = 200
 const LABEL_MAX = 120
-
-/** What the app needs from a server that lists models. Structural until the SDK carries it. */
-interface ModelLister { listModels(): Promise<unknown> }
-const listerOf = (backend: AgentBackend): ModelLister | null => {
-  const candidate = (backend as unknown as Partial<ModelLister>).listModels
-  return typeof candidate === "function" ? { listModels: () => candidate.call(backend) } : null
-}
-/** The server says it lists models (the `models` capability). */
-export const supportsModelList = (meta: Meta): boolean => (meta as { capabilities?: Record<string, unknown> } | undefined)?.capabilities?.models === true
 
 const oneLine = (value: string, max: number): string => value.replace(/[\u0000-\u001f\u007f]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max)
 
@@ -56,9 +45,8 @@ export class ModelCatalog {
 
   async list(botId: string): Promise<ModelListOutcome> {
     return await this.#registry.call(botId, async (backend): Promise<ModelListOutcome> => {
-      const lister = listerOf(backend)
-      if (lister === null || !supportsModelList(await backend.meta())) return { status: "unsupported", reason: NEEDS_NEWER_MODEL_LIST }
-      return { status: "listed", models: toModelChoices(await lister.listModels()) }
+      if (backend.listModels === undefined || !supportsModels(await backend.meta())) return { status: "unsupported", reason: NEEDS_NEWER_MODEL_LIST }
+      return { status: "listed", models: toModelChoices(await backend.listModels()) }
     })
   }
 
@@ -69,4 +57,54 @@ export class ModelCatalog {
     if (!listed.models.some((choice) => choice.id === model)) throw new AgentApiError("model_unavailable", MODEL_GONE, 0)
     return model
   }
+}
+
+// ---------------------------------------------------------------- changing an Agent's model
+
+/** What VoxLoom stores for an Agent that follows the default model. Named here, in the main process only; the page sends null. */
+export const FOLLOW_DEFAULT = "platform:default"
+const UPDATE_TOOL = "update_agent"
+export const NEEDS_NEWER_MODEL_CHANGE = "Changing an Agent's model from Flybots needs a newer VoxLoom (voxloom update). You can change it in the VoxLoom Console."
+export const MODEL_PROPOSAL_CHANGED = "VoxLoom proposed something other than the model you picked, so nothing was approved. Pick the model again."
+
+/**
+ * Whether a pending `update_agent` Change sets exactly the Agent's model to `target` and nothing else: one item, field `modelId`, the
+ * `after` the user picked, no owner fields. Anything else is not what the user's pick confirms, and is never approved.
+ */
+export function modelProposalMatches(change: ChangeInfo, target: string): boolean {
+  if (change.tool !== UPDATE_TOOL || change.state !== "pending" || (Array.isArray(change.fields) && change.fields.length > 0)) return false
+  if (change.items.length !== 1) return false
+  const item = change.items[0]!
+  return item.field === "modelId" && item.after === target
+}
+
+/**
+ * Sets an Agent's model: one the server lists, or `null` to follow the default again. Like attaching skills (agent-creation.ts), the
+ * change is a confirm-tier Change; the user's pick in the conversation header is the confirmation, so it is approved here, and only
+ * when it sets exactly that model. The Agent's revision is read fresh, so a stale page cannot overwrite a newer definition.
+ */
+export async function setAgentModel(registry: BackendRegistry, catalog: ModelCatalog, input: { botId: string; ref: string; model: string | null }): Promise<AgentModelOutcome> {
+  const features = await registry.features(input.botId, { fresh: true })
+  if (!features.changes || !features.changeFields) throw new AgentApiError("unsupported", NEEDS_NEWER_MODEL_CHANGE, 0)
+  if (input.model !== null) await catalog.check(input.botId, input.model)
+  const target = input.model ?? FOLLOW_DEFAULT
+  return await registry.call(input.botId, async (backend): Promise<AgentModelOutcome> => {
+    if (backend.createChange === undefined || backend.decideChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_MODEL_CHANGE, 0)
+    const current = (await backend.agents()).find((agent) => agent.ref === input.ref)
+    // Only an Agent the server lists for this owner: a ref the page made up is not followed.
+    if (current === undefined) throw new AgentApiError("not_found", "VoxLoom does not list this Agent any more.", 404)
+    const now = typeof current.modelId === "string" ? current.modelId : current.modelSource === "platform_default" ? FOLLOW_DEFAULT : null
+    if (now === target) return { status: "unchanged" }
+    const { change } = await backend.createChange({ tool: UPDATE_TOOL, args: { ref: input.ref, expectedRevision: current.revision, model: target } })
+    if (change.state === "applied" && change.tool === UPDATE_TOOL) return { status: "done" }
+    if (!modelProposalMatches(change, target)) {
+      // Not what the user picked: never approved, and withdrawn so it does not wait in the inbox.
+      if (change.state === "pending") await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+      throw new AgentApiError("proposal_changed", MODEL_PROPOSAL_CHANGED, 0)
+    }
+    const decided = await backend.decideChange(change.changeId, { decision: "approve", digest: change.digest })
+    if (decided.state === "applied") return { status: "done" }
+    const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+    throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not change the model (state: ${decided.state}).${why}`, 0)
+  })
 }

@@ -1,7 +1,7 @@
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
 import { AgentApiError, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunActivity, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, type ActivityItemView, type ActivityToolPhase, type AgentCallView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type TurnView } from "../shared/model.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, type ActivityItemView, type ActivityToolPhase, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -154,6 +154,14 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
 }
 
 /** `ownAccountId`: the signed-in account of a VoxLoom bot (null for a bot that has none, such as an A2A peer): the Agents it owns can be exported. */
+/** The model an owned Agent uses, as the server reports it on the owner's rows: a pinned id (bounded, one line), or the default. */
+function modelOf(agent: AgentInfo, ownAccountId: string | null): { model?: AgentModelView } {
+  if (ownAccountId === null || agent.ownerAccountId !== ownAccountId) return {}
+  const id = agent.modelId
+  if (typeof id === "string" && id !== "" && id.length <= 200 && !/[\u0000-\u001f\u007f]/u.test(id)) return { model: { kind: "pinned", id } }
+  return agent.modelSource === "platform_default" ? { model: { kind: "default" } } : {}
+}
+
 export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null): AgentView {
   const reason = str(agent.callable?.reason)
   const label = str(agent.ownerLabel)
@@ -162,6 +170,7 @@ export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null
     ...(label === undefined ? {} : { ownerLabel: label }),
     enabled: agent.enabled === true,
     owned: ownAccountId !== null && agent.ownerAccountId === ownAccountId,
+    ...modelOf(agent, ownAccountId),
     callable: agent.callable?.submitTask === true && agent.enabled === true,
     ...(reason === undefined ? {} : { callableReason: reason }),
   }

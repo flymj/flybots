@@ -1,7 +1,9 @@
 // The page's side of choosing a model: the catalog projection, the New Agent dialog's model state, and the first-run welcome.
 import { describe, expect, test } from "bun:test"
 import { toModelChoices, MODEL_LIST_MAX } from "../src/main/model-catalog.ts"
-import type { AppStatus, BotView } from "../src/shared/model.ts"
+import type { AgentView, AppStatus, BotView } from "../src/shared/model.ts"
+import { toAgentView } from "../src/main/project.ts"
+import { FOLLOW_DEFAULT_VALUE, modelChangeText, modelOptions, modelValue, showsModel } from "../src/renderer/state/agent-model.ts"
 import { canCreate, chosenModel, lacksModel, modelLabel, newAgentReducer, problemOf, type NewAgentDialog, type NewAgentState } from "../src/renderer/state/new-agent.ts"
 import { welcome, WELCOME_TITLE } from "../src/renderer/state/welcome.ts"
 
@@ -98,5 +100,46 @@ describe("the first-run welcome", () => {
     expect(welcome(status({}, { login: "not_logged_in" }), bot, { canAddModel: true })).toBeNull()
     expect(welcome(status(), { ...bot, kind: "a2a" }, { canAddModel: true })).toBeNull()
     expect(welcome(null, bot, { canAddModel: true })).toBeNull()
+  })
+})
+
+describe("the Agent's model in the conversation header", () => {
+  const voxloom = (models: boolean): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models }, removable: false, hasKey: false })
+  const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Scout", enabled: true, owned: true, callable: true, model: { kind: "default" }, ...over })
+
+  test("shown only for the owner's own Agent, on a server that lists models, when the server said which model it uses", () => {
+    expect(showsModel(voxloom(true), agent())).toBe(true)
+    expect(showsModel(voxloom(false), agent())).toBe(false)
+    expect(showsModel(voxloom(true), agent({ owned: false }))).toBe(false)
+    const { model: _model, ...unknown } = agent()
+    expect(showsModel(voxloom(true), unknown)).toBe(false)
+    expect(showsModel(voxloom(true), null)).toBe(false)
+  })
+
+  test("Default names today's default; a pinned model that went away stays visible, marked and not choosable", () => {
+    expect(modelOptions(TWO, { kind: "default" })).toEqual([{ value: FOLLOW_DEFAULT_VALUE, label: "Default (now Fast)" }, { value: "m1", label: "Fast" }, { value: "m2", label: "Big" }])
+    expect(modelValue({ kind: "default" })).toBe(FOLLOW_DEFAULT_VALUE)
+    expect(modelValue({ kind: "pinned", id: "m2" })).toBe("m2")
+    const gone = modelOptions(TWO, { kind: "pinned", id: "old" })
+    expect(gone.at(-1)).toEqual({ value: "old", label: "old (no longer available)", disabled: true })
+    expect(modelOptions([], { kind: "default" })[0]!.label).toBe("Default model")
+  })
+
+  test("a failed change says why and what to do", () => {
+    expect(modelChangeText({ code: "revision_conflict", message: "x" })).toContain("Pick the model again")
+    expect(modelChangeText({ code: "scope_required", message: "x" })).toContain("voxloom login")
+    expect(modelChangeText({ code: "unavailable", message: "VoxLoom is not reachable." })).toContain("Check that VoxLoom is running")
+    expect(modelChangeText({ code: "weird", message: "Odd." })).toBe("The model was not changed: Odd. (weird)")
+  })
+})
+
+describe("toAgentView: the model of an owned Agent", () => {
+  const row = (extra: Record<string, unknown>) => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", revision: 1, name: "S", access: "off", serviceProfile: "x", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true }, ...extra }) as never
+  test("pinned id, following the default, nothing for someone else's Agent or an unreadable id", () => {
+    expect(toAgentView(row({ modelSource: "explicit", modelId: "m2" }), "o").model).toEqual({ kind: "pinned", id: "m2" })
+    expect(toAgentView(row({ modelSource: "platform_default" }), "o").model).toEqual({ kind: "default" })
+    expect(toAgentView(row({ modelSource: "explicit", modelId: "m2" }), "someone-else")).not.toHaveProperty("model")
+    expect(toAgentView(row({ modelSource: "explicit", modelId: "bad\nid" }), "o")).not.toHaveProperty("model")
+    expect(toAgentView(row({}), "o")).not.toHaveProperty("model")
   })
 })

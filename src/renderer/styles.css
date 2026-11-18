@@ -132,7 +132,7 @@ body.quick-body, body.quick-body #root { height: auto; overflow: hidden; }
 .toggle { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 
 /* ---- configuration Changes, the conversation header and the inbox */
-.conversation-header { display: flex; align-items: center; gap: 14px; padding: 8px 24px; border-bottom: 1px solid var(--line); }
+.conversation-header { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 8px 24px; border-bottom: 1px solid var(--line); }
 .conversation-header .title { font-weight: 600; }
 .management-switch { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12.5px; cursor: pointer; }
 .management-reason { margin-left: auto; font-size: 12.5px; }
@@ -219,3 +219,8 @@ span.header-icon { border: 1px solid transparent; }
 .card.welcome h2 { margin: 0 0 8px; font-size: 18px; }
 .welcome-terminal { margin: 10px 0; }
 .welcome-terminal summary { cursor: pointer; color: var(--muted); }
+
+/* the Agent's model in the conversation header */
+.header-model { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-size: 13px; }
+.header-model select { max-width: 220px; }
+.header-model-error { flex-basis: 100%; }

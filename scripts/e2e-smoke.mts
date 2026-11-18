@@ -342,12 +342,10 @@ async function caseReal(): Promise<void> {
     check((await page.locator("[role=dialog] input").count()) === 1 && (await page.locator("[role=dialog] [role=radiogroup][aria-label='Icon'] [role=radio]").count()) >= 8, "the dialog asks for a name and an icon, nothing else")
     check(!(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled()), "Create needs a name")
     await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
-    await page.click("[role=dialog] button.primary:has-text('Create')")
-    await page.waitForSelector("[role=dialog] [role=alert]:has-text('no Agent was created')", { timeout: 30_000 })
-    const noModel = await page.locator("[role=dialog]").innerText()
-    check(noModel.includes("Add a model here") && noModel.includes("press Create again") && noModel.includes("provisions add-provider"), "no model: the dialog says nothing was created, offers Add a model, and still shows the terminal command")
+    // VoxLoom lists its models, so the dialog knows before Create that there is none: it says so and offers the fix instead.
+    await page.waitForSelector("[role=dialog] [role=alert]:has-text('VoxLoom has no model yet')", { timeout: 30_000 })
+    check(!(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled()) && (await page.locator("[role=dialog] button:has-text('Add a model provider')").count()) === 1, "no model: the dialog says so up front, Create is off, and Add a model provider is offered")
     check((await page.locator(".agents .row.agent").count()) === 1, "no Agent was added to the rail")
-    check(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled(), "Create can be pressed again")
 
     // ---------------------------------------------------------------- F5: Add a model through the real UI, key typed in the secure-input window
     check(await page.locator("footer.status button:has-text('Add a model')").count() === 1, "the status line offers Add a model while no model is configured")
@@ -390,7 +388,8 @@ async function caseReal(): Promise<void> {
     await until("the status line stops saying there is no model", async () => !(await page.locator("footer.status").innerText()).includes("no shared model"), 30_000)
     check(await page.locator("footer.status button:has-text('Add a model')").count() === 0, "the Add a model button leaves the status line")
     check(!(await page.locator("[role=dialog] [role=alert]:has-text('no Agent was created')").count()), "the New Agent dialog dropped the no-model failure and can retry")
-    check(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled(), "Create is enabled again after the model was added")
+    await page.waitForSelector("[role=dialog] button.primary:has-text('Create'):not([disabled])", { timeout: 30_000 })
+    check(true, "Create is enabled again once the added model is listed")
     await page.click("[role=dialog] button:has-text('Cancel')")
     check((await page.locator("[role=dialog]").count()) === 0, "cancel closes the New Agent dialog")
 
@@ -478,7 +477,7 @@ async function caseModel(): Promise<void> {
     if (r.status !== 0) throw new Error(`FAILED: voxloom ${args.join(" ")}: ${r.stderr}`)
     return r.stdout
   }
-  cli("provisions", "add-provider", "--provider", "fakep", "--label", "Fake", "--base-url", "http://127.0.0.1:9/v1", "--api-key", "k", "--models", "m1", "--json")
+  cli("provisions", "add-provider", "--provider", "fakep", "--label", "Fake", "--base-url", "http://127.0.0.1:9/v1", "--api-key", "k", "--models", "m1,m2", "--json")
   cli("provisions", "set-default-model", "--provider", "fakep", "--model", "m1", "--json")
   const { app, page } = await launch({ FLYBOTS_VOXLOOM_BIN: wrapper, FLYBOTS_VOXLOOM_DATA_DIR: data })
   try {
@@ -495,11 +494,26 @@ async function caseModel(): Promise<void> {
     check((await page.locator("[role=dialog] label:has-text('pdf-reader')").count()) === 0, "the dialog does not list skills: they are given in conversation")
     await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
     await page.click("[role=dialog] [role=radio][aria-label='Icon 🦊']")
+    // The model is chosen from what VoxLoom lists, the default picked; never typed.
+    const modelSelect = page.locator("[role=dialog] label:has-text('Model') select")
+    await modelSelect.waitFor({ timeout: 15_000 })
+    const options = await modelSelect.locator("option").allInnerTexts()
+    check(options.length === 2 && options.filter((text) => text.endsWith("(default)")).length === 1 && (await page.locator("[role=dialog] input:not([type=radio])").count()) === 1, "the dialog offers the two models, the default picked, and no model text field")
+    const pinnedId = await modelSelect.locator("option:not(:checked)").getAttribute("value")
+    await modelSelect.selectOption(pinnedId!)
     await page.click("[role=dialog] button.primary:has-text('Create')")
     await page.waitForSelector(".agents button:has-text('Scout')", { timeout: 60_000 })
     check((await page.locator("[role=dialog]").count()) === 0, "the dialog closes when the Agent is complete")
     check((await page.locator(".agents .row.agent.selected").innerText()).includes("Scout"), "the new Agent is in the rail and selected")
     check((await page.locator(".agents .row.agent.selected .agent-icon").innerText()) === "🦊" && (await page.locator(".conversation-header .header-icon").innerText()) === "🦊", "the picked icon shows in the rail and the conversation header")
+    const headerModel = page.locator(".conversation-header select[aria-label='Model']")
+    await headerModel.waitFor({ timeout: 15_000 })
+    check((await headerModel.inputValue()) === pinnedId, "the header shows the model chosen in the dialog")
+    await headerModel.selectOption("")
+    await page.waitForFunction(async (ref) => ((await (window as any).flybots.agents("voxloom")).value as Array<{ name: string; model?: { kind: string } }>).find((a) => a.name === ref)?.model?.kind === "default", "Scout", { timeout: 30_000 })
+    await page.waitForFunction(() => (document.querySelector(".conversation-header select[aria-label='Model']") as HTMLSelectElement | null)?.value === "", undefined, { timeout: 15_000 })
+      .catch(async () => { throw new Error(`the header did not show Default; error: ${await page.locator(".header-model-error").allInnerTexts()}`) })
+    check((await page.locator(".header-model-error").count()) === 0, "switching to Default in the header lets the Agent follow the default model")
     // The conversation opens in setup mode: a visible hint, a one-click start, nothing sent yet.
     await page.waitForSelector(".setup-hint:has-text('Scout is getting to know you')", { timeout: 15_000 })
     check((await page.locator(".bubble.user").count()) === 0, "nothing was sent automatically")

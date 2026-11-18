@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { DEFAULT_AGENT_ICON } from "../../shared/agent-icons.ts"
+import type { ModelOption } from "../state/agent-model.ts"
 import type { ManagementHeader } from "../state/management.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
 
@@ -7,7 +8,10 @@ import { IconPicker } from "./NewAgentDialog.tsx"
  * The conversation's title bar: the Agent with its icon (press it to pick another; only where the app keeps icons), and whether this chat
  * may manage VoxLoom (design D5). An A2A bot has no such affordance.
  */
-export function ConversationHeader({ agentName, icon, onIcon, management, onToggle }: { agentName: string | null; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void }) {
+/** The Agent's model as the header offers it (state/agent-model.ts): the choices, the current value, and the outcome of the last pick. */
+export interface HeaderModelProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
+
+export function ConversationHeader({ agentName, icon, onIcon, management, onToggle, model }: { agentName: string | null; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined }) {
   const [picking, setPicking] = useState(false)
   const shown = icon ?? DEFAULT_AGENT_ICON
   return (
@@ -16,6 +20,15 @@ export function ConversationHeader({ agentName, icon, onIcon, management, onTogg
         ? <span className="header-icon" aria-hidden="true">{shown}</span>
         : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => setPicking(!picking)}>{shown}</button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
+      {model !== undefined && (
+        <label className="header-model" title="The model this Agent thinks with. Default follows your default model, also when you change it later.">
+          <span className="muted">Model</span>
+          <select aria-label="Model" value={model.value} disabled={model.busy} onChange={(event) => model.onPick(event.target.value)}>
+            {model.options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>)}
+          </select>
+          {model.busy && <span className="muted" role="status">Changing…</span>}
+        </label>
+      )}
       {management.kind === "switch" && (
         <label className="management-switch" title="When on, this Agent can change VoxLoom for you in this conversation. Anything big waits for your approval; small changes show a receipt with Undo.">
           <input type="checkbox" role="switch" aria-checked={management.on} checked={management.on} onChange={(event) => onToggle(event.target.checked)} />
@@ -23,6 +36,7 @@ export function ConversationHeader({ agentName, icon, onIcon, management, onTogg
         </label>
       )}
       {management.kind === "unavailable" && <span className="muted management-reason" role="status">Cannot manage VoxLoom: {management.reason}</span>}
+      {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
     </header>
   )
