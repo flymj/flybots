@@ -63,7 +63,6 @@ export type ChatAction =
   | { type: "steered"; runId: string; id: string; input: string; at: number }
 
 const PHASES: Record<string, string> = {
-  running: "Working…",
   waiting_account: "Waiting for sign-in…",
 }
 const phaseLabel = (code: string): string | null => PHASES[code] ?? null

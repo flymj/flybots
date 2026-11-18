@@ -68,8 +68,12 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .turn { max-width: 820px; margin: 0 auto 22px; }
 .bubble { border-radius: 10px; padding: 8px 12px; margin: 6px 0; overflow-wrap: anywhere; }
 .bubble.user { background: var(--user); margin-left: auto; width: fit-content; max-width: 85%; white-space: pre-wrap; }
+.agent-message { display: flex; align-items: flex-start; gap: 10px; margin: 6px 0; }
+.agent-message > .agent-avatar { margin-top: 7px; }
+.agent-message-content { flex: 1; min-width: 0; }
+.agent-message-content > .bubble { margin: 0; }
+.agent-message-content > .phase { margin: 7px 0; }
 .bubble.agent { background: var(--agent); border: 1px solid var(--line); }
-.bubble.agent.streaming { border-style: dashed; }
 .bubble.agent-progress { width: fit-content; max-width: min(100%, 68ch); color: var(--muted); }
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }

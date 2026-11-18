@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react"
+import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { Chat } from "../components/Chat.tsx"
 import { useRunFollower } from "../hooks/use-run-follower.ts"
 import { useTurnActions } from "../hooks/use-turn-actions.ts"
@@ -152,7 +153,7 @@ export function QuickApp() {
       {blocked !== null
         ? <div className="quick-empty" role="status"><p>{blocked}</p><button className="primary" onClick={() => { void window.flybots.quickShowMain() }}>Open Flybots</button></div>
         : <>
-            {hasTurns && <Chat chat={chat} agentName={option?.agent.name ?? null} status={state.status} busyKeys={busyKeys} actions={actions} approvals="handoff" compact />}
+            {hasTurns && <Chat chat={chat} agentName={option?.agent.name ?? null} agentIcon={builtinAgentIcon(option?.agent.icon, option?.agent.ref ?? "")} status={state.status} busyKeys={busyKeys} actions={actions} approvals="handoff" compact />}
             {chat.notice !== null && <p className="note warn" role="alert">{chat.notice.message} ({chat.notice.code})</p>}
             {sessionNote !== null && hasTurns && <p className="note quiet">{sessionNote}</p>}
             <div className="quick-input" data-ime-anchor="">

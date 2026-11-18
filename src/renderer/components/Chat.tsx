@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView } from "../../shared/model.ts"
-import { builtinAgentIcon } from "../../shared/agent-icons.ts"
+import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { displayBlocks } from "../state/answer-stream.ts"
 import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
@@ -36,14 +36,18 @@ export interface ChangesUi { state: ChangesState; actions: ChangeCardActions }
 /** The steps of a turn (thinking, tools, calls to other Agents). Only a bot that reports them has this; `onWant` asks for an earlier turn's. */
 export interface StepsUi { onWant(turn: Turn): void }
 
-interface Props { chat: ChatState; agentName: string | null; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[] }
+interface Props { chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[] }
+
+function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
+  return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
+}
 
 function ExchangeLine({ note }: { note: ExchangeNote }) {
   return <p className="agent-exchange"><span>{note.text}</span><AgentAvatar icon={builtinAgentIcon(undefined, note.peerRef)} /><span>{note.peerName}</span>{note.status !== undefined && <span className="exchange-status">{note.status}</span>}</p>
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "decide", compact = false, changes, steps, exchanges = noExchanges }: Props) {
+export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", compact = false, changes, steps, exchanges = noExchanges }: Props) {
   const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -60,7 +64,7 @@ export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "
         <article className="turn" key={turn.key}>
           <div className="bubble user">{turn.input}</div>
           {pausedNote(turn.management) !== null && <p className="note warn" role="status">{pausedNote(turn.management)}</p>}
-          <TurnBody turn={turn} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps}
+          <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps}
             notices={notes.filter(note => note.at >= (turn.run?.createdAt ?? Infinity) && note.at < (chat.turns[index + 1]?.run?.createdAt ?? Infinity))} />
           {changes !== undefined && (turn.run?.changes ?? []).map((change) => <ChangeCard key={change.changeId} entry={entryFor(changes.state, change)} now={now} actions={changes.actions} />)}
         </article>
@@ -70,7 +74,7 @@ export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "
   )
 }
 
-function TurnBody({ turn, status, busy, actions, approvals, steps, notices }: { turn: Turn; status: AppStatus | null; busy: boolean; actions: TurnActions; approvals: ApprovalMode; steps: StepsUi | undefined; notices: readonly ExchangeNote[] }) {
+function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals, steps, notices }: { turn: Turn; agentName: string; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busy: boolean; actions: TurnActions; approvals: ApprovalMode; steps: StepsUi | undefined; notices: readonly ExchangeNote[] }) {
   const all = displayBlocks(turn.answer)
   const steers = (turn.steers ?? []).map(item => ({ kind: "steer" as const, key: item.id, at: item.at, text: item.input }))
   const blocks = timelineBlocks(all, [...notices, ...steers], turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1)
@@ -81,14 +85,18 @@ function TurnBody({ turn, status, busy, actions, approvals, steps, notices }: { 
         ? <ExchangeLine key={block.key} note={block} />
         : block.kind === "steer"
         ? <div className="bubble user" key={block.key}>{block.text}</div>
-        : block.kind === "progress"
-        ? <div className="bubble agent agent-progress" key={block.key}><Markdown text={block.text} /></div>
-        : <div className={`bubble agent ${block.streaming ? "streaming" : ""}`} key={block.key}><Markdown text={block.text} /></div>)}
-      {!isTerminalTurn(turn.status) && turn.status !== "waiting_input" && turn.status !== "waiting_approval" && !all.some(block => block.streaming) && (
-        <p className="phase" aria-live="polite">{turn.phase ?? (turn.status === "starting" ? "Sending…" : "Working…")}</p>
+        : <AgentMessage key={block.key} icon={agentIcon} name={agentName}>
+          <div className={`bubble agent${block.kind === "progress" ? " agent-progress" : block.streaming ? " streaming" : ""}`}><Markdown text={block.text} /></div>
+        </AgentMessage>)}
+      {(turn.status === "starting" || turn.status === "running") && !all.some(block => block.kind === "answer") && turn.streamError === null && (
+        <AgentMessage icon={agentIcon} name={agentName}>
+          <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}</p>
+        </AgentMessage>
       )}
       {turn.status === "waiting_input" && turn.question !== null && (
-        <QuestionCard text={turn.question.text} choices={turn.question.choices} busy={busy} onReply={(message) => actions.reply(turn, message)} />
+        <AgentMessage icon={agentIcon} name={agentName}>
+          <QuestionCard text={turn.question.text} choices={turn.question.choices} busy={busy} onReply={(message) => actions.reply(turn, message)} />
+        </AgentMessage>
       )}
       {turn.status === "waiting_input" && turn.question === null && <p className="phase">The Agent is waiting for your answer.</p>}
       {turn.status === "waiting_approval" && approvals === "handoff" && (
