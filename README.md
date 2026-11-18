@@ -99,15 +99,20 @@ before it ever starts it and refuses one that does not match (the status line sa
 
 ```bash
 bun install --frozen-lockfile
-bun run package:linux -- --voxloom /path/to/voxloom      # or FLYBOTS_VOXLOOM_BINARY=/path/to/voxloom
-bun run package:macos -- --voxloom /path/to/voxloom      # on macOS only; see below
+bun run package:linux      # bundles ../voxloom/dist/voxloom-a2a+group-memory-basic+outcome-memory+personal-memory
+bun run package:macos      # on macOS only; see below
+# another binary: -- --voxloom /path/to/voxloom (or FLYBOTS_VOXLOOM_BINARY); none: -- --no-voxloom
 ```
 
 `scripts/package.ts` builds `dist/` (with `dist/build-info.json`: version from `package.json`, git commit, build time), stages
 `.package/` and runs electron-builder (`electron-builder.linux.yml` / `electron-builder.yml`). The VoxLoom binary is an
-input: build it with VoxLoom's own `bun run compile` (an ad-hoc compile is not equivalent) and pass its path. It is copied to
-`resources/voxloom/voxloom` (0755) with `manifest.json` (sha256, size, `--version`, platform). Without `--voxloom` the
-package has **no** bundled VoxLoom and the script says so. A binary built for the other platform is refused. Output goes to
+input: build it with VoxLoom's own compile script (an ad-hoc compile is not equivalent). The default bundle is the
+**A2A-enabled** build, which is what *Share…* needs and which VoxLoom's plain `bun run compile` does not produce:
+`cd ../voxloom && VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory bun run compile`. The packager takes
+that file from the sibling checkout unless `--voxloom` names another, asks the binary for its features and refuses one
+without `a2a` (`--allow-no-a2a` overrides). It is copied to `resources/voxloom/voxloom` (0755) with `manifest.json` (sha256,
+size, `--version`, platform). With `--no-voxloom` the package has **no** bundled VoxLoom and the script says so. A binary
+built for the other platform is refused. Output goes to
 `release/`: `Flybots-<version>-linux-x64.tar.gz` + `.sha256`. The asar holds only `dist/`, `assets/` and `package.json`
 (the bundles are self-contained; no `node_modules`, nothing is unpacked). electron-builder downloads its 7zip tool the first
 time (a GitHub release asset); the Linux build uses the Electron already installed in `node_modules`, so Electron itself is not

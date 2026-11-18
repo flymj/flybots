@@ -1,18 +1,20 @@
-// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH]` (or `bun run package:linux|macos`).
+// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH | --no-voxloom] [--allow-no-a2a]` (or `bun run package:linux|macos`).
 //
 //   linux  release/Flybots-<version>-linux-x64.tar.gz (+ .sha256): the app, a launcher, install.sh and uninstall.sh.
 //   macos  release/Flybots-<version>-macOS15-arm64.{zip,dmg} (+ .sha256), ad-hoc signed. Runs to completion on macOS only:
 //          on another system it builds the unsigned .app with electron-builder (that validates the configuration) and stops.
 //
-// The VoxLoom binary is an INPUT, never built here: `--voxloom <path>` or FLYBOTS_VOXLOOM_BINARY names a binary built with
-// VoxLoom's own `bun run compile`. It is copied to resources/voxloom/voxloom with a manifest (sha256, size, version) that
-// the app checks before it ever starts it. Without one the package has no bundled VoxLoom and says so.
+// The VoxLoom binary is an INPUT, never built here. By default it is the A2A-enabled build in the sibling checkout
+// (`defaultVoxloomBinary`: VoxLoom's main line plus `a2a`, made there with `BUNDLE_COMPILE_COMMAND`); `--voxloom <path>` or
+// FLYBOTS_VOXLOOM_BINARY names another one. Whichever it is must say it was compiled with A2A (`version --json`), or the
+// app's Share… would not work: `--allow-no-a2a` packages one without. It is copied to resources/voxloom/voxloom with a
+// manifest (sha256, size, version) that the app checks before it ever starts it. `--no-voxloom` packages none, and says so.
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { build } from "./build.ts"
-import { stageLinuxFiles, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
+import { BUNDLE_COMPILE_COMMAND, defaultVoxloomBinary, readFeatures, stageLinuxFiles, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
 
 const root = resolve(import.meta.dir, "..")
 const stage = join(root, ".package")
@@ -23,10 +25,13 @@ function fail(message: string): never { console.error(`package: ${message}`); pr
 
 const args = process.argv.slice(2)
 const platform = args[0] as TargetPlatform | undefined
-if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH] [--validate-only]")
+if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--allow-no-a2a] [--validate-only]")
 const valueOf = (flag: string): string | undefined => { const at = args.indexOf(flag); return at >= 0 ? args[at + 1] : undefined }
 const voxloomArg = valueOf("--voxloom") ?? (process.env.FLYBOTS_VOXLOOM_BINARY?.trim() || undefined)
 if (args.includes("--voxloom") && voxloomArg === undefined) fail("--voxloom needs a path")
+const noVoxloom = args.includes("--no-voxloom")
+if (noVoxloom && args.includes("--voxloom")) fail("--voxloom and --no-voxloom cannot be used together")
+const allowNoA2a = args.includes("--allow-no-a2a")
 const validateOnly = args.includes("--validate-only")
 const onMac = process.platform === "darwin"
 const identity = process.env.FLYBOTS_CODESIGN_IDENTITY?.trim() || "-"
@@ -37,21 +42,31 @@ function run(command: string, commandArgs: string[], options: { cwd?: string; en
 }
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex")
 
+// The input is checked before anything is built: a missing default is the commonest mistake.
+const voxloom = noVoxloom ? null : resolve(voxloomArg ?? defaultVoxloomBinary(root))
+if (voxloom !== null && voxloomArg === undefined && !existsSync(voxloom)) {
+  fail(`the default VoxLoom to bundle (the A2A-enabled build) is not at ${voxloom}.\n  Build it:   cd ../voxloom && ${BUNDLE_COMPILE_COMMAND}\n  or name one: --voxloom PATH (FLYBOTS_VOXLOOM_BINARY)\n  or bundle none: --no-voxloom`)
+}
+
 // 1. The app itself.
 console.log("package: building dist/")
 await build()
 if (!existsSync(join(root, "assets", "icons", "512x512.png")) || !existsSync(join(root, "assets", "icon.icns"))) fail("the app icons are missing; run `bun scripts/make-tray-icons.ts`")
 
 // 2. The VoxLoom sidecar, as an input.
-const voxloom = voxloomArg === undefined ? null : resolve(voxloomArg)
-const manifest = stageVoxloom(join(stage, "voxloom"), voxloom, {
-  platform,
-  arch: platform === "linux" ? "x64" : "arm64",
-  // On macOS a binary needs a signature to run on Apple silicon, and signing rewrites the file, so it happens before the manifest hashes it.
-  prepare: platform === "macos" && onMac ? (path) => run("/usr/bin/codesign", ["--force", "--sign", identity, path]) : undefined,
-})
-if (manifest === null) console.log("package: NO VoxLoom is bundled (no --voxloom / FLYBOTS_VOXLOOM_BINARY). The app will use the `voxloom` on the user's PATH.")
-else console.log(`package: bundled VoxLoom ${manifest.version ?? "(version unknown: --version printed nothing usable)"} sha256 ${manifest.sha256} (${manifest.size} bytes)`)
+let manifest: ReturnType<typeof stageVoxloom>
+try {
+  manifest = stageVoxloom(join(stage, "voxloom"), voxloom, {
+    platform,
+    arch: platform === "linux" ? "x64" : "arm64",
+    requireA2a: !allowNoA2a,
+    // On macOS a binary needs a signature to run on Apple silicon, and signing rewrites the file, so it happens before the manifest hashes it.
+    prepare: platform === "macos" && onMac ? (path) => run("/usr/bin/codesign", ["--force", "--sign", identity, path]) : undefined,
+  })
+} catch (error) { fail(error instanceof Error ? error.message : String(error)) }
+if (manifest === null) console.log("package: NO VoxLoom is bundled (--no-voxloom). The app will use the `voxloom` on the user's PATH.")
+else if (allowNoA2a) console.log(`package: A2A was not required (--allow-no-a2a); the bundled VoxLoom's features: ${readFeatures(join(stage, "voxloom", "voxloom"))?.join(", ") ?? "unknown"}`)
+if (manifest !== null) console.log(`package: bundled VoxLoom ${manifest.version ?? "(version unknown: --version printed nothing usable)"} sha256 ${manifest.sha256} (${manifest.size} bytes)`)
 
 // 3. electron-builder.
 const builder = join(root, "node_modules", ".bin", "electron-builder")

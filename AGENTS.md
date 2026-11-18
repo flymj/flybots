@@ -63,7 +63,8 @@ bun run typecheck
 bun run build
 ```
 
-Packaging (`bun run package:linux -- --voxloom <binary>`, `bun run smoke:package`) is described in `docs/release.md`; the
-VoxLoom binary is always an input, never built here.
+Packaging (`bun run package:linux`, `bun run smoke:package`) is described in `docs/release.md`; the VoxLoom binary is
+always an input, never built here. The default bundle is VoxLoom's A2A-enabled build from `../voxloom/dist/`
+(`--voxloom <binary>` names another); a binary compiled without `a2a` is refused unless `--allow-no-a2a` is given.
 
 Preserve unrelated dirty files. Stage only files that belong to the task.

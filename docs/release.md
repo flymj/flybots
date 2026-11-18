@@ -10,17 +10,22 @@ code signing or notarization (macOS packages are signed ad hoc), and no Windows 
 2. **Vendored SDK.** `bun scripts/sync-agent-client.ts` against the VoxLoom you are releasing with; commit the result. The
    freshness test must pass.
 3. **Test.** `bun install --frozen-lockfile`, `bun test`, `bun run typecheck`, `bun run build`, `bun run e2e`.
-4. **Build the VoxLoom binary** with VoxLoom's own script on a clean VoxLoom checkout, for the target platform:
-   `cd ../voxloom && bun run compile` (`dist/voxloom`, or `dist/voxloom-<target>`). Do not substitute an ad-hoc
+4. **Build the VoxLoom binary** with VoxLoom's own script on a clean VoxLoom checkout, for the target platform, **with A2A**
+   (a compile-time feature its default build leaves out; without it the app's *Share…* cannot work):
+   `cd ../voxloom && VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory bun run compile`
+   (`dist/voxloom-a2a+group-memory-basic+outcome-memory+personal-memory`; the script puts a non-default feature set in the
+   file name, and a `<target>` before it when cross-compiling). Do not substitute an ad-hoc
    `bun build --compile`: the binary must be stamped as compiled by that script. Linux x64 release binaries are built in the
    family's older-glibc container, as for the other desktop package. The script refuses generated Console / Workbench bundles that
    differ from what this machine's Bun (and its `../aerie` checkout) would build, and VoxLoom pins no Bun version: build where the
    committed bundles were made, or rebuild them (`bun run console:build`, `workbench-ime:build`, `workbench-client:build`) and commit
    that in VoxLoom first. Compile with the checkout's own `bun install --frozen-lockfile`: a shared `node_modules` is refused.
 5. **Package** with the binary as input:
-   - Linux: `bun run package:linux -- --voxloom ../voxloom/dist/voxloom`
-   - macOS (on an Apple-silicon Mac, macOS 15): `bun run package:macos -- --voxloom <darwin-arm64 voxloom>`
-   The script prints the bundled VoxLoom's version and sha256, and says loudly when none is bundled.
+   - Linux: `bun run package:linux` (takes the binary of step 4 from `../voxloom/dist/` by default; `--voxloom PATH` names another)
+   - macOS (on an Apple-silicon Mac, macOS 15): `bun run package:macos` (or `--voxloom <darwin-arm64 voxloom>`)
+   The script asks the binary which features it was compiled with (`version --json`) and refuses one without `a2a`
+   (`--allow-no-a2a` packages it anyway; `--no-voxloom` bundles none). It prints the bundled VoxLoom's version and sha256,
+   and says loudly when none is bundled.
 6. **Verify the checksums.** `sha256sum -c release/Flybots-<version>-linux-x64.tar.gz.sha256`; compare the sha256 the script printed
    for the VoxLoom binary with `resources/voxloom/manifest.json` inside the package and with the binary you built.
 7. **Smoke.** `bun run smoke:package` (Linux, needs node, xvfb): unpack, install into a temp HOME, start the installed app,

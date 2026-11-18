@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { appPng, APP_ICON_SIZES, icns, ICONS, png } from "../scripts/make-tray-icons.ts"
-import { executableKind, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
+import { defaultVoxloomBinary, executableKind, parseFeaturesOutput, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
 import { checkBundled } from "../src/main/bundled-voxloom.ts"
 import { appPaths } from "../src/main/paths.ts"
 import { cleanup, script, tempDir } from "./helpers.ts"
@@ -81,6 +81,20 @@ describe("staging the VoxLoom binary", () => {
     expect(manifest).toMatchObject({ file: "voxloom", version: "0.1.6", platform: "linux", arch: "x64" })
     expect(statSync(join(dir, "stage", "voxloom", "voxloom")).mode & 0o777).toBe(0o755)
     expect(checkBundled(join(dir, "stage", "voxloom"))).toEqual({ ok: true, path: join(dir, "stage", "voxloom", "voxloom"), version: "0.1.6" })
+  })
+  test("A2A is required of the bundled VoxLoom when asked: a build without it, or one that cannot say, is refused with how to build it", () => {
+    const dir = tempDir()
+    const withA2a = script(dir, "a2a", `[ "$1" = version ] && echo '{"version":"0.1.6","features":["a2a","personal-memory"]}'`)
+    const mainLine = script(dir, "plain", `[ "$1" = version ] && echo '{"version":"0.1.6","features":["personal-memory"]}'`)
+    const silent = script(dir, "silent", "exit 0")
+    expect(stageVoxloom(join(dir, "s1"), withA2a, { ...options, requireA2a: true })).not.toBeNull()
+    expect(() => stageVoxloom(join(dir, "s2"), mainLine, { ...options, requireA2a: true })).toThrow(/compiled without A2A \(features: personal-memory\).*VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory bun run compile/u)
+    expect(() => stageVoxloom(join(dir, "s3"), silent, { ...options, requireA2a: true })).toThrow(/did not say which features/u)
+    expect(stageVoxloom(join(dir, "s4"), mainLine, options)).not.toBeNull() // --allow-no-a2a
+    expect(parseFeaturesOutput("not json")).toBeNull()
+    expect(parseFeaturesOutput('{"features":"a2a"}')).toBeNull()
+    // The default input is where VoxLoom's build script writes that feature set, in the sibling checkout.
+    expect(defaultVoxloomBinary("/w/flybots")).toBe("/w/voxloom/dist/voxloom-a2a+group-memory-basic+outcome-memory+personal-memory")
   })
   test("without a binary the directory is just emptied (a package without a bundled VoxLoom)", () => {
     const dir = tempDir()
