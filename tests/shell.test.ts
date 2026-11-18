@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { agentThreadId } from "../src/shared/agent-thread.ts"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
@@ -300,24 +301,27 @@ describe("chat window state with several bots", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     expect(s.selectedBotId).toBe("voxloom")
     s = appReducer(s, { type: "agents", agents: [{ ...agentA, ref: "o/a", ownerAccountId: "o", agentId: "a" }] })
-    s = appReducer(s, { type: "new_conversation", id: "c1", agentRef: "o/a", now: 1 })
+    expect(s.selectedConversation).toBe("agent.a")
     s = appReducer(s, { type: "select_bot", id: "a2a-1" })
     expect(s).toMatchObject({ selectedBotId: "a2a-1", agents: [], selectedAgentRef: null, selectedConversation: null, view: "chat" })
     expect(s.drafts).toHaveLength(1)
-    expect(s.botOf).toEqual({ c1: "voxloom" })
+    expect(s.botOf).toEqual({ "agent.a": "voxloom" })
   })
 
-  test("an A2A bot's chats are session drafts: listed for that bot and Agent only, newest first, titled by the first message", () => {
+  test("an A2A bot's Agent is one session conversation too, kept per bot; nothing is listed as earlier", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     s = appReducer(s, { type: "select_bot", id: "a2a-1" })
     s = appReducer(s, { type: "agents", agents: [agentA] })
-    s = appReducer(s, { type: "new_conversation", id: "c1", agentRef: "p/x", now: 1 })
-    s = appReducer(s, { type: "chat", conversationId: "c1", action: { type: "sending", key: "k", input: "first question" } })
-    s = appReducer(s, { type: "new_conversation", id: "c2", agentRef: "p/x", now: 2 })
-    expect(conversationRows(s, 10).map((row) => [row.id, row.title])).toEqual([["c1", "first question"], ["c2", "New conversation"]])
-    // a draft of the other bot is not listed here
+    const peerThread = agentThreadId(agentA, "a2a-1")
+    expect(s.selectedConversation).toBe(peerThread)
+    expect(peerThread).not.toBe("agent.x")
+    s = appReducer(s, { type: "chat", conversationId: peerThread, action: { type: "sending", key: "k", input: "first question" } })
+    expect(conversationRows(s, 10)).toEqual([])
+    // The same Agent id under another bot is another conversation, with its own chat.
     const other = appReducer(appReducer(s, { type: "select_bot", id: "voxloom" }), { type: "agents", agents: [{ ...agentA, ref: "p/x" }] })
-    expect(conversationRows(other, 10)).toEqual([])
+    expect(other.selectedConversation).toBe("agent.x")
+    expect(other.botOf).toMatchObject({ [peerThread]: "a2a-1", "agent.x": "voxloom" })
+    expect(other.chats["agent.x"]).toBeUndefined()
   })
 
   test("a conversation from quick ask opens: the bot and Agent are selected and the conversation shown (as a remote draft when not listed)", () => {

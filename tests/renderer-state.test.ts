@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
-import { appReducer, conversationRows, initialState, type AppState } from "../src/renderer/state/app-state.ts"
+import { appReducer, conversationRows, initialState, viewingEarlier, type AppState } from "../src/renderer/state/app-state.ts"
+import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
 import { activeTurn, chatReducer, composerGate, emptyChat, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
@@ -177,6 +178,19 @@ describe("chat reducer", () => {
     expect(s.turns[1]!.question).toEqual({ text: "Sure?", choices: [] })
     expect(runsToFollow(s)).toEqual(["b"])
   })
+
+  test("reading the history again (the Agent's conversation is shared with quick ask) keeps a turn's own failure reason", () => {
+    let s = chatReducer(emptyChat, { type: "sending", key: "k", input: "hello" })
+    s = chatReducer(s, { type: "started", key: "k", run: view({ runId: "r1", status: "running" }) })
+    s = chatReducer(s, { type: "event", runId: "r1", event: { readSeq: 1, at: 1, event: { kind: "terminal", code: "failed", reasonCode: "model_unavailable", modelFailureLine: "no usable model" } } })
+    const failure = s.turns[0]!.failure
+    expect(failure).toMatchObject({ reasonCode: "model_unavailable" })
+    s = chatReducer(s, { type: "history", turns: [{ input: "hello", run: view({ runId: "r1", status: "failed" }) }, { input: "from quick ask", run: view({ runId: "r2", status: "completed", resultText: "ok" }) }] })
+    expect(s.turns.map((t) => t.runId)).toEqual(["r1", "r2"])
+    expect(s.turns[0]!.failure).toEqual(failure)
+    // A turn this window never saw fail has only the history's word for it.
+    expect(chatReducer(emptyChat, { type: "history", turns: [{ input: "x", run: view({ runId: "r9", status: "failed" }) }] }).turns[0]!.failure).toEqual({ code: "failed" })
+  })
 })
 
 describe("composer keys", () => {
@@ -207,20 +221,37 @@ describe("app state", () => {
     expect(s.selectedAgentRef).toBe("o/a")
   })
 
-  test("conversation rows: server rows and drafts, newest first, with the busy dot from either side", () => {
-    let s: AppState = appReducer(initialState, { type: "agents", agents: [agent()] })
-    s = appReducer(s, { type: "conversations", conversations: [conv("old", 10), conv("busy", 5, true)] })
-    s = appReducer(s, { type: "new_conversation", id: "draft", agentRef: "o/a", now: 100 })
-    expect(s.selectedConversation).toBe("draft")
-    let rows = conversationRows(s, 200)
-    expect(rows.map((r) => [r.id, r.draft, r.busy])).toEqual([["draft", true, false], ["old", false, false], ["busy", false, true]])
-    // Sending in the draft makes it a titled, busy row; the server listing it later replaces the draft.
-    s = appReducer(s, { type: "chat", conversationId: "draft", action: { type: "sending", key: "k", input: "first question" } })
-    rows = conversationRows(s, 200)
-    expect(rows[0]).toMatchObject({ id: "draft", title: "first question", busy: true, draft: false })
-    s = appReducer(s, { type: "conversations", conversations: [conv("draft", 300, true), conv("old", 10)] })
+  test("selecting an Agent opens its one long-term conversation; earlier conversations are rows, the long-term one is not", () => {
+    let s: AppState = appReducer(initialState, { type: "bots", bots: [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: null, removable: false, hasKey: false }] })
+    s = appReducer(s, { type: "agents", agents: [agent()] })
+    expect(s.selectedConversation).toBe("agent.a")
+    expect(s.drafts[0]).toMatchObject({ id: "agent.a", agentRef: "o/a", remote: true })
+    expect(viewingEarlier(s)).toBe(false)
+    s = appReducer(s, { type: "conversations", conversations: [conv("old", 10), conv("busy", 5, true), conv("agent.a", 500)] })
     expect(s.drafts).toEqual([])
-    expect(conversationRows(s, 200).map((r) => r.id)).toEqual(["draft", "old"])
+    expect(conversationRows(s, 200).map((r) => [r.id, r.draft, r.busy])).toEqual([["old", false, false], ["busy", false, true]])
+    // An earlier conversation can be read; back to the Agent returns to the long-term one.
+    s = appReducer(s, { type: "select_conversation", id: "old" })
+    expect(viewingEarlier(s)).toBe(true)
+    s = appReducer(s, { type: "open_thread", now: 600 })
+    expect(s.selectedConversation).toBe("agent.a")
+    // Choosing the Agent again (from the rail) also returns to its conversation.
+    s = appReducer(s, { type: "select_conversation", id: "old" })
+    s = appReducer(s, { type: "select_agent", ref: "o/a" })
+    expect(s.selectedConversation).toBe("agent.a")
+  })
+
+  test("the long-term conversation id fits the Agent API and is stable per Agent", () => {
+    expect(agentThreadId({ ownerAccountId: "o", agentId: "3b9f721c-4ac7-4146-88d3-05868516aa74" })).toBe("agent.3b9f721c-4ac7-4146-88d3-05868516aa74")
+    const long = "skills/research agent ✓".repeat(4)
+    const odd = agentThreadId({ ownerAccountId: "o", agentId: long })
+    expect(odd).toMatch(/^agent\.[A-Za-z0-9._-]{1,58}$/u)
+    expect(odd).toBe(agentThreadId({ ownerAccountId: "o", agentId: long }))
+    expect(odd).not.toBe(agentThreadId({ ownerAccountId: "other", agentId: long }))
+    // Under a peer bot the id also names the bot, even for a plain Agent id.
+    expect(agentThreadId({ ownerAccountId: "p", agentId: "main" }, "a2a-1")).not.toBe(agentThreadId({ ownerAccountId: "p", agentId: "main" }, "a2a-2"))
+    expect(isAgentThread("agent.x")).toBe(true)
+    expect(isAgentThread("qa-1")).toBe(false)
   })
 
   test("conversations of another Agent are not listed", () => {

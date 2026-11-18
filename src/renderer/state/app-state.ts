@@ -2,6 +2,7 @@
 import type { AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget } from "../../shared/model.ts"
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
 import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
+import { agentThreadId, isAgentThread } from "../../shared/agent-thread.ts"
 
 /** A conversation that exists only here so far. `remote`: it is known to exist on the peer (opened from quick ask), so its history is worth loading. */
 export interface Draft { id: string; botId: string; agentRef: string; createdAt: number; remote?: boolean }
@@ -50,7 +51,8 @@ export type AppAction =
   | { type: "select_agent"; ref: string }
   | { type: "conversations"; conversations: ConversationView[] }
   | { type: "select_conversation"; id: string | null }
-  | { type: "new_conversation"; id: string; agentRef: string; now: number }
+  /** Back to the selected Agent's long-term conversation (from an earlier conversation). */
+  | { type: "open_thread"; now: number }
   | { type: "open_target"; target: OpenTarget; now: number }
   | { type: "chat"; conversationId: string; action: ChatAction }
   | { type: "change"; action: ChangesAction }
@@ -72,6 +74,19 @@ function resolveOpen(state: AppState, now: number): AppState {
   return { ...state, drafts, selectedAgentRef: agent.ref, selectedConversation: target.conversationId, botOf: { ...state.botOf, [target.conversationId]: target.botId }, pendingOpen: null }
 }
 
+/**
+ * The selected Agent's long-term conversation (see shared/agent-thread.ts), selected when nothing else is: choosing an Agent is
+ * choosing its conversation. It is a remote draft until the server lists it, so its history is asked for (none yet is empty).
+ */
+function withThread(state: AppState, now: number): AppState {
+  const agent = selectedAgent(state)
+  if (agent === null || state.selectedBotId === null || state.selectedConversation !== null) return state
+  const id = agentThreadId(agent, state.selectedBotId)
+  const known = state.conversations.some((conversation) => conversation.id === id) || state.drafts.some((draft) => draft.id === id)
+  const drafts = known ? state.drafts : [{ id, botId: state.selectedBotId, agentRef: agent.ref, createdAt: now, remote: true }, ...state.drafts]
+  return { ...state, drafts, selectedConversation: id, botOf: { ...state.botOf, [id]: state.botOf[id] ?? state.selectedBotId } }
+}
+
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case "status": return { ...state, status: action.status }
@@ -86,19 +101,17 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const callable = action.agents.filter((agent) => agent.callable)
       const keep = state.selectedAgentRef !== null && action.agents.some((agent) => agent.ref === state.selectedAgentRef)
       const next = { ...state, agents: action.agents, agentsError: null, selectedAgentRef: keep ? state.selectedAgentRef : (callable[0] ?? action.agents[0])?.ref ?? null }
-      return resolveOpen(next, Date.now())
+      return withThread(resolveOpen(next, Date.now()), Date.now())
     }
     case "agents_failed": return { ...state, agentsError: action.error, agents: [] }
-    case "select_agent": return state.selectedAgentRef === action.ref ? state : { ...state, selectedAgentRef: action.ref, selectedConversation: null }
+    // Choosing an Agent, even the selected one, is choosing its long-term conversation.
+    case "select_agent": return withThread({ ...state, selectedAgentRef: action.ref, selectedConversation: null }, Date.now())
     case "conversations": {
       const onServer = new Set(action.conversations.map((conversation) => conversation.id))
       return { ...state, conversations: action.conversations, drafts: state.drafts.filter((draft) => !onServer.has(draft.id)) }
     }
     case "select_conversation": return { ...state, selectedConversation: action.id, botOf: action.id === null || state.selectedBotId === null ? state.botOf : { ...state.botOf, [action.id]: state.botOf[action.id] ?? state.selectedBotId } }
-    case "new_conversation": {
-      const botId = state.selectedBotId ?? ""
-      return { ...state, drafts: [{ id: action.id, botId, agentRef: action.agentRef, createdAt: action.now }, ...state.drafts], selectedConversation: action.id, botOf: { ...state.botOf, [action.id]: botId } }
-    }
+    case "open_thread": return withThread({ ...state, selectedConversation: null }, action.now)
     case "open_target": {
       const opened = { ...switchBot(state, action.target.botId), view: "chat" as const, pendingOpen: action.target }
       // Same bot and its Agents are already here: resolve at once; otherwise the `agents` action does it.
@@ -128,19 +141,22 @@ function changesIn(action: ChatAction): ChangeView[] {
 
 export interface ConversationRow { id: string; title: string; lastActivityAt: number; busy: boolean; draft: boolean }
 
-/** The selected Agent's conversations, newest activity first: server rows, then drafts, with local busy state merged in. */
+/**
+ * The selected Agent's EARLIER conversations, newest activity first: the ones from before the Agent had one long-term conversation
+ * (or started elsewhere, e.g. an older quick ask). The long-term conversation itself is not a row: it is the Agent.
+ */
 export function conversationRows(state: AppState, now: number): ConversationRow[] {
   const agent = state.agents.find((candidate) => candidate.ref === state.selectedAgentRef)
   if (agent === undefined) return []
   const rows: ConversationRow[] = state.conversations
-    .filter((conversation) => conversation.agent.ownerAccountId === agent.ownerAccountId && conversation.agent.agentId === agent.agentId)
+    .filter((conversation) => conversation.agent.ownerAccountId === agent.ownerAccountId && conversation.agent.agentId === agent.agentId && !isAgentThread(conversation.id))
     .map((conversation) => {
       const chat = state.chats[conversation.id]
       return { id: conversation.id, title: conversation.title || "Conversation", lastActivityAt: conversation.lastActivityAt, busy: conversation.busy || (chat !== undefined && activeTurn(chat) !== null), draft: false }
     })
   const known = new Set(rows.map((row) => row.id))
   for (const draft of state.drafts) {
-    if (draft.agentRef !== agent.ref || draft.botId !== (state.selectedBotId ?? "") || known.has(draft.id)) continue
+    if (draft.agentRef !== agent.ref || draft.botId !== (state.selectedBotId ?? "") || known.has(draft.id) || isAgentThread(draft.id)) continue
     const chat = state.chats[draft.id]
     const first = chat?.turns[0]
     rows.push({ id: draft.id, title: first === undefined ? (draft.remote === true ? "Conversation" : "New conversation") : first.input.slice(0, 80), lastActivityAt: first === undefined ? draft.createdAt : now, busy: chat !== undefined && activeTurn(chat) !== null, draft: first === undefined })
@@ -149,6 +165,8 @@ export function conversationRows(state: AppState, now: number): ConversationRow[
 }
 
 export const selectedAgent = (state: AppState): AgentView | null => state.agents.find((agent) => agent.ref === state.selectedAgentRef) ?? null
+/** Whether the selected conversation is an earlier one (read-only: the Agent is talked to in its long-term conversation). */
+export const viewingEarlier = (state: AppState): boolean => state.selectedConversation !== null && !isAgentThread(state.selectedConversation)
 export const selectedBot = (state: AppState): BotView | null => state.bots.find((bot) => bot.id === state.selectedBotId) ?? null
 /** Whether the selected bot has a conversation list to ask for (a bot with no shared session does not). */
 export const listsConversations = (bot: BotView | null): boolean => bot?.capabilities?.conversations === true

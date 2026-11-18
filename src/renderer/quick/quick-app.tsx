@@ -4,7 +4,7 @@ import { useRunFollower } from "../hooks/use-run-follower.ts"
 import { useTurnActions } from "../hooks/use-turn-actions.ts"
 import type { ChatAction } from "../state/chat.ts"
 import { shouldSend } from "../state/composer.ts"
-import { currentChat, currentConversationId, hasRunningTurn, initialQuick, optionKey, quickBlocked, quickGate, quickReducer, selectedOption, startRequest, toPrefs, type QuickOption } from "../state/quick.ts"
+import { botOfConversation, currentChat, currentConversationId, hasRunningTurn, initialQuick, optionKey, quickBlocked, quickGate, quickReducer, selectedOption, startRequest, toPrefs, type QuickOption } from "../state/quick.ts"
 import { describeStatus } from "../state/status-text.ts"
 
 export function QuickApp() {
@@ -50,10 +50,14 @@ export function QuickApp() {
   }, [])
   useEffect(() => { void loadOptions() }, [loadOptions, state.status?.sidecar.state, state.status?.login])
 
-  // ---- shown again: the clipboard toggle never carries over; refresh what can be asked; focus the input
+  // ---- shown again: the clipboard toggle never carries over; refresh what can be asked; read the Agent's conversation again
+  //      (the chat window talks to the same long-term conversation); focus the input
+  const current = useRef<{ botId: string; conversationId: string } | null>(null)
   useEffect(() => window.flybots.onQuickShown(() => {
     dispatch({ type: "shown" })
     void loadOptions()
+    const shown = current.current
+    if (shown !== null) void window.flybots.conversationRuns(shown.botId, shown.conversationId).then((r) => { if (r.ok && r.value.length > 0) dispatch({ type: "chat", conversationId: shown.conversationId, action: { type: "history", turns: r.value } }) })
     input.current?.focus()
   }), [loadOptions])
   useEffect(() => { input.current?.focus() }, [])
@@ -67,8 +71,9 @@ export function QuickApp() {
     void window.flybots.quickSave(JSON.parse(prefsJson))
   }, [state.loaded, prefsJson])
 
-  // ---- earlier turns of a remembered conversation (best effort: a bot that cannot list them just shows none)
+  // ---- earlier turns of the Agent's conversation (best effort: a bot that cannot list them just shows none)
   const history = useRef(new Set<string>())
+  useEffect(() => { current.current = option === null || conversationId === null ? null : { botId: option.botId, conversationId } }, [option, conversationId])
   useEffect(() => {
     if (option === null || conversationId === null || history.current.has(conversationId)) return
     history.current.add(conversationId)
@@ -78,7 +83,7 @@ export function QuickApp() {
   // ---- live runs keep streaming while the window is hidden
   useRunFollower({
     chats: state.chats,
-    botIdFor: (id) => (Object.entries(latest.current.conversations).find(([, value]) => value === id)?.[0] ?? "").split("|")[0] || null,
+    botIdFor: (id) => botOfConversation(latest.current, id),
     dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
   })
 
@@ -114,10 +119,8 @@ export function QuickApp() {
 
   const counter = useRef(0)
   const send = async (): Promise<void> => {
-    const newId = `qa-${crypto.randomUUID()}`
-    const request = startRequest(state, text, newId)
+    const request = startRequest(state, text)
     if (request === null || option === null) return
-    dispatch({ type: "ensure_conversation", key: option.key, id: newId })
     const id = request.conversation
     const key = `local:${counter.current += 1}`
     dispatch({ type: "chat", conversationId: id, action: { type: "sending", key, input: request.input } })
@@ -128,12 +131,6 @@ export function QuickApp() {
     setText("")
     dispatch({ type: "clipboard_consumed" })
     dispatch({ type: "chat", conversationId: id, action: { type: "started", key, run: r.value } })
-  }
-
-  const startNew = (): void => {
-    if (option === null) return
-    dispatch({ type: "new_conversation", key: option.key, id: `qa-${crypto.randomUUID()}` })
-    input.current?.focus()
   }
 
   const blocked = quickBlocked(state, describeStatus(state.status).text)
@@ -149,7 +146,6 @@ export function QuickApp() {
           : <span className="quick-title">{option === null ? "Quick ask" : `${option.botName} · ${option.agent.name}`}</span>}
         <span className="quick-spacer" />
         {hasRunningTurn(state) && <button className="cancel" onClick={() => cancel(chat)}>Cancel</button>}
-        <button onClick={startNew} disabled={option === null || !hasTurns} title="Start a fresh conversation with this Agent">New</button>
         <button onClick={openInFlybots} disabled={option === null || !hasTurns} title="Show this conversation in the Flybots window">Open in Flybots</button>
       </div>
       {blocked !== null

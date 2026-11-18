@@ -24,7 +24,8 @@ import { useNow } from "./hooks/use-now.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
-import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, type View } from "./state/app-state.ts"
+import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, viewingEarlier, type View } from "./state/app-state.ts"
+import { agentThreadId } from "../shared/agent-thread.ts"
 import { composerGate, emptyChat, type ChatAction } from "./state/chat.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { managementHeader } from "./state/management.ts"
@@ -62,7 +63,11 @@ export function App() {
   useEffect(() => { void refreshOnboarding() }, [refreshOnboarding])
 
   // ---- the quick-ask window can ask for a conversation to be shown
-  useEffect(() => window.flybots.onOpenConversation((target) => dispatch({ type: "open_target", target, now: Date.now() })), [])
+  //      It may be the Agent's conversation this window already shows: read it again so what quick ask added is here too.
+  useEffect(() => window.flybots.onOpenConversation((target) => {
+    dispatch({ type: "open_target", target, now: Date.now() })
+    void unwrap(window.flybots.conversationRuns(target.botId, target.conversationId)).then((r) => { if (r.ok && r.value.length > 0) dispatch({ type: "chat", conversationId: target.conversationId, action: { type: "history", turns: r.value } }) })
+  }), [])
 
   // ---- bots (the list also carries each bot's capabilities, which is what the UI offers)
   const refreshBots = useCallback(async () => {
@@ -102,20 +107,19 @@ export function App() {
     },
   })
 
-  // ---- New Agent: the Agent appears in the rail at once and a conversation in setup mode opens with it
+  // ---- New Agent: the Agent appears in the rail at once and its long-term conversation opens in setup mode
   const newAgent = useNewAgent({
     dataDir: status?.dataDir ?? null,
     onCreated: (created: NewAgentRef, createdBotId: string) => {
       void (async () => {
-        const id = crypto.randomUUID()
-        loaded.current.add(id)
+        const id = agentThreadId(created, createdBotId)
+        loaded.current.add(id) // a new Agent's conversation has no history to load
         const marked = await unwrap(window.flybots.setOnboarding(id, true))
         if (marked.ok) dispatch({ type: "onboarding", conversations: marked.value.conversations })
         const agents = await unwrap(window.flybots.agents(createdBotId))
         if (agents.ok) dispatch({ type: "agents", agents: agents.value })
         dispatch({ type: "show_view", view: "chat" })
         dispatch({ type: "select_agent", ref: created.ref })
-        dispatch({ type: "new_conversation", id, agentRef: created.ref, now: Date.now() })
       })()
     },
   })
@@ -146,6 +150,13 @@ export function App() {
     loaded.current.add(conversationId)
     void loadHistory(conversationId)
   }, [conversationId, ready, state.drafts, loadHistory])
+  // The Agent's conversation is shared with quick ask: coming back to this window, read it again (live turns here are kept).
+  useEffect(() => {
+    if (conversationId === null || !ready) return
+    const onFocus = (): void => { if (loaded.current.has(conversationId)) void loadHistory(conversationId) }
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
+  }, [conversationId, ready, loadHistory])
 
   // ---- configuration Changes (revision 4): the inbox and the cards' calls; an A2A bot and an old server have none
   const changesSupported = bot?.kind === "voxloom" && bot.capabilities?.changes === true
@@ -233,12 +244,6 @@ export function App() {
 
   // ---- actions
   const counter = useRef(0)
-  const newConversation = (): void => {
-    if (agent === null) return
-    const id = crypto.randomUUID()
-    loaded.current.add(id)
-    dispatch({ type: "new_conversation", id, agentRef: agent.ref, now: Date.now() })
-  }
 
   const chatDispatch = useCallback((action: ChatAction) => { if (conversationId !== null) dispatch({ type: "chat", conversationId, action }) }, [conversationId])
   const { actions, busyKeys, cancel } = useTurnActions({
@@ -266,7 +271,9 @@ export function App() {
     void unwrap(window.flybots.setManagement(conversationId, on)).then((r) => { if (r.ok) dispatch({ type: "management_off", off: r.value.off }) })
   }
 
-  const gate = composerGate(chat)
+  // An earlier conversation is read-only: the Agent is talked to in its one long-term conversation.
+  const earlier = viewingEarlier(state)
+  const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: composerGate(chat).canCancel } : composerGate(chat)
   const hint = setupHint(bot, state.onboarding, state.managementOff, conversationId, agent?.name ?? null)
   const endSetup = (): void => {
     if (conversationId === null) return
@@ -283,7 +290,7 @@ export function App() {
         <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => dispatch({ type: "select_agent", ref })}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }} />
-        <ConversationList rows={rows} selected={conversationId} disabled={agent === null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onNew={newConversation} />
+        <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />
         <nav className="views" aria-label="Views">
           {(["chat", "changes", "bots", "settings"] as const).filter((view) => view !== "changes" || bot?.kind === "voxloom").map((view) => {
             const waiting = view === "changes" ? pendingCount(state.changes, now) : 0
@@ -303,7 +310,7 @@ export function App() {
         {state.view === "chat" && (conversationId === null
           ? firstRun !== null
             ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onOpenConsole={() => { void window.flybots.openConsole() }} />
-            : <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick a conversation, or start a new one."}</p>
+            : <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>
               <ConversationHeader agentName={agent?.name ?? null} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined} />
@@ -321,7 +328,7 @@ export function App() {
   )
 }
 function noticeText(error: IpcError): string {
-  if (error.code === "conversation_busy") return "This conversation still has a run in progress; wait for it to finish or cancel it (conversation_busy)."
+  if (error.code === "conversation_busy") return "The Agent is still answering an earlier message (perhaps from quick ask); wait for it to finish or cancel it (conversation_busy)."
   if (error.code === "revision_conflict") return "The run changed in the meantime; try again."
   return `${error.message} (${error.code})`
 }

@@ -1,31 +1,44 @@
 import type { ConversationRow } from "../state/app-state.ts"
 
 interface Props {
+  /** The selected Agent's earlier conversations (its long-term conversation is not one of them). */
   rows: ConversationRow[]
   selected: string | null
-  disabled: boolean
-  /** A bot with no shared session: no server list, chats live here for this session only. */
+  /** The Agent's long-term conversation is what is shown now. */
+  inThread: boolean
+  agentName: string | null
+  /** A bot with no shared session: its conversation lives here for this session only. */
   sessionOnly?: boolean
   onSelect(id: string): void
-  onNew(): void
+  onThread(): void
 }
 
-export function ConversationList({ rows, selected, disabled, sessionOnly = false, onSelect, onNew }: Props) {
+/**
+ * The Agent is what the owner talks to: one long-term conversation per Agent (shared/agent-thread.ts), opened by selecting the
+ * Agent. Conversations from before that, if any, stay readable here, collapsed.
+ */
+export function ConversationList({ rows, selected, inThread, agentName, sessionOnly = false, onSelect, onThread }: Props) {
+  if (sessionOnly) return <p className="note quiet conversations">This bot does not keep conversation history.</p>
+  if (rows.length === 0 && inThread) return null
   return (
-    <section className="conversations" aria-label={sessionOnly ? "Chats" : "Conversations"}>
-      <button className="primary new" disabled={disabled} onClick={onNew}>{sessionOnly ? "New chat" : "New conversation"}</button>
-      {sessionOnly && <p className="note quiet">This bot does not keep conversation history.</p>}
-      <ul>
-        {rows.map((row) => (
-          <li key={row.id}>
-            <button className={`row ${row.id === selected ? "selected" : ""}`} onClick={() => onSelect(row.id)}>
-              <span className="title">{row.title}</span>
-              {row.busy && <span className="dot dot-busy" role="img" aria-label="Running" />}
-              {!row.draft && !sessionOnly && <time className="muted" dateTime={new Date(row.lastActivityAt).toISOString()}>{formatActivity(row.lastActivityAt)}</time>}
-            </button>
-          </li>
-        ))}
-      </ul>
+    <section className="conversations" aria-label="Earlier conversations">
+      {!inThread && agentName !== null && <button className="primary new" onClick={onThread}>Back to {agentName}</button>}
+      {rows.length > 0 && (
+        <details open={!inThread}>
+          <summary className="muted">Earlier conversations ({rows.length})</summary>
+          <ul>
+            {rows.map((row) => (
+              <li key={row.id}>
+                <button className={`row ${row.id === selected ? "selected" : ""}`} onClick={() => onSelect(row.id)}>
+                  <span className="title">{row.title}</span>
+                  {row.busy && <span className="dot dot-busy" role="img" aria-label="Running" />}
+                  {!row.draft && <time className="muted" dateTime={new Date(row.lastActivityAt).toISOString()}>{formatActivity(row.lastActivityAt)}</time>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </section>
   )
 }

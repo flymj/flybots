@@ -151,9 +151,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const known = new Set(action.turns.map((turn) => turn.run.runId))
       // Turns being sent right now (no run id yet) or already known live are not lost to a reload.
       const local = state.turns.filter((turn) => turn.runId === null || (!known.has(turn.runId) && !isTerminalTurn(turn.status)))
-      // Steps already read for a run stay with it across a reload.
-      const read = new Map(state.turns.flatMap((turn) => (turn.runId === null ? [] : [[turn.runId, turn.activity] as const])))
-      const loaded = action.turns.map((view) => { const turn = fromView(view); const activity = read.get(view.run.runId); return activity === undefined ? turn : { ...turn, activity: { ...activity, wanted: activity.wanted || turn.activity.wanted } } })
+      // Steps already read for a run stay with it across a reload, and so does the reason it failed (the history view only says "failed").
+      const before = new Map(state.turns.flatMap((turn) => (turn.runId === null ? [] : [[turn.runId, turn] as const])))
+      const loaded = action.turns.map((view) => {
+        const turn = fromView(view)
+        const prior = before.get(view.run.runId)
+        if (prior === undefined) return turn
+        const failure = turn.failure !== null && prior.failure !== null ? prior.failure : turn.failure
+        return { ...turn, failure, activity: { ...prior.activity, wanted: prior.activity.wanted || turn.activity.wanted } }
+      })
       return { notice: state.notice, turns: [...loaded, ...local] }
     }
     case "sending": return { notice: null, turns: [...state.turns, blank(action.key, action.input)] }

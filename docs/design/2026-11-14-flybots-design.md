@@ -59,13 +59,13 @@ Renderer (sandboxed, no Node): chat window · quick-ask window
 
 ## Surfaces
 
-1. **Chat window.** Left: bots, their Agents, conversations (from the
-   backend). Right: the conversation — streamed answer with retraction
+1. **Chat window.** Left: bots and their Agents. Selecting an Agent opens its one long-term conversation (F8); conversations
+   from before that stay readable under "Earlier conversations". Right: the conversation — streamed answer with retraction
    handled, progress notes, questions with choices, approvals with
    approve/reject (VoxLoom only), cancel. A status line reports sidecar,
    executor and model state.
 2. **Quick ask.** A global shortcut opens a small always-on-top input; the
-   answer streams in place; Enter continues the same conversation, Esc hides.
+   answer streams in place; it talks to the selected Agent's long-term conversation (the same one the chat window shows), Esc hides.
    It can attach the clipboard text as a `selection` context item (explicit
    toggle, off by default).
 3. **Tray.** Show/hide, quick ask, sidecar state, quit.
@@ -87,6 +87,7 @@ beyond React.
 | F2 | **Done.** Quick-ask window + global shortcut + tray; A2A bots settings (add/remove/test) with safeStorage; Bots and Settings views |
 | F6 | **Done** (2026-11-16; VoxLoom side a0ec8253). The steps of an answer (thinking, tool calls, calls to other Agents) from VoxLoom's `GET /runs/:id/activity`; *Create a bot* on the Bots page without an address |
 | F7 | **Done** (2026-11-18). A model choice in the New Agent dialog and the conversation header (VoxLoom `GET /models`), and the first-run welcome |
+| F8 | **Done** (2026-11-18). One long-term conversation per Agent instead of a conversation list; with VoxLoom (branch `flybots-chat-skills-mcp`): skills, plugin folders and the account library installed from chat |
 | F3 | **Done on Linux; macOS package UNVERIFIED** (written from the family's working setup, built only as far as electron-builder's unsigned `.app` could be on Linux; never run or signed on macOS). Linux tar.gz with launcher, install/uninstall and a bundled VoxLoom as an input; launch at login; bundle import/export UI |
 
 ## Implementation notes (F2)
@@ -265,3 +266,21 @@ Verified: unit tests (`tests/model-choice.test.ts`, the model blocks of `tests/n
 two models → both listed with one default, a bot created with the other model stores it, an unlisted id is refused with nothing created,
 the header's pin / unchanged / back-to-default, nothing left pending; the headless e2e through the real UI (dialog and header).
 Not verified: a real model answering with the chosen model (the provider points at a closed local port), the welcome on a real install, macOS.
+
+## Implementation notes (F8): one long-term conversation per Agent
+
+- **The Agent is what the owner talks to.** `shared/agent-thread.ts` derives one conversation id per Agent and bot
+  (`agent.<agentId>` for the local VoxLoom; a hashed form naming the bot otherwise, so two peers' "main" never share a chat).
+  Selecting an Agent (or the Agents list arriving) selects it; the chat window, quick ask and a new Agent's setup interview
+  all use it. Nothing invents or remembers a conversation id any more (quick ask's saved ids from older versions are ignored).
+- **Why it holds up server-side.** VoxLoom keeps one durable Runtime session per Agent API conversation id (history,
+  executor working directory) and the Runtime compacts a session as it grows; the Agent's personal memory is per Agent
+  already. `GET /conversations/:id/runs` returns the newest runs (we ask for 200), so a long conversation shows its latest
+  turns. The working directory being per conversation is what makes it the Agent's home for skills it builds itself.
+- **Earlier conversations** (random ids from before F8, old quick-ask ones) are listed under the Agent, collapsed, and are
+  read-only: one line of context per Agent. "Back to <Agent>" or choosing the Agent again returns to its conversation.
+- **Two windows, one conversation.** The chat window reads the Agent's conversation again when it regains focus, quick ask
+  when it is shown, and "Open in Flybots" reads it before showing it; the `history` merge keeps live turns and each turn's
+  own failure reason. A run in progress in one window answers `conversation_busy` to the other, and the notice says so.
+- **Not done here:** paging further back than the newest 200 turns; a "start fresh" action (the Runtime's compaction is
+  relied on instead).
