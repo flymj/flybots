@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { X509Certificate } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs"
 import { Agent, request } from "node:https"
 import { isIPv4, isIPv6 } from "node:net"
 import { networkInterfaces } from "node:os"
@@ -36,13 +36,15 @@ export function prepareA2aIdentity(directory: string, hostOverride?: string): { 
   if (host === undefined || !isIPv4(host) || host === "0.0.0.0" || host.startsWith("127.")) return null
   const cert = join(directory, "certificate.pem")
   const key = join(directory, "private-key.pem")
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  chmodSync(directory, 0o700)
   if (!existsSync(cert) || !existsSync(key)) {
-    mkdirSync(directory, { recursive: true, mode: 0o700 })
     execFileSync(process.platform === "darwin" ? "/usr/bin/openssl" : "openssl", [
       "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
       "-subj", "/CN=Flybots A2A", "-keyout", key, "-out", cert,
     ], { stdio: "ignore", timeout: 15_000 })
   }
+  chmodSync(key, 0o600)
   const pin = new X509Certificate(readFileSync(cert)).fingerprint256.replaceAll(":", "").toLowerCase()
   return { origin: `https://${host}:${A2A_PORT}`, cert, key, pin }
 }

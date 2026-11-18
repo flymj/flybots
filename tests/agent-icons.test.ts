@@ -10,7 +10,7 @@ import { Runs } from "../src/main/runs.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { MAX_AGENT_ICONS, memorySettingsIo, parseSettings, SettingsStore } from "../src/main/settings.ts"
 import { newAgentReducer } from "../src/renderer/state/new-agent.ts"
-import { AGENT_ICONS, DEFAULT_AGENT_ICON, isAgentIcon } from "../src/shared/agent-icons.ts"
+import { AGENT_ICONS, DEFAULT_AGENT_ICON, builtinAgentIcon, isAgentIcon } from "../src/shared/agent-icons.ts"
 import { CHANNELS, CHANNEL_SURFACES, parsers } from "../src/shared/ipc.ts"
 import type { AgentView, Result } from "../src/shared/model.ts"
 import { FakeBackend, FakeBot, secureDeps } from "./fakes.ts"
@@ -38,6 +38,14 @@ function setup() {
 }
 
 describe("agent icons", () => {
+  test("defaults are stable and varied and older choices resolve to built-in avatars", () => {
+    const avatars = Array.from({ length: 32 }, (_, index) => builtinAgentIcon(undefined, `o/agent-${index}`))
+    expect(new Set(avatars).size).toBeGreaterThan(5)
+    expect(builtinAgentIcon(undefined, "o/agent-0")).toBe(avatars[0]!)
+    expect(builtinAgentIcon("🤖", "o/agent-0")).toBe(avatars[0]!)
+    expect(builtinAgentIcon("🦊", "o/agent-0")).toBe(builtinAgentIcon("🦊", "o/agent-1"))
+    expect(AGENT_ICONS).toContain(builtinAgentIcon("🦊", "o/agent-0"))
+  })
   test("the list is fixed and unique; only its members are icons", () => {
     expect(new Set(AGENT_ICONS).size).toBe(AGENT_ICONS.length)
     expect(isAgentIcon(DEFAULT_AGENT_ICON)).toBe(true)

@@ -1,0 +1,22 @@
+import { useId, useRef } from "react"
+
+export function AgentActions({ name, onShare, onExport }: { name: string; onShare?: (() => void) | undefined; onExport?: (() => void) | undefined }) {
+  const id = useId()
+  const menu = useRef<HTMLDivElement>(null)
+  if (onShare === undefined && onExport === undefined) return null
+
+  function act(action: () => void) {
+    menu.current?.hidePopover()
+    action()
+  }
+
+  return (
+    <>
+      <button className="agent-more" type="button" popoverTarget={id} aria-haspopup="dialog" aria-label={`Actions for ${name}`} title="Agent actions">⋯</button>
+      <div id={id} ref={menu} popover="auto" role="dialog" aria-label={`Actions for ${name}`} className="agent-actions">
+        {onShare !== undefined && <button type="button" onClick={() => act(onShare)}>Share over A2A…</button>}
+        {onExport !== undefined && <button type="button" onClick={() => act(onExport)}>Export .vxagent…</button>}
+      </div>
+    </>
+  )
+}

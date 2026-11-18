@@ -1,5 +1,6 @@
 import type { useNewAgent } from "../hooks/use-new-agent.ts"
-import { AGENT_ICONS } from "../../shared/agent-icons.ts"
+import { AGENT_ICONS, builtinAgentIcon } from "../../shared/agent-icons.ts"
+import { AgentAvatar } from "./AgentAvatar.tsx"
 import { canAttach, canCreate, halfText, lacksModel, modelLabel, nameProblem, NAME_MAX, NO_MODEL_YET, NO_SKILLS_TEXT, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
@@ -70,10 +71,11 @@ function ModelField({ dialog, onPick, onAddModel }: { dialog: Dialog; onPick(id:
 
 /** The app's icons as a grid of buttons; exactly one is picked. Also used by the conversation header to change an Agent's icon. */
 export function IconPicker({ value, disabled = false, onPick }: { value: string; disabled?: boolean; onPick(icon: string): void }) {
+  const selected = builtinAgentIcon(value, "")
   return (
     <div className="icon-grid" role="radiogroup" aria-label="Icon">
       {AGENT_ICONS.map((icon) => (
-        <button key={icon} type="button" role="radio" aria-checked={icon === value} aria-label={`Icon ${icon}`} className={`icon-choice ${icon === value ? "selected" : ""}`} disabled={disabled} onClick={() => onPick(icon)}>{icon}</button>
+        <button key={icon} type="button" role="radio" aria-checked={icon === selected} aria-label={icon.replaceAll("-", " ")} className={`icon-choice ${icon === selected ? "selected" : ""}`} disabled={disabled} onClick={() => onPick(icon)}><AgentAvatar icon={icon} /></button>
       ))}
     </div>
   )
@@ -99,7 +101,7 @@ export function NewAgentDialogView({ state, onAddModel }: { state: ReturnType<ty
               onKeyDown={(event) => { if (event.key === "Enter" && canCreate(dialog)) void state.create() }} />
           </label>
           {nameError !== null && <p className="note warn" role="alert">{nameError}</p>}
-          <IconPicker value={dialog.icon} disabled={dialog.phase !== "form"} onPick={(icon) => dispatch({ type: "icon", value: icon })} />
+          <IconPicker value={builtinAgentIcon(dialog.icon, dialog.name.trim())} disabled={dialog.phase !== "form"} onPick={(icon) => dispatch({ type: "icon", value: icon })} />
           <ModelField dialog={dialog} onPick={(id) => dispatch({ type: "model", id, submission: fresh() })} onAddModel={onAddModel} />
           <p className="muted">That is all. What it is for, how it should talk and what it may use are settled by talking to it: its first conversation opens next.</p>
         </>

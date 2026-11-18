@@ -2,6 +2,7 @@
 // state/new-agent.ts. Which calls are made, in which order, and what is approved is decided in the main process.
 import { useCallback, useReducer, useRef } from "react"
 import type { NewAgentRef } from "../../shared/model.ts"
+import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { chosenModel, newAgentReducer, tickedNames, type NewAgentState } from "../state/new-agent.ts"
 
 const newSubmission = (): string => crypto.randomUUID()
@@ -59,8 +60,8 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
   const settle = useCallback(async (r: Awaited<ReturnType<typeof window.flybots.createAgent>>, botId: string, onError: "create_failed" | "attach_failed") => {
     if (!r.ok) { dispatch({ type: onError, error: r.error }); return }
     // The icon is the app's own: it is kept as soon as the Agent exists, whatever becomes of its skills. Losing it only shows the default.
-    const icon = latest.current?.icon
-    if (icon !== undefined) await window.flybots.setAgentIcon(botId, r.value.agent.ref, icon)
+    const state = latest.current
+    if (state !== null) await window.flybots.setAgentIcon(botId, r.value.agent.ref, builtinAgentIcon(state.icon, state.name.trim()))
     dispatch({ type: "outcome", outcome: r.value })
     if (r.value.status === "done") opts.current.onCreated(r.value.agent, botId, r.value.attached)
     else if (r.value.reason === "list_changed") void loadSkills(botId, true)

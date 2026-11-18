@@ -1,5 +1,7 @@
 import type { AgentView, AppStatus, BotView, IpcError } from "../../shared/model.ts"
-import { DEFAULT_AGENT_ICON } from "../../shared/agent-icons.ts"
+import { builtinAgentIcon } from "../../shared/agent-icons.ts"
+import { AgentAvatar } from "./AgentAvatar.tsx"
+import { AgentActions } from "./AgentActions.tsx"
 import { newAgentAvailability } from "../state/new-agent.ts"
 import { describeStatus } from "../state/status-text.ts"
 
@@ -49,13 +51,14 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
                   {agents.map((agent) => (
                     <li key={agent.ref} className="agent-line">
                       <button className={`row agent ${agent.ref === selectedRef ? "selected" : ""}`} disabled={!agent.callable} title={agent.callable ? undefined : (agent.callableReason ?? "You cannot run this Agent")} onClick={() => onSelect(agent.ref)}>
-                        <span className="agent-icon" aria-hidden="true">{agent.icon ?? DEFAULT_AGENT_ICON}</span>{agent.name}{agent.ownerLabel === undefined ? "" : <span className="muted"> · {agent.ownerLabel}</span>}
+                        <AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />
+                        <span className="agent-name" title={agent.name}>{agent.name}</span>
+                        {!agent.owned && agent.ownerLabel !== undefined && <span className="agent-owner muted" title={agent.ownerLabel}>{agent.ownerLabel}</span>}
                       </button>
-                      {bot.kind === "voxloom" && bot.capabilities?.bundles === true && agent.owned && (
-                        <button className="quiet agent-action" aria-label={`Export ${agent.name} as a file`} title="Export this Agent as a .vxagent file" onClick={() => onExport(agent)}>Export…</button>
-                      )}
-                      {bot.kind === "voxloom" && agent.owned && agent.callable && (
-                        <button className="quiet agent-action" aria-label={`Share ${agent.name} over A2A`} onClick={() => onPublish(agent)}>Share…</button>
+                      {bot.kind === "voxloom" && agent.owned && (
+                        <AgentActions name={agent.name}
+                          onExport={bot.capabilities?.bundles === true ? () => onExport(agent) : undefined}
+                          onShare={agent.callable ? () => onPublish(agent) : undefined} />
                       )}
                     </li>
                   ))}

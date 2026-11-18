@@ -1,8 +1,9 @@
 import { useState } from "react"
-import { DEFAULT_AGENT_ICON } from "../../shared/agent-icons.ts"
+import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import type { ManagementHeader } from "../state/management.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
+import { AgentAvatar } from "./AgentAvatar.tsx"
 
 /**
  * The conversation's title bar: the Agent with its icon (press it to pick another; only where the app keeps icons), and whether this chat
@@ -11,14 +12,14 @@ import { IconPicker } from "./NewAgentDialog.tsx"
 /** The Agent's model as the header offers it (state/agent-model.ts): the choices, the current value, and the outcome of the last pick. */
 export interface HeaderModelProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
 
-export function ConversationHeader({ agentName, icon, onIcon, management, onToggle, model }: { agentName: string | null; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined }) {
   const [picking, setPicking] = useState(false)
-  const shown = icon ?? DEFAULT_AGENT_ICON
+  const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
   return (
     <header className="conversation-header">
       {agentName !== null && (onIcon === undefined
-        ? <span className="header-icon" aria-hidden="true">{shown}</span>
-        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => setPicking(!picking)}>{shown}</button>)}
+        ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
+        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => setPicking(!picking)}><AgentAvatar icon={shown} /></button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
       {model !== undefined && (
         <label className="header-model" title="The model this Agent thinks with. Default follows your default model, also when you change it later.">

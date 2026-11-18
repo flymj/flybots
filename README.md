@@ -203,7 +203,7 @@ local endpoint (`tests/fake-model.ts`) to check the test's own plumbing; it says
 
 ### A2A bots and their keys
 
-- **Share an Agent.** Select your own VoxLoom Agent and click **Share…**. The native confirmation copies a connection
+- **Share an Agent.** Open **⋯ → Share over A2A…** next to your own VoxLoom Agent. The native confirmation copies a connection
   containing its HTTPS address, a 14-day key scoped to that Agent and the server's certificate fingerprint. Send the
   connection to the intended recipient. In Flybots they copy it, open **Bots → Connect a bot that runs somewhere else
   (advanced)**, and choose **Paste Flybots connection**. The clipboard contents include a credential.
