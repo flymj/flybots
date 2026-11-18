@@ -19,7 +19,8 @@ export const WELCOME_TITLE = "Welcome to Flybots"
 
 /** The welcome, or null: only for the local VoxLoom, once it runs and is signed in, while it has no model. */
 export function welcome(status: AppStatus | null, bot: BotView | null, options: { canAddModel: boolean }): Welcome | null {
-  if (status === null || bot === null || bot.kind !== "voxloom") return null
+  // Until the app knows what this VoxLoom can do, it cannot say whether the model is added here or in a terminal: no welcome yet.
+  if (status === null || bot === null || bot.kind !== "voxloom" || bot.capabilities === null) return null
   const sidecar = status.sidecar
   if ((sidecar.state !== "running" && sidecar.state !== "attached") || status.login === "not_logged_in") return null
   if (sidecar.ready?.model !== "missing") return null

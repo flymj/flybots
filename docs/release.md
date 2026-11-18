@@ -13,7 +13,10 @@ code signing or notarization (macOS packages are signed ad hoc), and no Windows 
 4. **Build the VoxLoom binary** with VoxLoom's own script on a clean VoxLoom checkout, for the target platform:
    `cd ../voxloom && bun run compile` (`dist/voxloom`, or `dist/voxloom-<target>`). Do not substitute an ad-hoc
    `bun build --compile`: the binary must be stamped as compiled by that script. Linux x64 release binaries are built in the
-   family's older-glibc container, as for the other desktop package.
+   family's older-glibc container, as for the other desktop package. The script refuses generated Console / Workbench bundles that
+   differ from what this machine's Bun (and its `../aerie` checkout) would build, and VoxLoom pins no Bun version: build where the
+   committed bundles were made, or rebuild them (`bun run console:build`, `workbench-ime:build`, `workbench-client:build`) and commit
+   that in VoxLoom first. Compile with the checkout's own `bun install --frozen-lockfile`: a shared `node_modules` is refused.
 5. **Package** with the binary as input:
    - Linux: `bun run package:linux -- --voxloom ../voxloom/dist/voxloom`
    - macOS (on an Apple-silicon Mac, macOS 15): `bun run package:macos -- --voxloom <darwin-arm64 voxloom>`

@@ -149,8 +149,11 @@ Decisions and rules:
 What was verified on Linux: unit/integration tests (including the real `voxloom up` for export, preview and confirm), the headless
 Electron e2e (including both dialogs through the real UI, with the native dialogs answered by the test), the packaged-app smoke
 (install into a temp HOME, bundled sidecar verified and used, launch at login writing and reading the XDG entry, `--hidden`,
-tamper refusal, uninstall). Not verified: the macOS package and macOS login items, launch at login in a real desktop session, a
-real compiled VoxLoom binary in the package (the smoke used a wrapper script that runs VoxLoom from source), a real model.
+tamper refusal, uninstall). On 2026-11-18 the smoke ran with a real compiled VoxLoom (`bun run compile` of VoxLoom 0773deb4, 0.1.6
+self-contained, 209 MB) in the package: it starts, is verified, opens on the first-run welcome and lists its (no) models. That binary
+was built in a worktree whose generated Console / Workbench bundles were rebuilt first: VoxLoom's compile refuses committed bundles
+built by another Bun version or from another `../aerie` checkout, and VoxLoom pins no Bun version. Not verified: the macOS package
+and macOS login items, launch at login in a real desktop session, a real model.
 
 ## Implementation notes (F4/F5)
 

@@ -77,7 +77,7 @@ describe("the New Agent dialog's model", () => {
 })
 
 describe("the first-run welcome", () => {
-  const bot: BotView = { id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: null, removable: false, hasKey: false }
+  const bot: BotView = { id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true }, removable: false, hasKey: false }
   const status = (over: Partial<AppStatus["sidecar"]> = {}, rest: Partial<AppStatus> = {}): AppStatus => ({
     sidecar: { state: "running", bundled: { version: "1.0.0" }, ready: { executor: "connected", model: "missing", agent: "Assistant" }, ...over },
     login: "ok", consoleAvailable: true, dataDir: null, shortcut: { state: "active", accelerator: "Alt+Space" } as never, versions: { app: "1", sdk: "1", apiMajor: 1, apiRevision: 4 }, ...rest,
@@ -100,6 +100,8 @@ describe("the first-run welcome", () => {
     expect(welcome(status({}, { login: "not_logged_in" }), bot, { canAddModel: true })).toBeNull()
     expect(welcome(status(), { ...bot, kind: "a2a" }, { canAddModel: true })).toBeNull()
     expect(welcome(null, bot, { canAddModel: true })).toBeNull()
+    // Before the app knows what the server can do, it says nothing rather than the wrong way to add a model.
+    expect(welcome(status(), { ...bot, capabilities: null }, { canAddModel: false })).toBeNull()
   })
 })
 
