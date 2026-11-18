@@ -7,6 +7,7 @@ import { SecureInput } from "./secure-input.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
+import { fileImeAssets, noImeAssets } from "./ime-assets.ts"
 import { BotKeyStore } from "./key-store.ts"
 import { SettingsService } from "./settings-service.ts"
 import { memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
@@ -30,6 +31,8 @@ export interface CoreOptions {
   bundleFiles?: BundleFiles
   bundles?: Pick<BundleServiceOptions, "clock" | "ttlMs" | "maxBytes" | "newHandle">
   desktop?: DesktopHooks
+  /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
+  imeAssetsDir?: string
   /** Injection points of the A2A bots (tests): the backend factory and `fetch`. */
   a2a?: Pick<A2aBotDeps, "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
   openExternal(url: string): void | Promise<void>
@@ -90,6 +93,7 @@ export function createCore(options: CoreOptions): Core {
   models = new ModelSetup({ registry, secure, sidecar })
   const deps = {
     sidecar, keys, registry, runs, bots, bundles, settings, store, desktop, secure, models, clipboard: options.clipboard ?? { readText: async () => "" },
+    imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal, ...(options.log === undefined ? {} : { log: options.log }),
   }
   const status = (): AppStatus => buildStatus(deps)

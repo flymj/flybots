@@ -56,6 +56,7 @@ const api: FlybotsApi = {
   secureRequest: () => call(CHANNELS.secureRequest),
   secureSubmit: (requestId, values) => call(CHANNELS.secureSubmit, { requestId, values }),
   secureCancel: (requestId) => call(CHANNELS.secureCancel, { requestId }),
+  imeAsset: (name) => call(CHANNELS.imeAsset, { name }),
   onSecureRequested(listener) {
     const wrapped = (): void => listener()
     ipcRenderer.on(EVENT_SECURE_REQUESTED, wrapped)

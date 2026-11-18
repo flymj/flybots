@@ -128,6 +128,7 @@ const desktop: DesktopHooks = {
 const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dataDir, env: process.env, bundled: bundledVoxloom },
   bundleFiles,
+  imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),

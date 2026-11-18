@@ -358,3 +358,9 @@ export interface SecureEndedView {
   message: string
   model?: ModelAddedView
 }
+
+/** The bytes of one built-in input-method asset and their SHA-256; read in the main process because the page may not read files. */
+export interface ImeAssetView {
+  bytes: Uint8Array
+  sha256: string
+}

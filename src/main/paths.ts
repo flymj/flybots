@@ -16,6 +16,8 @@ export interface AppPaths {
   secureUrl: string
   /** The app icon (Linux window icon; the packager takes the platform icons from assets/ itself). */
   appIcon: string
+  /** The built-in input method's dictionary and indexes; only the main process reads these files. */
+  imeAssets: string
   settingsFile: (userData: string) => string
   botKeysFile: (userData: string) => string
   /** Tray glyphs: dark for macOS template images, light for the other platforms' dark panels. */
@@ -35,6 +37,7 @@ export function appPaths(appRoot: string): AppPaths {
     quickIndex,
     quickUrl: pathToFileURL(quickIndex).href,
     appIcon: join(appRoot, "assets", "icons", "512x512.png"),
+    imeAssets: join(appRoot, "assets", "ime"),
     settingsFile: (userData) => join(userData, "settings.json"),
     botKeysFile: (userData) => join(userData, "bot-keys.json"),
     trayIcons: (platform) => {

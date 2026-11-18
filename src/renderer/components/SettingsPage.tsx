@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react"
 import type { AppStatus, SettingsView } from "../../shared/model.ts"
 import { shortcutNote } from "../state/status-text.ts"
+import {
+  readBuiltinImePreference,
+  resolveBuiltinImeEnabled,
+  writeBuiltinImePreference,
+  type BuiltinImePreference,
+} from "../ime/enabled-storage.ts"
 
 export function SettingsPage({ status }: { status: AppStatus | null }) {
   const [view, setView] = useState<SettingsView | null>(null)
@@ -9,6 +15,7 @@ export function SettingsPage({ status }: { status: AppStatus | null }) {
   const [dataDir, setDataDir] = useState("")
   const [message, setMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [imePreference, setImePreference] = useState<BuiltinImePreference>(() => readBuiltinImePreference())
 
   const load = (value: SettingsView): void => { setView(value); setShortcut(value.shortcut.accelerator); setBin(value.voxloomBin ?? ""); setDataDir(value.dataDir ?? "") }
   useEffect(() => { void window.flybots.getSettings().then((r) => { if (r.ok) load(r.value); else setMessage({ tone: "warn", text: r.error.message }) }) }, [])
@@ -53,6 +60,17 @@ export function SettingsPage({ status }: { status: AppStatus | null }) {
             {view.launchAtLogin.supported && <p className="muted">It starts hidden in the tray; the quick-ask shortcut works right away. This reflects the system's own setting, read just now.</p>}
           </section>
           <p className="muted">Keys of added bots: {view.keyStorage === "available" ? "stored encrypted by the system." : "this session has no secure storage, so keys cannot be saved."}</p>
+          <section className="card form" aria-label="Input method">
+            <p className="card-title">Input method</p>
+            <p className="muted">Flybots ships Aerie's built-in pinyin/wubi input method, so Chinese can be typed where the system has no usable IME. It is on by default everywhere except macOS, which keeps its own system input method.</p>
+            {(["auto", "on", "off"] as const).map((preference) => (
+              <label key={preference} className="toggle">
+                <input type="radio" name="builtin-ime" checked={imePreference === preference} onChange={() => { writeBuiltinImePreference(preference); setImePreference(preference) }} />
+                <span>{preference === "auto" ? "Automatic (on everywhere except macOS)" : preference === "on" ? "Always on" : "Off"}</span>
+              </label>
+            ))}
+            <p className="muted">Now: {resolveBuiltinImeEnabled() ? "on." : "off."} Ctrl+] switches the scheme (拼音/五笔), Shift switches 中/英. Applies immediately to both windows.</p>
+          </section>
         </>
       )}
     </div>

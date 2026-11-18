@@ -28,6 +28,15 @@ model, the IPC surface or how credentials are held.
   `sdk/agent-client`. Never edit it; run `bun scripts/sync-agent-client.ts`
   and commit the result. The freshness test fails when the copy drifts from a
   sibling `../voxloom` checkout.
+- The built-in input method is Aerie's standard IME, vendored the same way:
+  `vendor/ime-core/` is Aerie's `packages/ime-core` (synced by
+  `bun scripts/sync-ime-core.ts`, which adds one `// @ts-nocheck` line) and
+  `assets/ime/` holds its pinned dictionary and indexes, never rebuilt here.
+  `src/renderer/ime/` and `BuiltinIme.tsx` are adapted copies of Aerie's web
+  IME layer. The renderer receives the bytes over IPC and refuses a digest this
+  build did not pin; the page never reads a file. The IME is on by default on
+  Windows and Linux, off on macOS (which keeps its system input method), and
+  Settings can force either way.
 - A failure always states its reason and what the user can do (no model yet,
   executor not connected, VoxLoom not installed). Nothing is papered over.
 

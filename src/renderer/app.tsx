@@ -13,6 +13,7 @@ import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
+import { BuiltinIme } from "./components/BuiltinIme.tsx"
 import { useAddModel } from "./hooks/use-add-model.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
@@ -278,6 +279,7 @@ export function App() {
       <NewAgentDialogView state={newAgent} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       <AddModelDialogView state={addModel} />
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar() }} onOpenConsole={() => { void window.flybots.openConsole() }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} />
+      <BuiltinIme />
     </div>
   )
 }

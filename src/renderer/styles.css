@@ -32,6 +32,18 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .status-detail { color: var(--muted); }
 .versions { color: var(--muted); }
 
+/* ---- built-in input method (the standard IME from Aerie) */
+.ime-hint { position: fixed; z-index: 40; display: flex; align-items: center; gap: 6px; padding: 2px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 12px; line-height: 18px; white-space: nowrap; max-width: calc(100vw - 16px); overflow: hidden; }
+.ime-hint button { padding: 0 4px; border: none; background: none; color: inherit; font-size: 12px; }
+.ime-hint button:hover:not(:disabled) { color: var(--text); }
+.ime-hint-keys { overflow: hidden; text-overflow: ellipsis; }
+.ime-panel { position: fixed; z-index: 41; display: flex; align-items: baseline; gap: 12px; padding: 4px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); overflow-x: auto; overflow-y: hidden; white-space: nowrap; font-size: 14px; }
+.ime-preedit { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+.ime-candidates { display: flex; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ime-candidate { cursor: default; }
+.ime-candidate.is-active { color: var(--accent); font-weight: 600; }
+.ime-page { color: var(--muted); font-size: 12px; }
+
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .status-ok .dot, .dot-ok { background: var(--ok); }
 .status-busy .dot, .dot-busy { background: var(--busy); animation: pulse 1.4s ease-in-out infinite; }

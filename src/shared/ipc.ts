@@ -6,7 +6,7 @@ import { checkAccelerator } from "./accelerator.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
-import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ImeAssetView, ManagementSwitches, ModelAddOutcome, ModelAddValues, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -15,6 +15,9 @@ export class IpcValidationError extends Error {
 
 /** Limits follow the Agent API contract (limits.input 64000, limits.reply 4000, conversation id pattern). */
 export const LIMITS = { input: 64_000, reply: 4_000, id: 128, url: 2_048, botName: 80, key: 4_096, path: 4_096, quickEntries: 200 } as const
+/** The built-in input method's assets. The page names one of these and nothing else; the main process maps it to a file. */
+export const IME_ASSET_NAMES = ["pinyin-dict", "pinyin-index", "wubi86-index"] as const
+export type ImeAssetName = (typeof IME_ASSET_NAMES)[number]
 /** Per-item limit of a run context item (the Agent API's); a larger clipboard is refused, never cut. */
 export const CONTEXT_ITEM_LIMIT = 32_000
 /** An Agent reference as the backends spell it (`owner/agent`, `host:port/agent`): printable, no spaces. */
@@ -95,6 +98,7 @@ export const CHANNELS = {
   secureRequest: "flybots:secure.request",
   secureSubmit: "flybots:secure.submit",
   secureCancel: "flybots:secure.cancel",
+  imeAsset: "flybots:ime.asset",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -175,6 +179,7 @@ export interface Payloads {
   /** Secure-input window only: the typed values, once, to the main process. Never echoed, stored or logged. */
   [CHANNELS.secureSubmit]: { requestId: string; values: Record<string, string> }
   [CHANNELS.secureCancel]: { requestId: string }
+  [CHANNELS.imeAsset]: { name: ImeAssetName }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -225,6 +230,7 @@ export interface Responses {
   [CHANNELS.secureRequest]: SecureRequestView | null
   [CHANNELS.secureSubmit]: SecureSubmitOutcome
   [CHANNELS.secureCancel]: null
+  [CHANNELS.imeAsset]: ImeAssetView
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -252,6 +258,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
+  // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
+  [CHANNELS.imeAsset]: BOTH,
 }
 
 // ---------------------------------------------------------------- validators
@@ -533,6 +541,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.secureRequest]: nothing,
   [CHANNELS.secureSubmit]: (raw) => { const r = record(raw, "secure.submit", ["requestId", "values"]); return { requestId: pattern(r.requestId, "requestId", SECURE_REQUEST_ID), values: secretValues(r.values) } },
   [CHANNELS.secureCancel]: (raw) => ({ requestId: pattern(record(raw, "secure.cancel", ["requestId"]).requestId, "requestId", SECURE_REQUEST_ID) }),
+  [CHANNELS.imeAsset]: (raw) => {
+    const name = record(raw, "ime.asset", ["name"]).name
+    if (typeof name !== "string" || !(IME_ASSET_NAMES as readonly string[]).includes(name)) throw new IpcValidationError(`name must be ${IME_ASSET_NAMES.join(", ")}`)
+    return { name: name as ImeAssetName }
+  },
   [CHANNELS.quickOpen]: (raw) => {
     const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -604,6 +617,8 @@ export interface FlybotsApi {
   secureRequest(): Promise<Result<SecureRequestView | null>>
   secureSubmit(requestId: string, values: Record<string, string>): Promise<Result<SecureSubmitOutcome>>
   secureCancel(requestId: string): Promise<Result<null>>
+  /** The built-in input method's data files (both chat pages): names are validated here, the bytes come from the main process. */
+  imeAsset(name: ImeAssetName): Promise<Result<ImeAssetView>>
   onSecureRequested(listener: () => void): () => void
   onSecureEnded(listener: (ended: SecureEndedView) => void): () => void
   onOpenConversation(listener: (target: OpenTarget) => void): () => void

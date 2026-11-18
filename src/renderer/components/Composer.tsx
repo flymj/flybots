@@ -20,7 +20,7 @@ export function Composer({ gate, agentName, onSend, onCancel, notice }: Props) {
     if (await onSend(value)) setText("")
   }
   return (
-    <div className="composer">
+    <div className="composer" data-ime-anchor="">
       {notice !== null && <p className="note warn" role="alert">{notice}</p>}
       {!gate.enabled && gate.reason !== null && (
         <p className="note">{gate.reason}{gate.canCancel && <> <button className="quiet" onClick={onCancel}>Cancel the run</button></>}</p>

@@ -6,6 +6,7 @@ import type { ChatAction } from "../state/chat.ts"
 import { shouldSend } from "../state/composer.ts"
 import { currentChat, currentConversationId, hasRunningTurn, initialQuick, optionKey, quickBlocked, quickGate, quickReducer, selectedOption, startRequest, toPrefs, type QuickOption } from "../state/quick.ts"
 import { describeStatus } from "../state/status-text.ts"
+import { BuiltinIme } from "../components/BuiltinIme.tsx"
 
 export function QuickApp() {
   const [state, dispatch] = useReducer(quickReducer, initialQuick)
@@ -158,7 +159,7 @@ export function QuickApp() {
             {hasTurns && <Chat chat={chat} agentName={option?.agent.name ?? null} status={state.status} busyKeys={busyKeys} actions={actions} approvals="handoff" compact />}
             {chat.notice !== null && <p className="note warn" role="alert">{chat.notice.message} ({chat.notice.code})</p>}
             {sessionNote !== null && hasTurns && <p className="note quiet">{sessionNote}</p>}
-            <div className="quick-input">
+            <div className="quick-input" data-ime-anchor="">
               <textarea ref={input} rows={1} value={text} disabled={!gate.enabled || option === null} aria-label="Ask" maxLength={64000}
                 placeholder={gate.enabled ? (option === null ? "Nothing to ask yet" : `Ask ${option.agent.name}…`) : (gate.reason ?? "")}
                 onChange={(event) => setText(event.target.value)}
@@ -169,6 +170,7 @@ export function QuickApp() {
               </label>
             </div>
           </>}
+      <BuiltinIme />
     </div>
   )
 }

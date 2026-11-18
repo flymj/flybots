@@ -21,6 +21,7 @@ import { ADD_MODEL_TOOL, type ModelSetup } from "./model-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
+import type { ImeAssetReader } from "./ime-assets.ts"
 
 export interface HandlerDeps {
   sidecar: SidecarManager
@@ -37,6 +38,8 @@ export interface HandlerDeps {
   /** The secure-input window's service and the Add a model flow (design D4). */
   secure: SecureInput
   models: ModelSetup
+  /** The built-in input method's data files (read here, never by the page); absent in a build without them. */
+  imeAssets?: ImeAssetReader
   /** Hands an already validated http(s) URL to the system browser. */
   openExternal(url: string): void | Promise<void>
   log?: (message: string, error: unknown) => void
@@ -206,6 +209,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return null
     }),
     [CHANNELS.sidecarRetry]: handler(CHANNELS.sidecarRetry, async () => { void sidecar.retry(); return buildStatus(deps) }),
+    [CHANNELS.imeAsset]: handler(CHANNELS.imeAsset, async ({ name }) => {
+      if (deps.imeAssets === undefined) throw new Error("This build has no built-in input method assets.")
+      return deps.imeAssets.read(name)
+    }),
     [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => deps.bots.add(input)),
     [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { deps.bots.remove(botId); return null }),
     [CHANNELS.botsTest]: handler(CHANNELS.botsTest, (target) => deps.bots.test(target)),
