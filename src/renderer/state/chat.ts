@@ -30,13 +30,17 @@ export interface Turn {
   activity: TurnActivity
 }
 
+export interface QueuedMessage { key: string; input: string }
+
 export interface ChatState {
   turns: readonly Turn[]
   /** A refused send (for example `conversation_busy`), shown by the composer. */
   notice: IpcError | null
+  /** Messages sent while a run is active: they go out in order once the conversation is idle. */
+  queued: readonly QueuedMessage[]
 }
 
-export const emptyChat: ChatState = { turns: [], notice: null }
+export const emptyChat: ChatState = { turns: [], notice: null, queued: [] }
 
 export type ChatAction =
   | { type: "history"; turns: readonly TurnView[] }
@@ -45,6 +49,7 @@ export type ChatAction =
   | { type: "send_failed"; key: string; error: IpcError }
   | { type: "event"; runId: string; event: LoggedRunEvent }
   | { type: "end"; runId: string; run: RunViewModel | null; error: IpcError | null }
+  | { type: "reconciled"; run: RunViewModel }
   | { type: "run"; run: RunViewModel }
   /** A page of the steps of `target` (the turn's own run, or the run of an Agent it called), for the turn whose run is `runId`. */
   | { type: "activity_page"; runId: string; target: string; page: RunActivityView }
@@ -56,6 +61,11 @@ export type ChatAction =
   | { type: "activity_want"; key: string }
   | { type: "notice"; error: IpcError }
   | { type: "dismiss_notice" }
+  /** A message sent while a run is active: held here until the conversation is idle. */
+  | { type: "queue"; key: string; input: string }
+  | { type: "unqueue"; key: string }
+  /** A refused auto-send goes back to the front of the queue, keeping its order. */
+  | { type: "requeue"; key: string; input: string }
 
 const PHASES: Record<string, string> = {
   running: "Working…",
@@ -163,15 +173,24 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         }
         return { ...turn, failure, answer, activity: prior.activity }
       })
-      return { notice: state.notice, turns: [...loaded, ...local] }
+      return { notice: state.notice, queued: state.queued, turns: [...loaded, ...local] }
     }
-    case "sending": return { notice: null, turns: [...state.turns, blank(action.key, action.input)] }
+    case "sending": return { ...state, notice: null, turns: [...state.turns, blank(action.key, action.input)] }
     case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null }, action.run))
-    case "send_failed": return { notice: action.error, turns: state.turns.filter((turn) => turn.key !== action.key) }
+    case "send_failed": return { ...state, notice: action.error, turns: state.turns.filter((turn) => turn.key !== action.key) }
     case "event": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => applyEvent(turn, action.event))
     case "end": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {
       const base: Turn = { ...turn, streamEnded: true, streamError: action.error }
       return action.run === null ? base : applyView(base, action.run)
+    })
+    case "reconciled": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => {
+      if (!isTerminalStatus(action.run.status) || (turn.streamEnded && isTerminalTurn(turn.status))) return turn
+      let answer: AnswerState = { ...turn.answer, pending: [] }
+      if (action.run.status === "completed" && action.run.resultText !== null) {
+        const progress = answer.blocks.filter(block => block.progress)
+        answer = applyCommit({ ...emptyAnswer, blocks: progress, commits: progress }, "result", action.run.resultText, false, action.run.completedAt)
+      }
+      return applyView({ ...turn, answer, phase: null, streamEnded: true, streamError: null }, action.run)
     })
     case "run": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => applyView(turn, action.run))
     case "activity_page": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: applyActivityPage(turn.activity, action.target, action.page) }))
@@ -180,6 +199,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "activity_want": return mapTurn(state, (turn) => turn.key === action.key && !turn.activity.wanted, (turn) => ({ ...turn, activity: { ...turn.activity, wanted: true, opened: true } }))
     case "notice": return { ...state, notice: action.error }
     case "dismiss_notice": return state.notice === null ? state : { ...state, notice: null }
+    case "queue": return { ...state, queued: [...state.queued, { key: action.key, input: action.input }] }
+    case "unqueue": return state.queued.some((message) => message.key === action.key) ? { ...state, queued: state.queued.filter((message) => message.key !== action.key) } : state
+    case "requeue": return { ...state, queued: [{ key: action.key, input: action.input }, ...state.queued] }
   }
 }
 
@@ -203,6 +225,22 @@ export function composerGate(state: ChatState): ComposerGate {
     : active.status === "starting" ? "Sending…"
     : "The Agent is answering. You can send the next message when it is done."
   return { enabled: false, reason, canCancel: active.runId !== null && active.run?.cancellationRequested !== true }
+}
+
+/** The chat window keeps the input open while a run is active: a send answers a question or queues for when the run finishes. */
+export function chatGate(state: ChatState): ComposerGate {
+  const active = activeTurn(state)
+  if (active === null) return { enabled: true, reason: null, canCancel: false }
+  const reason = active.status === "waiting_input" ? "The Agent is waiting for your answer. Type it below to reply."
+    : active.status === "waiting_approval" ? "The Agent is waiting for an approval above. New messages queue until it is decided."
+    : active.status === "starting" ? "Sending…"
+    : "The Agent is answering. New messages queue and send when it finishes."
+  return { enabled: true, reason, canCancel: active.runId !== null && active.run?.cancellationRequested !== true }
+}
+
+/** The queued message to send now: only when no run is active and no refused send waits to be dismissed. */
+export function nextQueued(state: ChatState): QueuedMessage | null {
+  return activeTurn(state) === null && state.notice === null ? state.queued[0] ?? null : null
 }
 
 export { isTerminalStatus }

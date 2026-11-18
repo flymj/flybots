@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
 import { appReducer, conversationRows, initialState, viewingEarlier, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
-import { activeTurn, chatReducer, composerGate, emptyChat, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
 import { renderMarkdown } from "../src/renderer/state/markdown.ts"
@@ -139,6 +139,45 @@ describe("chat reducer", () => {
     expect(composerGate(s)).toMatchObject({ enabled: false, canCancel: true })
     const done = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
     expect(composerGate(done)).toEqual({ enabled: true, reason: null, canCancel: false })
+  })
+
+  test("steering: the chat gate stays open while a run is active; quick ask's gate still locks", () => {
+    const s = started()
+    expect(chatGate(s)).toMatchObject({ enabled: true, canCancel: true })
+    expect(chatGate(s).reason).toContain("queue")
+    expect(composerGate(s).enabled).toBe(false)
+    const done = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
+    expect(chatGate(done)).toEqual({ enabled: true, reason: null, canCancel: false })
+  })
+
+  test("steering: waiting for an answer keeps the input open and cancel available", () => {
+    const s = run([{ type: "event", runId: "r1", event: ev(1, { kind: "question", text: "Which?" }) }], started())
+    expect(chatGate(s)).toMatchObject({ enabled: true, canCancel: true })
+    expect(chatGate(s).reason).toContain("answer")
+  })
+
+  test("queue, unqueue and requeue keep order; a history reload keeps the queue", () => {
+    let s = run([{ type: "queue", key: "q1", input: "one" }, { type: "queue", key: "q2", input: "two" }], started())
+    expect(s.queued.map((message) => message.input)).toEqual(["one", "two"])
+    s = chatReducer(s, { type: "unqueue", key: "q1" })
+    expect(s.queued.map((message) => message.input)).toEqual(["two"])
+    s = chatReducer(s, { type: "requeue", key: "q0", input: "back" })
+    expect(s.queued.map((message) => message.input)).toEqual(["back", "two"])
+    s = chatReducer(s, { type: "history", turns: [] })
+    expect(s.queued.map((message) => message.input)).toEqual(["back", "two"])
+  })
+
+  test("nextQueued: waits for the run, pauses on a notice, drains in order", () => {
+    let s = run([{ type: "queue", key: "q1", input: "one" }], started())
+    expect(nextQueued(s)).toBeNull()
+    s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
+    expect(nextQueued(s)?.key).toBe("q1")
+    s = chatReducer(s, { type: "notice", error: { code: "conversation_busy", message: "busy" } })
+    expect(nextQueued(s)).toBeNull()
+    s = chatReducer(s, { type: "dismiss_notice" })
+    expect(nextQueued(s)?.key).toBe("q1")
+    s = chatReducer(s, { type: "unqueue", key: "q1" })
+    expect(nextQueued(s)).toBeNull()
   })
 
   test("cancel: the request is reflected, the terminal event ends the turn as cancelled", () => {
@@ -315,5 +354,18 @@ describe("chat reducer: a run view that is ahead of its events", () => {
     expect(text(done.turns[0]!.answer)).toEqual(["answer:From view"])
     const failed = run([{ type: "sending", key: "k1", input: "hi" }, { type: "started", key: "k1", run: view() }, { type: "end", runId: "r1", run: view({ status: "failed" }), error: null }])
     expect(failed.turns[0]!.failure).toEqual({ code: "failed" })
+  })
+  test("an authoritative completion recovers a silent stream and releases the composer", () => {
+    const s = run([
+      { type: "sending", key: "k1", input: "read the paper" },
+      { type: "started", key: "k1", run: view({ status: "running" }) },
+      { type: "event", runId: "r1", event: ev(1, { kind: "body.commit", outputId: "progress", text: "I found the paper.", purpose: "progress" }) },
+      { type: "event", runId: "r1", event: ev(2, { kind: "body.delta", outputId: "partial", delta: "Partial" }) },
+      { type: "reconciled", run: view({ status: "completed", resultText: "Here are the findings." }) },
+    ])
+    expect(text(s.turns[0]!.answer)).toEqual(["progress:I found the paper.", "answer:Here are the findings."])
+    expect(s.turns[0]).toMatchObject({ status: "completed", streamEnded: true, streamError: null })
+    expect(composerGate(s).enabled).toBe(true)
+    expect(runsToFollow(s)).toEqual([])
   })
 })

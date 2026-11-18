@@ -9,9 +9,10 @@ interface Props {
   onSend(text: string): Promise<boolean>
   onCancel(): void
   notice: string | null
+  onDismissNotice?(): void
 }
 
-export function Composer({ gate, agentName, onSend, onCancel, notice }: Props) {
+export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissNotice }: Props) {
   const [text, setText] = useState("")
   const enabled = gate.enabled && agentName !== null
   const send = async (): Promise<void> => {
@@ -21,8 +22,8 @@ export function Composer({ gate, agentName, onSend, onCancel, notice }: Props) {
   }
   return (
     <div className="composer" data-ime-anchor="">
-      {notice !== null && <p className="note warn" role="alert">{notice}</p>}
-      {!gate.enabled && gate.reason !== null && (
+      {notice !== null && <p className="note warn" role="alert">{notice}{onDismissNotice !== undefined && <> <button className="quiet" onClick={onDismissNotice}>Dismiss</button></>}</p>}
+      {gate.reason !== null && (
         <p className="note">{gate.reason}{gate.canCancel && <> <button className="quiet" onClick={onCancel}>Cancel the run</button></>}</p>
       )}
       <div className="composer-row">

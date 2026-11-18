@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react"
 import type { AppStatus, AgentExchangeView } from "../../shared/model.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { displayBlocks } from "../state/answer-stream.ts"
-import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
+import { isTerminalTurn, type ChatState, type QueuedMessage, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
 import { useNow } from "../hooks/use-now.ts"
 import { entryFor, type ChangesState } from "../state/changes.ts"
@@ -36,15 +36,16 @@ export interface ChangesUi { state: ChangesState; actions: ChangeCardActions }
 /** The steps of a turn (thinking, tools, calls to other Agents). Only a bot that reports them has this; `onWant` asks for an earlier turn's. */
 export interface StepsUi { onWant(turn: Turn): void }
 
-interface Props { chat: ChatState; agentName: string | null; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[] }
+interface Props { chat: ChatState; agentName: string | null; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; queued?: readonly QueuedMessage[]; onUnqueue?(key: string): void }
 
 function ExchangeLine({ note }: { note: ExchangeNote }) {
   return <p className="agent-exchange"><span>{note.text}</span><AgentAvatar icon={builtinAgentIcon(undefined, note.peerRef)} /><span>{note.peerName}</span>{note.status !== undefined && <span className="exchange-status">{note.status}</span>}</p>
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
+const noQueued: readonly QueuedMessage[] = []
 
-export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "decide", compact = false, changes, steps, exchanges = noExchanges }: Props) {
+export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "decide", compact = false, changes, steps, exchanges = noExchanges, queued = noQueued, onUnqueue }: Props) {
   const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -64,6 +65,12 @@ export function Chat({ chat, agentName, status, busyKeys, actions, approvals = "
           <TurnBody turn={turn} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps}
             notices={notes.filter(note => note.at >= (turn.run?.createdAt ?? Infinity) && note.at < (chat.turns[index + 1]?.run?.createdAt ?? Infinity))} />
           {changes !== undefined && (turn.run?.changes ?? []).map((change) => <ChangeCard key={change.changeId} entry={entryFor(changes.state, change)} now={now} actions={changes.actions} />)}
+        </article>
+      ))}
+      {queued.map((message) => (
+        <article className="turn" key={message.key}>
+          <div className="bubble user queued">{message.input}</div>
+          <p className="note quiet">Queued — sends when the current run finishes.{onUnqueue !== undefined && <> <button className="quiet" onClick={() => onUnqueue(message.key)}>Remove</button></>}</p>
         </article>
       ))}
       <div ref={end} />

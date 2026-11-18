@@ -28,7 +28,7 @@ import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, viewingEarlier, type View } from "./state/app-state.ts"
 import { agentThreadId } from "../shared/agent-thread.ts"
-import { composerGate, emptyChat, type ChatAction } from "./state/chat.ts"
+import { activeTurn, chatGate, emptyChat, nextQueued, type ChatAction } from "./state/chat.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { managementHeader } from "./state/management.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
@@ -262,7 +262,7 @@ export function App() {
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
-  const send = async (text: string): Promise<boolean> => {
+  const sendNow = async (text: string): Promise<boolean> => {
     if (agent === null || conversationId === null || botId === null) return false
     const key = `local:${counter.current += 1}`
     dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text } })
@@ -275,6 +275,24 @@ export function App() {
     return true
   }
 
+  // The input stays open while the Agent works: a send answers a pending question, or queues for when the run finishes.
+  const send = async (text: string): Promise<boolean> => {
+    if (agent === null || conversationId === null || botId === null) return false
+    const active = activeTurn(chat)
+    if (active !== null) {
+      if (active.status === "waiting_input") { actions.reply(active, text); return true }
+      dispatch({ type: "chat", conversationId, action: { type: "queue", key: `queued:${counter.current += 1}`, input: text } })
+      return true
+    }
+    return sendNow(text)
+  }
+
+  // Queued messages go out one at a time as the conversation falls idle; a refused send returns to the front and waits for the notice to be dismissed.
+  const sendNowRef = useRef(sendNow)
+  sendNowRef.current = sendNow
+  const draining = useRef(false)
+  const queuedNext = nextQueued(chat)
+
   const toggleManagement = (on: boolean): void => {
     if (conversationId === null) return
     dispatch({ type: "management_off", off: on ? state.managementOff.filter((id) => id !== conversationId) : [...state.managementOff.filter((id) => id !== conversationId), conversationId] })
@@ -283,14 +301,25 @@ export function App() {
 
   // An earlier conversation is read-only: the Agent is talked to in its one long-term conversation.
   const earlier = viewingEarlier(state)
-  const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: composerGate(chat).canCancel } : composerGate(chat)
+  const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)
+  useEffect(() => {
+    if (queuedNext === null || draining.current || earlier || agent === null || conversationId === null || botId === null) return
+    draining.current = true
+    const message = queuedNext
+    const id = conversationId
+    dispatch({ type: "chat", conversationId: id, action: { type: "unqueue", key: message.key } })
+    void sendNowRef.current(message.input).then((ok) => {
+      draining.current = false
+      if (!ok) dispatch({ type: "chat", conversationId: id, action: { type: "requeue", key: message.key, input: message.input } })
+    })
+  }, [queuedNext, earlier, agent, conversationId, botId, chat.notice])
   const hint = setupHint(bot, state.onboarding, state.managementOff, conversationId, agent?.name ?? null)
   const endSetup = (): void => {
     if (conversationId === null) return
     dispatch({ type: "onboarding", conversations: state.onboarding.filter((id) => id !== conversationId) })
     void unwrap(window.flybots.setOnboarding(conversationId, false)).then((r) => { if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) })
   }
-  const askAgain = { askAgain: () => { void send(ONBOARDING_ASK_AGAIN_INPUT) }, canAskAgain: gate.enabled }
+  const askAgain = { askAgain: () => { void send(ONBOARDING_ASK_AGAIN_INPUT) }, canAskAgain: gate.enabled && activeTurn(chat) === null }
   const show = (view: View): void => dispatch({ type: "show_view", view })
   // ---- the first-run welcome: VoxLoom came with the app and has no model yet
   const firstRun = welcome(status, bot, { canAddModel: openAddModel !== undefined })
@@ -336,9 +365,9 @@ export function App() {
               <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
+              <Chat chat={chat} agentName={agent?.name ?? null} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} queued={chat.queued} onUnqueue={(key) => chatDispatch({ type: "unqueue", key })} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
-              <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} />
+              <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </>)}
       </main>
       <BundleDialogs bundles={bundles} />
@@ -350,7 +379,7 @@ export function App() {
   )
 }
 function noticeText(error: IpcError): string {
-  if (error.code === "conversation_busy") return "The Agent is still answering an earlier message (perhaps from quick ask); wait for it to finish or cancel it (conversation_busy)."
+  if (error.code === "conversation_busy") return "The Agent is still answering an earlier message (perhaps from quick ask). The queue is paused — dismiss this notice to try again (conversation_busy)."
   if (error.code === "revision_conflict") return "The run changed in the meantime; try again."
   return `${error.message} (${error.code})`
 }
