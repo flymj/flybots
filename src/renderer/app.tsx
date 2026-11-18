@@ -178,12 +178,15 @@ export function App() {
   const latest = useRef(state)
   latest.current = state
 
+  const reloadAfterModel = () => {
+    void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
+    void refreshBots()
+    void agentModel.waitForModels()
+  }
   // ---- Add a model (design D4): from the status line and from the New Agent dialog's no-model failure. The key is typed in the secure-input window.
   const addModel = useAddModel({
     onAdded: (model: ModelAddedView | null, origin) => {
-      void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
-      void refreshBots()
-      void agentModel.waitForModels()
+      reloadAfterModel()
       // The New Agent dialog that sent the user here can try again.
       if (origin === "new_agent") newAgent.modelAdded(`A model was added. ${model?.message ?? ""} Press Create again.`.replace(/\s+/gu, " ").trim())
     },
@@ -324,7 +327,7 @@ export function App() {
         {state.view === "bots" && <BotsView status={status} onChanged={(bots) => dispatch({ type: "bots", bots })} create={createBot} />}
         {state.view === "settings" && <SettingsPage status={status} />}
         {state.view === "chat" && (firstRun !== null && (conversationId === null || (!earlier && firstRun.discoverModels && chat.turns.length === 0))
-          ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onOpenConsole={() => { void window.flybots.openConsole() }} />
+          ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onModelEnabled={reloadAfterModel} onOpenConsole={() => { void window.flybots.openConsole() }} />
           : conversationId === null
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>

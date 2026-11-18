@@ -4,7 +4,7 @@ import type { Welcome } from "../state/welcome.ts"
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" }
 
-function DiscoveredModels() {
+function DiscoveredModels({ onEnabled }: { onEnabled(): void }) {
   const [models, setModels] = useState<LocalModelChoice[] | null>(null)
   const [selected, setSelected] = useState("")
   const [applying, setApplying] = useState(false)
@@ -38,6 +38,7 @@ function DiscoveredModels() {
     try {
       const result = await window.flybots.useLocalModel(selectedModel)
       if (!result.ok) setProblem(result.error.message)
+      else onEnabled()
     } catch {
       setProblem("Could not finish model setup. Check the VoxLoom status and try again.")
     } finally {
@@ -61,13 +62,13 @@ function DiscoveredModels() {
   </section>
 }
 
-export function WelcomeCard({ welcome, onAddModel, onOpenConsole }: { welcome: Welcome; onAddModel?: (() => void) | undefined; onOpenConsole(): void }) {
+export function WelcomeCard({ welcome, onAddModel, onModelEnabled, onOpenConsole }: { welcome: Welcome; onAddModel?: (() => void) | undefined; onModelEnabled(): void; onOpenConsole(): void }) {
   const button = welcome.addModel && onAddModel !== undefined
   return (
     <section className="card welcome" aria-label={welcome.title}>
       <h2>{welcome.title}</h2>
       <p className="card-text">{welcome.text}</p>
-      {welcome.discoverModels && <DiscoveredModels />}
+      {welcome.discoverModels && <DiscoveredModels onEnabled={onModelEnabled} />}
       {button && <div className="choices"><button className={welcome.discoverModels ? "quiet" : "primary"} onClick={onAddModel}>{welcome.discoverModels ? "Connect a provider manually…" : "Add a model provider…"}</button></div>}
       <details className="welcome-terminal" open={!button}>
         <summary>{button ? "Or add it in a terminal" : "In a terminal"}</summary>
