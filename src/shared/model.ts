@@ -70,6 +70,7 @@ export interface BotCapabilities {
   /** The server answers what a run did: thinking, tool calls and calls to other Agents (`supportsActivity`; Agent API 1.4.4). Always false for an A2A bot. */
   activity: boolean
   chatTimeline?: boolean
+  steer?: boolean
   /** The server lists the models an Agent can be given (`supportsModels`; Agent API capability `models`). Always false for an A2A bot. */
   models: boolean
 }
@@ -242,7 +243,7 @@ export type RunStartView = RunViewModel & {
 }
 
 export interface ChatProgressNote { id: string; at: number; text: string }
-export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[] }
+export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[]; steers?: ChatProgressNote[] }
 
 export interface AgentExchangeView {
   id: string

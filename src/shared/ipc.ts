@@ -62,6 +62,7 @@ export const CHANNELS = {
   runsAttach: "flybots:runs.attach",
   runsGet: "flybots:runs.get",
   runsReply: "flybots:runs.reply",
+  runsSteer: "flybots:runs.steer",
   runsApprove: "flybots:runs.approve",
   runsCancel: "flybots:runs.cancel",
   runsActivity: "flybots:runs.activity",
@@ -145,6 +146,7 @@ export interface Payloads {
   [CHANNELS.runsAttach]: { botId: string; runId: string }
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
+  [CHANNELS.runsSteer]: { botId: string; runId: string; inputId: string; message: string }
   [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: "approve" | "reject" }
   [CHANNELS.runsCancel]: { botId: string; runId: string }
   /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
@@ -217,6 +219,7 @@ export interface Responses {
   [CHANNELS.runsAttach]: null
   [CHANNELS.runsGet]: RunViewModel
   [CHANNELS.runsReply]: RunViewModel
+  [CHANNELS.runsSteer]: "accepted" | "deferred" | "unsupported"
   [CHANNELS.runsApprove]: RunViewModel
   [CHANNELS.runsCancel]: RunViewModel
   [CHANNELS.runsActivity]: RunActivityView
@@ -281,6 +284,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aImport]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
+  [CHANNELS.runsSteer]: MAIN,
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
   [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.openConsole]: MAIN, [CHANNELS.sidecarRetry]: MAIN,
@@ -479,6 +483,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.runsAttach]: (raw) => { const r = record(raw, "runs.attach", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
   [CHANNELS.runsGet]: (raw) => { const r = record(raw, "runs.get", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
+  [CHANNELS.runsSteer]: (raw) => {
+    const r = record(raw, "runs.steer", ["botId", "runId", "inputId", "message"])
+    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), inputId: opaque(r.inputId, "inputId"), message: text(r.message, "message", LIMITS.input) }
+  },
   [CHANNELS.runsReply]: (raw) => {
     const r = record(raw, "runs.reply", ["botId", "runId", "expectedRevision", "message"])
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), expectedRevision: revision(r.expectedRevision), message: text(r.message, "message", LIMITS.reply) }
@@ -647,6 +655,7 @@ export interface FlybotsApi {
   /** Subscribe with `onRun` first, then `attachRun`: the main process replays the run from its first event. */
   attachRun(botId: string, runId: string): Promise<Result<null>>
   reply(botId: string, runId: string, input: { expectedRevision: number; message: string }): Promise<Result<RunViewModel>>
+  steer(botId: string, runId: string, input: { inputId: string; message: string }): Promise<Result<Responses[typeof CHANNELS.runsSteer]>>
   approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: "approve" | "reject" }): Promise<Result<RunViewModel>>
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */

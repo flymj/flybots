@@ -153,7 +153,7 @@ export class LocalVoxloomBot implements Bot {
       const conversations = supportsConversations(meta)
       return {
         ...base,
-        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), models: supportsModels(meta), ...(meta.capabilities.chatTimeline === true ? { chatTimeline: true } : {}) },
+        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), models: supportsModels(meta), ...(meta.capabilities.chatTimeline === true ? { chatTimeline: true } : {}), ...(meta.capabilities.steer === true ? { steer: true } : {}) },
         ...(conversations ? {} : { problem: "This VoxLoom is too old for conversations; update it (voxloom update)." }),
       }
     } catch (error) {

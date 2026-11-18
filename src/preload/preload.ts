@@ -18,6 +18,7 @@ const api: FlybotsApi = {
   getRun: (botId, runId) => call(CHANNELS.runsGet, { botId, runId }),
   attachRun: (botId, runId) => call(CHANNELS.runsAttach, { botId, runId }),
   reply: (botId, runId, input) => call(CHANNELS.runsReply, { botId, runId, ...input }),
+  steer: (botId, runId, input) => call(CHANNELS.runsSteer, { botId, runId, ...input }),
   approve: (botId, runId, approvalId, input) => call(CHANNELS.runsApprove, { botId, runId, approvalId, ...input }),
   cancel: (botId, runId) => call(CHANNELS.runsCancel, { botId, runId }),
   runActivity: (botId, runId, after) => call(CHANNELS.runsActivity, { botId, runId, ...(after === undefined ? {} : { after }) }),

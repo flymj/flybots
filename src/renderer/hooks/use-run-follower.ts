@@ -3,7 +3,7 @@ import type { IpcError, LoggedRunEvent, Result, RunViewModel } from "../../share
 import { isTerminalStatus } from "../../shared/model.ts"
 import { isTerminalTurn, runsToFollow, type ChatAction, type ChatState } from "../state/chat.ts"
 
-const STATUS_CHECK_MS = 15_000
+const STATUS_CHECK_MS = 5_000
 
 /**
  * Keeps every unfinished run of every chat attached to its live stream: listen first, then attach, so the replay
@@ -32,7 +32,6 @@ export function useRunFollower(options: {
       if (botId === null) continue
       lastSignal.current.set(runId, Date.now())
       const off = window.flybots.onRun(runId, (message) => {
-        lastSignal.current.set(runId, Date.now())
         if (message.type === "event") { latest.current.dispatchChat(conversationId, { type: "event", runId, event: message.event }); latest.current.onEvent?.(conversationId, runId, message.event) }
         else { latest.current.dispatchChat(conversationId, { type: "end", runId, run: message.run, error: message.error }); latest.current.onEnd?.(conversationId, message.run) }
       })

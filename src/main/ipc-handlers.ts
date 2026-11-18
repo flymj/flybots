@@ -201,6 +201,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),
     [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => toRunView(await registry.call(botId, (backend) => backend.getRun(runId)), await registry.features(botId))),
     [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => toRunView(await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message })), await registry.features(botId))),
+    [CHANNELS.runsSteer]: handler(CHANNELS.runsSteer, ({ botId, runId, inputId, message }) => registry.call(botId, async backend => {
+      if (backend.steer === undefined || (await backend.meta()).capabilities.steer !== true) return "unsupported" as const
+      return await backend.steer(runId, { inputId, message })
+    })),
     [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision }) => {
       const NO_APPROVE = "This bot's approvals are decided on the bot's own side; Flybots cannot decide them."
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_APPROVE, 0)

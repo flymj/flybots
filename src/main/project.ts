@@ -189,7 +189,11 @@ export function toTurnView(turn: ConversationTurn, features: ProjectionFeatures 
     const id = str(note?.id, 128), text = str(note?.text, 1_500), at = num(note?.at)
     return id === undefined || text === undefined || at < 1 ? [] : [{ id, text, at }]
   }) : []
-  return { input: turn.input, run: toRunView(turn.run, features), ...(progress.length === 0 ? {} : { progress }) }
+  const steers = Array.isArray(turn.steers) ? turn.steers.slice(-128).flatMap(note => {
+    const id = str(note?.id, 128), text = str(note?.text, 64_000), at = num(note?.at)
+    return id === undefined || text === undefined || at < 1 ? [] : [{ id, text, at }]
+  }) : []
+  return { input: turn.input, run: toRunView(turn.run, features), ...(progress.length === 0 ? {} : { progress }), ...(steers.length === 0 ? {} : { steers }) }
 }
 
 /** `{code, message}` only. Anything that is not an AgentApiError is reported as a generic failure (and logged by the caller). */

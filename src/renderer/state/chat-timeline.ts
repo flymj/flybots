@@ -27,7 +27,9 @@ export function exchangeNotes(exchanges: readonly AgentExchangeView[]): Exchange
   }).sort((a, b) => a.at - b.at)
 }
 
-export function timelineBlocks(blocks: readonly DisplayBlock[], notices: readonly ExchangeNote[], finalAt: number): Array<DisplayBlock | ExchangeNote> {
-  const at = (block: DisplayBlock | ExchangeNote) => block.kind !== "exchange" && block.streaming ? Number.MAX_SAFE_INTEGER : block.at ?? finalAt
+type TimelineNotice = ExchangeNote | { kind: "steer"; key: string; at: number; text: string }
+
+export function timelineBlocks(blocks: readonly DisplayBlock[], notices: readonly TimelineNotice[], finalAt: number): Array<DisplayBlock | TimelineNotice> {
+  const at = (block: DisplayBlock | TimelineNotice) => "streaming" in block && block.streaming ? Number.MAX_SAFE_INTEGER : block.at ?? finalAt
   return [...blocks, ...notices].sort((a, b) => at(a) - at(b))
 }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
 import { appReducer, conversationRows, initialState, viewingEarlier, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
-import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
 import { renderMarkdown } from "../src/renderer/state/markdown.ts"
@@ -144,7 +144,7 @@ describe("chat reducer", () => {
   test("steering: the chat gate stays open while a run is active; quick ask's gate still locks", () => {
     const s = started()
     expect(chatGate(s)).toMatchObject({ enabled: true, canCancel: true })
-    expect(chatGate(s).reason).toContain("queue")
+    expect(chatGate(s).reason).toBeNull()
     expect(composerGate(s).enabled).toBe(false)
     const done = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
     expect(chatGate(done)).toEqual({ enabled: true, reason: null, canCancel: false })
@@ -156,28 +156,14 @@ describe("chat reducer", () => {
     expect(chatGate(s).reason).toContain("answer")
   })
 
-  test("queue, unqueue and requeue keep order; a history reload keeps the queue", () => {
-    let s = run([{ type: "queue", key: "q1", input: "one" }, { type: "queue", key: "q2", input: "two" }], started())
-    expect(s.queued.map((message) => message.input)).toEqual(["one", "two"])
-    s = chatReducer(s, { type: "unqueue", key: "q1" })
-    expect(s.queued.map((message) => message.input)).toEqual(["two"])
-    s = chatReducer(s, { type: "requeue", key: "q0", input: "back" })
-    expect(s.queued.map((message) => message.input)).toEqual(["back", "two"])
-    s = chatReducer(s, { type: "history", turns: [] })
-    expect(s.queued.map((message) => message.input)).toEqual(["back", "two"])
-  })
-
-  test("nextQueued: waits for the run, pauses on a notice, drains in order", () => {
-    let s = run([{ type: "queue", key: "q1", input: "one" }], started())
-    expect(nextQueued(s)).toBeNull()
-    s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
-    expect(nextQueued(s)?.key).toBe("q1")
-    s = chatReducer(s, { type: "notice", error: { code: "conversation_busy", message: "busy" } })
-    expect(nextQueued(s)).toBeNull()
-    s = chatReducer(s, { type: "dismiss_notice" })
-    expect(nextQueued(s)?.key).toBe("q1")
-    s = chatReducer(s, { type: "unqueue", key: "q1" })
-    expect(nextQueued(s)).toBeNull()
+  test("a stale history response cannot resurrect a recovered run or drop its steer", () => {
+    const current = run([
+      { type: "steered", runId: "r1", id: "s1", input: "focus on fabric", at: 10 },
+      { type: "reconciled", run: view({ status: "completed", resultText: "Recovered." }) },
+      { type: "history", turns: [{ input: "read", run: view({ status: "running" }) }] },
+    ], started())
+    expect(current.turns[0]).toMatchObject({ status: "completed", steers: [{ input: "focus on fabric" }] })
+    expect(text(current.turns[0]!.answer)).toEqual(["answer:Recovered."])
   })
 
   test("cancel: the request is reflected, the terminal event ends the turn as cancelled", () => {

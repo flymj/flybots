@@ -212,6 +212,7 @@ async function caseReal(): Promise<void> {
     await until("hidden", async () => !(await hook(app, "quickVisible")))
 
     // ---------------------------------------------------------------- F2: the Bots view with an A2A bot
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Bots')")
     check(await page.locator("section[aria-label='Create a bot'] button:has-text('Create a bot')").count() === 1, "the Bots view offers Create a bot without an address")
     check(!(await page.locator("form[aria-label='Add a bot']").isVisible()), "the address form of a bot hosted elsewhere is folded away until asked for")
@@ -245,6 +246,7 @@ async function caseReal(): Promise<void> {
     check((await page.locator(".bot-list .card:has-text('Fake')").innerText()).includes("whole messages"), "the bot's capabilities are described from its card: whole messages, no approvals")
 
     // Chat with it from the chat window.
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Chat')")
     await page.click(".bots button.bot:has-text('Fake')")
     await page.waitForSelector(".agents button:has-text('Fake Agent')", { timeout: 15_000 })
@@ -280,6 +282,7 @@ async function caseReal(): Promise<void> {
     check(true, "Open in Flybots focuses the chat window on the quick-ask conversation (history read back through ListTasks)")
 
     // Removal needs a confirmation and removes the key and the settings entry.
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Bots')")
     await page.click(".bot-list .card:has-text('Fake') button:has-text('Remove')")
     check((await page.locator(".bot-list .card:has-text('Fake')").count()) === 1, "Remove asks first")
@@ -289,6 +292,7 @@ async function caseReal(): Promise<void> {
     check((await page.locator(".bot-list .card:has-text('VoxLoom') button:has-text('Remove')").count()) === 0, "the local VoxLoom has no Remove")
 
     // ---------------------------------------------------------------- F2: the Settings view
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Settings')")
     await page.waitForSelector("form[aria-label='Quick-ask shortcut']")
     await page.fill("form[aria-label='Quick-ask shortcut'] input", "oops")
@@ -312,6 +316,7 @@ async function caseReal(): Promise<void> {
     await page.click("form[aria-label='VoxLoom'] button:has-text('Save')")
     await page.waitForSelector(".page [role='alert']", { timeout: 10_000 })
     check(true, "a relative data directory is refused")
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Chat')")
 
     // Navigation is denied in both windows (the chat window last: Playwright keeps waiting for a navigation that never commits).
@@ -342,6 +347,7 @@ async function caseReal(): Promise<void> {
     }
 
     // ---------------------------------------------------------------- F4b: New Agent without a model (real VoxLoom; no model is configured)
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Chat')")
     await page.click(".bots button.bot:has-text('VoxLoom')")
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 15_000 })
@@ -454,10 +460,12 @@ async function caseReal(): Promise<void> {
     await page.waitForTimeout(500)
     check((await page.locator("[role=dialog]").count()) === 0, "cancelling the native open dialog leaves nothing open")
 
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Settings')")
     const loginBox = page.locator("section[aria-label='Launch at login'] input[type=checkbox]")
     await loginBox.waitFor({ timeout: 10_000 })
     check(!(await loginBox.isEnabled()) && (await page.locator("section[aria-label='Launch at login']").innerText()).includes("not when Flybots runs from source"), "running from source: launch at login is disabled, with the reason")
+    await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Chat')")
 
     // Last, because Playwright keeps waiting for a navigation that the app (correctly) never lets commit.

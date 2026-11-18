@@ -28,19 +28,17 @@ export interface Turn {
   management: ManagementDecision | null
   /** What the run did (thinking, tools, calls to other Agents), as far as it was read. Only a bot that reports it fills this. */
   activity: TurnActivity
+  /** Messages the active Runtime accepted during this turn. */
+  steers?: readonly { id: string; input: string; at: number }[]
 }
-
-export interface QueuedMessage { key: string; input: string }
 
 export interface ChatState {
   turns: readonly Turn[]
   /** A refused send (for example `conversation_busy`), shown by the composer. */
   notice: IpcError | null
-  /** Messages sent while a run is active: they go out in order once the conversation is idle. */
-  queued: readonly QueuedMessage[]
 }
 
-export const emptyChat: ChatState = { turns: [], notice: null, queued: [] }
+export const emptyChat: ChatState = { turns: [], notice: null }
 
 export type ChatAction =
   | { type: "history"; turns: readonly TurnView[] }
@@ -62,10 +60,7 @@ export type ChatAction =
   | { type: "notice"; error: IpcError }
   | { type: "dismiss_notice" }
   /** A message sent while a run is active: held here until the conversation is idle. */
-  | { type: "queue"; key: string; input: string }
-  | { type: "unqueue"; key: string }
-  /** A refused auto-send goes back to the front of the queue, keeping its order. */
-  | { type: "requeue"; key: string; input: string }
+  | { type: "steered"; runId: string; id: string; input: string; at: number }
 
 const PHASES: Record<string, string> = {
   running: "Working…",
@@ -91,6 +86,7 @@ function fromView(turn: TurnView): Turn {
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
     failure: status === "failed" ? { code: "failed" } : null,
     streamEnded: isTerminalTurn(status),
+    ...(turn.steers === undefined ? {} : { steers: turn.steers.map(({ id, at, text }) => ({ id, at, input: text })) }),
   }
 }
 
@@ -103,12 +99,21 @@ const mapTurn = (state: ChatState, match: (turn: Turn) => boolean, update: (turn
 /** Moves a turn out of a waiting state when the run is evidently working again (events after a question or approval). */
 const resumed = (turn: Turn): Turn => (turn.status === "starting" || turn.status === "waiting_input" || turn.status === "waiting_approval" ? { ...turn, status: "running", question: null } : turn)
 
+function recordSteer(turn: Turn, item: NonNullable<Turn["steers"]>[number]): Turn {
+  const previous = turn.steers ?? []
+  return previous.some(entry => entry.id === item.id) ? turn : { ...turn, steers: [...previous, item] }
+}
+
 export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
   const event = logged.event as Record<string, unknown> & { kind: string }
   // A run view fetched early can already say "failed" or "completed" while its events are still on the way: the events
   // still count (they carry the reason and the text), they just cannot move a finished turn back to working.
   const live = !isTerminalTurn(turn.status)
   switch (event.kind) {
+    case "user.steer":
+      return typeof event.inputId === "string" && typeof event.text === "string" && typeof logged.at === "number"
+        ? recordSteer(turn, { id: event.inputId, input: event.text, at: logged.at })
+        : turn
     case "body.delta": return { ...resumed(turn), answer: applyDelta(turn.answer, String(event.outputId), String(event.delta)), phase: null }
     case "body.reset": return { ...resumed(turn), answer: applyReset(turn.answer, String(event.outputId)) }
     case "body.commit": return { ...resumed(turn), answer: applyCommit(turn.answer, String(event.outputId), String(event.text), event.purpose === "progress", typeof logged.at === "number" ? logged.at : undefined), phase: null }
@@ -161,6 +166,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         const turn = fromView(view)
         const prior = before.get(view.run.runId)
         if (prior === undefined) return turn
+        if (isTerminalTurn(prior.status) && !isTerminalTurn(turn.status)) return prior
         const failure = turn.failure !== null && prior.failure !== null ? prior.failure : turn.failure
         const hasLiveText = prior.answer.blocks.length !== 0 || prior.answer.pending.length !== 0
         let answer = turn.answer
@@ -171,9 +177,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             (state, block) => applyCommit(state, block.outputId, block.text, block.progress, block.at), emptyAnswer,
           )
         }
-        return { ...turn, failure, answer, activity: prior.activity }
+        const steers = [...new Map([...(prior.steers ?? []), ...(turn.steers ?? [])].map(item => [item.id, item])).values()]
+        return { ...turn, failure, answer, activity: prior.activity, ...(steers.length === 0 ? {} : { steers }) }
       })
-      return { notice: state.notice, queued: state.queued, turns: [...loaded, ...local] }
+      return { notice: state.notice, turns: [...loaded, ...local] }
     }
     case "sending": return { ...state, notice: null, turns: [...state.turns, blank(action.key, action.input)] }
     case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null }, action.run))
@@ -199,9 +206,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "activity_want": return mapTurn(state, (turn) => turn.key === action.key && !turn.activity.wanted, (turn) => ({ ...turn, activity: { ...turn.activity, wanted: true, opened: true } }))
     case "notice": return { ...state, notice: action.error }
     case "dismiss_notice": return state.notice === null ? state : { ...state, notice: null }
-    case "queue": return { ...state, queued: [...state.queued, { key: action.key, input: action.input }] }
-    case "unqueue": return state.queued.some((message) => message.key === action.key) ? { ...state, queued: state.queued.filter((message) => message.key !== action.key) } : state
-    case "requeue": return { ...state, queued: [{ key: action.key, input: action.input }, ...state.queued] }
+    case "steered": return mapTurn({ ...state, notice: null }, turn => turn.runId === action.runId, turn => recordSteer(turn, { id: action.id, input: action.input, at: action.at }))
   }
 }
 
@@ -227,20 +232,15 @@ export function composerGate(state: ChatState): ComposerGate {
   return { enabled: false, reason, canCancel: active.runId !== null && active.run?.cancellationRequested !== true }
 }
 
-/** The chat window keeps the input open while a run is active: a send answers a question or queues for when the run finishes. */
+/** The chat input stays editable while a run is active. */
 export function chatGate(state: ChatState): ComposerGate {
   const active = activeTurn(state)
   if (active === null) return { enabled: true, reason: null, canCancel: false }
   const reason = active.status === "waiting_input" ? "The Agent is waiting for your answer. Type it below to reply."
-    : active.status === "waiting_approval" ? "The Agent is waiting for an approval above. New messages queue until it is decided."
+    : active.status === "waiting_approval" ? "The Agent is waiting for an approval above."
     : active.status === "starting" ? "Sending…"
-    : "The Agent is answering. New messages queue and send when it finishes."
+    : null
   return { enabled: true, reason, canCancel: active.runId !== null && active.run?.cancellationRequested !== true }
-}
-
-/** The queued message to send now: only when no run is active and no refused send waits to be dismissed. */
-export function nextQueued(state: ChatState): QueuedMessage | null {
-  return activeTurn(state) === null && state.notice === null ? state.queued[0] ?? null : null
 }
 
 export { isTerminalStatus }

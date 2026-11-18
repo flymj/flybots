@@ -174,7 +174,7 @@ describe("the timeline", () => {
   test("a call whose Agent runs elsewhere, or under another account, says why its steps are not shown; without call cards the tool rows stay", () => {
     const remote = applyActivityPage(noActivity, "r", page({ agentCalls: [call({ remote: true, childRunId: null, agentName: null, state: "input_required", question: "Which day?" })] }))
     expect(stepRows(remote, "r", { live: true })[0]).toMatchObject({ kind: "call", title: "Asking a remote Agent", stateText: "it asked a question back", tone: "wait", stepsNote: expect.stringContaining("somewhere else") })
-    const foreign = chatReducer(chatReducer({ notice: null, turns: [], queued: [] }, { type: "sending", key: "k", input: "hi" }), { type: "started", key: "k", run: toRunView(runView({ taskId: "r" })) })
+    const foreign = chatReducer(chatReducer({ notice: null, turns: [] }, { type: "sending", key: "k", input: "hi" }), { type: "started", key: "k", run: toRunView(runView({ taskId: "r" })) })
     const marked = chatReducer(chatReducer(foreign, { type: "activity_page", runId: "r", target: "r", page: page({ agentCalls: [call({ state: "failed", reason: "agent_call_timed_out" })] }) }), { type: "activity_unreadable", runId: "r", target: "child-1" })
     expect(stepRows(marked.turns[0]!.activity, "r", { live: false })[0]).toMatchObject({ kind: "call", stateText: "failed: agent_call_timed_out", tone: "bad", stepsNote: expect.stringContaining("another account") })
     const lookup = applyActivityPage(noActivity, "r", page({ items: [{ seq: 1, at: 1, kind: "tool", phase: "called", name: "agent_call.list", callId: "a" }, { seq: 2, at: 2, kind: "tool", phase: "completed", name: "agent_call.list", callId: "a" }] }))

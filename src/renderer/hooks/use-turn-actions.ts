@@ -30,13 +30,15 @@ export function useTurnActions(options: {
   const refuse = (error: IpcError): void => { dispatchChat({ type: "notice", error }) }
 
   const actions: TurnActions = {
-    reply: (turn, message) => void withBusy(turn, async () => {
+    reply: (turn, message) => withBusy(turn, async () => {
       // The revision must be the run's current one: fetch it right before replying.
       const view = await fresh(turn)
-      if (view === null || botId === null) return
-      if (!view.ok) { refuse(view.error); return }
+      if (view === null || botId === null) return false
+      if (!view.ok) { refuse(view.error); return false }
       const r = await window.flybots.reply(botId, view.value.runId, { expectedRevision: view.value.revision, message })
-      if (r.ok) dispatchChat({ type: "run", run: r.value }); else refuse(r.error)
+      if (!r.ok) { refuse(r.error); return false }
+      dispatchChat({ type: "run", run: r.value })
+      return true
     }),
     loadApprovals: (turn) => { void fresh(turn) },
     decide: (turn, approvalId, decision) => withBusy(turn, async () => {

@@ -104,6 +104,7 @@ try {
 
     // Launch at login, through the Settings page.
     check((await hook(first.app, "launchAtLogin")).supported === true, "launch at login is available in the installed app")
+    await first.page.getByLabel("Navigation", { exact: true }).click()
     await first.page.click("nav.views button:has-text('Settings')")
     const box = first.page.locator("section[aria-label='Launch at login'] input[type=checkbox]")
     await box.waitFor({ timeout: 10_000 })
@@ -117,6 +118,7 @@ try {
     rmSync(entryPath)
     check((await hook(first.app, "launchAtLogin")).enabled === false, "deleting the entry outside the app reads back as off (no cached wish)")
     await first.page.reload()
+    await first.page.getByLabel("Navigation", { exact: true }).click()
     await first.page.click("nav.views button:has-text('Settings')")
     check(!(await first.page.locator("section[aria-label='Launch at login'] input[type=checkbox]").isChecked()), "the page shows what the system says after a reload")
   } finally { await first.app.close().catch(() => undefined) }
