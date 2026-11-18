@@ -14,6 +14,7 @@ import { QuestionCard } from "./QuestionCard.tsx"
 import { Steps } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { exchangeNotes, timelineBlocks, type ExchangeNote } from "../state/chat-timeline.ts"
+import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
 
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
@@ -44,6 +45,18 @@ function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: 
 
 function ExchangeLine({ note }: { note: ExchangeNote }) {
   return <p className="agent-exchange"><span>{note.text}</span><AgentAvatar icon={builtinAgentIcon(undefined, note.peerRef)} /><span>{note.peerName}</span>{note.status !== undefined && <span className="exchange-status">{note.status}</span>}</p>
+}
+
+/** One part of an Agent message: the answer in its bubble, a progress note as a quiet line, earlier notes folded to one line. */
+function GroupPart({ part }: { part: GroupItem }) {
+  if (part.kind === "answer") return <div className={`bubble agent${part.block.streaming ? " streaming" : ""}`}><Markdown text={part.block.text} /></div>
+  if (part.kind === "note") return <div className="agent-note"><Markdown text={part.block.text} /></div>
+  return (
+    <details className="agent-notes">
+      <summary>{foldSummary(part.notes.length)}</summary>
+      {part.notes.map((note) => <div className="agent-note" key={note.key}><Markdown text={note.text} /></div>)}
+    </details>
+  )
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
@@ -77,22 +90,23 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
 function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals, steps, notices }: { turn: Turn; agentName: string; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busy: boolean; actions: TurnActions; approvals: ApprovalMode; steps: StepsUi | undefined; notices: readonly ExchangeNote[] }) {
   const all = displayBlocks(turn.answer)
   const steers = (turn.steers ?? []).map(item => ({ kind: "steer" as const, key: item.id, at: item.at, text: item.input }))
-  const blocks = timelineBlocks(all, [...notices, ...steers], turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1)
+  const timeline = groupTimeline(timelineBlocks(all, [...notices, ...steers], turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status))
   const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null)
+  const showPhase = (turn.status === "starting" || turn.status === "running") && !all.some(block => block.kind === "answer") && turn.streamError === null
+  const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}</p> : null
+  // The phase line joins the Agent's last message when that message ends the timeline, so a working run stays one message.
+  const phaseJoins = phase !== null && timeline.at(-1)?.kind === "agent"
   return (
     <div className="reply-body">
-      {blocks.map((block) => block.kind === "exchange"
-        ? <ExchangeLine key={block.key} note={block} />
-        : block.kind === "steer"
-        ? <div className="bubble user" key={block.key}>{block.text}</div>
-        : <AgentMessage key={block.key} icon={agentIcon} name={agentName}>
-          <div className={`bubble agent${block.kind === "progress" ? " agent-progress" : block.streaming ? " streaming" : ""}`}><Markdown text={block.text} /></div>
+      {timeline.map((item, index) => item.kind === "exchange"
+        ? <ExchangeLine key={item.key} note={item} />
+        : item.kind === "steer"
+        ? <div className="bubble user" key={item.key}>{item.text}</div>
+        : <AgentMessage key={item.key} icon={agentIcon} name={agentName}>
+          {item.items.map((part) => <GroupPart key={part.kind === "fold" ? part.key : part.block.key} part={part} />)}
+          {phaseJoins && index === timeline.length - 1 && phase}
         </AgentMessage>)}
-      {(turn.status === "starting" || turn.status === "running") && !all.some(block => block.kind === "answer") && turn.streamError === null && (
-        <AgentMessage icon={agentIcon} name={agentName}>
-          <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}</p>
-        </AgentMessage>
-      )}
+      {phase !== null && !phaseJoins && <AgentMessage icon={agentIcon} name={agentName}>{phase}</AgentMessage>}
       {turn.status === "waiting_input" && turn.question !== null && (
         <AgentMessage icon={agentIcon} name={agentName}>
           <QuestionCard text={turn.question.text} choices={turn.question.choices} busy={busy} onReply={(message) => actions.reply(turn, message)} />

@@ -74,7 +74,12 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .agent-message-content > .bubble { margin: 0; }
 .agent-message-content > .phase { margin: 7px 0; }
 .bubble.agent { background: var(--agent); border: 1px solid var(--line); }
-.bubble.agent-progress { width: fit-content; max-width: min(100%, 68ch); color: var(--muted); }
+.agent-message-content > * + * { margin-top: 6px; }
+.agent-note { color: var(--muted); font-size: 12.5px; padding: 0 2px; max-width: 68ch; overflow-wrap: anywhere; }
+.agent-message-content > .agent-note:first-child, .agent-message-content > .agent-notes:first-child { margin-top: 7px; }
+.agent-notes { color: var(--muted); font-size: 12.5px; }
+.agent-notes > summary { cursor: pointer; width: fit-content; padding: 0 2px; }
+.agent-notes > .agent-note { margin: 4px 0 0 12px; padding-left: 8px; border-left: 2px solid var(--line); }
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }
 .exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }
