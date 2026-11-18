@@ -40,7 +40,10 @@ export class ModelSetup {
   readonly #secure: SecureInput
   readonly #sidecar: SidecarManager
 
-  constructor(deps: { registry: BackendRegistry; secure: SecureInput; sidecar: SidecarManager }) { this.#registry = deps.registry; this.#secure = deps.secure; this.#sidecar = deps.sidecar }
+  readonly #sidecarOf: (botId: string) => SidecarManager | undefined
+
+  /** `sidecarOf`: the engine of a bot that runs on a server; every other bot is the local sidecar's. */
+  constructor(deps: { registry: BackendRegistry; secure: SecureInput; sidecar: SidecarManager; sidecarOf?: (botId: string) => SidecarManager | undefined }) { this.#registry = deps.registry; this.#secure = deps.secure; this.#sidecar = deps.sidecar; this.#sidecarOf = deps.sidecarOf ?? (() => undefined) }
 
   async #checkLocalSetup(): Promise<void> {
     const view = this.#sidecar.view
@@ -152,14 +155,15 @@ export class ModelSetup {
    * (no restart); an executor it did not supervise (`external`) reads models only when it starts. A sidecar this app started is restarted
    * in that case; one it only attached to is never touched, and the user is told what to do.
    */
-  async afterApplied(): Promise<ModelAddedView> {
-    this.#sidecar.noteModelAdded()
-    const view = this.#sidecar.view
-    if (view.state === "attached" || !this.#sidecar.hasChild) {
+  async afterApplied(botId?: string): Promise<ModelAddedView> {
+    const sidecar = (botId === undefined ? undefined : this.#sidecarOf(botId)) ?? this.#sidecar
+    sidecar.noteModelAdded()
+    const view = sidecar.view
+    if (view.state === "attached" || !sidecar.hasChild) {
       return { restart: "manual", message: "The model was added. This VoxLoom was started outside Flybots, so Flybots will not restart it. A VoxLoom started with `voxloom up` picks the model up within a few seconds; if an Agent still says it has no model, restart VoxLoom (and its executor)." }
     }
     if (view.ready?.executor === "external") {
-      await this.#sidecar.restart()
+      await sidecar.restart()
       return { restart: "restarted", message: "The model was added and Flybots restarted the VoxLoom it started. Its executor runs separately: if an Agent still says it has no model, restart that executor too." }
     }
     return { restart: "not_needed", message: "The model was added. VoxLoom picks it up within a few seconds; no restart is needed." }

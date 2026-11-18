@@ -8,6 +8,7 @@ import type { AgentExchangeView } from "./model.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
+import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ImeAssetView, LocalModelChoice, ManagementSwitches, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
@@ -72,6 +73,7 @@ export const CHANNELS = {
   sidecarRetry: "flybots:sidecar.retry",
   botsAdd: "flybots:bots.add",
   botsRemove: "flybots:bots.remove",
+  serversAdd: "flybots:servers.add",
   botsTest: "flybots:bots.test",
   a2aPublish: "flybots:a2a.publish",
   a2aImport: "flybots:a2a.import",
@@ -153,8 +155,11 @@ export interface Payloads {
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
   [CHANNELS.agentExchanges]: AgentTarget
   [CHANNELS.openExternal]: { url: string }
-  [CHANNELS.openConsole]: undefined
-  [CHANNELS.sidecarRetry]: undefined
+  /** `botId`: a bot on a server (its own engine); absent: the engine on this machine. */
+  [CHANNELS.openConsole]: { botId?: string }
+  [CHANNELS.sidecarRetry]: { botId?: string }
+  /** `host` is an ssh destination (shared/remote-host.ts); the main process asks the user to confirm it natively. */
+  [CHANNELS.serversAdd]: { host: string; name?: string }
   [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
   [CHANNELS.botsRemove]: { botId: string }
   [CHANNELS.botsTest]: BotTestPayload
@@ -229,6 +234,7 @@ export interface Responses {
   [CHANNELS.sidecarRetry]: AppStatus
   [CHANNELS.botsAdd]: BotView
   [CHANNELS.botsRemove]: null
+  [CHANNELS.serversAdd]: BotView
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: boolean
   [CHANNELS.a2aImport]: BotView
@@ -288,7 +294,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
   [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.openConsole]: MAIN, [CHANNELS.sidecarRetry]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
   [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
@@ -335,6 +341,13 @@ const opaque = (value: unknown, field: string): string => pattern(value, field, 
 function revision(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new IpcValidationError("expectedRevision must be a non-negative integer")
   return value
+}
+
+/** No payload, or `{ botId }`. */
+const optionalBot = (what: string) => (raw: unknown): { botId?: string } => {
+  if (raw === undefined || raw === null) return {}
+  const r = record(raw, what, ["botId"])
+  return r.botId === undefined ? {} : { botId: opaque(r.botId, "botId") }
 }
 
 function nothing(raw: unknown): undefined {
@@ -503,8 +516,14 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), ...(r.after === undefined ? {} : { after: r.after }) }
   },
   [CHANNELS.openExternal]: (raw) => ({ url: parseExternalUrl(record(raw, "app.openExternal", ["url"]).url) }),
-  [CHANNELS.openConsole]: nothing,
-  [CHANNELS.sidecarRetry]: nothing,
+  [CHANNELS.openConsole]: optionalBot("app.openConsole"),
+  [CHANNELS.sidecarRetry]: optionalBot("sidecar.retry"),
+  [CHANNELS.serversAdd]: (raw) => {
+    const r = record(raw, "servers.add", ["host", "name"])
+    const host = parseRemoteHost(text(r.host, "host", 320))
+    if (host === null) throw new IpcValidationError(REMOTE_HOST_HINT)
+    return { host, ...(r.name === undefined ? {} : { name: botName(r.name) }) }
+  },
   [CHANNELS.botsAdd]: (raw) => {
     const r = record(raw, "bots.add", ["name", "agentUrl", "key"])
     const key = optionalKey(r.key)
@@ -662,8 +681,11 @@ export interface FlybotsApi {
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
   agentExchanges(agent: AgentTarget): Promise<Result<AgentExchangeView[]>>
   openExternal(url: string): Promise<Result<null>>
-  openConsole(): Promise<Result<null>>
-  retrySidecar(): Promise<Result<AppStatus>>
+  /** `botId`: a bot on a server; absent (or any other bot): the engine on this machine. */
+  openConsole(botId?: string): Promise<Result<null>>
+  retrySidecar(botId?: string): Promise<Result<AppStatus>>
+  /** Adds a server (an ssh destination) whose bots run there. The user confirms it in a system dialog. */
+  addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
   addBot(input: { name: string; agentUrl: string; key?: string }): Promise<Result<BotView>>
   removeBot(botId: string): Promise<Result<null>>
   testBot(target: BotTestPayload): Promise<Result<BotTestResult>>

@@ -7,6 +7,7 @@ import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeCha
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
+import type { ServersService } from "./servers.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { readConnection } from "./a2a-connection.ts"
 import type { BackendRegistry } from "./backends.ts"
@@ -33,6 +34,8 @@ export interface HandlerDeps {
   runs: Runs
   appVersion: string
   bots: BotsService
+  /** Absent in tests that have no servers. */
+  servers?: ServersService
   settings: SettingsService
   bundles: BundleService
   store: SettingsStore
@@ -48,8 +51,10 @@ export interface HandlerDeps {
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers">): AppStatus {
+  const servers = deps.servers?.statuses()
   return {
+    ...(servers === undefined ? {} : { servers }),
     sidecar: deps.sidecar.view,
     login: deps.keys.login,
     consoleAvailable: deps.sidecar.origin !== null,
@@ -148,7 +153,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.
-      const own = registry.get(botId)?.kind === "voxloom" ? deps.keys.current()?.account.accountId ?? null : null
+      const own = registry.get(botId)?.kind === "voxloom" ? (deps.servers?.engine(botId)?.keys ?? deps.keys).current()?.account.accountId ?? null : null
       const icons = deps.store.read().agentIcons
       return agents.map((agent) => { const view = toAgentView(agent, own); const icon = icons[agentIconKey(botId, view.ref)]; return icon === undefined ? view : { ...view, icon } })
     }),
@@ -229,19 +234,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       })
     }),
     [CHANNELS.openExternal]: handler(CHANNELS.openExternal, async ({ url }) => { await deps.openExternal(url); return null }),
-    [CHANNELS.openConsole]: handler(CHANNELS.openConsole, async () => {
-      const origin = sidecar.origin
+    [CHANNELS.openConsole]: handler(CHANNELS.openConsole, async ({ botId }) => {
+      const origin = ((botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar).origin
       if (origin === null) throw new AgentApiError("unavailable", "VoxLoom is not running, so there is no Console to open.", 0)
       await deps.openExternal(origin)
       return null
     }),
-    [CHANNELS.sidecarRetry]: handler(CHANNELS.sidecarRetry, async () => { void sidecar.retry(); return buildStatus(deps) }),
+    [CHANNELS.sidecarRetry]: handler(CHANNELS.sidecarRetry, async ({ botId }) => { void ((botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar).retry(); return buildStatus(deps) }),
+    [CHANNELS.serversAdd]: handler(CHANNELS.serversAdd, async (input) => {
+      if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
+      return await deps.servers.add(input)
+    }),
     [CHANNELS.imeAsset]: handler(CHANNELS.imeAsset, async ({ name }) => {
       if (deps.imeAssets === undefined) throw new Error("This build has no built-in input method assets.")
       return deps.imeAssets.read(name)
     }),
     [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => deps.bots.add(input)),
-    [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { deps.bots.remove(botId); return null }),
+    [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { if (deps.servers?.has(botId) === true) await deps.servers.remove(botId); else deps.bots.remove(botId); return null }),
     [CHANNELS.botsTest]: handler(CHANNELS.botsTest, (target) => deps.bots.test(target)),
     [CHANNELS.agentExchanges]: handler(CHANNELS.agentExchanges, (ref) => registry.call("voxloom", async (backend) => {
       if (backend.agentExchanges === undefined || deps.keys.current()?.account.accountId !== ref.ownerAccountId) return []

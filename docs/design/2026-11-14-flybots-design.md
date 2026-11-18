@@ -92,6 +92,7 @@ beyond React.
 | F6 | **Done** (2026-11-16; VoxLoom side a0ec8253). The steps of an answer (thinking, tool calls, calls to other Agents) from VoxLoom's `GET /runs/:id/activity`; *Create a bot* on the Bots page without an address |
 | F7 | **Done** (2026-11-18). A model choice in the New Agent dialog and the conversation header (VoxLoom `GET /models`), and the first-run welcome |
 | F8 | **Done** (2026-11-18). One long-term conversation per Agent instead of a conversation list; with VoxLoom (branch `flybots-chat-skills-mcp`): skills, plugin folders and the account library installed from chat |
+| F9 | **Done; real ssh UNVERIFIED** (2026-11-19; exercised against a fake `ssh` only). Servers: bots that run on another machine reached over password-less ssh |
 | F3 | **Done on Linux; macOS package UNVERIFIED** (written from the family's working setup, built only as far as electron-builder's unsigned `.app` could be on Linux; never run or signed on macOS). Linux tar.gz with launcher, install/uninstall and a bundled VoxLoom as an input; launch at login; bundle import/export UI |
 
 ## Implementation notes (F2)
@@ -291,3 +292,48 @@ Not verified: a real model answering with the chosen model (the provider points 
   own failure reason. A run in progress in one window answers `conversation_busy` to the other, and the notice says so.
 - **Not done here:** paging further back than the newest 200 turns; a "start fresh" action (the Runtime's compaction is
   relied on instead).
+
+## Implementation notes (F9): bots on a server
+
+The case: the machine with the display (a login server) is not the machine with the code. The person adds the other
+machine on the Bots page (*Run bots on another machine*: an ssh destination) and creates bots there; nothing is installed
+by hand and the engine is never named.
+
+```
+Electron main ──spawns──▶ ssh -L P:127.0.0.1:P host  exec ~/.flybots/voxloom/<sha>/voxloom up --exit-with-parent --json --port P
+                          (stdin = lifeline, stdout = the ready line, one loopback port forwarded)
+```
+
+- **A server is one more VoxLoom-kind bot.** `servers.ts` keeps, per record in `settings.json` (`servers: [{id, name, host}]`),
+  a `SidecarManager` in remote mode, its own `KeyHolder` and a `LocalVoxloomBot` with the server's id and name. Same Agent
+  API, same capabilities, so approvals, steps, changes, models and bundles work unchanged. The engine on this machine keeps
+  running next to it; each server has its own Agents and its own models.
+- **One ssh process is the sidecar.** The app picks a free local port `P`, asks the server's engine for the same `P` and
+  forwards it, so the origin in the ready line (`http://127.0.0.1:P`, and only that one is accepted) is the origin this
+  machine calls: the loopback checks, the key's origin and the Console button need no second rule. Closing the app or
+  losing the connection closes the remote stdin and `--exit-with-parent` ends the engine. A port taken on either side is
+  an ordinary failed start, retried with another port by the existing backoff.
+- **Install.** Before each start one ssh call asks `uname -sm; sha256sum <path>`. A server of another system or
+  architecture is refused with the reason. A missing or different file is replaced by streaming the local binary
+  (`cat > tmp && chmod && mv && sha256sum`), and the engine is started only if the server's own `sha256sum` printed the
+  local checksum; otherwise it is refused. The local binary is the one the local sidecar would run (bundled and verified
+  first). `FLYBOTS_REMOTE_VOXLOOM_BIN` names an engine already on the server (development): nothing is copied or checked.
+- **Key.** `voxloom endpoint --json --with-token` runs through the same ssh; the token stays in main-process memory.
+- **ssh never asks.** `BatchMode=yes`, `ConnectTimeout`, keep-alives. A password prompt, an unknown host key or a dead host
+  is the `failed` state with ssh's last line and "check that `ssh host` works in a terminal".
+- **What reaches ssh and the remote shell.** The destination is `[user@]host` by `shared/remote-host.ts` (never a leading
+  `-`, a space or a shell character) and is ssh's own argument. Every remote command is fixed words, a checksum and a port
+  number; `remoteCommand` refuses any word that would need quoting. Adding a server needs a native confirmation
+  (`confirmServer`): the page alone cannot make the app sign in to a machine.
+- **Never attached.** An engine on a server is always one this app started. `voxloom up` exiting 7 there (another Flybots,
+  or a terminal, runs it on the same account) is `already_running_elsewhere` with what to do; sharing it is not done here.
+- **Status.** `AppStatus.servers[botId]` carries each server's sidecar view, login and Console availability;
+  `statusFor(status, botId)` is what the chat window, the rail's dots and the status line read, so a bot on a server gets
+  its server's line ("Setting up devbox…", "Connected to devbox, but it has no model yet."). Retry and Console take a bot id.
+
+Verified: `tests/remote.test.ts` (fake `ssh` that runs the remote command in a stand-in home directory): install once and
+not again, start on the forwarded port, key through ssh, stop ends the remote process, unreachable host, wrong machine
+kind, checksum mismatch, foreign ready line, exit 7, add/confirm/remove, saved servers. Not verified: a real sshd, a real
+VoxLoom on a second machine, csh/fish as the remote login shell, the UI under Electron.
+Not done: attaching to an engine another Flybots runs there; removing old engine copies under `~/.flybots/voxloom/`;
+a server that needs a port, a jump host or an IPv6 literal other than through `~/.ssh/config`; a working directory choice.

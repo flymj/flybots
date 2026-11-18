@@ -20,6 +20,8 @@ export interface DesktopHooks {
     confirm(agent: string): Promise<boolean>
     copy(text: string): Promise<void>
   }
+  /** The same kind of confirmation before the app signs in to a server over ssh and runs its engine there. */
+  confirmServer(host: string): Promise<boolean>
   /** The secure-input window (design D4): show it (creating it) and have it read its request; close it; tell the chat window how it ended. */
   showSecureInput(): void
   closeSecureInput(): void
@@ -41,6 +43,7 @@ export const noDesktop: DesktopHooks = {
   closeSecureInput: () => undefined,
   secureEnded: () => undefined,
   confirmBinaryChange: async () => false,
+  confirmServer: async () => false,
   launchAtLogin: () => ({ supported: false, enabled: false, reason: "Launch at login needs the desktop app." }),
   setLaunchAtLogin: () => { throw new Error("Launch at login needs the desktop app.") },
 }

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
-import type { AppStatus, BotTestResult, BotView, IpcError, SettingsView } from "../../shared/model.ts"
+import { enginesKey, statusFor, type AppStatus, type BotTestResult, type BotView, type IpcError, type SettingsView } from "../../shared/model.ts"
+import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
-import { shortcutNote } from "../state/status-text.ts"
+import { describeStatus, shortcutNote } from "../state/status-text.ts"
 
 /** Creating a bot in the user's own VoxLoom: `available` opens the dialog; otherwise `reason` says why it cannot be done now. */
 export type CreateBot = { available: true; open(): void } | { available: false; reason: string }
@@ -18,6 +19,8 @@ export function BotsView({ status, onChanged, create }: Props) {
   const [tests, setTests] = useState<Record<string, BotTestResult | "running">>({})
   const [confirming, setConfirming] = useState<string | null>(null)
   const [listError, setListError] = useState<IpcError | null>(null)
+  const [serverHost, setServerHost] = useState("")
+  const [serverMessage, setServerMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
 
   const refresh = async (): Promise<void> => {
     const r = await window.flybots.bots()
@@ -58,6 +61,19 @@ export function BotsView({ status, onChanged, create }: Props) {
     setTests((current) => ({ ...current, [id]: r.ok ? r.value : { ok: false, code: r.error.code, message: r.error.message } }))
   }
 
+  const addServer = async (): Promise<void> => {
+    const host = parseRemoteHost(serverHost)
+    if (host === null) { setServerMessage({ tone: "warn", text: REMOTE_HOST_HINT }); return }
+    setBusy(true); setServerMessage(null)
+    const r = await window.flybots.addServer({ host })
+    setBusy(false)
+    if (r.ok) { setServerHost(""); setServerMessage({ tone: "ok", text: `${host} was added. Flybots is connecting to it; it appears in the left panel, where its + creates a bot there.` }); await refresh() }
+    else setServerMessage({ tone: "warn", text: r.error.message })
+  }
+  // A server's line changes as it connects: the list is read again whenever any engine's state does.
+  const engines = enginesKey(status)
+  useEffect(() => { void refresh() }, [engines])
+
   const remove = async (id: string): Promise<void> => {
     setConfirming(null)
     const r = await window.flybots.removeBot(id)
@@ -79,6 +95,14 @@ export function BotsView({ status, onChanged, create }: Props) {
         </div>
         {!create.available && <p className="note warn" role="status">A bot cannot be created right now: {create.reason}</p>}
       </section>
+      <form className="card form" onSubmit={(event) => { event.preventDefault(); void addServer() }} aria-label="Add a server">
+        <p className="card-title">Run bots on another machine</p>
+        <p className="muted">When your code and files live on a server you reach with ssh, add it here and create bots there: they work in that machine's files with your rights on it, and you talk to them from this window. The server must accept your ssh login without asking for a password. Flybots sets everything up there itself; nothing has to be installed by hand.</p>
+        <label>Server<input type="text" value={serverHost} placeholder="devbox or me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setServerHost(event.target.value)} /></label>
+        {serverMessage !== null && <p className={`note ${serverMessage.tone === "warn" ? "warn" : ""}`} role={serverMessage.tone === "warn" ? "alert" : "status"}>{serverMessage.text}</p>}
+        <div className="choices"><button type="submit" className="primary" disabled={busy || serverHost.trim() === ""}>Add server…</button></div>
+        <p className="muted">You confirm the server in a system dialog. Each server keeps its own bots and its own models.</p>
+      </form>
       {listError !== null && <p className="note warn" role="alert">{listError.message}</p>}
       <ul className="bot-list">
         {bots.map((bot) => {
@@ -86,16 +110,19 @@ export function BotsView({ status, onChanged, create }: Props) {
           const shown = test === undefined || test === "running" ? null : describeTest(test)
           return (
             <li className="card" key={bot.id}>
-              <p className="card-title">{bot.name} <span className="chip">{bot.kind === "voxloom" ? "On this machine" : "Connected"}</span></p>
+              <p className="card-title">{bot.name} <span className="chip">{bot.server !== undefined ? `On ${bot.server}` : bot.kind === "voxloom" ? "On this machine" : "Connected"}</span></p>
               {bot.host !== undefined && <p className="muted">{bot.host} · {bot.hasKey ? "a key is stored (encrypted)" : "no key"}</p>}
               {describeCapabilities(bot) !== "" && <p className="muted">{describeCapabilities(bot)}</p>}
               {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
               {shown !== null && <p className={`note ${shown.tone === "bad" ? "warn" : ""}`} role="status">{shown.text}</p>}
+              {bot.server !== undefined && <p className="muted">{describeStatus(statusFor(status, bot.id)).text}</p>}
               {bot.removable && (
                 <div className="choices">
-                  <button disabled={test === "running"} onClick={() => void testBot(bot.id)}>{test === "running" ? "Testing…" : "Test"}</button>
+                  {bot.server === undefined
+                    ? <button disabled={test === "running"} onClick={() => void testBot(bot.id)}>{test === "running" ? "Testing…" : "Test"}</button>
+                    : <button onClick={() => { void window.flybots.retrySidecar(bot.id) }}>Reconnect</button>}
                   {confirming === bot.id
-                    ? <><span className="muted">Remove {bot.name}{bot.hasKey ? " and its key" : ""}?</span><button className="danger" onClick={() => void remove(bot.id)}>Yes, remove</button><button onClick={() => setConfirming(null)}>Cancel</button></>
+                    ? <><span className="muted">{bot.server !== undefined ? `Disconnect from ${bot.name}? Its bots stay on the server and come back if you add it again.` : `Remove ${bot.name}${bot.hasKey ? " and its key" : ""}?`}</span><button className="danger" onClick={() => void remove(bot.id)}>Yes, remove</button><button onClick={() => setConfirming(null)}>Cancel</button></>
                     : <button onClick={() => setConfirming(bot.id)}>Remove</button>}
                 </div>
               )}

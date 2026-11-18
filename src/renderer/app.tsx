@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
-import type { IpcError, Result } from "../shared/model.ts"
+import { enginesKey, statusFor, type IpcError, type Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { BotsView, type CreateBot } from "./components/BotsView.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
@@ -46,7 +46,8 @@ export function App() {
   const [state, dispatch] = useReducer(appReducer, initialState)
   const bot = selectedBot(state)
   const botId = state.selectedBotId
-  const status = state.status
+  // What every part below reads is the selected bot's engine: the one on this machine, or the server the bot runs on.
+  const status = statusFor(state.status, botId)
   const sidecarReady = (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && status.login !== "not_logged_in"
   // The local VoxLoom needs its sidecar; an A2A bot is reachable on its own.
   const ready = bot === null ? sidecarReady : bot.kind === "voxloom" ? sidecarReady : true
@@ -79,7 +80,8 @@ export function App() {
     const r = await unwrap(window.flybots.bots())
     if (r.ok) dispatch({ type: "bots", bots: r.value })
   }, [])
-  useEffect(() => { void refreshBots() }, [refreshBots, status?.sidecar.state, status?.login])
+  const engines = enginesKey(state.status)
+  useEffect(() => { void refreshBots() }, [refreshBots, engines])
 
   // ---- Agents and conversations of the selected bot, once it is reachable
   const refreshConversations = useCallback(async () => {
@@ -260,7 +262,7 @@ export function App() {
   const chatDispatch = useCallback((action: ChatAction) => { if (conversationId !== null) dispatch({ type: "chat", conversationId, action }) }, [conversationId])
   const { actions, busyKeys, cancel } = useTurnActions({
     botId, conversationId, dispatchChat: chatDispatch,
-    openConsole: () => { void window.flybots.openConsole() },
+    openConsole: () => { void window.flybots.openConsole(botId ?? undefined) },
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
@@ -332,7 +334,7 @@ export function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={status}
+        <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={state.status}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => { dispatch({ type: "select_agent", ref }); show("chat") }}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }}
           sharing={sharing} onPublish={(target) => {
@@ -362,12 +364,12 @@ export function App() {
       </aside>
       <main className="main">
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changes.actions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
-        {state.view === "bots" && <BotsView status={status} onChanged={(bots) => dispatch({ type: "bots", bots })} create={createBot} />}
+        {state.view === "bots" && <BotsView status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} create={createBot} />}
         {state.view === "settings" && <SettingsPage status={status} />}
         {state.view === "chat" && (firstRun !== null && (conversationId === null || (!earlier && firstRun.discoverModels && chat.turns.length === 0))
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
             onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
-            onModelEnabled={reloadAfterModel} onOpenConsole={() => { void window.flybots.openConsole() }} />
+            onModelEnabled={reloadAfterModel} onOpenConsole={() => { void window.flybots.openConsole(botId ?? undefined) }} />
           : conversationId === null
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>
@@ -382,7 +384,7 @@ export function App() {
       <BundleDialogs bundles={bundles} />
       <NewAgentDialogView state={newAgent} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       <AddModelDialogView state={addModel} />
-      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar() }} onOpenConsole={() => { void window.flybots.openConsole() }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} />
+      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onOpenConsole={() => { void window.flybots.openConsole(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} />
       <BuiltinIme />
     </div>
   )

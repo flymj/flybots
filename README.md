@@ -119,6 +119,20 @@ macOS (arm64, macOS 15+): `package:macos` runs electron-builder for the `.app`, 
 `hdiutil`, as the family's other desktop package does. On another system it builds the unsigned `.app` and stops
 (`--validate-only` exits 0 there). **The macOS package has not been run or tested.**
 
+## Bots on another machine
+
+When the machine you sit at (a login server with a display) is not the machine with your code, add the other one on the
+**Bots** page under *Run bots on another machine*: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
+an alias from `~/.ssh/config`) and confirm it in the system dialog. It appears in the left panel next to the bots on this
+machine; its **+** creates a bot that works in that machine's files, with your rights there.
+
+The only requirement is that `ssh <server>` works from a terminal without asking for anything (a key or an agent, and a
+known host key), and that the server is the same kind of machine as this one (for example both Linux x64). Flybots copies
+its engine to `~/.flybots/` on the server the first time and starts it there for you only; it stops when Flybots quits.
+Each server keeps its own bots and its own models, so a model is added once per server. *Remove* disconnects; the bots
+stay on the server and return when it is added again. Running Flybots from source, set `FLYBOTS_REMOTE_VOXLOOM_BIN` to the
+path of a `voxloom` already on the server.
+
 ## Launch at login
 
 Settings has a *Start Flybots when I log in* switch, off by default. It reflects the system's own state, read when the page
@@ -200,6 +214,10 @@ local endpoint (`tests/fake-model.ts`) to check the test's own plumbing; it says
    the chat window cannot use the quick-ask calls (`CHANNEL_SURFACES` in `src/shared/ipc.ts`).
 6. The quick-ask window is built from the same `webPreferences`, navigation denial and CSP as the chat window
    (`src/main/secure-window.ts`; a test compares the policies).
+
+7. A server you add is reached only through your own `ssh`, which is never allowed to prompt. The address is checked to be an
+   ssh destination and nothing else, adding one needs a system dialog, and the engine copied there is started only after the
+   server's own `sha256sum` matches the local binary (`src/main/remote.ts`).
 
 ### A2A bots and their keys
 

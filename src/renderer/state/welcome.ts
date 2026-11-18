@@ -23,6 +23,8 @@ export function welcome(status: AppStatus | null, bot: BotView | null, options: 
   // Until the app knows what this VoxLoom can do, it cannot say whether the model is added here or in a terminal: no welcome yet.
   if (status === null || bot === null || bot.kind !== "voxloom" || bot.capabilities === null) return null
   const sidecar = status.sidecar
+  // A bot on a server is added after the first run; its status line says what is missing there.
+  if (sidecar.remote !== undefined) return null
   if ((sidecar.state !== "running" && sidecar.state !== "attached") || status.login === "not_logged_in") return null
   if (sidecar.ready?.model !== "missing") return null
   const engine = sidecar.bundled !== undefined ? "VoxLoom, the engine your bots run on, came with Flybots and is running." : "VoxLoom, the engine your bots run on, is running."

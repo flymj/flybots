@@ -10,6 +10,7 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
   if (status === null) return { tone: "busy", text: "Starting…", retry: false, openConsole: false }
   const { sidecar } = status
   const openConsole = status.consoleAvailable
+  if (sidecar.remote !== undefined) return describeServer(status, sidecar.remote, options)
   switch (sidecar.state) {
     case "not_installed":
       return {
@@ -30,6 +31,35 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
       if (ready?.model === "missing") {
         if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Add one here, or run this in a terminal. VoxLoom picks it up within a few seconds.", retry: false, openConsole, addModel: true }
         return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false, openConsole }
+      }
+      if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {
+        return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false, openConsole }
+      }
+      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false, openConsole }
+    }
+  }
+}
+
+/** The same line for a bot that runs on a server: it names the server, never the engine, and never a command for this machine. */
+function describeServer(status: AppStatus, host: string, options: { canAddModel?: boolean }): StatusLine {
+  const { sidecar } = status
+  const openConsole = status.consoleAvailable
+  switch (sidecar.state) {
+    case "not_installed": return { tone: "bad", text: `Flybots has nothing to set ${host} up with.`, detail: "This Flybots was started without its engine. Install the packaged Flybots, then retry.", retry: true, openConsole: false }
+    case "starting":
+      if (sidecar.step === "installing") return { tone: "busy", text: `Setting up ${host} (the first time takes a moment)…`, retry: false, openConsole: false }
+      return { tone: "busy", text: sidecar.reason === undefined ? `Connecting to ${host}…` : `Reconnecting to ${host} (${sidecar.reason})…`, retry: false, openConsole: false }
+    case "failed": return { tone: "bad", text: `${host} could not be used.`, ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true, openConsole: false }
+    case "already_running_elsewhere": return { tone: "warn", text: `Your bots on ${host} are already in use by another Flybots.`, detail: "Close the other Flybots (or the terminal that runs them there), then retry.", retry: true, openConsole: false }
+    case "stopped": return { tone: "warn", text: `Not connected to ${host}.`, retry: true, openConsole: false }
+    case "attached":
+    case "running": {
+      const where = `Connected to ${host}`
+      if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but it did not hand out its key.`, detail: "Retry; if it stays like this, remove the server and add it again.", retry: true, openConsole }
+      const ready = sidecar.ready
+      if (ready?.model === "missing") {
+        if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Add one here. Each server keeps its own models.", retry: false, openConsole, addModel: true }
+        return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Add one in the Console.", retry: false, openConsole }
       }
       if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {
         return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false, openConsole }

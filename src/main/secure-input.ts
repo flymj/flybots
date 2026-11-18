@@ -36,7 +36,7 @@ export interface SecureInputDeps {
   registry: BackendRegistry
   shell: SecureShell
   /** What to do after an Add a model Change applied; its answer is said in the chat window. */
-  afterModelAdded(): Promise<ModelAddedView>
+  afterModelAdded(botId: string): Promise<ModelAddedView>
   clock?: { now(): number; setTimeout(handler: () => void, ms: number): unknown; clearTimeout(handle: unknown): void }
   /** Failures with a name only; never a value. */
   log?: (message: string, error: unknown) => void
@@ -234,7 +234,7 @@ export class SecureInput {
     if (status === "applied" && open.kind === "add_model") {
       this.#idle = (async () => {
         let model: ModelAddedView
-        try { model = await this.#deps.afterModelAdded() } catch (error) {
+        try { model = await this.#deps.afterModelAdded(open.botId) } catch (error) {
           this.#deps.log?.("model follow-up failed", error)
           model = { restart: "manual", message: "The model was added, but Flybots could not check VoxLoom afterwards. If an Agent still says it has no model, restart VoxLoom." }
         }

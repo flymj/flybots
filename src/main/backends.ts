@@ -103,22 +103,29 @@ const isUnauthorized = (error: unknown): boolean => error instanceof AgentApiErr
 export interface LocalVoxloomDeps {
   sidecar: SidecarManager
   keys: KeyHolder
+  /** A VoxLoom on a server the user added (src/main/servers.ts): its own id and name, and it can be removed. Absent: the one on this machine. */
+  server?: { id: string; name: string; host: string }
   /** Injectable for tests. */
   createClient?: typeof createAgentClient
 }
 
 export const LOCAL_VOXLOOM_ID = "voxloom"
 
-/** The VoxLoom this machine runs (started or attached by the sidecar manager), called with the local key. */
+/**
+ * A VoxLoom this app runs through a sidecar manager, called with that VoxLoom's local key: the one on this machine
+ * (started or attached), or one on a server the user added (started over ssh; same API, same capabilities).
+ */
 export class LocalVoxloomBot implements Bot {
-  readonly id = LOCAL_VOXLOOM_ID
+  readonly id: string
   readonly kind = "voxloom" as const
-  readonly name = "VoxLoom"
+  readonly name: string
   readonly #deps: LocalVoxloomDeps
   #built: { origin: string; token: string; client: AgentBackend } | null = null
 
   constructor(deps: LocalVoxloomDeps) {
     this.#deps = deps
+    this.id = deps.server?.id ?? LOCAL_VOXLOOM_ID
+    this.name = deps.server?.name ?? "VoxLoom"
     // `voxloom up` rotates its local key on every start, so whatever was fetched before a (re)start is stale.
     deps.sidecar.onChange((view) => { if (view.state === "running" || view.state === "attached") deps.keys.clear() })
   }
@@ -126,7 +133,7 @@ export class LocalVoxloomBot implements Bot {
   async backend(): Promise<AgentBackend> {
     const { sidecar, keys } = this.#deps
     const origin = sidecar.origin
-    if (origin === null) throw new AgentApiError("unavailable", unavailableText(sidecar.view.state, sidecar.view.reason), 0)
+    if (origin === null) throw new AgentApiError("unavailable", unavailableText(sidecar.view.state, sidecar.view.reason, this.#deps.server?.host), 0)
     let key = keys.current()
     if (key === null || key.origin !== origin) {
       const result = await keys.refresh()
@@ -145,7 +152,8 @@ export class LocalVoxloomBot implements Bot {
   }
 
   async describe(): Promise<BotView> {
-    const base = { id: this.id, kind: this.kind, name: this.name, removable: false, hasKey: false }
+    const server = this.#deps.server
+    const base = { id: this.id, kind: this.kind, name: this.name, removable: server !== undefined, hasKey: false, ...(server === undefined ? {} : { server: server.host }) }
     try {
       const meta = await (await this.backend()).meta()
       const compatible = checkCompatible(meta)
@@ -162,7 +170,16 @@ export class LocalVoxloomBot implements Bot {
   }
 }
 
-function unavailableText(state: string, reason: string | undefined): string {
+function unavailableText(state: string, reason: string | undefined, host?: string): string {
+  if (host !== undefined) {
+    switch (state) {
+      case "not_installed": return "This Flybots has no engine to copy to the server."
+      case "starting": return `Connecting to ${host}…`
+      case "failed": return `${host} could not be used${reason === undefined ? "." : `: ${reason}`}`
+      case "already_running_elsewhere": return `Another Flybots (or a terminal) already runs your bots on ${host}. Close it, then retry.`
+      default: return `Not connected to ${host}.`
+    }
+  }
   switch (state) {
     case "not_installed": return "VoxLoom is not installed."
     case "starting": return "VoxLoom is starting."

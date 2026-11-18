@@ -127,6 +127,12 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmServer(host) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "question" as const, buttons: ["Add this server", "Cancel"], defaultId: 1, cancelId: 1, title: "Add a server", message: "Flybots will sign in to this machine with your ssh login and run your bots there:", detail: `${host}\n\nBots on a server can read and change files there with your rights on that machine. Flybots copies its engine into ~/.flybots there the first time.` }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   launchAtLogin: () => autostart.state(),
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
   ...(a2aIdentity === null ? {} : { a2aSharing: {

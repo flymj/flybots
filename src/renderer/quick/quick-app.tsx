@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
+import { engineReady, enginesKey } from "../../shared/model.ts"
 import { Chat } from "../components/Chat.tsx"
 import { useRunFollower } from "../hooks/use-run-follower.ts"
 import { useTurnActions } from "../hooks/use-turn-actions.ts"
@@ -29,9 +30,8 @@ export function QuickApp() {
     if (!bots.ok) { dispatch({ type: "options", options: [], error: bots.error.message }); return }
     const options: QuickOption[] = []
     let error: string | null = null
-    const ready = (latest.current.status?.sidecar.state === "running" || latest.current.status?.sidecar.state === "attached") && latest.current.status.login !== "not_logged_in"
     const results = await Promise.all(bots.value.map(async (bot) => {
-      if (bot.kind === "voxloom" && !ready) return { bot, agents: [] as QuickOption["agent"][], error: null }
+      if (bot.kind === "voxloom" && !engineReady(latest.current.status, bot.id)) return { bot, agents: [] as QuickOption["agent"][], error: null }
       const r = await window.flybots.agents(bot.id)
       return r.ok ? { bot, agents: r.value, error: null } : { bot, agents: [], error: r.error.message }
     }))
@@ -50,7 +50,8 @@ export function QuickApp() {
     const off = window.flybots.onStatus((status) => dispatch({ type: "status", status }))
     return () => { live = false; off() }
   }, [])
-  useEffect(() => { void loadOptions() }, [loadOptions, state.status?.sidecar.state, state.status?.login])
+  const engines = enginesKey(state.status)
+  useEffect(() => { void loadOptions() }, [loadOptions, engines])
 
   // ---- shown again: the clipboard toggle never carries over; refresh what can be asked; read the Agent's conversation again
   //      (the chat window talks to the same long-term conversation); focus the input

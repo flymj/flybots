@@ -1,4 +1,4 @@
-import type { AgentView, AppStatus, BotView, IpcError } from "../../shared/model.ts"
+import { statusFor, type AgentView, type AppStatus, type BotView, type IpcError } from "../../shared/model.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { AgentActions } from "./AgentActions.tsx"
@@ -24,7 +24,6 @@ interface Props {
 }
 
 export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport, onNewAgent, onPublish, sharing }: Props) {
-  const tone = describeStatus(status).tone
   const shown = bots.length > 0 ? bots : [{ id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false }]
   return (
     <section className="rail" aria-label="Bots and Agents">
@@ -36,7 +35,7 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
             <li key={bot.id}>
               <div className="bot-line">
                 <button className={`row bot ${selected ? "selected" : ""}`} aria-current={selected ? "true" : undefined} onClick={() => onSelectBot(bot.id)}>
-                  <span className={`dot ${bot.kind === "voxloom" ? `dot-${tone}` : bot.problem === undefined ? "dot-ok" : "dot-warn"}`} aria-hidden="true" />
+                  <span className={`dot ${bot.kind === "voxloom" ? `dot-${describeStatus(statusFor(status, bot.id)).tone}` : bot.problem === undefined ? "dot-ok" : "dot-warn"}`} aria-hidden="true" />
                   <span className="title">{bot.name}</span>
                   {bot.kind === "a2a" && <span className="chip">A2A</span>}
                 </button>

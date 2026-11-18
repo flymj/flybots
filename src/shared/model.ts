@@ -28,6 +28,10 @@ export interface SidecarView {
   /** `not_installed`: every place the binary was looked for. */
   searched?: string[]
   ready?: ReadyInfo
+  /** Set when this VoxLoom runs on a server reached over ssh: the destination the user gave. */
+  remote?: string
+  /** `starting` on a server: `installing` while the engine is being copied there (the first time, or after an update). */
+  step?: "installing"
 }
 
 export interface AppStatus {
@@ -41,6 +45,27 @@ export interface AppStatus {
   /** The global quick-ask shortcut: whether the system accepted it (a failure is shown, never swallowed). */
   shortcut: ShortcutStatus
   versions: { app: string; sdk: string; apiMajor: number; apiRevision: number }
+  /** The same three facts for every server the user added, by bot id (absent: none). */
+  servers?: Record<string, ServerStatus>
+}
+
+/** A server's engine, as `AppStatus` tells it for the one on this machine. */
+export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; consoleAvailable: boolean }
+
+/** Changes whenever any engine (this machine's or a server's) changes state or login: what a list of all bots depends on. */
+export const enginesKey = (status: AppStatus | null): string =>
+  status === null ? "" : [`${status.sidecar.state}:${status.login}`, ...Object.entries(status.servers ?? {}).map(([id, server]) => `${id}:${server.sidecar.state}:${server.login}`)].join(",")
+
+/** Whether the engine behind this bot can be called now. */
+export function engineReady(status: AppStatus | null, botId: string | null): boolean {
+  const own = statusFor(status, botId)
+  return own !== null && (own.sidecar.state === "running" || own.sidecar.state === "attached") && own.login !== "not_logged_in"
+}
+
+/** The status as it reads for one bot: a bot on a server gets its server's engine, every other bot the one on this machine. */
+export function statusFor(status: AppStatus | null, botId: string | null): AppStatus | null {
+  const server = status === null || botId === null ? undefined : status.servers?.[botId]
+  return status === null || server === undefined ? status : { ...status, ...server, dataDir: null }
 }
 
 /** `registered`: the system accepted it. `failed`: it was refused (usually taken by another app). `off`: not configured or turned off. */
@@ -89,6 +114,8 @@ export interface BotView {
   hasKey: boolean
   /** The host of a user-added bot's address (never the address itself). */
   host?: string
+  /** Set for bots that run on a server the user added: the ssh destination. Their state is in `AppStatus.servers`. */
+  server?: string
 }
 
 /** Answer of `bots.test`: the agent card was read, or why not. */

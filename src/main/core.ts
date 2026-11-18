@@ -4,6 +4,7 @@ import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { BackendRegistry, LocalVoxloomBot } from "./backends.ts"
 import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
+import { ServersService } from "./servers.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
@@ -46,6 +47,8 @@ export interface Core {
   runs: Runs
   store: SettingsStore
   bots: BotsService
+  /** Servers the user added: one engine each, started over ssh. */
+  servers: ServersService
   bundles: BundleService
   /** The secure-input window's service (one open request at a time; the typed values never rest here). */
   secure: SecureInput
@@ -64,8 +67,7 @@ export interface Core {
 export function createCore(options: CoreOptions): Core {
   const sidecar = new SidecarManager(options.sidecar, options.sidecarDeps)
   const keys = new KeyHolder({
-    binary: () => sidecar.binary,
-    dataDir: () => sidecar.dataDir,
+    command: (words) => sidecar.cliCommand(words),
     env: options.sidecar.env,
     ...options.keys,
   })
@@ -80,6 +82,12 @@ export function createCore(options: CoreOptions): Core {
     bot: { keys: keyStore, ...(a2a.createBackend === undefined ? {} : { createBackend: a2a.createBackend }), ...(a2a.fetch === undefined ? {} : { fetch: a2a.fetch }), ...(a2a.headersMs === undefined ? {} : { headersMs: a2a.headersMs }), ...(a2a.describeTimeoutMs === undefined ? {} : { describeTimeoutMs: a2a.describeTimeoutMs }), ...(a2a.describeTtlMs === undefined ? {} : { describeTtlMs: a2a.describeTtlMs }) },
     ...(a2a.timeoutMs === undefined ? {} : { test: { timeoutMs: a2a.timeoutMs } }),
   })
+  // eslint-disable-next-line prefer-const
+  let emit: () => void = () => undefined
+  const servers = new ServersService({
+    store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => emit(),
+    ...(options.sidecarDeps === undefined ? {} : { sidecarDeps: options.sidecarDeps }), ...(options.keys === undefined ? {} : { keys: options.keys }),
+  })
   const settings = new SettingsService({ store, keys: keyStore, desktop })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   // The secure-input window and what follows an added model. `models` is created after `secure` and read by it only when a request is applied.
@@ -88,18 +96,18 @@ export function createCore(options: CoreOptions): Core {
   const secure = new SecureInput({
     registry, ...(options.log === undefined ? {} : { log: options.log }),
     shell: { show: () => desktop.showSecureInput(), close: () => desktop.closeSecureInput(), ended: (view) => desktop.secureEnded(view) },
-    afterModelAdded: () => models.afterApplied(),
+    afterModelAdded: (botId) => models.afterApplied(botId),
   })
-  models = new ModelSetup({ registry, secure, sidecar })
+  models = new ModelSetup({ registry, secure, sidecar, sidecarOf: (botId) => servers.engine(botId)?.sidecar })
   const deps = {
-    sidecar, keys, registry, runs, bots, bundles, settings, store, desktop, secure, models, clipboard: options.clipboard ?? { readText: async () => "" },
+    sidecar, keys, registry, runs, bots, servers, bundles, settings, store, desktop, secure, models, clipboard: options.clipboard ?? { readText: async () => "" },
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal, ...(options.log === undefined ? {} : { log: options.log }),
   }
   const status = (): AppStatus => buildStatus(deps)
 
   const listeners = new Set<(status: AppStatus) => void>()
-  const emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current) }
+  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current) }
   // Once a server is reachable, learn the login state right away so the status line can say what to do about it.
   sidecar.onChange((view) => {
     emit()
@@ -108,12 +116,12 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots, bundles, secure,
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure,
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
-    async start() { await sidecar.start() },
-    async stop() { runs.stopAll(); bundles.dispose(); secure.windowClosed(); await sidecar.stop() },
+    async start() { servers.startAll(); await sidecar.start() },
+    async stop() { runs.stopAll(); bundles.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }

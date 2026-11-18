@@ -1,0 +1,159 @@
+// Running VoxLoom on another machine the user reaches with password-less ssh (design: "Remote server").
+//
+// The app stays where the display is; VoxLoom runs where the user's code is. Everything goes through the user's own
+// `ssh`: one process starts `voxloom up` there and forwards one loopback port, so the origin the app talks to is
+// `http://127.0.0.1:<port>` on both machines and no check elsewhere changes. Rules kept here:
+//  - ssh never prompts (`BatchMode`): a host that needs a password or an unknown host key is a stated failure;
+//  - every remote command is built from fixed words, a checksum and a port number: nothing the page typed reaches the
+//    remote shell (the destination is checked by `shared/remote-host.ts` and is ssh's own argument, not shell text);
+//  - the VoxLoom copied to the server is used only after `sha256sum` there printed the checksum of the local binary;
+//    a copy that does not match after an upload is refused.
+import type { ChildProcess, SpawnOptions } from "node:child_process"
+import { createReadStream } from "node:fs"
+import { createServer } from "node:net"
+import { lastLine } from "./origin.ts"
+
+export type Spawn = (command: string, args: string[], options: SpawnOptions) => ChildProcess
+
+/** Options of every ssh call: never ask anything, give up on a dead host, notice a dead connection. */
+export const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"] as const
+
+/** ssh's own exit status for "the connection (or a forward) failed", as opposed to the remote command's status. */
+export const SSH_FAILED = 255
+
+/** A path on the server that can be written into a command as it is. */
+export const REMOTE_PATH = /^[A-Za-z0-9_~./][A-Za-z0-9_./-]{0,511}$/u
+/** A word of a `voxloom` command line that needs no quoting. */
+const SAFE_WORD = /^[A-Za-z0-9_./=:-]{1,512}$/u
+
+/** Where a VoxLoom with this checksum lives on the server, relative to the home directory (where ssh starts a command). */
+export const remoteBinaryPath = (sha256: string): string => `.flybots/voxloom/${sha256.slice(0, 16)}/voxloom`
+
+export function sshArgs(host: string, command: string, extra: readonly string[] = []): string[] {
+  return [...SSH_OPTIONS, ...extra, host, command]
+}
+
+/** `exec <bin> <words>` for the remote shell, or null when a word would need quoting (nothing is quoted here, on purpose). */
+export function remoteCommand(bin: string, words: readonly string[]): string | null {
+  if (!REMOTE_PATH.test(bin) || !words.every((word) => SAFE_WORD.test(word))) return null
+  return ["exec", bin, ...words].join(" ")
+}
+
+/** Why ssh itself failed, and what to do. */
+export function sshFailure(host: string, stderr: string): string {
+  const detail = lastLine(stderr)
+  return `Could not reach ${host} over ssh${detail === "" ? "" : `: ${detail}`}. Check that \`ssh ${host}\` works in a terminal without asking for anything.`
+}
+
+/** A port that is free on this machine right now (the same number is asked of the server). */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address()
+      server.close(() => { if (typeof address === "object" && address !== null) resolve(address.port); else reject(new Error("no port")) })
+    })
+  })
+}
+
+export interface RunResult { code: number | null; stdout: string; stderr: string; timedOut: boolean; spawnError?: string }
+
+/** Runs a command to its end, bounded in time and output; `stdinFile` is streamed to it. Never throws. */
+export function run(spawn: Spawn, file: string, args: string[], options: { env: Readonly<Record<string, string | undefined>>; timeoutMs: number; stdinFile?: string }): Promise<RunResult> {
+  return new Promise((resolve) => {
+    let child: ChildProcess
+    try {
+      child = spawn(file, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...options.env } as NodeJS.ProcessEnv, windowsHide: true, shell: false })
+    } catch (error) {
+      resolve({ code: null, stdout: "", stderr: "", timedOut: false, spawnError: (error as NodeJS.ErrnoException).code ?? "spawn failed" })
+      return
+    }
+    let stdout = ""
+    let stderr = ""
+    let timedOut = false
+    let done = false
+    const finish = (result: RunResult): void => { if (!done) { done = true; clearTimeout(timer); resolve(result) } }
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL") }, options.timeoutMs)
+    child.stdout?.setEncoding("utf8")
+    child.stdout?.on("data", (chunk: string) => { stdout = (stdout + chunk).slice(-65_536) })
+    child.stderr?.setEncoding("utf8")
+    child.stderr?.on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4_096) })
+    child.stdin?.on("error", () => undefined) // the command ended before it read everything: its exit status says why
+    if (options.stdinFile === undefined) child.stdin?.end()
+    else {
+      const source = createReadStream(options.stdinFile)
+      source.on("error", () => { child.kill("SIGKILL") })
+      if (child.stdin) source.pipe(child.stdin)
+    }
+    child.once("error", (error: NodeJS.ErrnoException) => finish({ code: null, stdout, stderr, timedOut, spawnError: error.code ?? error.message }))
+    child.once("close", (code) => finish({ code, stdout, stderr, timedOut }))
+  })
+}
+
+const UNAME = /^(Linux|Darwin) (\S+)$/mu
+const ARCH: Record<string, string> = { x86_64: "x64", amd64: "x64", aarch64: "arm64", arm64: "arm64" }
+
+/** `uname -sm` in Node's words (`linux x64`), or null when it is not a system this app knows. */
+export function parseUname(stdout: string): { platform: string; arch: string } | null {
+  const match = UNAME.exec(stdout)
+  if (match === null) return null
+  const arch = ARCH[match[2]!]
+  return arch === undefined ? null : { platform: match[1] === "Linux" ? "linux" : "darwin", arch }
+}
+
+const shaOf = (stdout: string): string | null => /^([0-9a-f]{64})\s/mu.exec(stdout)?.[1] ?? null
+
+export type Prepared = { ok: true; remoteBin: string; installed: boolean } | { ok: false; reason: string }
+
+export interface PrepareInput {
+  spawn: Spawn
+  ssh: string
+  host: string
+  env: Readonly<Record<string, string | undefined>>
+  /** The local VoxLoom binary and its checksum. */
+  localBinary: string
+  sha256: string
+  /** What the local binary was built for: the server must be the same kind of machine to run a copy of it. */
+  platform: string
+  arch: string
+  /** Called once, when a copy has to be made (tens of megabytes: the user is told). */
+  onInstall?: () => void
+  probeTimeoutMs?: number
+  uploadTimeoutMs?: number
+}
+
+function failed(host: string, what: string, result: RunResult): string {
+  if (result.spawnError !== undefined) return `ssh could not be started on this computer (${result.spawnError}). Install an ssh client, then retry.`
+  if (result.timedOut) return `${host} did not answer in time while ${what}. Check the connection, then retry.`
+  if (result.code === SSH_FAILED) return sshFailure(host, result.stderr)
+  const detail = lastLine(result.stderr)
+  return `${what[0]!.toUpperCase()}${what.slice(1)} failed on ${host}${detail === "" ? "" : `: ${detail}`}.`
+}
+
+/**
+ * Makes sure the server holds a VoxLoom identical to the local one, copying it there when it does not. One ssh call
+ * when it is already there; a second one (the upload, verified by the server's own `sha256sum`) when it is not.
+ */
+export async function prepareRemote(input: PrepareInput): Promise<Prepared> {
+  const { spawn, ssh, host, env, sha256 } = input
+  const bin = remoteBinaryPath(sha256)
+  // The exit status is sha256sum's (1 when the file is not there yet), so only ssh's own failure counts here.
+  const probe = await run(spawn, ssh, sshArgs(host, `uname -sm; sha256sum ${bin}`), { env, timeoutMs: input.probeTimeoutMs ?? 30_000 })
+  if (probe.spawnError !== undefined || probe.timedOut || probe.code === SSH_FAILED) return { ok: false, reason: failed(host, "checking the server", probe) }
+  const system = parseUname(probe.stdout)
+  if (system === null) return { ok: false, reason: `${host} did not say what kind of machine it is, so Flybots cannot set it up. It must be a Linux or macOS machine with a standard shell.` }
+  if (system.platform !== input.platform || system.arch !== input.arch) {
+    return { ok: false, reason: `${host} is a ${system.platform} ${system.arch} machine, and this Flybots carries its engine for ${input.platform} ${input.arch} only. Use a server of the same kind, or a Flybots package built for it.` }
+  }
+  if (shaOf(probe.stdout) === sha256) return { ok: true, remoteBin: bin, installed: false }
+
+  input.onInstall?.()
+  const dir = bin.slice(0, bin.lastIndexOf("/"))
+  const temp = `${bin}.${process.pid}.tmp`
+  const upload = await run(spawn, ssh, sshArgs(host, `mkdir -p ${dir} && chmod 700 ${dir} && cat > ${temp} && chmod 700 ${temp} && mv -f ${temp} ${bin} && sha256sum ${bin}`), { env, timeoutMs: input.uploadTimeoutMs ?? 600_000, stdinFile: input.localBinary })
+  if (upload.spawnError !== undefined || upload.timedOut || upload.code !== 0) return { ok: false, reason: failed(host, "setting up the server", upload) }
+  const found = shaOf(upload.stdout)
+  if (found !== sha256) return { ok: false, reason: `The copy made on ${host} does not match its checksum (expected ${sha256.slice(0, 12)}…, found ${found === null ? "nothing" : `${found.slice(0, 12)}…`}), so it was not started. Retry; if it happens again, check the disk space on ${host}.` }
+  return { ok: true, remoteBin: bin, installed: true }
+}

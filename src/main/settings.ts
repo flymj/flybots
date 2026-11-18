@@ -7,12 +7,17 @@ import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl } from "../shared/agent-url.ts"
 import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
+import { parseRemoteHost } from "../shared/remote-host.ts"
 import type { QuickPrefs } from "../shared/model.ts"
 
 /** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
 export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string }
 
+/** A server the user added: bots created there run there (src/main/servers.ts). `host` is an ssh destination. */
+export interface ServerRecord { id: string; name: string; host: string }
+
 export interface Settings {
+  servers: ServerRecord[]
   /** Path (or command name) of the voxloom binary. */
   voxloomBin?: string
   /** Data directory handed to `voxloom --data-dir`. Absolute. */
@@ -31,6 +36,7 @@ export interface Settings {
 
 const MAX = 4_096
 export const MAX_BOTS = 20
+export const MAX_SERVERS = 8
 export const MAX_MANAGEMENT_OFF = 200
 export const MAX_ONBOARDING = 50
 export const MAX_AGENT_ICONS = 500
@@ -48,6 +54,19 @@ function parseBots(value: unknown): BotRecord[] {
     if (item.pin !== undefined && (typeof item.pin !== "string" || !/^[a-f0-9]{64}$/u.test(item.pin) || !checked.url.startsWith("https:"))) continue
     out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url, ...(item.pin === undefined ? {} : { pin: item.pin }) })
     if (out.length >= MAX_BOTS) break
+  }
+  return out
+}
+
+function parseServers(value: unknown): ServerRecord[] {
+  if (!Array.isArray(value)) return []
+  const out: ServerRecord[] = []
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.id !== "string" || !OPAQUE_ID.test(item.id) || typeof item.name !== "string" || item.name.trim() === "" || item.name.length > 80) continue
+    const host = parseRemoteHost(item.host)
+    if (host === null || out.some((server) => server.id === item.id || server.host === host)) continue // a doctored entry is dropped, not repaired
+    out.push({ id: item.id, name: item.name.trim(), host })
+    if (out.length >= MAX_SERVERS) break
   }
   return out
 }
@@ -85,7 +104,7 @@ export function parseSettings(text: string | null): Settings {
   let raw: unknown
   try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
   const record = isRecord(raw) ? raw : {}
-  const out: Settings = { bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons) }
+  const out: Settings = { servers: parseServers(record.servers), bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons) }
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
   if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
   if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut

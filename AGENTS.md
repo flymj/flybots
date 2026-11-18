@@ -22,6 +22,11 @@ model, the IPC surface or how credentials are held.
   binary (`voxloom up --exit-with-parent --json`) or attaches to one already
   running, and stops only a sidecar it started itself. A VoxLoom bundled in the package is started only after its sha256
   matches its manifest; a mismatch is refused, never skipped.
+- A VoxLoom on a server the user added (`src/main/servers.ts`, `src/main/remote.ts`) is reached only through the user's own
+  `ssh`, which never prompts (`BatchMode`). It is started only after the server's `sha256sum` printed the checksum of the
+  local binary, is always one this app started (never attached to) and always stopped with it. The destination passes
+  `shared/remote-host.ts`; nothing else typed in the page reaches ssh's arguments or the remote shell, and a server is added
+  only after a native confirmation.
 - Files never pass through the page: bundle export/import and every other file read or write happen in the main process
   behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes.
 - `vendor/voxloom-agent-client/` is a verbatim copy of VoxLoom's

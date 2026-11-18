@@ -15,7 +15,8 @@ import { delimiter, isAbsolute, join } from "node:path"
 import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/voxloom-agent-client/src/node.ts"
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { isLoopbackOrigin, lastLine } from "./origin.ts"
-import type { BundledCheck } from "./bundled-voxloom.ts"
+import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
+import { freePort as netFreePort, prepareRemote, remoteCommand, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -53,6 +54,18 @@ export interface SidecarConfig {
   attachPollMs?: number
   /** After `already_running`, how long to wait for the other instance's endpoint file. */
   alreadyRunningWaitMs?: number
+  /**
+   * Run VoxLoom on this machine instead (an ssh destination, checked by shared/remote-host.ts): a copy of the local
+   * binary is installed there and started over ssh with one forwarded loopback port (src/main/remote.ts). The local
+   * data directory and the local discovery file play no part then. `FLYBOTS_REMOTE_VOXLOOM_BIN` (a path on the server)
+   * names a VoxLoom already installed there, and nothing is copied.
+   */
+  remoteHost?: string | undefined
+  /** The ssh client; `ssh` on PATH when absent. */
+  sshBin?: string
+  /** What the local binary was built for (this process's platform and architecture when absent). */
+  platform?: string
+  arch?: string
 }
 
 export interface SidecarDeps {
@@ -60,6 +73,10 @@ export interface SidecarDeps {
   readEndpoint?: (options: { dataDir?: string }) => Endpoint | null
   clock?: Clock
   isExecutable?: (path: string) => boolean
+  /** A free local port (remote mode). */
+  freePort?: () => Promise<number>
+  /** sha256 of the local binary (remote mode). */
+  hash?: (path: string) => { sha256: string; size: number }
 }
 
 // ---------------------------------------------------------------- binary lookup
@@ -113,8 +130,10 @@ export function resolveBinary(input: { setting?: string | undefined; envValue?: 
 
 const DEFAULT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
 
-function parseReady(event: Record<string, unknown>): { origin: string; ready: ReadyInfo } | null {
+function parseReady(event: Record<string, unknown>, expectOrigin?: string): { origin: string; ready: ReadyInfo } | null {
   if (!isLoopbackOrigin(event.origin) || typeof event.executor !== "string") return null
+  // Over ssh only the forwarded port reaches the server: a ready line that names another address is not ours.
+  if (expectOrigin !== undefined && event.origin !== expectOrigin) return null
   if (event.model !== "ready" && event.model !== "missing") return null
   if (event.agent !== null && typeof event.agent !== "string") return null
   return { origin: event.origin, ready: { executor: event.executor, model: event.model, agent: event.agent } }
@@ -139,6 +158,12 @@ export class SidecarManager {
   #binary: string | null = null
   /** Set while the binary in use is the packaged one: every view then says so. */
   #bundled: { version: string | null } | null = null
+  readonly #freePort: () => Promise<number>
+  readonly #hash: (path: string) => { sha256: string; size: number }
+  /** Remote mode: the VoxLoom on the server, once it is known to be there. */
+  #remoteBin: string | null = null
+  /** The checksum of the local binary, remembered per path (it is tens of megabytes). */
+  #hashed: { path: string; sha256: string } | null = null
 
   constructor(config: SidecarConfig, deps: SidecarDeps = {}) {
     this.#config = config
@@ -146,6 +171,8 @@ export class SidecarManager {
     this.#readEndpoint = deps.readEndpoint ?? sdkReadEndpoint
     this.#clock = deps.clock ?? systemClock
     this.#isExecutable = deps.isExecutable ?? isExecutableFile
+    this.#freePort = deps.freePort ?? netFreePort
+    this.#hash = deps.hash ?? hashFile
   }
 
   get view(): SidecarView { return this.#view }
@@ -153,7 +180,26 @@ export class SidecarManager {
   get origin(): string | null { return this.#view.state === "attached" || this.#view.state === "running" ? this.#origin : null }
   /** The resolved `voxloom` binary, once found. */
   get binary(): string | null { return this.#binary }
-  get dataDir(): string | undefined { return this.#config.dataDir }
+  /** The local data directory in use; none when VoxLoom runs on a server (it uses its default there). */
+  get dataDir(): string | undefined { return this.#remote === null ? this.#config.dataDir : undefined }
+  /** The server VoxLoom runs on, or null when it runs on this machine. */
+  get remoteHost(): string | null { return this.#remote }
+  get #remote(): string | null { return this.#config.remoteHost ?? null }
+  get #ssh(): string { return this.#config.sshBin ?? "ssh" }
+
+  /**
+   * The command that runs `voxloom <words>` next to the server in use: the local binary (with the data directory), or
+   * the same through ssh. Null when there is no binary yet, or a word could not be passed safely.
+   */
+  cliCommand(words: readonly string[]): { file: string; args: string[] } | null {
+    if (this.#remote === null) {
+      if (this.#binary === null) return null
+      return { file: this.#binary, args: [...(this.#config.dataDir === undefined ? [] : ["--data-dir", this.#config.dataDir]), ...words] }
+    }
+    if (this.#remoteBin === null) return null
+    const command = remoteCommand(this.#remoteBin, words)
+    return command === null ? null : { file: this.#ssh, args: sshArgs(this.#remote, command) }
+  }
   /** Whether a child process started by this manager is alive. */
   get hasChild(): boolean { return this.#child !== null && this.#child.exitCode === null && this.#child.signalCode === null }
 
@@ -212,7 +258,8 @@ export class SidecarManager {
   }
 
   #set(plain: SidecarView): void {
-    const view = this.#bundled !== null && plain.state !== "not_installed" ? { ...plain, bundled: this.#bundled } : plain
+    const tagged = this.#bundled !== null && plain.state !== "not_installed" ? { ...plain, bundled: this.#bundled } : plain
+    const view = this.#remote === null ? tagged : { ...tagged, remote: this.#remote }
     this.#view = view
     if (view.state !== "starting") for (const wake of this.#waiters.splice(0)) wake()
     for (const listener of [...this.#listeners]) listener(view)
@@ -240,6 +287,16 @@ export class SidecarManager {
 
   #launch(generation: number, note?: string): void {
     if (generation !== this.#generation) return
+    const preinstalled = this.#remote === null ? undefined : this.#config.env.FLYBOTS_REMOTE_VOXLOOM_BIN?.trim()
+    if (this.#remote !== null && preinstalled !== undefined && preinstalled !== "") {
+      this.#bundled = null
+      this.#binary = null
+      this.#set(note === undefined ? { state: "starting" } : { state: "starting", reason: note })
+      if (!REMOTE_PATH.test(preinstalled)) { this.#set({ state: "failed", reason: "FLYBOTS_REMOTE_VOXLOOM_BIN is not a plain path (letters, digits, / . _ - only)." }); return }
+      this.#remoteBin = preinstalled
+      void this.#spawnRemote(generation, this.#remote, preinstalled)
+      return
+    }
     // Resolved first (the packaged binary is hashed here, once per run), so that even the first `starting` view says whose binary it is.
     const resolved = resolveBinary({ setting: this.#config.binSetting, envValue: this.#config.env.FLYBOTS_VOXLOOM_BIN, pathEnv: this.#config.env.PATH, isExecutable: this.#isExecutable, bundled: this.#config.bundled })
     this.#bundled = "path" in resolved ? resolved.bundled ?? null : null
@@ -255,6 +312,7 @@ export class SidecarManager {
       return
     }
     this.#binary = resolved.path
+    if (this.#remote !== null) { void this.#launchRemote(generation, this.#remote, resolved.path, note); return }
     const endpoint = this.#endpoint()
     if (endpoint !== null) { this.#attach(generation, endpoint); return }
     this.#spawnChild(generation, resolved.path)
@@ -277,9 +335,42 @@ export class SidecarManager {
     this.#after(this.#config.attachPollMs ?? 3_000, poll)
   }
 
-  #spawnChild(generation: number, binary: string): void {
+  /** Remote mode: make sure the server holds this VoxLoom (copying it there the first time), then start it over ssh. */
+  async #launchRemote(generation: number, host: string, binary: string, note?: string): Promise<void> {
+    let sha256: string
+    try {
+      if (this.#hashed?.path !== binary) this.#hashed = { path: binary, sha256: this.#hash(binary).sha256 }
+      sha256 = this.#hashed.sha256
+    } catch {
+      this.#set({ state: "failed", reason: `The engine at ${binary} could not be read to copy it to ${host}.` })
+      return
+    }
+    const prepared = await prepareRemote({
+      spawn: this.#spawn, ssh: this.#ssh, host, env: this.#config.env, localBinary: binary, sha256,
+      platform: this.#config.platform ?? process.platform, arch: this.#config.arch ?? process.arch,
+      onInstall: () => { if (generation === this.#generation) this.#set({ state: "starting", step: "installing", ...(note === undefined ? {} : { reason: note }) }) },
+    })
+    if (generation !== this.#generation) return
+    if (!prepared.ok) { this.#remoteBin = null; this.#set({ state: "failed", reason: prepared.reason }); return }
+    this.#remoteBin = prepared.remoteBin
+    await this.#spawnRemote(generation, host, prepared.remoteBin)
+  }
+
+  /** One ssh process: `voxloom up` on the server (stdin is still the lifeline) and the forward of its one loopback port. */
+  async #spawnRemote(generation: number, host: string, remoteBin: string): Promise<void> {
+    let port: number
+    try { port = await this.#freePort() } catch { if (generation === this.#generation) this.#set({ state: "failed", reason: "No free local port could be found for the connection to the server." }); return }
+    if (generation !== this.#generation) return
+    // The same number on both sides: the origin the server reports is the origin this machine calls.
+    const command = remoteCommand(remoteBin, ["up", "--exit-with-parent", "--json", "--port", String(port)])
+    if (command === null) { this.#set({ state: "failed", reason: "The path of the engine on the server is not a plain path." }); return }
+    const forward = ["-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`]
+    this.#spawnChild(generation, this.#ssh, sshArgs(host, command, forward), { host, expectOrigin: `http://127.0.0.1:${port}` })
+  }
+
+  #spawnChild(generation: number, binary: string, remoteArgs?: string[], remote?: { host: string; expectOrigin: string }): void {
     // `--data-dir` is a global option of voxloom and comes before the subcommand.
-    const args = [...(this.#config.dataDir === undefined ? [] : ["--data-dir", this.#config.dataDir]), "up", "--exit-with-parent", "--json", "--port", "0"]
+    const args = remoteArgs ?? [...(this.#config.dataDir === undefined ? [] : ["--data-dir", this.#config.dataDir]), "up", "--exit-with-parent", "--json", "--port", "0"]
     let child: ChildProcess
     try {
       child = this.#spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...this.#config.env } as NodeJS.ProcessEnv, windowsHide: true, shell: false })
@@ -310,7 +401,7 @@ export class SidecarManager {
       let event: Record<string, unknown>
       try { event = JSON.parse(trimmed) as Record<string, unknown> } catch { return }
       if (event.event !== "ready" || ready || generation !== this.#generation) return
-      const parsed = parseReady(event)
+      const parsed = parseReady(event, remote?.expectOrigin)
       if (parsed === null) return
       ready = true
       this.#cancel(readyTimer)
@@ -340,8 +431,13 @@ export class SidecarManager {
       if (generation !== this.#generation || this.#child !== child) return // stopped, restarted or replaced
       this.#child = null
       this.#origin = null
-      if (!ready && code === 7) { void this.#alreadyRunning(generation); return }
-      const reason = lastLine(stderrTail) || (timedOut ? `voxloom up did not report ready within ${Math.round((this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS) / 1000)} s` : `voxloom up exited (${code === null ? `signal ${signal}` : `code ${code}`})`)
+      if (!ready && code === 7) {
+        // On a server there is no discovery file to read from here: the instance that runs there belongs to another Flybots (or a terminal).
+        if (remote !== undefined) { this.#set({ state: "already_running_elsewhere" }); return }
+        void this.#alreadyRunning(generation)
+        return
+      }
+      const reason = (remote !== undefined && code === SSH_FAILED ? sshFailure(remote.host, stderrTail) : "") || lastLine(stderrTail) || (timedOut ? `voxloom up did not report ready within ${Math.round((this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS) / 1000)} s` : `voxloom up exited (${code === null ? `signal ${signal}` : `code ${code}`})`)
       this.#failed(generation, reason)
     })
   }

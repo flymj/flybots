@@ -21,7 +21,9 @@ export type ExecFile = (file: string, args: string[], options: { timeout: number
 
 export interface KeyHolderOptions {
   /** The resolved `voxloom` binary, or null when it is not installed. */
-  binary: () => string | null
+  binary?: () => string | null
+  /** Instead of `binary`/`dataDir`: the whole command for `voxloom <words>` (a VoxLoom on a server is asked through ssh), or null when there is none yet. */
+  command?: (words: readonly string[]) => { file: string; args: string[] } | null
   dataDir?: () => string | undefined
   env?: Readonly<Record<string, string | undefined>>
   timeoutMs?: number
@@ -87,14 +89,23 @@ export class KeyHolder {
   }
 
   #run(): Promise<KeyResult> {
-    const binary = this.#options.binary()
+    const words = ["endpoint", "--json", "--with-token"]
+    let binary: string | null
+    let args: string[]
+    if (this.#options.command !== undefined) {
+      const command = this.#options.command(words)
+      binary = command?.file ?? null
+      args = command?.args ?? []
+    } else {
+      binary = this.#options.binary?.() ?? null
+      const dataDir = this.#options.dataDir?.()
+      args = [...(dataDir === undefined ? [] : ["--data-dir", dataDir]), ...words]
+    }
     if (binary === null) return Promise.resolve({ ok: false, reason: "unavailable", message: "VoxLoom is not installed, so there is no key to read." })
-    const dataDir = this.#options.dataDir?.()
-    const args = [...(dataDir === undefined ? [] : ["--data-dir", dataDir]), "endpoint", "--json", "--with-token"]
     const exec = this.#options.execFile ?? (nodeExecFile as unknown as ExecFile)
     return new Promise((resolve) => {
       // execFile never uses a shell; the timeout kills a hung CLI.
-      exec(binary, args, { timeout: this.#options.timeoutMs ?? 10_000, maxBuffer: 1 << 20, encoding: "utf8", windowsHide: true, ...(this.#options.env === undefined ? {} : { env: { ...this.#options.env } as NodeJS.ProcessEnv }) }, (error, stdout, stderr) => {
+      exec(binary, args, { timeout: this.#options.timeoutMs ?? 20_000, maxBuffer: 1 << 20, encoding: "utf8", windowsHide: true, ...(this.#options.env === undefined ? {} : { env: { ...this.#options.env } as NodeJS.ProcessEnv }) }, (error, stdout, stderr) => {
         if (error !== null) {
           if (error.killed === true) { resolve({ ok: false, reason: "unavailable", message: "voxloom endpoint did not answer in time." }); return }
           if (error.code === ENDPOINT_NOT_CONNECTED) {
