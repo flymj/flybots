@@ -1,13 +1,14 @@
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { SidecarManager } from "../src/main/sidecar.ts"
 import type { SidecarView } from "../src/shared/model.ts"
 
 const created: string[] = []
 
-/** A short temp directory (`/tmp/fb-XXXX`: unix socket paths under it must stay short). Removed by `cleanup()`. */
+/** A short temp directory (`/tmp/fb-XXXX`: unix socket paths under it must stay short). Removed by `cleanup()`.
+ * Canonicalised: on macOS `/tmp` is a symlink, and VoxLoom refuses account paths that contain one. */
 export function tempDir(): string {
-  const dir = mkdtempSync("/tmp/fb-")
+  const dir = realpathSync(mkdtempSync("/tmp/fb-"))
   created.push(dir)
   return dir
 }
