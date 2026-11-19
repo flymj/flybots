@@ -11,8 +11,11 @@ import { ConversationHeader } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
+import { McpPage } from "./components/McpPage.tsx"
+import { ModelsPage } from "./components/ModelsPage.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
+import { SkillsPage } from "./components/SkillsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
 import { BuiltinIme } from "./components/BuiltinIme.tsx"
 import { WelcomeCard } from "./components/Welcome.tsx"
@@ -181,7 +184,9 @@ export function App() {
   const latest = useRef(state)
   latest.current = state
 
+  const [modelsRefreshKey, setModelsRefreshKey] = useState(0)
   const reloadAfterModel = () => {
+    setModelsRefreshKey((k) => k + 1)
     void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
     void refreshBots()
     void agentModel.waitForModels()
@@ -350,11 +355,12 @@ export function App() {
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation">⋯{pendingCount(state.changes, now) > 0 && <span className="badge">{pendingCount(state.changes, now)}</span>}</summary>
           <nav className="views" aria-label="Views">
-          {(["chat", "changes", "bots", "settings"] as const).filter((view) => view !== "changes" || bot?.kind === "voxloom").map((view) => {
+          {(["chat", "changes", "models", "mcp", "skills", "bots", "settings"] as const).filter((view) => (view !== "changes" && view !== "models" && view !== "mcp" && view !== "skills") || bot?.kind === "voxloom").map((view) => {
             const waiting = view === "changes" ? pendingCount(state.changes, now) : 0
+            const label = view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "models" ? "Models" : view === "mcp" ? "MCP" : view === "skills" ? "Skills" : view === "bots" ? "Bots" : "Settings"
             return (
               <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>
-                {view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "bots" ? "Bots" : "Settings"}
+                {label}
                 {waiting > 0 && <span className="badge" aria-label={`${waiting} waiting`}>{waiting}</span>}
               </button>
             )
@@ -364,6 +370,9 @@ export function App() {
       </aside>
       <main className="main">
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changes.actions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
+        {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} onOpenConsole={() => { void window.flybots.openConsole(botId ?? undefined) }} />}
+        {state.view === "mcp" && <McpPage bot={bot} onOpenConsole={() => { void window.flybots.openConsole(botId ?? undefined) }} />}
+        {state.view === "skills" && <SkillsPage bot={bot} agents={state.agents} onOpenConsole={() => { void window.flybots.openConsole(botId ?? undefined) }} />}
         {state.view === "bots" && <BotsView status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} create={createBot} />}
         {state.view === "settings" && <SettingsPage status={status} />}
         {state.view === "chat" && (firstRun !== null && (conversationId === null || (!earlier && firstRun.discoverModels && chat.turns.length === 0))

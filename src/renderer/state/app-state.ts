@@ -7,7 +7,7 @@ import { agentThreadId, isAgentThread } from "../../shared/agent-thread.ts"
 /** A conversation that exists only here so far. `remote`: it is known to exist on the peer (opened from quick ask), so its history is worth loading. */
 export interface Draft { id: string; botId: string; agentRef: string; createdAt: number; remote?: boolean }
 
-export type View = "chat" | "changes" | "bots" | "settings"
+export type View = "chat" | "changes" | "models" | "mcp" | "skills" | "bots" | "settings"
 
 export interface AppState {
   status: AppStatus | null

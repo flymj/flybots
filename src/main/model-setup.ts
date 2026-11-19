@@ -47,8 +47,8 @@ export class ModelSetup {
 
   async #checkLocalSetup(): Promise<void> {
     const view = this.#sidecar.view
-    if (view.state !== "running" || view.bundled === undefined || view.ready?.model !== "missing") {
-      throw new AgentApiError("unsupported", "Local model setup is available when the bundled VoxLoom needs its first default model.", 0)
+    if (view.state !== "running" || view.bundled === undefined) {
+      throw new AgentApiError("unsupported", "Local model discovery is available when the bundled VoxLoom is running.", 0)
     }
     const supported = await this.#registry.call(LOCAL_VOXLOOM_ID, async backend =>
       (await backend.listChangeTools?.())?.some(tool => tool.name === USE_LOCAL_MODEL_TOOL && tool.scope === "operator" && tool.tier === "confirm" && tool.fields.length === 0))

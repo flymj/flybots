@@ -9,7 +9,7 @@ import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, ImeAssetView, LocalModelChoice, ManagementSwitches, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpAddOutcome, McpRemoveOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillInstallOutcome, SkillRemoveOutcome, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -101,14 +101,20 @@ export const CHANNELS = {
   agentsSetIcon: "flybots:agents.setIcon",
   agentsSetModel: "flybots:agents.setModel",
   skillsList: "flybots:skills.list",
+  skillsInstall: "flybots:skills.install",
+  skillsRemove: "flybots:skills.remove",
+  mcpAdd: "flybots:mcp.add",
+  mcpRemove: "flybots:mcp.remove",
   onboardingList: "flybots:onboarding.list",
   onboardingSet: "flybots:onboarding.set",
   modelsSpec: "flybots:models.spec",
   modelsDiscover: "flybots:models.discover",
+  modelsDiscoverProvider: "flybots:models.discoverProvider",
   modelsUseLocal: "flybots:models.useLocal",
   modelsAdd: "flybots:models.add",
   modelsConnectTOne: "flybots:models.connectTOne",
   modelsList: "flybots:models.list",
+  modelsSetDefault: "flybots:models.setDefault",
   secureOpen: "flybots:secure.open",
   secureRequest: "flybots:secure.request",
   secureSubmit: "flybots:secure.submit",
@@ -193,18 +199,24 @@ export interface Payloads {
   /** `model`: an id from `models.list`, or null to follow the default model again. The pick is the owner's confirmation of that one change. */
   [CHANNELS.agentsSetModel]: { botId: string; ref: string; model: string | null }
   [CHANNELS.skillsList]: { botId: string }
+  [CHANNELS.skillsInstall]: { botId: string; source: string; subdirectory?: string; ref?: string; force?: boolean }
+  [CHANNELS.skillsRemove]: { botId: string; name: string }
+  [CHANNELS.mcpAdd]: { botId: string; serverId: string; label: string; url: string; readOnly?: boolean; allowPrivate?: boolean; withToken?: boolean }
+  [CHANNELS.mcpRemove]: { botId: string; serverId: string }
   [CHANNELS.onboardingList]: undefined
   /** `on`: the conversation is in setup mode (the main process then attaches the interview note to its runs); off ends it. */
   [CHANNELS.onboardingSet]: { conversationId: string; on: boolean }
   /** The Add a model form, built from what the server says the tool takes. */
   [CHANNELS.modelsSpec]: { botId: string }
   [CHANNELS.modelsDiscover]: undefined
+  [CHANNELS.modelsDiscoverProvider]: { baseUrl: string; apiFormat?: string }
   [CHANNELS.modelsUseLocal]: LocalModelChoice
   /** The non-secret arguments. The page never names a tool: this call is the one Change the main process creates, then it opens the secure-input window for the key. */
   [CHANNELS.modelsAdd]: { botId: string; values: ModelAddValues }
   [CHANNELS.modelsConnectTOne]: { botId: string }
   /** The models a new Agent can be given (ids and labels only). */
   [CHANNELS.modelsList]: { botId: string }
+  [CHANNELS.modelsSetDefault]: { botId: string; modelId: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
   [CHANNELS.secureOpen]: { botId: string; changeId: string }
   /** Secure-input window only: the one request it was opened for. */
@@ -262,14 +274,20 @@ export interface Responses {
   [CHANNELS.agentsSetIcon]: null
   [CHANNELS.agentsSetModel]: AgentModelOutcome
   [CHANNELS.skillsList]: SkillsListOutcome
+  [CHANNELS.skillsInstall]: SkillInstallOutcome
+  [CHANNELS.skillsRemove]: SkillRemoveOutcome
+  [CHANNELS.mcpAdd]: McpAddOutcome
+  [CHANNELS.mcpRemove]: McpRemoveOutcome
   [CHANNELS.onboardingList]: OnboardingState
   [CHANNELS.onboardingSet]: OnboardingState
   [CHANNELS.modelsSpec]: ModelSpecOutcome
   [CHANNELS.modelsDiscover]: LocalModelChoice[]
+  [CHANNELS.modelsDiscoverProvider]: ProviderDiscoveryOutcome
   [CHANNELS.modelsUseLocal]: ModelAddedView
   [CHANNELS.modelsAdd]: ModelAddOutcome
   [CHANNELS.modelsConnectTOne]: ModelAddOutcome
   [CHANNELS.modelsList]: ModelListOutcome
+  [CHANNELS.modelsSetDefault]: DefaultModelOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
   /** Null when the request ended (answered, cancelled or expired) or there is none. */
   [CHANNELS.secureRequest]: SecureRequestView | null
@@ -302,11 +320,11 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
   [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
-  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.skillsInstall]: MAIN, [CHANNELS.skillsRemove]: MAIN, [CHANNELS.mcpAdd]: MAIN, [CHANNELS.mcpRemove]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
-  [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.secureOpen]: MAIN,
-  [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
+  [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
+  [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.modelsConnectTOne]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
@@ -629,6 +647,42 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), model: r.model === null ? null : modelId(r.model) }
   },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.skillsInstall]: (raw) => {
+    const r = record(raw, "skills.install", ["botId", "source", "subdirectory", "ref", "force"])
+    const source = text(r.source, "source", LIMITS.url).trim()
+    const subdirectory = r.subdirectory === undefined ? undefined : text(r.subdirectory, "subdirectory", 1024).trim()
+    const ref = r.ref === undefined ? undefined : text(r.ref, "ref", 512).trim()
+    if (r.force !== undefined && typeof r.force !== "boolean") throw new IpcValidationError("force must be true or false")
+    return { botId: opaque(r.botId, "botId"), source, ...(subdirectory === undefined ? {} : { subdirectory }), ...(ref === undefined ? {} : { ref }), ...(r.force === undefined ? {} : { force: r.force }) }
+  },
+  [CHANNELS.skillsRemove]: (raw) => {
+    const r = record(raw, "skills.remove", ["botId", "name"])
+    return { botId: opaque(r.botId, "botId"), name: pattern(r.name, "name", SKILL_NAME) }
+  },
+  [CHANNELS.mcpAdd]: (raw) => {
+    const r = record(raw, "mcp.add", ["botId", "serverId", "label", "url", "readOnly", "allowPrivate", "withToken"])
+    const serverId = opaque(r.serverId, "serverId")
+    const label = text(r.label, "label", 200).trim()
+    const urlText = text(r.url, "url", LIMITS.url).trim()
+    let parsedUrl: URL
+    try { parsedUrl = new URL(urlText) } catch { throw new IpcValidationError("url must be a valid http or https URL") }
+    if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "") {
+      throw new IpcValidationError("url must be http or https without credentials")
+    }
+    for (const flag of ["readOnly", "allowPrivate", "withToken"] as const) {
+      if (r[flag] !== undefined && typeof r[flag] !== "boolean") throw new IpcValidationError(`${flag} must be true or false`)
+    }
+    return {
+      botId: opaque(r.botId, "botId"), serverId, label, url: urlText,
+      ...(r.readOnly === undefined ? {} : { readOnly: r.readOnly as boolean }),
+      ...(r.allowPrivate === undefined ? {} : { allowPrivate: r.allowPrivate as boolean }),
+      ...(r.withToken === undefined ? {} : { withToken: r.withToken as boolean }),
+    }
+  },
+  [CHANNELS.mcpRemove]: (raw) => {
+    const r = record(raw, "mcp.remove", ["botId", "serverId"])
+    return { botId: opaque(r.botId, "botId"), serverId: opaque(r.serverId, "serverId") }
+  },
   [CHANNELS.onboardingList]: nothing,
   [CHANNELS.onboardingSet]: (raw) => {
     const r = record(raw, "onboarding.set", ["conversationId", "on"])
@@ -637,6 +691,17 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.modelsSpec]: (raw) => ({ botId: opaque(record(raw, "models.spec", ["botId"]).botId, "botId") }),
   [CHANNELS.modelsDiscover]: () => undefined,
+  [CHANNELS.modelsDiscoverProvider]: (raw) => {
+    const r = record(raw, "models.discoverProvider", ["baseUrl", "apiFormat"])
+    const baseUrl = text(r.baseUrl, "baseUrl", LIMITS.url).trim()
+    let parsed: URL
+    try { parsed = new URL(baseUrl) } catch { throw new IpcValidationError("baseUrl must be a valid http or https URL") }
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username !== "" || parsed.password !== "" || parsed.hash !== "") {
+      throw new IpcValidationError("baseUrl must be http or https without credentials or fragment")
+    }
+    const apiFormat = r.apiFormat === undefined ? undefined : text(r.apiFormat, "apiFormat", 64).trim()
+    return { baseUrl, ...(apiFormat === undefined || apiFormat === "" ? {} : { apiFormat }) }
+  },
   [CHANNELS.modelsUseLocal]: (raw) => {
     const { service, model } = record(raw, "models.useLocal", ["service", "model"])
     if (service !== "ollama" && service !== "lm-studio") throw new IpcValidationError("Unknown local model service.")
@@ -645,6 +710,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.modelsAdd]: (raw) => { const r = record(raw, "models.add", ["botId", "values"]); return { botId: opaque(r.botId, "botId"), values: modelValues(r.values) } },
   [CHANNELS.modelsConnectTOne]: (raw) => ({ botId: opaque(record(raw, "models.connectTOne", ["botId"]).botId, "botId") }),
   [CHANNELS.modelsList]: (raw) => ({ botId: opaque(record(raw, "models.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.modelsSetDefault]: (raw) => {
+    const r = record(raw, "models.setDefault", ["botId", "modelId"])
+    return { botId: opaque(r.botId, "botId"), modelId: text(r.modelId, "modelId", 200).trim() }
+  },
   [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.secureRequest]: nothing,
   [CHANNELS.secureSubmit]: (raw) => { const r = record(raw, "secure.submit", ["requestId", "values"]); return { requestId: pattern(r.requestId, "requestId", SECURE_REQUEST_ID), values: secretValues(r.values) } },
@@ -726,17 +795,23 @@ export interface FlybotsApi {
   setAgentModel(botId: string, ref: string, model: string | null): Promise<Result<AgentModelOutcome>>
   /** The owner's installed library skills (name, description, access level). */
   librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
+  installSkill(input: { botId: string; source: string; subdirectory?: string; ref?: string; force?: boolean }): Promise<Result<SkillInstallOutcome>>
+  removeSkill(botId: string, name: string): Promise<Result<SkillRemoveOutcome>>
+  addMcpServer(input: { botId: string; serverId: string; label: string; url: string; readOnly?: boolean; allowPrivate?: boolean; withToken?: boolean }): Promise<Result<McpAddOutcome>>
+  removeMcpServer(botId: string, serverId: string): Promise<Result<McpRemoveOutcome>>
   /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */
   onboarding(): Promise<Result<OnboardingState>>
   setOnboarding(conversationId: string, on: boolean): Promise<Result<OnboardingState>>
   /** Add a model (design D4): the form's fields as the server describes them, then the non-secret values. The key is typed in the secure-input window, never here. */
   modelSpec(botId: string): Promise<Result<ModelSpecOutcome>>
   discoverLocalModels(): Promise<Result<LocalModelChoice[]>>
+  discoverProviderModels(baseUrl: string, apiFormat?: string): Promise<Result<ProviderDiscoveryOutcome>>
   useLocalModel(choice: LocalModelChoice): Promise<Result<ModelAddedView>>
   addModel(botId: string, values: ModelAddValues): Promise<Result<ModelAddOutcome>>
   connectTOne(botId: string): Promise<Result<ModelAddOutcome>>
   /** The models a new Agent can be given, or why this server cannot say. */
   listModels(botId: string): Promise<Result<ModelListOutcome>>
+  setDefaultModel(botId: string, modelId: string): Promise<Result<DefaultModelOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */
   openSecureInput(botId: string, changeId: string): Promise<Result<SecureOpenOutcome>>
   /** Secure-input window only. `secureSubmit` hands the typed values to the main process once; the page keeps nothing of them afterwards. */

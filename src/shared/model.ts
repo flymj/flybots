@@ -423,6 +423,10 @@ export interface ModelFieldSpec {
 export type ModelSpecOutcome = { status: "ready"; fields: ModelFieldSpec[]; secretLabel: string } | { status: "unsupported"; reason: string }
 export type LocalModelService = "ollama" | "lm-studio"
 export interface LocalModelChoice { service: LocalModelService; model: string }
+export type ProviderDiscoveryOutcome =
+  | { status: "listed"; models: string[] }
+  | { status: "auth_required"; message: string }
+  | { status: "unreachable"; message: string }
 /** One model a new Agent can use, as the main process projects VoxLoom's model list: an id, the label to show, and whether it is the default. Never an endpoint or a key. */
 export interface ModelChoiceView { id: string; label: string; isDefault: boolean }
 /**
@@ -432,6 +436,21 @@ export interface ModelChoiceView { id: string; label: string; isDefault: boolean
 export type ModelListOutcome = { status: "listed"; models: ModelChoiceView[] } | { status: "unsupported"; reason: string }
 /** `done`: the Agent now uses the chosen model (or follows the default again). `unchanged`: it already did; nothing was written. */
 export type AgentModelOutcome = { status: "done" } | { status: "unchanged" }
+/** `done`: the platform default model is now the chosen model. `unchanged`: it already was. */
+export type DefaultModelOutcome = { status: "done" } | { status: "unchanged" }
+
+// ---------------------------------------------------------------- library skills & MCP servers
+
+/** `applied`: installed immediately. `pending`: VoxLoom inspected the source and held a Change with the skills and levels for approval. */
+export type SkillInstallOutcome = { status: "applied" } | { status: "pending"; change: ChangeView }
+export type SkillRemoveOutcome = { status: "done" }
+/** `applied`: added directly. `pending`: held for approval (e.g. write access or private host). `awaiting_token`: secure window open for bearer token. `busy`: another secure window is open. */
+export type McpAddOutcome =
+  | { status: "applied" }
+  | { status: "pending"; change: ChangeView }
+  | { status: "awaiting_token"; changeId: string }
+  | { status: "busy"; changeId: string; message: string }
+export type McpRemoveOutcome = { status: "done" }
 /** Which model an owned VoxLoom Agent uses: one it pinned (an id `models.list` gives), or the default (it follows the default when that changes). */
 export type AgentModelView = { kind: "pinned"; id: string } | { kind: "default" }
 /** The non-secret arguments: text, or a list of ids. */

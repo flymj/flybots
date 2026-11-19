@@ -1,4 +1,4 @@
-// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH | --no-voxloom] [--allow-no-a2a]` (or `bun run package:linux|macos`).
+// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a]` (or `bun run package:linux|macos`).
 //
 //   linux  release/Flybots-<version>-linux-x64.tar.gz (+ .sha256): the app, a launcher, install.sh and uninstall.sh.
 //   macos  release/Flybots-<version>-macOS15-arm64.{zip,dmg} (+ .sha256), ad-hoc signed. Runs to completion on macOS only:
@@ -14,7 +14,8 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { build } from "./build.ts"
-import { BUNDLE_COMPILE_COMMAND, defaultVoxloomBinary, readFeatures, stageLinuxFiles, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
+import { createInterface } from "node:readline/promises"
+import { BUNDLE_COMPILE_COMMAND, BUNDLE_FEATURES, defaultVoxloomBinary, readFeatures, stageLinuxFiles, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
 
 const root = resolve(import.meta.dir, "..")
 const stage = join(root, ".package")
@@ -25,12 +26,14 @@ function fail(message: string): never { console.error(`package: ${message}`); pr
 
 const args = process.argv.slice(2)
 const platform = args[0] as TargetPlatform | undefined
-if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--allow-no-a2a] [--validate-only]")
+if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--validate-only]")
 const valueOf = (flag: string): string | undefined => { const at = args.indexOf(flag); return at >= 0 ? args[at + 1] : undefined }
 const voxloomArg = valueOf("--voxloom") ?? (process.env.FLYBOTS_VOXLOOM_BINARY?.trim() || undefined)
 if (args.includes("--voxloom") && voxloomArg === undefined) fail("--voxloom needs a path")
 const noVoxloom = args.includes("--no-voxloom")
 if (noVoxloom && args.includes("--voxloom")) fail("--voxloom and --no-voxloom cannot be used together")
+const buildVoxloom = args.includes("--build-voxloom")
+if (buildVoxloom && (noVoxloom || args.includes("--voxloom"))) fail("--build-voxloom cannot be used with --voxloom or --no-voxloom")
 const allowNoA2a = args.includes("--allow-no-a2a")
 const validateOnly = args.includes("--validate-only")
 const onMac = process.platform === "darwin"
@@ -42,10 +45,32 @@ function run(command: string, commandArgs: string[], options: { cwd?: string; en
 }
 const sha256 = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex")
 
+async function confirmBuild(message: string): Promise<boolean> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return false
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+  try {
+    const answer = (await rl.question(message)).trim().toLowerCase()
+    return answer === "y" || answer === "yes"
+  } finally {
+    rl.close()
+  }
+}
+
 // The input is checked before anything is built: a missing default is the commonest mistake.
 const voxloom = noVoxloom ? null : resolve(voxloomArg ?? defaultVoxloomBinary(root))
+const siblingVoxloom = resolve(root, "..", "voxloom")
 if (voxloom !== null && voxloomArg === undefined && !existsSync(voxloom)) {
-  fail(`the default VoxLoom to bundle (the A2A-enabled build) is not at ${voxloom}.\n  Build it:   cd ../voxloom && ${BUNDLE_COMPILE_COMMAND}\n  or name one: --voxloom PATH (FLYBOTS_VOXLOOM_BINARY)\n  or bundle none: --no-voxloom`)
+  const canBuild = existsSync(join(siblingVoxloom, "package.json"))
+  const shouldBuild = canBuild && (buildVoxloom || await confirmBuild(
+    `package: the default VoxLoom (A2A-enabled) is not at ${voxloom}.\nBuild it now in ${siblingVoxloom} (${BUNDLE_COMPILE_COMMAND})? [y/N] `,
+  ))
+  if (shouldBuild) {
+    console.log(`package: compiling A2A-enabled VoxLoom in ${siblingVoxloom}`)
+    run("bun", ["run", "compile"], { cwd: siblingVoxloom, env: { ...process.env, VOXLOOM_FEATURES: BUNDLE_FEATURES.join(",") } })
+  }
+  if (!existsSync(voxloom)) {
+    fail(`the default VoxLoom to bundle (the A2A-enabled build) is not at ${voxloom}.\n  Build it:   cd ../voxloom && ${BUNDLE_COMPILE_COMMAND}\n  or pass:    --build-voxloom\n  or name one: --voxloom PATH (FLYBOTS_VOXLOOM_BINARY)\n  or bundle none: --no-voxloom`)
+  }
 }
 
 // 1. The app itself.

@@ -20,8 +20,11 @@ import { MAX_AGENT_ICONS, MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.
 import { agentIconKey } from "../shared/agent-icons.ts"
 import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
-import { ModelCatalog, setAgentModel } from "./model-catalog.ts"
+import { discoverProviderModels } from "./local-models.ts"
+import { ModelCatalog, setAgentModel, setDefaultModel } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, CONNECT_T_ONE_TOOL, type ModelSetup } from "./model-setup.ts"
+import { addMcpServer, removeMcpServer } from "./mcp-setup.ts"
+import { installLibrarySkill, removeLibrarySkill } from "./skills-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -288,7 +291,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (!await sharing.confirm(agent.name)) return false
         const invite = await backend.createA2aInvite(ref, agent.revision)
         const address = new URL(invite.address)
-        if (address.origin !== sharing.origin) throw new AgentApiError("unavailable", "The published address changed. Restart Flybots and try again.", 0)
+        if (address.origin !== sharing.origin) {
+          const attached = sidecar.view.state === "attached" || !sidecar.hasChild
+          throw new AgentApiError(
+            "unavailable",
+            attached
+              ? `The running VoxLoom is advertising ${address.origin}, while Flybots is on ${sharing.origin}. Stop that external VoxLoom process and restart Flybots to publish with the current address.`
+              : `The published address (${address.origin}) does not match the current network address (${sharing.origin}). Restart Flybots and try again.`,
+            0,
+          )
+        }
         const connection = { format: "flybots.a2a.v1", name: agent.name.slice(0, 80), agentUrl: address.href, key: invite.key, pin: sharing.pin }
         await sharing.copy(JSON.stringify(connection))
         return true
@@ -372,6 +384,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
       return await creation.listSkills(botId)
     }),
+    [CHANNELS.skillsInstall]: handler(CHANNELS.skillsInstall, async (input) => await installLibrarySkill(registry, input)),
+    [CHANNELS.skillsRemove]: handler(CHANNELS.skillsRemove, async (input) => await removeLibrarySkill(registry, input)),
+    [CHANNELS.mcpAdd]: handler(CHANNELS.mcpAdd, async (input) => await addMcpServer(registry, deps.secure, input)),
+    [CHANNELS.mcpRemove]: handler(CHANNELS.mcpRemove, async (input) => await removeMcpServer(registry, input)),
     [CHANNELS.onboardingList]: handler(CHANNELS.onboardingList, async () => ({ conversations: deps.store.read().onboarding })),
     [CHANNELS.onboardingSet]: handler(CHANNELS.onboardingSet, async ({ conversationId, on }) => setOnboarding(conversationId, on)),
     [CHANNELS.modelsSpec]: handler(CHANNELS.modelsSpec, ({ botId }) => {
@@ -379,6 +395,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return deps.models.spec(botId)
     }),
     [CHANNELS.modelsDiscover]: handler(CHANNELS.modelsDiscover, () => deps.models.discoverLocal()),
+    [CHANNELS.modelsDiscoverProvider]: handler(CHANNELS.modelsDiscoverProvider, ({ baseUrl, apiFormat }) => discoverProviderModels(baseUrl, apiFormat)),
     [CHANNELS.modelsUseLocal]: handler(CHANNELS.modelsUseLocal, (choice) => deps.models.useLocal(choice)),
     [CHANNELS.modelsConnectTOne]: handler(CHANNELS.modelsConnectTOne, ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
@@ -391,6 +408,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.modelsList]: handler(CHANNELS.modelsList, ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return catalog.list(botId)
+    }),
+    [CHANNELS.modelsSetDefault]: handler(CHANNELS.modelsSetDefault, ({ botId, modelId }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      return setDefaultModel(registry, catalog, { botId, modelId })
     }),
     // A pending Change with fields is opened in the secure window: the main process reads it from the server (the page names only its id).
     [CHANNELS.secureOpen]: handler(CHANNELS.secureOpen, async ({ botId, changeId }) => {

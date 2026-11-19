@@ -1,7 +1,8 @@
+import { useEffect, useState } from "react"
 import type { useAddModel } from "../hooks/use-add-model.ts"
-import { canAdd, DONE_TEXT, SECURE_HINT, type AddModelDialog as Dialog } from "../state/add-model.ts"
+import { canAdd, DONE_TEXT, listEntries, SECURE_HINT, type AddModelDialog as Dialog } from "../state/add-model.ts"
 import { Modal } from "./BundleDialogs.tsx"
-import type { ModelFieldSpec } from "../../shared/model.ts"
+import type { ModelFieldSpec, ProviderDiscoveryOutcome } from "../../shared/model.ts"
 
 function Field({ field, value, disabled, onChange }: { field: ModelFieldSpec; value: string; disabled: boolean; onChange(value: string): void }) {
   const hint = field.description === "" ? null : <span className="muted field-hint">{field.description}</span>
@@ -17,7 +18,7 @@ function Field({ field, value, disabled, onChange }: { field: ModelFieldSpec; va
     )
   }
   if (field.kind === "list") {
-    return <label className="field">{label}<textarea rows={2} value={value} disabled={disabled} placeholder="one per line, or separated by commas" onChange={(event) => onChange(event.target.value)} />{hint}</label>
+    return <label className="field">{label}<textarea rows={2} value={value} disabled={disabled} placeholder="one per line, or separated by commas (or use Discover below)" onChange={(event) => onChange(event.target.value)} />{hint}</label>
   }
   return <label className="field">{label}<input type="text" name={field.name} autoComplete="off" spellCheck={false} value={value} disabled={disabled} maxLength={field.maxLength === undefined ? undefined : field.maxLength + 20} onChange={(event) => onChange(event.target.value)} />{hint}</label>
 }
@@ -25,9 +26,42 @@ function Field({ field, value, disabled, onChange }: { field: ModelFieldSpec; va
 /** Add a model: the non-secret arguments here, the key in the secure-input window the main process opens next. */
 export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddModel> }) {
   const { dialog, dispatch } = state
+  const [discovering, setDiscovering] = useState(false)
+  const [discovery, setDiscovery] = useState<ProviderDiscoveryOutcome | null>(null)
+  const [discoverError, setDiscoverError] = useState<string | null>(null)
+
+  useEffect(() => {
+    setDiscovering(false)
+    setDiscovery(null)
+    setDiscoverError(null)
+  }, [dialog?.botId, dialog?.preset, dialog === null])
+
   if (dialog === null) return null
   const d: Dialog = dialog
   const working = d.phase === "creating" || d.phase === "awaiting_key"
+  const baseUrl = (d.values.baseUrl ?? "").trim()
+  const apiFormat = (d.values.apiFormat ?? "").trim() || undefined
+  const selectedModels = new Set(listEntries(d.values.models ?? ""))
+
+  const discover = async (): Promise<void> => {
+    if (baseUrl === "" || discovering) return
+    setDiscovering(true); setDiscoverError(null); setDiscovery(null)
+    const r = await window.flybots.discoverProviderModels(baseUrl, apiFormat)
+    setDiscovering(false)
+    if (!r.ok) { setDiscoverError(r.error.message); return }
+    setDiscovery(r.value)
+    if (r.value.status === "listed" && r.value.models.length > 0 && selectedModels.size === 0) {
+      dispatch({ type: "edit", name: "models", value: r.value.models.slice(0, 32).join("\n") })
+    }
+  }
+
+  const toggleModel = (modelId: string, on: boolean): void => {
+    const next = new Set(selectedModels)
+    if (on) next.add(modelId)
+    else next.delete(modelId)
+    dispatch({ type: "edit", name: "models", value: [...next].join("\n") })
+  }
+
   return (
     <Modal title={d.preset === "t-one" ? "Connect T-One" : "Add a model"} busy={working} onClose={state.close}>
       {d.phase === "loading" && <p role="status">Asking VoxLoom what it needs…</p>}
@@ -42,6 +76,34 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
         <>
           <p className="muted">{d.preset === "t-one" ? "VoxLoom reads the models available to your T-One key and uses the first chat model as the default." : `Adds a model provider to VoxLoom and shares its models with your Agents. ${SECURE_HINT}`}</p>
           {d.fields.map((field) => <Field key={field.name} field={field} value={d.values[field.name] ?? ""} disabled={d.phase !== "form"} onChange={(value) => dispatch({ type: "edit", name: field.name, value })} />)}
+          {d.preset !== "t-one" && d.phase === "form" && d.fields.some((f) => f.name === "baseUrl") && (
+            <div className="choices">
+              <button type="button" disabled={discovering || baseUrl === ""} onClick={() => { void discover() }}>
+                {discovering ? "Testing & discovering…" : "Discover models & test URL"}
+              </button>
+            </div>
+          )}
+          {discoverError !== null && <p className="note warn" role="alert">{discoverError}</p>}
+          {discovery !== null && discovery.status !== "listed" && (
+            <p className={`note ${discovery.status === "unreachable" ? "warn" : ""}`} role="status">{discovery.message}</p>
+          )}
+          {discovery !== null && discovery.status === "listed" && (
+            <section className="card" aria-label="Discovered models">
+              <p className="card-title">Discovered models ({discovery.models.length})</p>
+              <div className="choices">
+                <button type="button" className="quiet" onClick={() => dispatch({ type: "edit", name: "models", value: discovery.models.slice(0, 32).join("\n") })}>Select all (up to 32)</button>
+                <button type="button" className="quiet" onClick={() => dispatch({ type: "edit", name: "models", value: "" })}>Clear</button>
+              </div>
+              <div className="choices">
+                {discovery.models.map((id) => (
+                  <label key={id} className="toggle">
+                    <input type="checkbox" checked={selectedModels.has(id)} onChange={(e) => toggleModel(id, e.target.checked)} />
+                    <span>{id}</span>
+                  </label>
+                ))}
+              </div>
+            </section>
+          )}
           {d.serverError !== null && <p className="note warn" role="alert">{d.serverError}</p>}
           {d.notice !== null && <p className="note warn" role="alert">{d.notice}</p>}
           {d.phase === "creating" && <p role="status">Preparing the change…</p>}

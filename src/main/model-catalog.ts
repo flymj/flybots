@@ -3,7 +3,7 @@
 // The list is VoxLoom's `GET /models` (Agent API capability `models`, SDK `listModels()`); an older server answers `unsupported` with
 // the reason, and a new Agent then gets the default model.
 import { AgentApiError, supportsModels, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { AgentModelOutcome, ModelChoiceView, ModelListOutcome } from "../shared/model.ts"
+import type { AgentModelOutcome, DefaultModelOutcome, ModelChoiceView, ModelListOutcome } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 export const NEEDS_NEWER_MODEL_LIST = "This VoxLoom cannot list its models yet, so a new Agent uses your default model. Choosing a model needs a newer VoxLoom (voxloom update)."
@@ -106,5 +106,44 @@ export async function setAgentModel(registry: BackendRegistry, catalog: ModelCat
     if (decided.state === "applied") return { status: "done" }
     const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
     throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not change the model (state: ${decided.state}).${why}`, 0)
+  })
+}
+
+const SET_DEFAULT_MODEL_TOOL = "set_default_model"
+export const NEEDS_NEWER_DEFAULT_MODEL = "Changing the default model from Flybots needs a newer VoxLoom (voxloom update). You can change it in the VoxLoom Console."
+
+/**
+ * Sets VoxLoom's platform default model to `modelId` (`<providerId>/<model>` as listed by `models.list`).
+ * Confirms the pending `set_default_model` Change only when it sets that exact default model.
+ */
+export async function setDefaultModel(registry: BackendRegistry, catalog: ModelCatalog, input: { botId: string; modelId: string }): Promise<DefaultModelOutcome> {
+  const features = await registry.features(input.botId, { fresh: true })
+  if (!features.changes || !features.changeFields) throw new AgentApiError("unsupported", NEEDS_NEWER_DEFAULT_MODEL, 0)
+  const listed = await catalog.list(input.botId)
+  if (listed.status === "unsupported") throw new AgentApiError("unsupported", NEEDS_NEWER_DEFAULT_MODEL, 0)
+  const choice = listed.models.find((m) => m.id === input.modelId)
+  if (choice === undefined) throw new AgentApiError("model_unavailable", MODEL_GONE, 0)
+  if (choice.isDefault) return { status: "unchanged" }
+  const slash = input.modelId.indexOf("/")
+  if (slash <= 0 || slash === input.modelId.length - 1) {
+    throw new AgentApiError("invalid_request", "This model id cannot be split into a provider and model.", 0)
+  }
+  const providerId = input.modelId.slice(0, slash)
+  const model = input.modelId.slice(slash + 1)
+  return await registry.call(input.botId, async (backend): Promise<DefaultModelOutcome> => {
+    if (backend.createChange === undefined || backend.decideChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_DEFAULT_MODEL, 0)
+    const { change } = await backend.createChange({ tool: SET_DEFAULT_MODEL_TOOL, args: { providerId, model } })
+    if (change.state === "applied" && change.tool === SET_DEFAULT_MODEL_TOOL) return { status: "done" }
+    const matches = change.tool === SET_DEFAULT_MODEL_TOOL && change.state === "pending"
+      && (!Array.isArray(change.fields) || change.fields.length === 0)
+      && change.items.length === 1 && change.items[0]?.key === "defaultModel" && change.items[0]?.after === input.modelId
+    if (!matches) {
+      if (change.state === "pending") await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+      throw new AgentApiError("proposal_changed", MODEL_PROPOSAL_CHANGED, 0)
+    }
+    const decided = await backend.decideChange(change.changeId, { decision: "approve", digest: change.digest })
+    if (decided.state === "applied") return { status: "done" }
+    const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+    throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not change the default model (state: ${decided.state}).${why}`, 0)
   })
 }
