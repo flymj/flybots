@@ -1,7 +1,8 @@
 import type { useNewAgent } from "../hooks/use-new-agent.ts"
 import { AGENT_ICONS, builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
-import { canAttach, canCreate, halfText, lacksModel, modelLabel, nameProblem, NAME_MAX, NO_MODEL_YET, NO_SKILLS_TEXT, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
+import { canAttach, canCreate, dialogReasoning, halfText, lacksModel, modelLabel, nameProblem, NAME_MAX, NO_MODEL_YET, NO_SKILLS_TEXT, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
+import { DEFAULT_EFFORT_VALUE, effortOptions, effortValue } from "../state/agent-effort.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
 function ProblemView({ problem, onAddModel }: { problem: Problem; onAddModel?: (() => void) | undefined }) {
@@ -69,6 +70,20 @@ function ModelField({ dialog, onPick, onAddModel }: { dialog: Dialog; onPick(id:
   )
 }
 
+/** How deeply the new Agent thinks: only when the selected model offers levels; the default is the model's own setting. */
+function EffortField({ dialog, onPick }: { dialog: Dialog; onPick(value: string): void }) {
+  const reasoning = dialogReasoning(dialog)
+  if (reasoning === undefined) return null
+  return (
+    <label className="field">
+      <span>Thinking</span>
+      <select value={effortValue(dialog.effort)} disabled={dialog.phase !== "form"} onChange={(event) => onPick(event.target.value)}>
+        {effortOptions(reasoning, dialog.effort).map((option) => <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>)}
+      </select>
+    </label>
+  )
+}
+
 /** The app's icons as a grid of buttons; exactly one is picked. Also used by the conversation header to change an Agent's icon. */
 export function IconPicker({ value, disabled = false, onPick }: { value: string; disabled?: boolean; onPick(icon: string): void }) {
   const selected = builtinAgentIcon(value, "")
@@ -103,6 +118,7 @@ export function NewAgentDialogView({ state, onAddModel }: { state: ReturnType<ty
           {nameError !== null && <p className="note warn" role="alert">{nameError}</p>}
           <IconPicker value={builtinAgentIcon(dialog.icon, dialog.name.trim())} disabled={dialog.phase !== "form"} onPick={(icon) => dispatch({ type: "icon", value: icon })} />
           <ModelField dialog={dialog} onPick={(id) => dispatch({ type: "model", id, submission: fresh() })} onAddModel={onAddModel} />
+          <EffortField dialog={dialog} onPick={(value) => dispatch({ type: "effort", value: value === DEFAULT_EFFORT_VALUE ? null : value, submission: fresh() })} />
           <p className="muted">That is all. What it is for, how it should talk and what it may use are settled by talking to it: its first conversation opens next.</p>
         </>
       )}

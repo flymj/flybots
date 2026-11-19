@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test"
 import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
 import { AgentCreation, NO_MODEL_CODE, proposalMatches } from "../src/main/agent-creation.ts"
+import { effortProposalMatches } from "../src/main/model-catalog.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { BotsService } from "../src/main/a2a-bots.ts"
 import { noDesktop } from "../src/main/desktop.ts"
@@ -619,5 +620,113 @@ describe("changing an Agent's model (agents.setModel)", () => {
     expect(() => parsers[CHANNELS.agentsSetModel]({ botId: "voxloom", ref: "o/a" })).toThrow(IpcValidationError)
     expect(() => parsers[CHANNELS.agentsSetModel]({ botId: "voxloom", ref: "o/a", model: "a\nb" })).toThrow(IpcValidationError)
     expect(CHANNEL_SURFACES[CHANNELS.agentsSetModel]).toEqual(["main"])
+  })
+})
+
+describe("changing an Agent's thinking effort (agents.setEffort)", () => {
+  /** A server whose default model offers low/medium/high (off allowed), `m-big` the same but off forbidden, `m-flat` no control at all. */
+  const server = (options: { extra?: boolean; effort?: string | null; modelId?: string; applied?: boolean } = {}) => {
+    const backend = new FakeCreationBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, models: true } }
+    Object.assign(backend, { listModels: async () => [
+      { modelId: "m-default", label: "Fast", default: true, reasoning: { levels: ["none", "low", "medium", "high"], default: "medium" } },
+      { modelId: "m-big", label: "Big", default: false, reasoning: { levels: ["none", "low", "medium", "high"], default: "medium", offAllowed: false } },
+      { modelId: "m-flat", label: "Flat", default: false },
+    ] })
+    backend.agentsList = [{ ref: "owner/a1", ownerAccountId: "owner", agentId: "a1", revision: 3, name: "Scout", access: "off", serviceProfile: "x", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true },
+      thinkingEffort: options.effort ?? null,
+      ...(options.modelId === undefined ? { modelSource: "platform_default" } : { modelSource: "explicit", modelId: options.modelId }) } as never]
+    const proposed: Array<Record<string, unknown>> = []
+    const base = backend.createChange.bind(backend)
+    backend.createChange = async (input) => {
+      if (input.tool !== "update_agent") return await base(input)
+      const args = input.args ?? {}
+      proposed.push(args)
+      const items = [{ key: "thinkingEffort", field: "thinkingEffort", label: "思考强度", action: "set" as const, before: "x", after: args.thinkingEffort === null ? "（无）" : String(args.thinkingEffort) }, ...(options.extra === true ? [{ key: "instructions", field: "instructions", label: "说明", action: "set" as const, before: "a", after: "b" }] : [])]
+      return { change: backend.add(changeInfo({ changeId: `eff-${proposed.length}`, origin: "app", runId: undefined as never, tool: "update_agent", summary: "修改配置", items, digest: `dig-eff-${proposed.length}`, ...(options.applied === true ? { state: "applied" as const } : {}) })) }
+    }
+    return { backend, proposed, s: setup(backend) }
+  }
+  const setEffort = (s: ReturnType<typeof setup>, effort: string | null) => s.call(CHANNELS.agentsSetEffort, { botId: "voxloom", ref: "owner/a1", effort })
+
+  test("an offered level: one update_agent for the live revision, approved with its own digest", async () => {
+    const { backend, proposed, s } = server()
+    expect(value<{ status: string }>(await setEffort(s, "high"))).toEqual({ status: "done" })
+    expect(proposed).toEqual([{ ref: "owner/a1", expectedRevision: 3, thinkingEffort: "high" }])
+    expect(backend.decisions).toEqual([{ id: "eff-1", decision: "approve", digest: "dig-eff-1" }])
+  })
+
+  test("a decrease the server applies directly needs no approval; null and the current value write nothing", async () => {
+    const direct = server({ effort: "high", applied: true })
+    expect(value<{ status: string }>(await setEffort(direct.s, "low"))).toEqual({ status: "done" })
+    expect(direct.backend.decisions).toEqual([])
+    const same = server({ effort: "high" })
+    expect(value<{ status: string }>(await setEffort(same.s, "high"))).toEqual({ status: "unchanged" })
+    expect(same.proposed).toEqual([])
+    const fresh = server()
+    expect(value<{ status: string }>(await setEffort(fresh.s, null))).toEqual({ status: "unchanged" })
+    expect(fresh.proposed).toEqual([])
+  })
+
+  test("auto always passes; off only where the model allows it; a level the model does not list is refused before any write", async () => {
+    const auto = server()
+    expect(value<{ status: string }>(await setEffort(auto.s, "auto"))).toEqual({ status: "done" })
+    const off = server()
+    expect(value<{ status: string }>(await setEffort(off.s, "none"))).toEqual({ status: "done" })
+    const pinned = server({ modelId: "m-big" })
+    expect(failure(await setEffort(pinned.s, "none")).code).toBe("effort_unsupported")
+    expect(failure(await setEffort(pinned.s, "ultra")).code).toBe("effort_unsupported")
+    expect(pinned.proposed).toEqual([])
+    const flat = server({ modelId: "m-flat" })
+    expect(failure(await setEffort(flat.s, "low")).code).toBe("effort_unsupported")
+    expect(value<{ status: string }>(await setEffort(flat.s, null))).toEqual({ status: "unchanged" })
+    expect(flat.proposed).toEqual([])
+  })
+
+  test("a proposal that does more than set the effort is never approved, and is withdrawn", async () => {
+    const { backend, s } = server({ extra: true })
+    expect(failure(await setEffort(s, "high")).code).toBe("proposal_changed")
+    expect(backend.decisions).toEqual([{ id: "eff-1", decision: "reject", digest: "dig-eff-1" }])
+  })
+
+  test("the proposal matcher reads the server's rendering: a level as written, null as （无）", () => {
+    const pending = (after: string) => changeInfo({ tool: "update_agent", items: [{ key: "thinkingEffort", field: "thinkingEffort", label: "思考强度", action: "set", before: "x", after }] })
+    expect(effortProposalMatches(pending("high"), "high")).toBe(true)
+    expect(effortProposalMatches(pending("（无）"), null)).toBe(true)
+    expect(effortProposalMatches(pending("none"), null)).toBe(false)
+    expect(effortProposalMatches(pending("high"), "low")).toBe(false)
+    expect(effortProposalMatches({ ...pending("high"), state: "applied" }, "high")).toBe(false)
+  })
+
+  test("an unknown Agent and an A2A bot are refused before any write", async () => {
+    const { proposed, s } = server()
+    expect(failure(await s.call(CHANNELS.agentsSetEffort, { botId: "voxloom", ref: "owner/zz", effort: "high" })).code).toBe("not_found")
+    expect(proposed).toEqual([])
+    expect(failure(await setup(new FakeA2aBackend(), "a2a").call(CHANNELS.agentsSetEffort, { botId: "peer", ref: "o/a", effort: null })).code).toBe("unsupported")
+  })
+
+  test("Create carries a checked effort: an offered level goes to create_agent, a forbidden or unlisted one creates nothing", async () => {
+    const { backend, s } = server()
+    value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ model: "m-big", thinkingEffort: "low" })))
+    expect(backend.created[0]!.args.thinkingEffort).toBe("low")
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput({ submission: "0b9d3c52-1111-4222-8333-444455556667", model: "m-big", thinkingEffort: "none" }))).code).toBe("effort_unsupported")
+    expect(failure(await s.call(CHANNELS.agentsCreate, createInput({ submission: "0b9d3c52-1111-4222-8333-444455556668", model: "m-flat", thinkingEffort: "low" }))).code).toBe("effort_unsupported")
+    expect(backend.created).toHaveLength(1)
+    // Without a chosen model the default model's profile decides; null and auto always pass.
+    value<NewAgentOutcome>(await s.call(CHANNELS.agentsCreate, createInput({ submission: "0b9d3c52-1111-4222-8333-444455556669", thinkingEffort: "medium" })))
+    expect(backend.created[1]!.args.thinkingEffort).toBe("medium")
+  })
+
+  test("validators: effort is a known level, auto or null and must be present; create's effort too; chat window only", () => {
+    expect(parsers[CHANNELS.agentsSetEffort]({ botId: "voxloom", ref: "o/a", effort: null })).toEqual({ botId: "voxloom", ref: "o/a", effort: null })
+    expect(parsers[CHANNELS.agentsSetEffort]({ botId: "voxloom", ref: "o/a", effort: "auto" })).toMatchObject({ effort: "auto" })
+    expect(() => parsers[CHANNELS.agentsSetEffort]({ botId: "voxloom", ref: "o/a" })).toThrow(IpcValidationError)
+    for (const bad of ["", "sideways", "HIGH", 3]) expect(() => parsers[CHANNELS.agentsSetEffort]({ botId: "voxloom", ref: "o/a", effort: bad })).toThrow(IpcValidationError)
+    expect(() => parsers[CHANNELS.agentsSetEffort]({ botId: "voxloom", ref: "o/a", effort: null, extra: 1 })).toThrow(IpcValidationError)
+    expect(parsers[CHANNELS.agentsCreate](createInput({ thinkingEffort: "low" }))).toMatchObject({ thinkingEffort: "low" })
+    expect(parsers[CHANNELS.agentsCreate](createInput({ thinkingEffort: null }))).toMatchObject({ thinkingEffort: null })
+    expect(parsers[CHANNELS.agentsCreate](createInput())).not.toHaveProperty("thinkingEffort")
+    expect(() => parsers[CHANNELS.agentsCreate](createInput({ thinkingEffort: "sideways" }))).toThrow(IpcValidationError)
+    expect(CHANNEL_SURFACES[CHANNELS.agentsSetEffort]).toEqual(["main"])
   })
 })

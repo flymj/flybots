@@ -26,7 +26,7 @@ import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemRead
 import type { RunSink, Runs } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
 import { discoverStoredProvider, listProviders, removeProvider, updateProvider } from "./provider-admin.ts"
-import { ModelCatalog, setAgentModel, setDefaultModel } from "./model-catalog.ts"
+import { ModelCatalog, setAgentEffort, setAgentModel, setDefaultModel } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, CONNECT_T_ONE_TOOL, type ModelSetup } from "./model-setup.ts"
 import { addMcpServer, removeMcpServer } from "./mcp-setup.ts"
 import { installLibrarySkill, removeLibrarySkill } from "./skills-setup.ts"
@@ -399,7 +399,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
       // A chosen model must be one the server lists right now: a stale or made-up id is refused before anything is created.
       const model = input.model === undefined ? undefined : await catalog.check(botId, input.model)
-      return creation.create({ botId, ...input, ...(model === undefined ? {} : { model }) })
+      const effort = input.thinkingEffort === undefined ? undefined : await catalog.checkEffort(botId, model, input.thinkingEffort)
+      return creation.create({ botId, ...input, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { thinkingEffort: effort }) })
     }),
     [CHANNELS.agentsAttachSkills]: handler(CHANNELS.agentsAttachSkills, ({ botId, ...input }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
@@ -416,6 +417,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.agentsSetModel]: handler(CHANNELS.agentsSetModel, async ({ botId, ref, model }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return await setAgentModel(registry, catalog, { botId, ref, model })
+    }),
+    [CHANNELS.agentsSetEffort]: handler(CHANNELS.agentsSetEffort, async ({ botId, ref, effort }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
+      return await setAgentEffort(registry, catalog, { botId, ref, effort })
     }),
     [CHANNELS.skillsList]: handler(CHANNELS.skillsList, async ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)

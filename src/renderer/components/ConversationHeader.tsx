@@ -11,8 +11,10 @@ import { AgentAvatar } from "./AgentAvatar.tsx"
  */
 /** The Agent's model as the header offers it (state/agent-model.ts): the choices, the current value, and the outcome of the last pick. */
 export interface HeaderModelProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
+/** The Agent's thinking effort, offered only when its model has levels (state/agent-effort.ts). Same shape as the model's. */
+export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined }) {
   const [picking, setPicking] = useState(false)
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
   return (
@@ -30,6 +32,15 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
           {model.busy && <span className="muted" role="status">Changing…</span>}
         </label>
       )}
+      {effort !== undefined && (
+        <label className="header-model" title="How deeply this Agent thinks before answering. Default uses the model's own setting; Off turns thinking off where the model allows it.">
+          <span className="muted">Thinking</span>
+          <select aria-label="Thinking effort" value={effort.value} disabled={effort.busy} onChange={(event) => effort.onPick(event.target.value)}>
+            {effort.options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>)}
+          </select>
+          {effort.busy && <span className="muted" role="status">Changing…</span>}
+        </label>
+      )}
       {management.kind === "switch" && (
         <label className="management-switch" title="When on, this Agent can change VoxLoom for you in this conversation. Anything big waits for your approval; small changes show a receipt with Undo.">
           <input type="checkbox" role="switch" aria-checked={management.on} checked={management.on} onChange={(event) => onToggle(event.target.checked)} />
@@ -38,6 +49,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
       )}
       {management.kind === "unavailable" && <span className="muted management-reason" role="status">Cannot manage VoxLoom: {management.reason}</span>}
       {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
+      {effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
     </header>
   )

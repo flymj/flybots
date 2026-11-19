@@ -1,10 +1,11 @@
 // The page's side of choosing a model: the catalog projection, the New Agent dialog's model state, and the first-run welcome.
 import { describe, expect, test } from "bun:test"
 import { toModelChoices, MODEL_LIST_MAX } from "../src/main/model-catalog.ts"
-import type { AgentView, AppStatus, BotView } from "../src/shared/model.ts"
+import type { AgentView, AppStatus, BotView, ModelChoiceView, ModelReasoningView } from "../src/shared/model.ts"
 import { toAgentView } from "../src/main/project.ts"
 import { FOLLOW_DEFAULT_VALUE, modelChangeText, modelOptions, modelValue, showsModel } from "../src/renderer/state/agent-model.ts"
-import { canCreate, chosenModel, lacksModel, modelLabel, newAgentReducer, problemOf, type NewAgentDialog, type NewAgentState } from "../src/renderer/state/new-agent.ts"
+import { effectiveReasoning, effortChangeText, effortOptions, effortSupported, effortValue, showsEffort } from "../src/renderer/state/agent-effort.ts"
+import { canCreate, chosenEffort, chosenModel, dialogReasoning, lacksModel, modelLabel, newAgentReducer, problemOf, type NewAgentDialog, type NewAgentState } from "../src/renderer/state/new-agent.ts"
 import { welcome, WELCOME_TITLE } from "../src/renderer/state/welcome.ts"
 
 describe("toModelChoices", () => {
@@ -22,7 +23,7 @@ describe("toModelChoices", () => {
 const run = (actions: Array<Parameters<typeof newAgentReducer>[1]>, from: NewAgentState = null): NewAgentDialog => actions.reduce(newAgentReducer, from) as NewAgentDialog
 const open = { type: "open" as const, botId: "voxloom", submission: "sub-1", dataDir: null, skills: false, canAddModel: true }
 const named = { type: "name" as const, value: "Scout", submission: "sub-2" }
-const listed = (models: Array<{ id: string; label: string; isDefault: boolean }>) => ({ type: "models_loaded" as const, outcome: { status: "listed" as const, models } })
+const listed = (models: Array<{ id: string; label: string; isDefault: boolean; reasoning?: ModelReasoningView }>) => ({ type: "models_loaded" as const, outcome: { status: "listed" as const, models } })
 const TWO = [{ id: "m1", label: "Fast", isDefault: true }, { id: "m2", label: "Big", isDefault: false }]
 
 describe("the New Agent dialog's model", () => {
@@ -144,5 +145,125 @@ describe("toAgentView: the model of an owned Agent", () => {
     expect(toAgentView(row({ modelSource: "explicit", modelId: "m2" }), "someone-else")).not.toHaveProperty("model")
     expect(toAgentView(row({ modelSource: "explicit", modelId: "bad\nid" }), "o")).not.toHaveProperty("model")
     expect(toAgentView(row({}), "o")).not.toHaveProperty("model")
+  })
+  test("thinkingEffort: a level, auto or null for the owner; nothing for someone else's Agent or an unknown value", () => {
+    expect(toAgentView(row({ thinkingEffort: "high" }), "o").thinkingEffort).toBe("high")
+    expect(toAgentView(row({ thinkingEffort: "auto" }), "o").thinkingEffort).toBe("auto")
+    expect(toAgentView(row({ thinkingEffort: null }), "o").thinkingEffort).toBeNull()
+    expect(toAgentView(row({ thinkingEffort: "sideways" }), "o")).not.toHaveProperty("thinkingEffort")
+    expect(toAgentView(row({ thinkingEffort: "high" }), "someone-else")).not.toHaveProperty("thinkingEffort")
+    expect(toAgentView(row({}), "o")).not.toHaveProperty("thinkingEffort")
+  })
+})
+
+describe("toModelChoices: the reasoning control", () => {
+  test("only known levels cross, deduplicated and in order; a row without usable levels offers no control", () => {
+    expect(toModelChoices([{ modelId: "a", reasoning: { levels: ["high", "low", "high", "sideways", 3, "none"], default: "low", offAllowed: false } }])).toEqual([
+      { id: "a", label: "a", isDefault: false, reasoning: { levels: ["high", "low", "none"], default: "low", offAllowed: false } },
+    ])
+    expect(toModelChoices([{ modelId: "b", reasoning: { levels: [] } }, { modelId: "c", reasoning: { levels: ["sideways"] } }, { modelId: "d", reasoning: null }, { modelId: "e" }])).toEqual([
+      { id: "b", label: "b", isDefault: false }, { id: "c", label: "c", isDefault: false }, { id: "d", label: "d", isDefault: false }, { id: "e", label: "e", isDefault: false },
+    ])
+  })
+  test("the default must be one of the levels; offAllowed only when explicitly false; only the first 16 entries are read", () => {
+    expect(toModelChoices([{ modelId: "a", reasoning: { levels: ["low"], default: "high", offAllowed: true } }])[0]!.reasoning).toEqual({ levels: ["low"] })
+    expect(toModelChoices([{ modelId: "a", reasoning: { levels: ["low"], offAllowed: false } }])[0]!.reasoning).toEqual({ levels: ["low"], offAllowed: false })
+    expect(toModelChoices([{ modelId: "a", reasoning: { levels: [...Array.from({ length: 16 }, () => "sideways"), "high"] } }])[0]).not.toHaveProperty("reasoning")
+  })
+})
+
+describe("the Agent's thinking effort in the conversation header", () => {
+  const bot: BotView = { id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: true }, removable: false, hasKey: false }
+  const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Scout", enabled: true, owned: true, callable: true, model: { kind: "default" }, thinkingEffort: null, ...over })
+  const PROFILE: ModelReasoningView = { levels: ["none", "low", "medium", "high"], default: "medium" }
+  const CHOICES: ModelChoiceView[] = [{ id: "m1", label: "Fast", isDefault: true, reasoning: PROFILE }, { id: "m2", label: "Big", isDefault: false, reasoning: { levels: ["low", "high"], offAllowed: false } }, { id: "m3", label: "Flat", isDefault: false }]
+
+  test("shown only with the model select's conditions, a reported effort, and an effective model that offers levels", () => {
+    expect(showsEffort(bot, agent(), CHOICES)).toBe(true)
+    const { thinkingEffort: _effort, ...unreported } = agent()
+    expect(showsEffort(bot, unreported, CHOICES)).toBe(false)
+    expect(showsEffort(bot, agent({ model: { kind: "pinned", id: "m3" } }), CHOICES)).toBe(false)
+    expect(showsEffort(bot, agent(), null)).toBe(false)
+    expect(showsEffort(bot, agent({ owned: false }), CHOICES)).toBe(false)
+    expect(showsEffort({ ...bot, capabilities: { ...bot.capabilities!, models: false } }, agent(), CHOICES)).toBe(false)
+  })
+
+  test("the effective model's profile: pinned by id, following the default by the flag", () => {
+    expect(effectiveReasoning(CHOICES, { kind: "default" })).toEqual(PROFILE)
+    expect(effectiveReasoning(CHOICES, { kind: "pinned", id: "m2" })).toEqual({ levels: ["low", "high"], offAllowed: false })
+    expect(effectiveReasoning(CHOICES, { kind: "pinned", id: "gone" })).toBeUndefined()
+  })
+
+  test("null and auto always pass; a level must be listed; Off needs the model to allow it", () => {
+    expect(effortSupported(PROFILE, null)).toBe(true)
+    expect(effortSupported(PROFILE, "auto")).toBe(true)
+    expect(effortSupported(undefined, null)).toBe(true)
+    expect(effortSupported(undefined, "low")).toBe(false)
+    expect(effortSupported(PROFILE, "none")).toBe(true)
+    expect(effortSupported({ levels: ["none", "low"], offAllowed: false }, "none")).toBe(false)
+    expect(effortSupported(PROFILE, "ultra")).toBe(false)
+  })
+
+  test("the options: Default first naming the model's default, the offered levels, Auto last; Off hidden when forbidden; an unsupported current value stays visible, disabled", () => {
+    expect(effortOptions(PROFILE, null)).toEqual([
+      { value: "", label: "Default (Medium)" }, { value: "none", label: "Off" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "auto", label: "Auto (let the model decide)" },
+    ])
+    expect(effortOptions({ levels: ["low", "high"], offAllowed: false }, "none")).toEqual([
+      { value: "", label: "Default" }, { value: "low", label: "Low" }, { value: "high", label: "High" }, { value: "auto", label: "Auto (let the model decide)" }, { value: "none", label: "Off (not supported by this model)", disabled: true },
+    ])
+    expect(effortOptions({ levels: ["low"] }, "ultra").at(-1)).toEqual({ value: "ultra", label: "Ultra (not supported by this model)", disabled: true })
+    expect(effortValue(null)).toBe("")
+    expect(effortValue("high")).toBe("high")
+  })
+
+  test("a failed change says why and what to do", () => {
+    expect(effortChangeText({ code: "effort_unsupported", message: "Not offered." })).toBe("Not offered.")
+    expect(effortChangeText({ code: "revision_conflict", message: "x" })).toContain("Pick the effort again")
+    expect(effortChangeText({ code: "scope_required", message: "x" })).toContain("voxloom login")
+    expect(effortChangeText({ code: "unavailable", message: "VoxLoom is not reachable." })).toContain("Check that VoxLoom is running")
+    expect(effortChangeText({ code: "weird", message: "Odd." })).toBe("The thinking effort was not changed: Odd. (weird)")
+  })
+})
+
+describe("the New Agent dialog's thinking effort", () => {
+  const R1: ModelReasoningView = { levels: ["none", "low", "medium", "high"], default: "medium" }
+  const R2: ModelReasoningView = { levels: ["low", "high"], offAllowed: false }
+  const RTWO = [{ id: "m1", label: "Fast", isDefault: true, reasoning: R1 }, { id: "m2", label: "Big", isDefault: false, reasoning: R2 }]
+  const ready = run([open, named, listed(RTWO)])
+
+  test("no effort by default; the selected model's profile decides; a pick is a new submission", () => {
+    expect(ready.effort).toBeNull()
+    expect(dialogReasoning(ready)).toEqual(R1)
+    expect(chosenEffort(ready)).toBeUndefined()
+    const picked = run([{ type: "effort", value: "high", submission: "sub-e" }], ready)
+    expect(picked.effort).toBe("high")
+    expect(picked.submission).toBe("sub-e")
+    expect(chosenEffort(picked)).toBe("high")
+    expect(run([{ type: "effort", value: "ultra", submission: "s" }], ready)).toBe(ready)
+    expect(run([{ type: "effort", value: null, submission: "s" }], picked).effort).toBeNull()
+  })
+
+  test("switching to a model that does not offer the effort goes back to the model default; a shared level survives", () => {
+    const picked = run([open, named, listed(RTWO), { type: "effort", value: "none", submission: "s" }])
+    const switched = run([{ type: "model", id: "m2", submission: "s2" }], picked)
+    expect(switched.effort).toBeNull()
+    expect(chosenEffort(switched)).toBeUndefined()
+    const kept = run([open, named, listed(RTWO), { type: "effort", value: "high", submission: "s" }, { type: "model", id: "m2", submission: "s2" }])
+    expect(kept.effort).toBe("high")
+  })
+
+  test("a reload keeps a supported effort and drops one the selected model no longer offers", () => {
+    const picked = run([open, named, listed(RTWO), { type: "effort", value: "medium", submission: "s" }])
+    expect(run([listed(RTWO)], picked).effort).toBe("medium")
+    expect(run([listed([{ id: "m1", label: "Fast", isDefault: true, reasoning: { levels: ["low"] } }])], picked).effort).toBeNull()
+  })
+
+  test("without a ready list or a profile there is no effort to pick", () => {
+    const loading = run([open, named])
+    expect(dialogReasoning(loading)).toBeUndefined()
+    expect(run([{ type: "effort", value: "high", submission: "s" }], loading)).toBe(loading)
+    const flat = run([open, named, listed([{ id: "m1", label: "Flat", isDefault: true }])])
+    expect(dialogReasoning(flat)).toBeUndefined()
+    expect(run([{ type: "effort", value: "high", submission: "s" }], flat)).toBe(flat)
   })
 })

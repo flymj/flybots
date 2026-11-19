@@ -3,7 +3,7 @@
 import { useCallback, useReducer, useRef } from "react"
 import type { NewAgentRef } from "../../shared/model.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
-import { chosenModel, newAgentReducer, tickedNames, type NewAgentState } from "../state/new-agent.ts"
+import { chosenEffort, chosenModel, newAgentReducer, tickedNames, type NewAgentState } from "../state/new-agent.ts"
 
 const newSubmission = (): string => crypto.randomUUID()
 /** After a model was added: how often, and how long apart, the model list is read again while it is still empty (about 20 s). */
@@ -73,7 +73,8 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     dispatch({ type: "create" })
     const purpose = state.purpose.trim()
     const model = chosenModel(state.models)
-    const r = await window.flybots.createAgent({ botId: state.botId, submission: state.submission, name: state.name.trim(), ...(purpose === "" ? {} : { purpose }), skills: tickedNames(state), ...(model === undefined ? {} : { model }) })
+    const effort = chosenEffort(state)
+    const r = await window.flybots.createAgent({ botId: state.botId, submission: state.submission, name: state.name.trim(), ...(purpose === "" ? {} : { purpose }), skills: tickedNames(state), ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { thinkingEffort: effort }) })
     await settle(r, state.botId, "create_failed")
   }, [settle])
 

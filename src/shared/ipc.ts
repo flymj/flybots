@@ -7,9 +7,9 @@ import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView } from "./model.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
-import { CHANGE_STATES } from "./model.ts"
+import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpAddOutcome, McpRemoveOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillInstallOutcome, SkillRemoveOutcome, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpAddOutcome, McpRemoveOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillInstallOutcome, SkillRemoveOutcome, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -100,6 +100,7 @@ export const CHANNELS = {
   agentsAttachSkills: "flybots:agents.attachSkills",
   agentsSetIcon: "flybots:agents.setIcon",
   agentsSetModel: "flybots:agents.setModel",
+  agentsSetEffort: "flybots:agents.setEffort",
   skillsList: "flybots:skills.list",
   skillsInstall: "flybots:skills.install",
   skillsRemove: "flybots:skills.remove",
@@ -146,7 +147,7 @@ export interface AgentTarget { ownerAccountId: string; agentId: string }
 export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
 export interface SettingsPatch { shortcut?: string; voxloomBin?: string | null; dataDir?: string | null; launchAtLogin?: boolean }
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
-export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string }
+export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
   [CHANNELS.botsList]: undefined
@@ -202,6 +203,8 @@ export interface Payloads {
   [CHANNELS.agentsSetIcon]: { botId: string; ref: string; icon: string | null }
   /** `model`: an id from `models.list`, or null to follow the default model again. The pick is the owner's confirmation of that one change. */
   [CHANNELS.agentsSetModel]: { botId: string; ref: string; model: string | null }
+  /** `effort`: a level the Agent's model offers, `auto`, or null for the model default. The pick is the owner's confirmation of that one change. */
+  [CHANNELS.agentsSetEffort]: { botId: string; ref: string; effort: string | null }
   [CHANNELS.skillsList]: { botId: string }
   [CHANNELS.skillsInstall]: { botId: string; source: string; subdirectory?: string; ref?: string; force?: boolean }
   [CHANNELS.skillsRemove]: { botId: string; name: string }
@@ -281,6 +284,7 @@ export interface Responses {
   [CHANNELS.agentsAttachSkills]: NewAgentOutcome
   [CHANNELS.agentsSetIcon]: null
   [CHANNELS.agentsSetModel]: AgentModelOutcome
+  [CHANNELS.agentsSetEffort]: AgentEffortOutcome
   [CHANNELS.skillsList]: SkillsListOutcome
   [CHANNELS.skillsInstall]: SkillInstallOutcome
   [CHANNELS.skillsRemove]: SkillRemoveOutcome
@@ -332,7 +336,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
   [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
-  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.skillsInstall]: MAIN, [CHANNELS.skillsRemove]: MAIN, [CHANNELS.mcpAdd]: MAIN, [CHANNELS.mcpRemove]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.skillsInstall]: MAIN, [CHANNELS.skillsRemove]: MAIN, [CHANNELS.mcpAdd]: MAIN, [CHANNELS.mcpRemove]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
@@ -402,6 +406,15 @@ function modelId(value: unknown): string {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/u.test(id)) throw new IpcValidationError("model must be a single line of text")
   return id
+}
+
+/** A thinking effort: one of the known levels, `auto`, or null (the model's default). Whether the model offers it is checked in the main process. */
+function thinkingEffort(value: unknown): string | null {
+  if (value === null) return null
+  if (typeof value !== "string" || (value !== "auto" && !(THINKING_EFFORT_LEVELS as readonly string[]).includes(value))) {
+    throw new IpcValidationError("effort must be a known level, auto, or null for the model default")
+  }
+  return value
 }
 
 /** A bot's display name: one printable line. */
@@ -637,7 +650,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
   },
   [CHANNELS.agentsCreate]: (raw) => {
-    const r = record(raw, "agents.create", ["botId", "submission", "name", "purpose", "skills", "model"])
+    const r = record(raw, "agents.create", ["botId", "submission", "name", "purpose", "skills", "model", "thinkingEffort"])
     const name = text(r.name, "name", 120).replace(/\s+/gu, " ").trim()
     if (name === "") throw new IpcValidationError("name must not be empty")
     // eslint-disable-next-line no-control-regex
@@ -646,6 +659,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return {
       botId: opaque(r.botId, "botId"), submission: pattern(r.submission, "submission", SUBMISSION_ID), name,
       ...(purpose === "" ? {} : { purpose }), skills: skillNames(r.skills), ...(r.model === undefined ? {} : { model: modelId(r.model) }),
+      ...(r.thinkingEffort === undefined ? {} : { thinkingEffort: thinkingEffort(r.thinkingEffort) }),
     }
   },
   [CHANNELS.agentsAttachSkills]: (raw) => {
@@ -663,6 +677,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "agents.setModel", ["botId", "ref", "model"])
     if (!("model" in r)) throw new IpcValidationError("model is required (an id, or null for the default)")
     return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), model: r.model === null ? null : modelId(r.model) }
+  },
+  [CHANNELS.agentsSetEffort]: (raw) => {
+    const r = record(raw, "agents.setEffort", ["botId", "ref", "effort"])
+    if (!("effort" in r)) throw new IpcValidationError("effort is required (a level, auto, or null for the model default)")
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), effort: thinkingEffort(r.effort) }
   },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
   [CHANNELS.skillsInstall]: (raw) => {
@@ -840,6 +859,8 @@ export interface FlybotsApi {
   setAgentIcon(botId: string, ref: string, icon: string | null): Promise<Result<null>>
   /** Pins an Agent to one of the listed models, or (null) lets it follow the default again. */
   setAgentModel(botId: string, ref: string, model: string | null): Promise<Result<AgentModelOutcome>>
+  /** Sets an Agent's thinking effort (a level its model offers, `auto`, or null for the model default). */
+  setAgentEffort(botId: string, ref: string, effort: string | null): Promise<Result<AgentEffortOutcome>>
   /** The owner's installed library skills (name, description, access level). */
   librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
   installSkill(input: { botId: string; source: string; subdirectory?: string; ref?: string; force?: boolean }): Promise<Result<SkillInstallOutcome>>

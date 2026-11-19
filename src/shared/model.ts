@@ -164,6 +164,8 @@ export interface AgentView {
   icon?: string
   /** Which model it uses: only for the signed-in owner's own VoxLoom Agents, and only when the server says. */
   model?: AgentModelView
+  /** The owner's thinking-effort override (`none` = off, `auto` = the runtime chooses, null = the model's default); owner rows only, when the server says. */
+  thinkingEffort?: string | null
   /** The user may start runs on this Agent. */
   callable: boolean
   callableReason?: string
@@ -427,8 +429,10 @@ export type ProviderDiscoveryOutcome =
   | { status: "listed"; models: string[] }
   | { status: "auth_required"; message: string }
   | { status: "unreachable"; message: string }
+/** The thinking-depth control one model offers: the effort levels the Runtime accepts, the model's own default, and whether thinking may be turned off at all (`offAllowed: false` forbids it). */
+export interface ModelReasoningView { levels: string[]; default?: string; offAllowed?: boolean }
 /** One model a new Agent can use, as the main process projects VoxLoom's model list: an id, the label to show, and whether it is the default. Never an endpoint or a key. */
-export interface ModelChoiceView { id: string; label: string; isDefault: boolean }
+export interface ModelChoiceView { id: string; label: string; isDefault: boolean; reasoning?: ModelReasoningView }
 /**
  * The models a new Agent can be given (`models.list`), or why this server cannot say. `listed` with no models: none was added yet.
  * `unsupported`: the server is older than the model list (Agent API capability `models`); a new Agent then gets the default model.
@@ -438,6 +442,11 @@ export type ModelListOutcome = { status: "listed"; models: ModelChoiceView[] } |
 export type AgentModelOutcome = { status: "done" } | { status: "unchanged" }
 /** `done`: the platform default model is now the chosen model. `unchanged`: it already was. */
 export type DefaultModelOutcome = { status: "done" } | { status: "unchanged" }
+/** The effort levels a reasoning profile may name, in the order VoxLoom's enum defines them (`none` = thinking off). */
+export const THINKING_EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const
+export type ThinkingEffortLevel = (typeof THINKING_EFFORT_LEVELS)[number]
+/** `done`: the Agent now thinks at the chosen effort (or follows the model default again). `unchanged`: it already did. */
+export type AgentEffortOutcome = { status: "done" } | { status: "unchanged" }
 
 // ---------------------------------------------------------------- library skills & MCP servers
 

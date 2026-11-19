@@ -1,9 +1,10 @@
 // The New Agent dialog (design D1, D7) as a pure state machine, and every sentence it shows. Effects (the IPC calls, the new
 // conversation) live in hooks/use-new-agent.ts and app.tsx. The page holds names, descriptions and one submission id; the tool
 // calls, the persona text and the proposal check are in the main process.
-import type { BotView, IpcError, LibrarySkillView, ModelChoiceView, ModelListOutcome, NewAgentOutcome, NewAgentRef, SkillsListOutcome } from "../../shared/model.ts"
+import type { BotView, IpcError, LibrarySkillView, ModelChoiceView, ModelListOutcome, ModelReasoningView, NewAgentOutcome, NewAgentRef, SkillsListOutcome } from "../../shared/model.ts"
 import { DEFAULT_AGENT_ICON, isAgentIcon } from "../../shared/agent-icons.ts"
 import { modelFixCommand } from "./failure.ts"
+import { effortSupported } from "./agent-effort.ts"
 
 export const NAME_MAX = 120
 export const PURPOSE_MAX = 200
@@ -50,7 +51,7 @@ export function problemOf(error: IpcError, step: "create" | "attach", dataDir: s
       return { code, text: `VoxLoom did not accept this machine's key. Run voxloom login in a terminal, then ${again}.` }
     case "idempotency_conflict": case "idempotency_reconciliation_required":
       return { code, text: "VoxLoom could not tell whether an earlier attempt already created this Agent. Look at the Agent list; if it is not there, change the name a little and press Create again." }
-    case "model_unavailable":
+    case "model_unavailable": case "effort_unsupported":
       return { code, text: error.message }
     case "unsupported": case "invalid_request": case "not_found": case "internal_error":
       return { code, text: error.message }
@@ -103,6 +104,21 @@ export function chosenModel(models: ModelsState): string | undefined {
 /** There is nothing to create the Agent with: the server listed its models and there are none. */
 export const lacksModel = (models: ModelsState): boolean => models.status === "ready" && models.choices.length === 0
 
+// ---------------------------------------------------------------- the thinking effort
+
+/** The reasoning profile of the model the dialog has selected (none when the list is not ready or the model offers no control). */
+export function dialogReasoning(dialog: NewAgentDialog): ModelReasoningView | undefined {
+  const models = dialog.models
+  if (models.status !== "ready") return undefined
+  return models.choices.find((choice) => choice.id === models.selected)?.reasoning
+}
+
+/** The `thinkingEffort` to send with Create: only a level the selected model still offers; nothing means the model default. */
+export function chosenEffort(dialog: NewAgentDialog): string | undefined {
+  if (dialog.effort === null) return undefined
+  return effortSupported(dialogReasoning(dialog), dialog.effort) ? dialog.effort : undefined
+}
+
 // ---------------------------------------------------------------- state
 
 export interface SkillRow extends LibrarySkillView { ticked: boolean }
@@ -122,6 +138,8 @@ export interface NewAgentDialog {
   submission: string
   skills: SkillsState
   models: ModelsState
+  /** The thinking effort picked for the new Agent (null = the model's default); only a level the selected model offers. */
+  effort: string | null
   /** form: filling in. creating: step 1 running. half: the Agent exists without its skills. attaching: step 2 running again. */
   phase: "form" | "creating" | "half" | "attaching"
   agent: NewAgentRef | null
@@ -145,6 +163,8 @@ export type NewAgentAction =
   | { type: "models_failed"; error: IpcError }
   /** Choosing another model is another configuration: a new submission, so the idempotency key is never reused with a different model. */
   | { type: "model"; id: string; submission: string }
+  /** Choosing another thinking effort is another configuration too (null = the model's default). */
+  | { type: "effort"; value: string | null; submission: string }
   | { type: "name"; value: string; submission: string }
   | { type: "icon"; value: string }
   | { type: "purpose"; value: string; submission: string }
@@ -164,7 +184,7 @@ export const canCreate = (dialog: NewAgentDialog): boolean => dialog.phase === "
 export const canAttach = (dialog: NewAgentDialog): boolean => dialog.phase === "half" && tickedNames(dialog).length > 0
 
 export function newAgentReducer(state: NewAgentState, action: NewAgentAction): NewAgentState {
-  if (action.type === "open") return { botId: action.botId, name: "", icon: DEFAULT_AGENT_ICON, purpose: "", submission: action.submission, skills: action.skills ? { status: "loading" } : { status: "unavailable", reason: "" }, models: { status: "loading" }, phase: "form", agent: null, half: null, problem: null, note: null, dataDir: action.dataDir, canAddModel: action.canAddModel === true }
+  if (action.type === "open") return { botId: action.botId, name: "", icon: DEFAULT_AGENT_ICON, purpose: "", submission: action.submission, skills: action.skills ? { status: "loading" } : { status: "unavailable", reason: "" }, models: { status: "loading" }, effort: null, phase: "form", agent: null, half: null, problem: null, note: null, dataDir: action.dataDir, canAddModel: action.canAddModel === true }
   if (state === null || action.type === "close") return null
   switch (action.type) {
     case "skills_loaded": {
@@ -183,12 +203,20 @@ export function newAgentReducer(state: NewAgentState, action: NewAgentAction): N
       const models: ModelsState = { status: "ready", choices, selected: kept ?? preferred(choices) }
       // A model is there now: the "no model" failure of an earlier Create is over.
       const problem = choices.length > 0 && (state.problem?.code === "default_model_unavailable" || state.problem?.code === "model_unavailable") ? null : state.problem
-      return { ...state, models, problem }
+      // The effort survives a reload only while the selected model still offers it.
+      const effort = effortSupported(choices.find((choice) => choice.id === models.selected)?.reasoning, state.effort) ? state.effort : null
+      return { ...state, models, effort, problem }
     }
     case "models_failed": return { ...state, models: { status: "failed", text: modelsFailedText(action.error) } }
     case "model": {
       if (state.phase !== "form" || state.models.status !== "ready" || !state.models.choices.some((choice) => choice.id === action.id)) return state
-      return { ...state, models: { ...state.models, selected: action.id }, submission: action.submission, problem: null }
+      // An effort the new model does not offer goes back to the model default.
+      const effort = effortSupported(state.models.choices.find((choice) => choice.id === action.id)?.reasoning, state.effort) ? state.effort : null
+      return { ...state, models: { ...state.models, selected: action.id }, effort, submission: action.submission, problem: null }
+    }
+    case "effort": {
+      if (state.phase !== "form" || !effortSupported(dialogReasoning(state), action.value)) return state
+      return { ...state, effort: action.value, submission: action.submission, problem: null }
     }
     case "skills_failed": return { ...state, skills: { status: "failed", text: `${action.error.message} (${action.error.code}) Close this dialog and try again, or create the Agent without skills.` } }
     // Editing starts a new submission: the same key must not be reused with different content.

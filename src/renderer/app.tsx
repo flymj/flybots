@@ -7,7 +7,7 @@ import { AddModelDialogView } from "./components/AddModelDialog.tsx"
 import { BundleDialogs } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
 import { ChangesView } from "./components/ChangesView.tsx"
-import { ConversationHeader } from "./components/ConversationHeader.tsx"
+import { ConversationHeader, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
@@ -21,6 +21,7 @@ import { BuiltinIme } from "./components/BuiltinIme.tsx"
 import { WelcomeCard } from "./components/Welcome.tsx"
 import { useAddModel } from "./hooks/use-add-model.ts"
 import { useAgentModel } from "./hooks/use-agent-model.ts"
+import { useAgentEffort } from "./hooks/use-agent-effort.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
@@ -38,6 +39,7 @@ import { managementHeader } from "./state/management.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { welcome } from "./state/welcome.ts"
 import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
+import { effectiveReasoning, effortOptions, effortValue, showsEffort } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import type { ModelAddedView, NewAgentRef, SecureEndedView } from "../shared/model.ts"
 
@@ -141,7 +143,18 @@ export function App() {
     const agents = await unwrap(window.flybots.agents(botId))
     if (agents.ok) dispatch({ type: "agents", agents: agents.value })
   }, [botId])
-  const agentModel = useAgentModel({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents })
+  const agentEffort = useAgentEffort({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents })
+  const agentModel = useAgentModel({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents, afterPick: async ({ ref, model, choices }) => {
+    // An effort the new model does not offer goes back to the model default (the effort itself cannot have changed during the pick).
+    if (agent === null || agent.thinkingEffort === undefined) return
+    await agentEffort.clearIfUnsupported(ref, agent.thinkingEffort, model, choices)
+  } })
+  const headerEffort: HeaderEffortProps | undefined = (() => {
+    if (!showsEffort(bot, agent, agentModel.choices)) return undefined
+    const reasoning = effectiveReasoning(agentModel.choices ?? [], agent.model)
+    if (reasoning === undefined) return undefined
+    return { options: effortOptions(reasoning, agent.thinkingEffort), value: effortValue(agent.thinkingEffort), busy: agentEffort.busy, error: agentEffort.error, onPick: (value) => { void agentEffort.pick(agent.ref, value) } }
+  })()
   const conversationId = state.selectedConversation
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
   const allExchanges = useAgentExchanges(agent?.ownerAccountId, agent?.agentId, state.view === "chat" && agent?.owned === true && bot?.capabilities?.chatTimeline === true)
@@ -383,7 +396,8 @@ export function App() {
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>
               <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
-                model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined} />
+                model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
+                effort={headerEffort} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
               <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}

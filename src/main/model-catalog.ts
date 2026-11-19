@@ -3,7 +3,7 @@
 // The list is VoxLoom's `GET /models` (Agent API capability `models`, SDK `listModels()`); an older server answers `unsupported` with
 // the reason, and a new Agent then gets the default model.
 import { AgentApiError, supportsModels, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { AgentModelOutcome, DefaultModelOutcome, ModelChoiceView, ModelListOutcome } from "../shared/model.ts"
+import { THINKING_EFFORT_LEVELS, type AgentEffortOutcome, type AgentModelOutcome, type DefaultModelOutcome, type ModelChoiceView, type ModelListOutcome, type ModelReasoningView } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 export const NEEDS_NEWER_MODEL_LIST = "This VoxLoom cannot list its models yet, so a new Agent uses your default model. Choosing a model needs a newer VoxLoom (voxloom update)."
@@ -15,9 +15,31 @@ const LABEL_MAX = 120
 const oneLine = (value: string, max: number): string => value.replace(/[\u0000-\u001f\u007f]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max)
 
 /**
+ * The reasoning control a model row carries, as the page may hold it: only known effort levels (deduplicated, bounded), a default
+ * that is one of them, and `offAllowed` only when the server explicitly forbids turning thinking off. A row without usable levels
+ * offers no control at all.
+ */
+export function toReasoning(raw: unknown): ModelReasoningView | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+  const r = raw as Record<string, unknown>
+  const levels: string[] = []
+  if (Array.isArray(r.levels)) {
+    for (const level of r.levels.slice(0, 16)) {
+      if (typeof level === "string" && (THINKING_EFFORT_LEVELS as readonly string[]).includes(level) && !levels.includes(level)) levels.push(level)
+    }
+  }
+  if (levels.length === 0) return undefined
+  return {
+    levels,
+    ...(typeof r.default === "string" && levels.includes(r.default) ? { default: r.default } : {}),
+    ...(r.offAllowed === false ? { offAllowed: false } : {}),
+  }
+}
+
+/**
  * The server's answer as the page may hold it: `{models: [...]}` or a bare array; each row needs a string `modelId` (or `id`).
  * A row without one is dropped, a missing label shows the id, and only rows the server marks `default: true` are the default
- * (the first such one; a list without one has none). Ids are deduplicated. Nothing else crosses.
+ * (the first such one; a list without one has none). Ids are deduplicated. Only the reasoning control may also cross; nothing else.
  */
 export function toModelChoices(raw: unknown): ModelChoiceView[] {
   const rows: unknown[] = Array.isArray(raw) ? raw : Array.isArray((raw as { models?: unknown } | null)?.models) ? (raw as { models: unknown[] }).models : []
@@ -34,7 +56,8 @@ export function toModelChoices(raw: unknown): ModelChoiceView[] {
     const label = typeof r.label === "string" && oneLine(r.label, LABEL_MAX) !== "" ? oneLine(r.label, LABEL_MAX) : rawId
     const isDefault = !defaultTaken && (r.default === true || r.isDefault === true)
     if (isDefault) defaultTaken = true
-    out.push({ id: rawId, label, isDefault })
+    const reasoning = toReasoning(r.reasoning)
+    out.push({ id: rawId, label, isDefault, ...(reasoning === undefined ? {} : { reasoning }) })
   }
   return out
 }
@@ -56,6 +79,20 @@ export class ModelCatalog {
     if (listed.status === "unsupported") throw new AgentApiError("unsupported", NEEDS_NEWER_MODEL_LIST, 0)
     if (!listed.models.some((choice) => choice.id === model)) throw new AgentApiError("model_unavailable", MODEL_GONE, 0)
     return model
+  }
+
+  /** The effort the page chose for a new Agent, if the chosen model (or the default one) offers it; otherwise an error the dialog shows. */
+  async checkEffort(botId: string, model: string | undefined, effort: string | null): Promise<string | null> {
+    if (effort === null || effort === "auto") return effort
+    const listed = await this.list(botId)
+    const choice = listed.status === "listed"
+      ? (model === undefined ? listed.models.find((row) => row.isDefault) : listed.models.find((row) => row.id === model))
+      : undefined
+    const reasoning = choice?.reasoning
+    if (reasoning === undefined || !reasoning.levels.includes(effort) || (effort === "none" && reasoning.offAllowed === false)) {
+      throw new AgentApiError("effort_unsupported", EFFORT_NOT_OFFERED, 0)
+    }
+    return effort
   }
 }
 
@@ -145,5 +182,66 @@ export async function setDefaultModel(registry: BackendRegistry, catalog: ModelC
     if (decided.state === "applied") return { status: "done" }
     const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
     throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not change the default model (state: ${decided.state}).${why}`, 0)
+  })
+}
+
+// ---------------------------------------------------------------- changing an Agent's thinking effort
+
+export const NEEDS_NEWER_EFFORT_CHANGE = "Changing an Agent's thinking effort from Flybots needs a newer VoxLoom (voxloom update). You can change it in the VoxLoom Console."
+export const EFFORT_PROPOSAL_CHANGED = "VoxLoom proposed something other than the thinking effort you picked, so nothing was approved. Pick the effort again."
+export const EFFORT_NOT_OFFERED = "This model does not offer that thinking effort. Pick one it lists, or choose the model default."
+
+/**
+ * Whether a pending `update_agent` Change sets exactly the Agent's thinking effort to `target` (null = the model default) and
+ * nothing else. Anything else is not what the user's pick confirms, and is never approved.
+ */
+export function effortProposalMatches(change: ChangeInfo, target: string | null): boolean {
+  if (change.tool !== UPDATE_TOOL || change.state !== "pending" || (Array.isArray(change.fields) && change.fields.length > 0)) return false
+  if (change.items.length !== 1) return false
+  const item = change.items[0]!
+  // VoxLoom shows a null value as "（无）" in a proposal's items; a level is shown exactly as written.
+  const after = target === null ? "（无）" : target
+  return item.field === "thinkingEffort" && item.after === after
+}
+
+/** The effort levels the Agent's effective model offers: its pinned model, or the default one when it follows the default. */
+async function effectiveReasoning(registry: BackendRegistry, catalog: ModelCatalog, botId: string, modelId: unknown): Promise<ModelReasoningView | undefined> {
+  const listed = await catalog.list(botId)
+  if (listed.status !== "listed") return undefined
+  const choice = typeof modelId === "string" && modelId !== ""
+    ? listed.models.find((model) => model.id === modelId)
+    : listed.models.find((model) => model.isDefault)
+  return choice?.reasoning
+}
+
+/**
+ * Sets an Agent's thinking effort (`none` = off, `auto` = the runtime chooses, null = the model's default), validated against the
+ * effective model's reasoning profile before anything is written. Like the model pin, an increase is a confirm-tier Change and the
+ * user's pick is the confirmation: approved here only when the proposal sets exactly that effort.
+ */
+export async function setAgentEffort(registry: BackendRegistry, catalog: ModelCatalog, input: { botId: string; ref: string; effort: string | null }): Promise<AgentEffortOutcome> {
+  const features = await registry.features(input.botId, { fresh: true })
+  if (!features.changes || !features.changeFields) throw new AgentApiError("unsupported", NEEDS_NEWER_EFFORT_CHANGE, 0)
+  return await registry.call(input.botId, async (backend): Promise<AgentEffortOutcome> => {
+    if (backend.createChange === undefined || backend.decideChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_EFFORT_CHANGE, 0)
+    const current = (await backend.agents()).find((agent) => agent.ref === input.ref)
+    if (current === undefined) throw new AgentApiError("not_found", "VoxLoom does not list this Agent any more.", 404)
+    if (input.effort !== null && input.effort !== "auto") {
+      const reasoning = await effectiveReasoning(registry, catalog, input.botId, current.modelId)
+      const offered = reasoning !== undefined && reasoning.levels.includes(input.effort) && (input.effort !== "none" || reasoning.offAllowed !== false)
+      if (!offered) throw new AgentApiError("effort_unsupported", EFFORT_NOT_OFFERED, 0)
+    }
+    const now = typeof current.thinkingEffort === "string" ? current.thinkingEffort : null
+    if (now === input.effort) return { status: "unchanged" }
+    const { change } = await backend.createChange({ tool: UPDATE_TOOL, args: { ref: input.ref, expectedRevision: current.revision, thinkingEffort: input.effort } })
+    if (change.state === "applied" && change.tool === UPDATE_TOOL) return { status: "done" }
+    if (!effortProposalMatches(change, input.effort)) {
+      if (change.state === "pending") await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+      throw new AgentApiError("proposal_changed", EFFORT_PROPOSAL_CHANGED, 0)
+    }
+    const decided = await backend.decideChange(change.changeId, { decision: "approve", digest: change.digest })
+    if (decided.state === "applied") return { status: "done" }
+    const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+    throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not change the thinking effort (state: ${decided.state}).${why}`, 0)
   })
 }

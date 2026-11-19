@@ -55,6 +55,7 @@ const api: FlybotsApi = {
   attachSkills: (botId, ref, skills) => call(CHANNELS.agentsAttachSkills, { botId, ref, skills }),
   setAgentIcon: (botId, ref, icon) => call(CHANNELS.agentsSetIcon, { botId, ref, icon }),
   setAgentModel: (botId, ref, model) => call(CHANNELS.agentsSetModel, { botId, ref, model }),
+  setAgentEffort: (botId, ref, effort) => call(CHANNELS.agentsSetEffort, { botId, ref, effort }),
   librarySkills: (botId) => call(CHANNELS.skillsList, { botId }),
   installSkill: (input) => call(CHANNELS.skillsInstall, input),
   removeSkill: (botId, name) => call(CHANNELS.skillsRemove, { botId, name }),

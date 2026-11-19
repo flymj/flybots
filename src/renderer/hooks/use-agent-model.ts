@@ -4,16 +4,18 @@ import { useCallback, useEffect, useState } from "react"
 import type { ModelChoiceView } from "../../shared/model.ts"
 import { FOLLOW_DEFAULT_VALUE, modelChangeText } from "../state/agent-model.ts"
 
-export function useAgentModel(options: { botId: string | null; enabled: boolean; agentRef: string | null; onChanged(): Promise<void> }) {
-  const { botId, enabled, agentRef, onChanged } = options
+export function useAgentModel(options: { botId: string | null; enabled: boolean; agentRef: string | null; onChanged(): Promise<void>; afterPick?(info: { ref: string; model: string | null; choices: ModelChoiceView[] }): Promise<void> }) {
+  const { botId, enabled, agentRef, onChanged, afterPick } = options
   const [choices, setChoices] = useState<ModelChoiceView[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const reload = useCallback(async () => {
-    if (botId === null || !enabled) { setChoices(null); return }
+  const reload = useCallback(async (): Promise<ModelChoiceView[] | null> => {
+    if (botId === null || !enabled) { setChoices(null); return null }
     const r = await window.flybots.listModels(botId)
-    setChoices(r.ok && r.value.status === "listed" ? r.value.models : null)
+    const listed = r.ok && r.value.status === "listed" ? r.value.models : null
+    setChoices(listed)
+    return listed
   }, [botId, enabled])
   useEffect(() => { void reload() }, [reload])
 
@@ -35,13 +37,16 @@ export function useAgentModel(options: { botId: string | null; enabled: boolean;
     if (botId === null) return
     setBusy(true)
     setError(null)
-    const r = await window.flybots.setAgentModel(botId, ref, value === FOLLOW_DEFAULT_VALUE ? null : value)
+    const model = value === FOLLOW_DEFAULT_VALUE ? null : value
+    const r = await window.flybots.setAgentModel(botId, ref, model)
     if (!r.ok) setError(modelChangeText(r.error))
     await onChanged()
     // The list may have moved too (a model removed elsewhere): read it again with the Agent.
-    await reload()
+    const fresh = await reload()
     setBusy(false)
-  }, [botId, onChanged, reload])
+    // The effort the Agent had may not survive the new model; the caller decides with the fresh list.
+    if (r.ok && afterPick !== undefined) await afterPick({ ref, model, choices: fresh ?? [] })
+  }, [botId, onChanged, reload, afterPick])
 
   return { choices, busy, error, reload, waitForModels, pick }
 }
