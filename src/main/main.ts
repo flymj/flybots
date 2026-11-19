@@ -2,13 +2,14 @@
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { homedir } from "node:os"
+import { delimiter, dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
-import { prepareA2aIdentity } from "./a2a-connection.ts"
+import { prepareA2aIdentity, resolveA2aPort } from "./a2a-connection.ts"
 import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
 import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
 import type { BundleFiles } from "./bundles.ts"
@@ -42,10 +43,17 @@ let quitting = false
 const settingsFile = paths.settingsFile(userData)
 const settings = readSettings(settingsFile)
 const dataDir = resolveDataDir(settings, process.env)
+const extraPathDirs = process.platform === "win32" ? [] : [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+const basePathDirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean)
+const mergedPath = [...new Set([...basePathDirs, ...extraPathDirs])].join(delimiter)
+
 let a2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
-if (singleInstance && app.isPackaged) {
-  try { a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), process.env.FLYBOTS_A2A_HOST) }
-  catch { console.error("[flybots] Could not prepare the TLS identity for A2A sharing.") }
+const sidecarEnv: Record<string, string | undefined> = {
+  ...process.env,
+  PATH: mergedPath,
+  VOXLOOM_PERSONAL_A2A_ORIGIN: undefined,
+  VOXLOOM_PERSONAL_A2A_CERT: undefined,
+  VOXLOOM_PERSONAL_A2A_KEY: undefined,
 }
 
 /** Electron's safeStorage, except that Linux's plain-text fallback ("basic_text", no keyring) does not count as secure. */
@@ -135,30 +143,26 @@ const desktop: DesktopHooks = {
   },
   launchAtLogin: () => autostart.state(),
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
-  ...(a2aIdentity === null ? {} : { a2aSharing: {
-    origin: a2aIdentity.origin,
-    pin: a2aIdentity.pin,
-    async confirm(agent: string) {
-      const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
-      const options = { type: "warning" as const, buttons: ["Publish and copy", "Cancel"], defaultId: 1, cancelId: 1,
-        title: "Share Agent over A2A", message: `Allow other people to call ${agent}?`,
-        detail: "Flybots will copy a connection address and a key for this Agent. The key is valid for 14 days. Send it only to people you want to grant access." }
-      const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
-      return answer.response === 0
-    },
-    copy: (text: string) => clipboard.writeText(text),
-  } }),
+  get a2aSharing() {
+    if (a2aIdentity === null) return undefined
+    return {
+      origin: a2aIdentity.origin,
+      pin: a2aIdentity.pin,
+      async confirm(agent: string) {
+        const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+        const options = { type: "warning" as const, buttons: ["Publish and copy", "Cancel"], defaultId: 1, cancelId: 1,
+          title: "Share Agent over A2A", message: `Allow other people to call ${agent}?`,
+          detail: "Flybots will copy a connection address and a key for this Agent. The key is valid for 14 days. Send it only to people you want to grant access." }
+        const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+        return answer.response === 0
+      },
+      copy: (text: string) => clipboard.writeText(text),
+    }
+  },
 }
 
 const core: Core = createCore({
-  sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), bundled: bundledVoxloom, env: {
-    ...process.env,
-    ...(a2aIdentity === null ? {} : {
-      VOXLOOM_PERSONAL_A2A_ORIGIN: a2aIdentity.origin,
-      VOXLOOM_PERSONAL_A2A_CERT: a2aIdentity.cert,
-      VOXLOOM_PERSONAL_A2A_KEY: a2aIdentity.key,
-    }),
-  } },
+  sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), bundled: bundledVoxloom, env: sidecarEnv },
   bundleFiles,
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),
@@ -363,7 +367,7 @@ if (singleInstance) {
   app.on("second-instance", (_event, argv) => { if (!argv.includes(HIDDEN_FLAG)) showMain() })
   app.on("activate", () => { showMain() })
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
     // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused.
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
@@ -385,6 +389,19 @@ if (singleInstance) {
         toggleQuick, showMain, trayAction, secureOpen: () => secureWindow !== null && !secureWindow.isDestroyed(), secureBounds: () => secureWindow?.getBounds() ?? null, hasTray: () => tray !== null, quickVisible: quickIsVisible,
         quickBounds: () => quickWindow?.getBounds() ?? null, shortcut: () => shortcuts.status, mainVisible: () => mainWindow?.isVisible() === true,
         keyStorage: () => secureStorage.isEncryptionAvailable(), sidecarBinary: () => core.sidecar.binary, sidecarView: () => core.sidecar.view, about: () => aboutContent(), launchAtLogin: () => autostart.state(), appPath: () => app.getAppPath(),
+      }
+    }
+    if (app.isPackaged) {
+      try {
+        const port = await resolveA2aPort()
+        a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), process.env.FLYBOTS_A2A_HOST, port)
+        if (a2aIdentity !== null) {
+          sidecarEnv.VOXLOOM_PERSONAL_A2A_ORIGIN = a2aIdentity.origin
+          sidecarEnv.VOXLOOM_PERSONAL_A2A_CERT = a2aIdentity.cert
+          sidecarEnv.VOXLOOM_PERSONAL_A2A_KEY = a2aIdentity.key
+        }
+      } catch {
+        console.error("[flybots] Could not prepare the TLS identity for A2A sharing.")
       }
     }
     void core.start().catch((error) => console.error("[flybots] sidecar start failed", error instanceof Error ? error.name : "error"))

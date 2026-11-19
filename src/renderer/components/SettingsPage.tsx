@@ -47,7 +47,10 @@ export function SettingsPage({ status }: { status: AppStatus | null }) {
             <label>voxloom binary<input type="text" value={bin} placeholder="voxloom (looked up on PATH)" autoComplete="off" spellCheck={false} onChange={(event) => setBin(event.target.value)} /></label>
             <label>Data directory<input type="text" value={dataDir} placeholder="VoxLoom's default" autoComplete="off" spellCheck={false} onChange={(event) => setDataDir(event.target.value)} /></label>
             <p className="muted">A path or a command name; the data directory must be absolute. Changing the binary asks you to confirm in a system dialog. <strong>Applies after restart.</strong> The environment variables FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR are used when a field is empty.</p>
-            <div className="choices"><button type="submit" className="primary" disabled={busy}>Save</button></div>
+            <div className="choices">
+              <button type="submit" className="primary" disabled={busy}>Save</button>
+              {status?.consoleAvailable === true && <button type="button" className="quiet" onClick={() => { void window.flybots.openConsole(undefined, "operator") }}>Open Operator Console</button>}
+            </div>
           </form>
           <section className="card form" aria-label="Launch at login">
             <p className="card-title">Launch at login</p>

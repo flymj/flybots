@@ -75,6 +75,11 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .agent-message-content > .phase { margin: 7px 0; }
 .bubble.agent { background: var(--agent); border: 1px solid var(--line); }
 .bubble.agent-progress { width: fit-content; max-width: min(100%, 68ch); color: var(--muted); }
+.progress-log { margin: 4px 0 6px 33px; color: var(--muted); font-size: 12.5px; }
+.progress-log summary { cursor: pointer; width: fit-content; user-select: none; }
+.progress-log-list { border-left: 2px solid var(--line); padding-left: 10px; margin: 4px 0 4px 4px; display: grid; gap: 4px; }
+.progress-item { line-height: 1.45; }
+.progress-item.current { margin-top: 4px; }
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }
 .exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }

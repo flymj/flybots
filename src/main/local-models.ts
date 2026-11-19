@@ -45,23 +45,30 @@ export async function discoverModelsAt(service: LocalModelService, request: (url
   }
 }
 
-/** Probes a provider's `/models` endpoint (without credentials) to test reachability and discover available model IDs. */
+/** Probes a provider's `/models` endpoint (optionally using a transient API key) to test reachability and discover available model IDs. */
 export async function discoverProviderModels(
   baseUrl: string,
-  _apiFormat?: string,
+  apiFormat?: string,
   request: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  apiKey?: string,
 ): Promise<ProviderDiscoveryOutcome> {
   const trimmed = baseUrl.trim().replace(/\/+$/u, "")
   const candidates = trimmed.endsWith("/v1") ? [`${trimmed}/models`] : [`${trimmed}/models`, `${trimmed}/v1/models`]
+  const key = apiKey?.trim()
+  const headers: Record<string, string> | undefined = key === undefined || key === ""
+    ? undefined
+    : { authorization: `Bearer ${key}`, ...(apiFormat === "anthropic" ? { "x-api-key": key, "anthropic-version": "2023-06-01" } : {}) }
   let lastStatus: number | null = null
   for (const endpoint of candidates) {
     try {
-      const response = await request(endpoint, { redirect: "error", signal: AbortSignal.timeout(4000) })
+      const response = await request(endpoint, { redirect: "error", signal: AbortSignal.timeout(4000), ...(headers === undefined ? {} : { headers }) })
       if (response.status === 401 || response.status === 403) {
         await response.body?.cancel()
         return {
           status: "auth_required",
-          message: "Endpoint is reachable, but listing models requires an API key. Enter model IDs below (or use Connect T-One / local Ollama & LM Studio).",
+          message: headers === undefined
+            ? "Endpoint is reachable, but listing models requires an API key. Enter an API key above to list models, or enter model IDs manually below."
+            : "The endpoint rejected this API key (HTTP 401/403). Check the key, or enter model IDs manually below.",
         }
       }
       if (!response.ok) {

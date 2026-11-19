@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { BotsService } from "../src/main/a2a-bots.ts"
@@ -13,11 +16,11 @@ import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
 import { secureDeps, FakeBackend, FakeBot, runView } from "./fakes.ts"
 
-function setup() {
+function setup(options?: { dataDir?: string }) {
   const backend = new FakeBackend()
   const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
   const opened: string[] = []
-  const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, retry: async () => undefined } as never
+  const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: options?.dataDir ?? "/nonexistent/voxloom-test", remoteHost: null, retry: async () => undefined } as never
   const keys = { login: "ok", current: () => ({ account: { accountId: "o" } }) } as never
   const store = new SettingsStore(memorySettingsIo())
   const runs = new Runs(registry)
@@ -67,6 +70,19 @@ describe("IPC handlers", () => {
     const { call, backend } = setup()
     backend.failures.conversationRuns = [new AgentApiError("not_found", "no such conversation", 404)]
     expect(await call(CHANNELS.conversationsRuns, { botId: "voxloom", conversationId: "c1" })).toEqual({ ok: true, value: [] })
+  })
+
+  test("openConsole appends #token= from dataDir/console-token when present", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fb-console-"))
+    const token = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+    writeFileSync(join(dir, "console-token"), `${token}\n`)
+    try {
+      const { call, opened } = setup({ dataDir: dir })
+      expect(await call(CHANNELS.openConsole)).toEqual({ ok: true, value: null })
+      expect(opened).toEqual([`http://127.0.0.1:4000/#token=${token}`])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

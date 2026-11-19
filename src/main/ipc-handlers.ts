@@ -1,6 +1,9 @@
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
+import { readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { AgentApiError, API_MAJOR, API_REVISION, type AgentBackend, type ChangeInfo, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
@@ -21,6 +24,7 @@ import { agentIconKey } from "../shared/agent-icons.ts"
 import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
+import { discoverStoredProvider, listProviders, removeProvider, updateProvider } from "./provider-admin.ts"
 import { ModelCatalog, setAgentModel, setDefaultModel } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, CONNECT_T_ONE_TOOL, type ModelSetup } from "./model-setup.ts"
 import { addMcpServer, removeMcpServer } from "./mcp-setup.ts"
@@ -237,10 +241,37 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       })
     }),
     [CHANNELS.openExternal]: handler(CHANNELS.openExternal, async ({ url }) => { await deps.openExternal(url); return null }),
-    [CHANNELS.openConsole]: handler(CHANNELS.openConsole, async ({ botId }) => {
-      const origin = ((botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar).origin
+    [CHANNELS.openConsole]: handler(CHANNELS.openConsole, async ({ botId, mode }) => {
+      const target = (botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar
+      const origin = target.origin
       if (origin === null) throw new AgentApiError("unavailable", "VoxLoom is not running, so there is no Console to open.", 0)
-      await deps.openExternal(origin)
+      let url = origin
+      if (target.remoteHost == null) {
+        const dir = target.dataDir ?? join(homedir(), ".voxloom")
+        let token: string | null = null
+        try {
+          const stored = readFileSync(join(dir, "console-token"), "utf8").trim()
+          if (/^[a-f0-9]{32,}$/u.test(stored)) token = stored
+        } catch { /* fall back to bare origin when no local console-token is present */ }
+        if (token !== null) {
+          url = `${origin}/#token=${encodeURIComponent(token)}`
+          if (mode !== "operator") {
+            try {
+              const response = await fetch(`${origin}/api/admin/v1/personal-login-link`, {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}`, "content-type": "application/json", origin },
+                body: "{}",
+                signal: AbortSignal.timeout(3_000),
+              })
+              if (response.ok) {
+                const payload = await response.json() as { url?: unknown }
+                if (typeof payload.url === "string" && new URL(payload.url).origin === origin) url = payload.url
+              }
+            } catch { /* fall back to operator console url if personal login link is unavailable */ }
+          }
+        }
+      }
+      await deps.openExternal(url)
       return null
     }),
     [CHANNELS.sidecarRetry]: handler(CHANNELS.sidecarRetry, async ({ botId }) => { void ((botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar).retry(); return buildStatus(deps) }),
@@ -280,6 +311,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aPublish]: handler(CHANNELS.a2aPublish, async (ref) => {
       const sharing = desktop.a2aSharing
       if (sharing === undefined) throw new AgentApiError("unavailable", "A2A sharing needs an active local network connection. Reopen Flybots after connecting.", 0)
+      if (sidecar.view.state === "attached" || !sidecar.hasChild) {
+        throw new AgentApiError("unavailable", "Only Flybots' own VoxLoom can publish an A2A Agent. Stop any external VoxLoom and restart Flybots.", 0)
+      }
       return registry.call("voxloom", async (backend) => {
         if (backend.createA2aInvite === undefined || (await backend.meta()).capabilities.a2aSharing !== true) {
           throw new AgentApiError("unavailable", "This VoxLoom does not have a Flybots A2A listener. Use the bundled VoxLoom and restart Flybots.", 0)
@@ -395,7 +429,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return deps.models.spec(botId)
     }),
     [CHANNELS.modelsDiscover]: handler(CHANNELS.modelsDiscover, () => deps.models.discoverLocal()),
-    [CHANNELS.modelsDiscoverProvider]: handler(CHANNELS.modelsDiscoverProvider, ({ baseUrl, apiFormat }) => discoverProviderModels(baseUrl, apiFormat)),
+    [CHANNELS.modelsDiscoverProvider]: handler(CHANNELS.modelsDiscoverProvider, ({ baseUrl, apiFormat, apiKey }) => discoverProviderModels(baseUrl, apiFormat, undefined, apiKey)),
     [CHANNELS.modelsUseLocal]: handler(CHANNELS.modelsUseLocal, (choice) => deps.models.useLocal(choice)),
     [CHANNELS.modelsConnectTOne]: handler(CHANNELS.modelsConnectTOne, ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
@@ -413,6 +447,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return setDefaultModel(registry, catalog, { botId, modelId })
     }),
+    [CHANNELS.providersList]: handler(CHANNELS.providersList, ({ botId }) => listProviders(sidecar, botId)),
+    [CHANNELS.providersDiscover]: handler(CHANNELS.providersDiscover, ({ botId, providerId }) => discoverStoredProvider(sidecar, botId, providerId)),
+    [CHANNELS.providersUpdate]: handler(CHANNELS.providersUpdate, (input) => updateProvider(sidecar, input.botId, input)),
+    [CHANNELS.providersRemove]: handler(CHANNELS.providersRemove, ({ botId, providerId }) => removeProvider(sidecar, botId, providerId)),
     // A pending Change with fields is opened in the secure window: the main process reads it from the server (the page names only its id).
     [CHANNELS.secureOpen]: handler(CHANNELS.secureOpen, async ({ botId, changeId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)

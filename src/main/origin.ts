@@ -19,3 +19,16 @@ export function lastLine(text: string, max = 300): string {
   const line = text.split(/\r?\n/u).map((part) => part.trim()).filter(Boolean).at(-1) ?? ""
   return redact(line.length > max ? `${line.slice(0, max)}…` : line)
 }
+
+/** Extracts the most informative error line from stderr, skipping trailing stack frames and runtime banners. */
+export function errorSummary(text: string, max = 300): string {
+  const lines = text.split(/\r?\n/u).map((part) => part.trim()).filter(Boolean)
+  if (lines.length === 0) return ""
+  const isNoise = (line: string): boolean =>
+    /^at\s+/u.test(line) || /^Bun v\d/u.test(line) || /^\d+\s*\|/u.test(line) || line === "^" || /^[{}[\]]$/u.test(line)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]!
+    if (!isNoise(line)) return redact(line.length > max ? `${line.slice(0, max)}…` : line)
+  }
+  return lastLine(text, max)
+}

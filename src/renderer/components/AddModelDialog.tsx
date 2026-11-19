@@ -29,11 +29,13 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
   const [discovering, setDiscovering] = useState(false)
   const [discovery, setDiscovery] = useState<ProviderDiscoveryOutcome | null>(null)
   const [discoverError, setDiscoverError] = useState<string | null>(null)
+  const [discoveryKey, setDiscoveryKey] = useState("")
 
   useEffect(() => {
     setDiscovering(false)
     setDiscovery(null)
     setDiscoverError(null)
+    setDiscoveryKey("")
   }, [dialog?.botId, dialog?.preset, dialog === null])
 
   if (dialog === null) return null
@@ -46,7 +48,8 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
   const discover = async (): Promise<void> => {
     if (baseUrl === "" || discovering) return
     setDiscovering(true); setDiscoverError(null); setDiscovery(null)
-    const r = await window.flybots.discoverProviderModels(baseUrl, apiFormat)
+    const key = discoveryKey.trim()
+    const r = await window.flybots.discoverProviderModels(baseUrl, apiFormat, key === "" ? undefined : key)
     setDiscovering(false)
     if (!r.ok) { setDiscoverError(r.error.message); return }
     setDiscovery(r.value)
@@ -77,11 +80,17 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
           <p className="muted">{d.preset === "t-one" ? "VoxLoom reads the models available to your T-One key and uses the first chat model as the default." : `Adds a model provider to VoxLoom and shares its models with your Agents. ${SECURE_HINT}`}</p>
           {d.fields.map((field) => <Field key={field.name} field={field} value={d.values[field.name] ?? ""} disabled={d.phase !== "form"} onChange={(value) => dispatch({ type: "edit", name: field.name, value })} />)}
           {d.preset !== "t-one" && d.phase === "form" && d.fields.some((f) => f.name === "baseUrl") && (
-            <div className="choices">
-              <button type="button" disabled={discovering || baseUrl === ""} onClick={() => { void discover() }}>
-                {discovering ? "Testing & discovering…" : "Discover models & test URL"}
-              </button>
-            </div>
+            <>
+              <label className="field">
+                <span>API key for listing models (optional)</span>
+                <input type="password" value={discoveryKey} disabled={discovering} placeholder="Used only to fetch /models below; not saved here" autoComplete="off" spellCheck={false} onChange={(e) => setDiscoveryKey(e.target.value)} />
+              </label>
+              <div className="choices">
+                <button type="button" disabled={discovering || baseUrl === ""} onClick={() => { void discover() }}>
+                  {discovering ? "Testing & discovering…" : "Discover models & test URL"}
+                </button>
+              </div>
+            </>
           )}
           {discoverError !== null && <p className="note warn" role="alert">{discoverError}</p>}
           {discovery !== null && discovery.status !== "listed" && (

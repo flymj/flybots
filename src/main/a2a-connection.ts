@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { X509Certificate } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs"
 import { Agent, request } from "node:https"
-import { isIPv4, isIPv6 } from "node:net"
+import { createServer, isIPv4, isIPv6 } from "node:net"
 import { networkInterfaces } from "node:os"
 import { join } from "node:path"
 import { Readable } from "node:stream"
@@ -28,7 +28,24 @@ export function readConnection(text: string): A2aConnection {
   return { name: value.name.trim(), agentUrl: address.url, key: value.key, pin: value.pin }
 }
 
-export function prepareA2aIdentity(directory: string, hostOverride?: string): { origin: string; cert: string; key: string; pin: string } | null {
+/** Picks `preferred` (47822) when it is free on 0.0.0.0, or any OS-assigned free port when another VoxLoom already holds it. */
+export function resolveA2aPort(preferred = A2A_PORT): Promise<number> {
+  const tryListen = (port: number): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const server = createServer()
+      server.once("error", reject)
+      server.listen(port, "0.0.0.0", () => {
+        const address = server.address()
+        server.close(() => {
+          if (typeof address === "object" && address !== null) resolve(address.port)
+          else reject(new Error("no port"))
+        })
+      })
+    })
+  return tryListen(preferred).catch(() => tryListen(0))
+}
+
+export function prepareA2aIdentity(directory: string, hostOverride?: string, port = A2A_PORT): { origin: string; cert: string; key: string; pin: string } | null {
   const interfaces = networkInterfaces()
   const defaultAddress = (interfaces.en0 ?? []).concat(...Object.values(interfaces).filter(items => items !== undefined))
     .find(item => item.family === "IPv4" && !item.internal && !item.address.startsWith("169.254."))?.address
@@ -46,7 +63,7 @@ export function prepareA2aIdentity(directory: string, hostOverride?: string): { 
   }
   chmodSync(key, 0o600)
   const pin = new X509Certificate(readFileSync(cert)).fingerprint256.replaceAll(":", "").toLowerCase()
-  return { origin: `https://${host}:${A2A_PORT}`, cert, key, pin }
+  return { origin: `https://${host}:${port}`, cert, key, pin }
 }
 
 /** Authenticate the TLS socket with the out-of-band pin before handing it to HTTP, so even the first request protects the key. */

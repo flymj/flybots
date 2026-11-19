@@ -16,7 +16,7 @@ import { accessSync, constants, statSync } from "node:fs"
 import { delimiter, isAbsolute, join } from "node:path"
 import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/voxloom-agent-client/src/node.ts"
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
-import { isLoopbackOrigin, lastLine } from "./origin.ts"
+import { errorSummary, isLoopbackOrigin } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
 import { freePort as netFreePort, prepareRemote, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
@@ -455,7 +455,11 @@ export class SidecarManager {
         void this.#alreadyRunning(generation)
         return
       }
-      const reason = (remote !== undefined && code === SSH_FAILED ? sshFailure(remote.host, stderrTail) : "") || lastLine(stderrTail) || (timedOut ? `voxloom up did not report ready within ${Math.round((this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS) / 1000)} s` : `voxloom up exited (${code === null ? `signal ${signal}` : `code ${code}`})`)
+      const detail = errorSummary(stderrTail)
+      const reason = (remote !== undefined && code === SSH_FAILED ? sshFailure(remote.host, stderrTail) : "") ||
+        (timedOut
+          ? `voxloom up did not report ready within ${Math.round((this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS) / 1000)} s${detail === "" ? "" : `: ${detail}`}`
+          : detail || `voxloom up exited (${code === null ? `signal ${signal}` : `code ${code}`})`)
       this.#failed(generation, reason)
     })
   }

@@ -9,7 +9,7 @@ import { checkAgentUrl } from "./agent-url.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpAddOutcome, McpRemoveOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillInstallOutcome, SkillRemoveOutcome, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpAddOutcome, McpRemoveOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillInstallOutcome, SkillRemoveOutcome, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -115,6 +115,10 @@ export const CHANNELS = {
   modelsConnectTOne: "flybots:models.connectTOne",
   modelsList: "flybots:models.list",
   modelsSetDefault: "flybots:models.setDefault",
+  providersList: "flybots:providers.list",
+  providersDiscover: "flybots:providers.discover",
+  providersUpdate: "flybots:providers.update",
+  providersRemove: "flybots:providers.remove",
   secureOpen: "flybots:secure.open",
   secureRequest: "flybots:secure.request",
   secureSubmit: "flybots:secure.submit",
@@ -162,7 +166,7 @@ export interface Payloads {
   [CHANNELS.agentExchanges]: AgentTarget
   [CHANNELS.openExternal]: { url: string }
   /** `botId`: a bot on a server (its own engine); absent: the engine on this machine. */
-  [CHANNELS.openConsole]: { botId?: string }
+  [CHANNELS.openConsole]: { botId?: string; mode?: "personal" | "operator" }
   [CHANNELS.sidecarRetry]: { botId?: string }
   /** `host` is an ssh destination (shared/remote-host.ts); the main process asks the user to confirm it natively. */
   [CHANNELS.serversAdd]: { host: string; name?: string }
@@ -209,7 +213,7 @@ export interface Payloads {
   /** The Add a model form, built from what the server says the tool takes. */
   [CHANNELS.modelsSpec]: { botId: string }
   [CHANNELS.modelsDiscover]: undefined
-  [CHANNELS.modelsDiscoverProvider]: { baseUrl: string; apiFormat?: string }
+  [CHANNELS.modelsDiscoverProvider]: { baseUrl: string; apiFormat?: string; apiKey?: string }
   [CHANNELS.modelsUseLocal]: LocalModelChoice
   /** The non-secret arguments. The page never names a tool: this call is the one Change the main process creates, then it opens the secure-input window for the key. */
   [CHANNELS.modelsAdd]: { botId: string; values: ModelAddValues }
@@ -217,6 +221,10 @@ export interface Payloads {
   /** The models a new Agent can be given (ids and labels only). */
   [CHANNELS.modelsList]: { botId: string }
   [CHANNELS.modelsSetDefault]: { botId: string; modelId: string }
+  [CHANNELS.providersList]: { botId: string }
+  [CHANNELS.providersDiscover]: { botId: string; providerId: string }
+  [CHANNELS.providersUpdate]: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; apiKey?: string; revision?: number }
+  [CHANNELS.providersRemove]: { botId: string; providerId: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
   [CHANNELS.secureOpen]: { botId: string; changeId: string }
   /** Secure-input window only: the one request it was opened for. */
@@ -288,6 +296,10 @@ export interface Responses {
   [CHANNELS.modelsConnectTOne]: ModelAddOutcome
   [CHANNELS.modelsList]: ModelListOutcome
   [CHANNELS.modelsSetDefault]: DefaultModelOutcome
+  [CHANNELS.providersList]: ProvidersListOutcome
+  [CHANNELS.providersDiscover]: ProviderDiscoveryOutcome
+  [CHANNELS.providersUpdate]: ProvidersListOutcome
+  [CHANNELS.providersRemove]: ProvidersListOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
   /** Null when the request ended (answered, cancelled or expired) or there is none. */
   [CHANNELS.secureRequest]: SecureRequestView | null
@@ -324,6 +336,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
+  [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRemove]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.modelsConnectTOne]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
@@ -534,7 +547,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), ...(r.after === undefined ? {} : { after: r.after }) }
   },
   [CHANNELS.openExternal]: (raw) => ({ url: parseExternalUrl(record(raw, "app.openExternal", ["url"]).url) }),
-  [CHANNELS.openConsole]: optionalBot("app.openConsole"),
+  [CHANNELS.openConsole]: (raw) => {
+    if (raw === undefined) return {}
+    const r = record(raw, "app.openConsole", ["botId", "mode"])
+    if (r.mode !== undefined && r.mode !== "personal" && r.mode !== "operator") throw new IpcValidationError("app.openConsole.mode must be 'personal' or 'operator'")
+    return { ...(r.botId === undefined ? {} : { botId: opaque(r.botId, "botId") }), ...(r.mode === undefined ? {} : { mode: r.mode }) }
+  },
   [CHANNELS.sidecarRetry]: optionalBot("sidecar.retry"),
   [CHANNELS.serversAdd]: (raw) => {
     const r = record(raw, "servers.add", ["host", "name"])
@@ -692,7 +710,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.modelsSpec]: (raw) => ({ botId: opaque(record(raw, "models.spec", ["botId"]).botId, "botId") }),
   [CHANNELS.modelsDiscover]: () => undefined,
   [CHANNELS.modelsDiscoverProvider]: (raw) => {
-    const r = record(raw, "models.discoverProvider", ["baseUrl", "apiFormat"])
+    const r = record(raw, "models.discoverProvider", ["baseUrl", "apiFormat", "apiKey"])
     const baseUrl = text(r.baseUrl, "baseUrl", LIMITS.url).trim()
     let parsed: URL
     try { parsed = new URL(baseUrl) } catch { throw new IpcValidationError("baseUrl must be a valid http or https URL") }
@@ -700,7 +718,8 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       throw new IpcValidationError("baseUrl must be http or https without credentials or fragment")
     }
     const apiFormat = r.apiFormat === undefined ? undefined : text(r.apiFormat, "apiFormat", 64).trim()
-    return { baseUrl, ...(apiFormat === undefined || apiFormat === "" ? {} : { apiFormat }) }
+    const apiKey = r.apiKey === undefined ? undefined : text(r.apiKey, "apiKey", 512).trim()
+    return { baseUrl, ...(apiFormat === undefined || apiFormat === "" ? {} : { apiFormat }), ...(apiKey === undefined || apiKey === "" ? {} : { apiKey }) }
   },
   [CHANNELS.modelsUseLocal]: (raw) => {
     const { service, model } = record(raw, "models.useLocal", ["service", "model"])
@@ -713,6 +732,34 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.modelsSetDefault]: (raw) => {
     const r = record(raw, "models.setDefault", ["botId", "modelId"])
     return { botId: opaque(r.botId, "botId"), modelId: text(r.modelId, "modelId", 200).trim() }
+  },
+  [CHANNELS.providersList]: (raw) => ({ botId: opaque(record(raw, "providers.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.providersDiscover]: (raw) => {
+    const r = record(raw, "providers.discover", ["botId", "providerId"])
+    return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim() }
+  },
+  [CHANNELS.providersUpdate]: (raw) => {
+    const r = record(raw, "providers.update", ["botId", "providerId", "label", "baseUrl", "apiFormat", "models", "sharedModels", "apiKey", "revision"])
+    const botId = opaque(r.botId, "botId")
+    const providerId = text(r.providerId, "providerId", 128).trim()
+    const label = text(r.label, "label", 120).trim()
+    const baseUrl = text(r.baseUrl, "baseUrl", LIMITS.url).trim()
+    if (r.apiFormat !== "openai" && r.apiFormat !== "openai-responses" && r.apiFormat !== "anthropic") throw new IpcValidationError("apiFormat must be openai, openai-responses, or anthropic")
+    if (!Array.isArray(r.models) || r.models.length === 0 || r.models.length > 64) throw new IpcValidationError("models must be a non-empty list of up to 64 model ids")
+    const models = r.models.map((item, idx) => text(item, `models[${idx}]`, 200).trim())
+    const sharedModels = r.sharedModels === undefined ? undefined : (Array.isArray(r.sharedModels) && r.sharedModels.length <= 64 ? r.sharedModels.map((item, idx) => text(item, `sharedModels[${idx}]`, 200).trim()) : (() => { throw new IpcValidationError("sharedModels must be a list of up to 64 model ids") })())
+    const apiKey = r.apiKey === undefined ? undefined : text(r.apiKey, "apiKey", 512).trim()
+    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 0 ? r.revision : (() => { throw new IpcValidationError("revision must be a non-negative integer") })())
+    return {
+      botId, providerId, label, baseUrl, apiFormat: r.apiFormat, models,
+      ...(sharedModels === undefined ? {} : { sharedModels }),
+      ...(apiKey === undefined || apiKey === "" ? {} : { apiKey }),
+      ...(revision === undefined ? {} : { revision }),
+    }
+  },
+  [CHANNELS.providersRemove]: (raw) => {
+    const r = record(raw, "providers.remove", ["botId", "providerId"])
+    return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim() }
   },
   [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.secureRequest]: nothing,
@@ -751,7 +798,7 @@ export interface FlybotsApi {
   agentExchanges(agent: AgentTarget): Promise<Result<AgentExchangeView[]>>
   openExternal(url: string): Promise<Result<null>>
   /** `botId`: a bot on a server; absent (or any other bot): the engine on this machine. */
-  openConsole(botId?: string): Promise<Result<null>>
+  openConsole(botId?: string, mode?: "personal" | "operator"): Promise<Result<null>>
   retrySidecar(botId?: string): Promise<Result<AppStatus>>
   /** Adds a server (an ssh destination) whose bots run there. The user confirms it in a system dialog. */
   addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
@@ -805,13 +852,17 @@ export interface FlybotsApi {
   /** Add a model (design D4): the form's fields as the server describes them, then the non-secret values. The key is typed in the secure-input window, never here. */
   modelSpec(botId: string): Promise<Result<ModelSpecOutcome>>
   discoverLocalModels(): Promise<Result<LocalModelChoice[]>>
-  discoverProviderModels(baseUrl: string, apiFormat?: string): Promise<Result<ProviderDiscoveryOutcome>>
+  discoverProviderModels(baseUrl: string, apiFormat?: string, apiKey?: string): Promise<Result<ProviderDiscoveryOutcome>>
   useLocalModel(choice: LocalModelChoice): Promise<Result<ModelAddedView>>
   addModel(botId: string, values: ModelAddValues): Promise<Result<ModelAddOutcome>>
   connectTOne(botId: string): Promise<Result<ModelAddOutcome>>
   /** The models a new Agent can be given, or why this server cannot say. */
   listModels(botId: string): Promise<Result<ModelListOutcome>>
   setDefaultModel(botId: string, modelId: string): Promise<Result<DefaultModelOutcome>>
+  listProviders(botId: string): Promise<Result<ProvidersListOutcome>>
+  discoverStoredProvider(botId: string, providerId: string): Promise<Result<ProviderDiscoveryOutcome>>
+  updateProvider(input: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; apiKey?: string; revision?: number }): Promise<Result<ProvidersListOutcome>>
+  removeProvider(botId: string, providerId: string): Promise<Result<ProvidersListOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */
   openSecureInput(botId: string, changeId: string): Promise<Result<SecureOpenOutcome>>
   /** Secure-input window only. `secureSubmit` hands the typed values to the main process once; the page keeps nothing of them afterwards. */

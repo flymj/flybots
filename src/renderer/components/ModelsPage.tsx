@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import type { AppStatus, BotView, LocalModelChoice, ModelChoiceView } from "../../shared/model.ts"
+import type { AppStatus, BotView, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" } as const
 
@@ -24,17 +24,39 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
   const [localError, setLocalError] = useState<string | null>(null)
   const [localBusy, setLocalBusy] = useState(false)
 
+  const [providers, setProviders] = useState<ProviderView[] | null>(null)
+  const [providersRevision, setProvidersRevision] = useState<number | undefined>(undefined)
+  const [providersUnsupported, setProvidersUnsupported] = useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [editing, setEditing] = useState<{
+    providerId: string
+    label: string
+    baseUrl: string
+    apiFormat: ProviderView["apiFormat"]
+    models: string[]
+    apiKey: string
+    discovered: ProviderDiscoveryOutcome | null
+  } | null>(null)
+  const [providerBusyId, setProviderBusyId] = useState<string | null>(null)
+
   const botId = bot?.kind === "voxloom" ? bot.id : null
   const canDiscoverLocal = bot?.id === "voxloom" && status?.sidecar.state === "running" && status.sidecar.bundled !== undefined
 
   const refresh = useCallback(async () => {
     if (botId === null) return
     setError(null)
-    const r = await window.flybots.listModels(botId)
-    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
-    if (r.value.status === "unsupported") { setUnsupported(r.value.reason); setModels([]); return }
-    setUnsupported(null)
-    setModels(r.value.models)
+    const [mRes, pRes] = await Promise.all([
+      window.flybots.listModels(botId),
+      window.flybots.listProviders(botId),
+    ])
+    if (!mRes.ok) { setError(`${mRes.error.message} (${mRes.error.code})`); return }
+    if (mRes.value.status === "unsupported") { setUnsupported(mRes.value.reason); setModels([]) }
+    else { setUnsupported(null); setModels(mRes.value.models) }
+
+    if (pRes.ok) {
+      if (pRes.value.status === "unsupported") { setProvidersUnsupported(pRes.value.reason); setProviders(null) }
+      else { setProvidersUnsupported(null); setProviders(pRes.value.providers); setProvidersRevision(pRes.value.revision) }
+    }
   }, [botId])
 
   useEffect(() => { void refresh() }, [refresh, refreshKey])
@@ -64,6 +86,81 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     setLocalBusy(false)
     if (!r.ok) { setLocalError(r.error.message); return }
     setNotice(r.value.message)
+    await refresh()
+    onModelChanged()
+  }
+
+  const startEdit = (p: ProviderView): void => {
+    setConfirmDeleteId(null)
+    setEditing({
+      providerId: p.providerId,
+      label: p.label,
+      baseUrl: p.baseUrl,
+      apiFormat: p.apiFormat,
+      models: [...p.models],
+      apiKey: "",
+      discovered: null,
+    })
+  }
+
+  const testAndRefreshProvider = async (p: ProviderView): Promise<void> => {
+    if (botId === null) return
+    setProviderBusyId(p.providerId); setError(null); setNotice(null)
+    const r = await window.flybots.discoverStoredProvider(botId, p.providerId)
+    setProviderBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "listed") {
+      setNotice(`Connection OK for “${p.label}”: found ${r.value.models.length} model(s). Select models below and Save.`)
+    }
+    setEditing((prev) => ({
+      providerId: p.providerId,
+      label: prev?.providerId === p.providerId ? prev.label : p.label,
+      baseUrl: prev?.providerId === p.providerId ? prev.baseUrl : p.baseUrl,
+      apiFormat: prev?.providerId === p.providerId ? prev.apiFormat : p.apiFormat,
+      models: prev?.providerId === p.providerId ? prev.models : [...p.models],
+      apiKey: prev?.providerId === p.providerId ? prev.apiKey : "",
+      discovered: r.value,
+    }))
+  }
+
+  const saveProvider = async (): Promise<void> => {
+    if (botId === null || editing === null || editing.models.length === 0) return
+    setProviderBusyId(editing.providerId); setError(null); setNotice(null)
+    const r = await window.flybots.updateProvider({
+      botId,
+      providerId: editing.providerId,
+      label: editing.label.trim() || editing.providerId,
+      baseUrl: editing.baseUrl.trim(),
+      apiFormat: editing.apiFormat,
+      models: editing.models,
+      sharedModels: editing.models,
+      ...(editing.apiKey.trim() === "" ? {} : { apiKey: editing.apiKey.trim() }),
+      ...(providersRevision === undefined ? {} : { revision: providersRevision }),
+    })
+    setProviderBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "ok") {
+      setProviders(r.value.providers)
+      setProvidersRevision(r.value.revision)
+    }
+    setEditing(null)
+    setNotice("Provider updated. VoxLoom reloads the model configuration automatically.")
+    await refresh()
+    onModelChanged()
+  }
+
+  const deleteProvider = async (providerId: string): Promise<void> => {
+    if (botId === null) return
+    setProviderBusyId(providerId); setConfirmDeleteId(null); setError(null); setNotice(null)
+    const r = await window.flybots.removeProvider(botId, providerId)
+    setProviderBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "ok") {
+      setProviders(r.value.providers)
+      setProvidersRevision(r.value.revision)
+    }
+    if (editing?.providerId === providerId) setEditing(null)
+    setNotice(`Deleted provider “${providerId}”.`)
     await refresh()
     onModelChanged()
   }
@@ -118,6 +215,100 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
           </ul>
         )}
       </section>
+
+      {providers !== null && providersUnsupported === null && (
+        <section className="card" aria-label="Model providers">
+          <p className="card-title">Model providers ({providers.length})</p>
+          <p className="muted">Refresh and test a provider using its saved API key, choose which models to expose, or delete a provider.</p>
+          {providers.length === 0 && <p className="muted">No providers configured yet.</p>}
+          {providers.length > 0 && (
+            <ul className="bot-list">
+              {providers.map((p) => {
+                const isEditing = editing?.providerId === p.providerId
+                const busy = providerBusyId === p.providerId
+                const allCandidateModels = isEditing
+                  ? [...new Set([...editing.models, ...(editing.discovered?.status === "listed" ? editing.discovered.models : [])])]
+                  : p.models
+                return (
+                  <li className="card" key={p.providerId}>
+                    <p className="card-title">
+                      {p.label} <span className="chip">{p.apiFormat}</span>
+                      {p.apiKeyConfigured && <span className="chip">Key saved</span>}
+                    </p>
+                    <p className="muted">{p.providerId} · {p.baseUrl}</p>
+                    <p className="muted">Models ({p.models.length}): {p.models.join(", ") || "none"}</p>
+                    <div className="choices">
+                      <button type="button" disabled={busy} onClick={() => { void testAndRefreshProvider(p) }}>
+                        {busy ? "Testing…" : "Refresh & test"}
+                      </button>
+                      <button type="button" disabled={busy} onClick={() => { if (isEditing) setEditing(null); else startEdit(p) }}>
+                        {isEditing ? "Close editor" : "Edit / models"}
+                      </button>
+                      {confirmDeleteId === p.providerId ? (
+                        <>
+                          <button type="button" className="danger" disabled={busy} onClick={() => { void deleteProvider(p.providerId) }}>Confirm delete</button>
+                          <button type="button" disabled={busy} onClick={() => setConfirmDeleteId(null)}>Cancel</button>
+                        </>
+                      ) : (
+                        <button type="button" className="quiet" disabled={busy} onClick={() => setConfirmDeleteId(p.providerId)}>Delete</button>
+                      )}
+                    </div>
+                    {isEditing && (
+                      <div className="form" style={{ marginTop: "10px" }}>
+                        <label className="field">
+                          <span>Label</span>
+                          <input type="text" value={editing.label} disabled={busy} onChange={(e) => setEditing({ ...editing, label: e.target.value })} />
+                        </label>
+                        <label className="field">
+                          <span>Base URL</span>
+                          <input type="text" value={editing.baseUrl} disabled={busy} onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })} />
+                        </label>
+                        <label className="field">
+                          <span>API format</span>
+                          <select value={editing.apiFormat} disabled={busy} onChange={(e) => setEditing({ ...editing, apiFormat: e.target.value as ProviderView["apiFormat"] })}>
+                            <option value="openai">openai</option>
+                            <option value="openai-responses">openai-responses</option>
+                            <option value="anthropic">anthropic</option>
+                          </select>
+                        </label>
+                        <label className="field">
+                          <span>New API key (optional — leave blank to keep existing)</span>
+                          <input type="password" value={editing.apiKey} disabled={busy} autoComplete="off" spellCheck={false} onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })} />
+                        </label>
+                        {editing.discovered !== null && editing.discovered.status !== "listed" && (
+                          <p className="note warn" role="status">{editing.discovered.message}</p>
+                        )}
+                        <p className="card-title">Select models ({editing.models.length} selected)</p>
+                        <div className="choices">
+                          {allCandidateModels.map((id) => {
+                            const checked = editing.models.includes(id)
+                            return (
+                              <label key={id} className="toggle">
+                                <input type="checkbox" checked={checked} disabled={busy} onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...editing.models, id]
+                                    : editing.models.filter((m) => m !== id)
+                                  setEditing({ ...editing, models: next })
+                                }} />
+                                <span>{id}</span>
+                              </label>
+                            )
+                          })}
+                        </div>
+                        <div className="choices">
+                          <button type="button" className="primary" disabled={busy || editing.models.length === 0 || editing.baseUrl.trim() === ""} onClick={() => { void saveProvider() }}>
+                            {busy ? "Saving…" : "Save provider"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </section>
+      )}
 
       {canDiscoverLocal && (
         <section className="card" aria-label="Local models">

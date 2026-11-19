@@ -477,3 +477,17 @@ export interface ImeAssetView {
   bytes: Uint8Array
   sha256: string
 }
+
+export interface ProviderView {
+  providerId: string
+  label: string
+  baseUrl: string
+  apiFormat: "openai" | "openai-responses" | "anthropic"
+  apiKeyConfigured: boolean
+  models: string[]
+  sharedModels: string[]
+}
+
+export type ProvidersListOutcome =
+  | { status: "ok"; revision: number; providers: ProviderView[] }
+  | { status: "unsupported"; reason: string }
