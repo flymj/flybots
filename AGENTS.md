@@ -19,8 +19,10 @@ model, the IPC surface or how credentials are held.
   window is served, and is never stored, logged, echoed or sent to any other
   window.
 - The app never embeds or imports VoxLoom source. It starts the `voxloom`
-  binary (`voxloom up --exit-with-parent --json`) or attaches to one already
-  running, and stops only a sidecar it started itself. A VoxLoom bundled in the package is started only after its sha256
+  binary (`voxloom up --exit-with-parent --json`) and stops only a sidecar it started itself. The VoxLoom bundled in
+  the package is always the one in use: it is started in Flybots' own data directory (`<userData>/voxloom`, unless the
+  user chose one) and never traded for a VoxLoom the system already runs. Only a build without a bundled VoxLoom
+  (running from source, `voxloomBin`) attaches to one already running. A VoxLoom bundled in the package is started only after its sha256
   matches its manifest; a mismatch is refused, never skipped.
 - A VoxLoom on a server the user added (`src/main/servers.ts`, `src/main/remote.ts`) is reached only through the user's own
   `ssh`, which never prompts (`BatchMode`). It is started only after the server's `sha256sum` printed the checksum of the

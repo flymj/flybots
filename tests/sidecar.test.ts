@@ -80,6 +80,41 @@ describe("SidecarManager", () => {
     } finally { foreign.kill("SIGKILL") }
   })
 
+  test("the packaged VoxLoom is always started, in Flybots' own data directory, whatever else runs on the system", async () => {
+    const dir = tempDir()
+    const args = join(dir, "args")
+    const bin = script(dir, "voxloom", `echo "$@" > ${args}\necho '${READY}'\ncat >/dev/null`)
+    const bundled = () => ({ ok: true as const, path: bin, version: "1.2.3" })
+    const foreign = spawn("sleep", ["30"], { stdio: "ignore" })
+    try {
+      // A VoxLoom service is running and discoverable: it is neither used nor touched.
+      const m = manager(dir, undefined, { bundled, ownDataDir: join(dir, "own") }, () => endpointFile("http://127.0.0.1:5555", foreign.pid))
+      const view = await m.start()
+      expect(view).toMatchObject({ state: "running", bundled: { version: "1.2.3" } })
+      expect(m.origin).toBe("http://127.0.0.1:4321")
+      expect(m.dataDir).toBe(join(dir, "own"))
+      expect(readFileSync(args, "utf8").trim()).toBe(`--data-dir ${join(dir, "own")} up --exit-with-parent --json --port 0`)
+      expect(m.cliCommand(["endpoint"])).toEqual({ file: bin, args: ["--data-dir", join(dir, "own"), "endpoint"] })
+      await m.stop()
+      expect(alive(foreign.pid!)).toBe(true)
+      // A data directory the user chose wins over Flybots' own.
+      const chosen = manager(dir, undefined, { bundled, ownDataDir: join(dir, "own"), dataDir: join(dir, "chosen") })
+      await chosen.start()
+      expect(readFileSync(args, "utf8").trim()).toBe(`--data-dir ${join(dir, "chosen")} up --exit-with-parent --json --port 0`)
+      await chosen.stop()
+    } finally { foreign.kill("SIGKILL") }
+  })
+
+  test("the packaged VoxLoom never attaches to whoever holds its directory: exit 7 is retried, then a failure that says what to do", async () => {
+    const dir = tempDir()
+    const bin = script(dir, "voxloom", `echo '{"event":"already_running","origin":"http://127.0.0.1:5556","pid":9}'\nexit 7`)
+    const m = manager(dir, undefined, { bundled: () => ({ ok: true as const, path: bin, version: null }), ownDataDir: join(dir, "own") }, () => endpointFile("http://127.0.0.1:5556"))
+    const view = await m.start()
+    expect(view.state).toBe("failed")
+    expect(view.reason).toContain(`Another program is using Flybots' data directory (${join(dir, "own")})`)
+    expect(m.origin).toBeNull()
+  })
+
   test("already_running (exit 7) attaches once the other instance's endpoint file is readable", async () => {
     const dir = tempDir()
     const bin = script(dir, "voxloom", `echo '{"event":"already_running","origin":"http://127.0.0.1:5556","pid":9}'\nexit 7`)

@@ -151,7 +151,7 @@ const desktop: DesktopHooks = {
 }
 
 const core: Core = createCore({
-  sidecar: { binSetting: settings.voxloomBin, dataDir, bundled: bundledVoxloom, env: {
+  sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), bundled: bundledVoxloom, env: {
     ...process.env,
     ...(a2aIdentity === null ? {} : {
       VOXLOOM_PERSONAL_A2A_ORIGIN: a2aIdentity.origin,

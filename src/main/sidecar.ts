@@ -4,6 +4,8 @@
 // States (SidecarStateName): not_installed | starting | attached | running | already_running_elsewhere |
 // failed(reason) | stopped. Rules that matter:
 //  - a server this manager did not start is `attached` and is never stopped, not even on quit;
+//  - the VoxLoom packaged with the app is Flybots' own engine: it is always started, never attached to, and keeps its
+//    data in Flybots' own directory, so a VoxLoom service the system already runs neither replaces it nor blocks it;
 //  - the child we start holds a piped stdin open: `voxloom up --exit-with-parent` exits when it closes, so the sidecar
 //    cannot outlive the app even if the app is killed;
 //  - stdout is parsed line by line; only JSON `ready` / `already_running` events count, other lines are ignored;
@@ -16,7 +18,7 @@ import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/vox
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { isLoopbackOrigin, lastLine } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
-import { freePort as netFreePort, prepareRemote, remoteCommand, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
+import { freePort as netFreePort, prepareRemote, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -38,6 +40,11 @@ export interface SidecarConfig {
   /** Data directory (setting or FLYBOTS_VOXLOOM_DATA_DIR); undefined lets VoxLoom use its default. */
   dataDir?: string | undefined
   env: Readonly<Record<string, string | undefined>>
+  /**
+   * Where the VoxLoom packaged with the app keeps its data when the user chose no data directory. It is Flybots' own, apart
+   * from VoxLoom's default directory, so another VoxLoom on this system (a service, a terminal) is a different instance.
+   */
+  ownDataDir?: string | undefined
   /** The VoxLoom packaged with the app: checked (checksum against its manifest) when the resolver reaches it; null when none is bundled. */
   bundled?: (() => BundledCheck | null) | undefined
   readyTimeoutMs?: number
@@ -181,7 +188,10 @@ export class SidecarManager {
   /** The resolved `voxloom` binary, once found. */
   get binary(): string | null { return this.#binary }
   /** The local data directory in use; none when VoxLoom runs on a server (it uses its default there). */
-  get dataDir(): string | undefined { return this.#remote === null ? this.#config.dataDir : undefined }
+  get dataDir(): string | undefined {
+    if (this.#remote !== null) return undefined
+    return this.#config.dataDir ?? (this.#bundled !== null ? this.#config.ownDataDir : undefined)
+  }
   /** The server VoxLoom runs on, or null when it runs on this machine. */
   get remoteHost(): string | null { return this.#remote }
   get #remote(): string | null { return this.#config.remoteHost ?? null }
@@ -194,10 +204,11 @@ export class SidecarManager {
   cliCommand(words: readonly string[]): { file: string; args: string[] } | null {
     if (this.#remote === null) {
       if (this.#binary === null) return null
-      return { file: this.#binary, args: [...(this.#config.dataDir === undefined ? [] : ["--data-dir", this.#config.dataDir]), ...words] }
+      const dataDir = this.dataDir
+      return { file: this.#binary, args: [...(dataDir === undefined ? [] : ["--data-dir", dataDir]), ...words] }
     }
     if (this.#remoteBin === null) return null
-    const command = remoteCommand(this.#remoteBin, words)
+    const command = remoteCommand(this.#remoteBin, ["--data-dir", REMOTE_DATA_DIR, ...words])
     return command === null ? null : { file: this.#ssh, args: sshArgs(this.#remote, command) }
   }
   /** Whether a child process started by this manager is alive. */
@@ -313,13 +324,17 @@ export class SidecarManager {
     }
     this.#binary = resolved.path
     if (this.#remote !== null) { void this.#launchRemote(generation, this.#remote, resolved.path, note); return }
-    const endpoint = this.#endpoint()
-    if (endpoint !== null) { this.#attach(generation, endpoint); return }
+    // The packaged VoxLoom is always started: whatever else runs on this system is not what this app was shipped with.
+    if (this.#bundled === null) {
+      const endpoint = this.#endpoint()
+      if (endpoint !== null) { this.#attach(generation, endpoint); return }
+    }
     this.#spawnChild(generation, resolved.path)
   }
 
   #endpoint(): Endpoint | null {
-    const found = this.#readEndpoint(this.#config.dataDir === undefined ? {} : { dataDir: this.#config.dataDir })
+    const dataDir = this.dataDir
+    const found = this.#readEndpoint(dataDir === undefined ? {} : { dataDir })
     return found !== null && isLoopbackOrigin(found.origin) ? found : null
   }
 
@@ -362,7 +377,7 @@ export class SidecarManager {
     try { port = await this.#freePort() } catch { if (generation === this.#generation) this.#set({ state: "failed", reason: "No free local port could be found for the connection to the server." }); return }
     if (generation !== this.#generation) return
     // The same number on both sides: the origin the server reports is the origin this machine calls.
-    const command = remoteCommand(remoteBin, ["up", "--exit-with-parent", "--json", "--port", String(port)])
+    const command = remoteCommand(remoteBin, ["--data-dir", REMOTE_DATA_DIR, "up", "--exit-with-parent", "--json", "--port", String(port)])
     if (command === null) { this.#set({ state: "failed", reason: "The path of the engine on the server is not a plain path." }); return }
     const forward = ["-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`]
     this.#spawnChild(generation, this.#ssh, sshArgs(host, command, forward), { host, expectOrigin: `http://127.0.0.1:${port}` })
@@ -370,7 +385,8 @@ export class SidecarManager {
 
   #spawnChild(generation: number, binary: string, remoteArgs?: string[], remote?: { host: string; expectOrigin: string }): void {
     // `--data-dir` is a global option of voxloom and comes before the subcommand.
-    const args = remoteArgs ?? [...(this.#config.dataDir === undefined ? [] : ["--data-dir", this.#config.dataDir]), "up", "--exit-with-parent", "--json", "--port", "0"]
+    const dataDir = this.dataDir
+    const args = remoteArgs ?? [...(dataDir === undefined ? [] : ["--data-dir", dataDir]), "up", "--exit-with-parent", "--json", "--port", "0"]
     let child: ChildProcess
     try {
       child = this.#spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...this.#config.env } as NodeJS.ProcessEnv, windowsHide: true, shell: false })
@@ -434,6 +450,8 @@ export class SidecarManager {
       if (!ready && code === 7) {
         // On a server there is no discovery file to read from here: the instance that runs there belongs to another Flybots (or a terminal).
         if (remote !== undefined) { this.#set({ state: "already_running_elsewhere" }); return }
+        // The packaged engine is never traded for the instance that holds its directory (a Flybots that is still closing, usually): try again, then say so.
+        if (this.#bundled !== null) { this.#failed(generation, `Another program is using Flybots' data directory${dataDir === undefined ? "" : ` (${dataDir})`}. Close the other Flybots, or whatever runs VoxLoom there, then retry.`); return }
         void this.#alreadyRunning(generation)
         return
       }

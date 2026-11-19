@@ -1,7 +1,7 @@
 Flybots for Linux (x64)
 
 Install for your user (no sudo):   ./install.sh
-Remove it again:                   ./uninstall.sh   (your settings in ~/.config/Flybots and VoxLoom data in ~/.voxloom stay)
+Remove it again:                   ./uninstall.sh   (your settings and bots in ~/.config/Flybots stay; ~/.voxloom is never touched)
 Or run it from here:               ./flybots        (not flybots-bin)
 
 - install.sh puts the app in ~/.local/share/flybots/<version>, a link in ~/.local/bin/flybots and a menu entry in

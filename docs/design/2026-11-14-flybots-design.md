@@ -38,8 +38,8 @@ Renderer (sandboxed, no Node): chat window · quick-ask window
 
 - **Sidecar.** On start the main process looks for `voxloom` (setting, then
   `FLYBOTS_VOXLOOM_BIN`, then the binary bundled in the package after its sha256 is checked against its manifest, then PATH). It reads the discovery file through the
-  SDK; if a server is already running it attaches and never stops it.
-  Otherwise it spawns `voxloom up --exit-with-parent --json` with a piped
+  SDK; if a server is already running it attaches and never stops it (only when the binary is not the bundled one:
+  see F10 below). Otherwise it spawns `voxloom up --exit-with-parent --json` with a piped
   stdin, waits (bounded) for the ready line, and restarts it with backoff if
   it dies. Missing binary, a refused start and a missing model are explicit
   states shown in the UI with the action that fixes them.
@@ -93,6 +93,7 @@ beyond React.
 | F7 | **Done** (2026-11-18). A model choice in the New Agent dialog and the conversation header (VoxLoom `GET /models`), and the first-run welcome |
 | F8 | **Done** (2026-11-18). One long-term conversation per Agent instead of a conversation list; with VoxLoom (branch `flybots-chat-skills-mcp`): skills, plugin folders and the account library installed from chat |
 | F9 | **Done; real ssh UNVERIFIED** (2026-11-19; exercised against a fake `ssh` only). Servers: bots that run on another machine reached over password-less ssh |
+| F10 | **Done** (2026-11-19). The packaged app always runs its bundled VoxLoom, in its own data directory, whatever else runs on the system |
 | F3 | **Done on Linux; macOS package UNVERIFIED** (written from the family's working setup, built only as far as electron-builder's unsigned `.app` could be on Linux; never run or signed on macOS). Linux tar.gz with launcher, install/uninstall and a bundled VoxLoom as an input; launch at login; bundle import/export UI |
 
 ## Implementation notes (F2)
@@ -337,3 +338,23 @@ kind, checksum mismatch, foreign ready line, exit 7, add/confirm/remove, saved s
 VoxLoom on a second machine, csh/fish as the remote login shell, the UI under Electron.
 Not done: attaching to an engine another Flybots runs there; removing old engine copies under `~/.flybots/voxloom/`;
 a server that needs a port, a jump host or an IPv6 literal other than through `~/.ssh/config`; a working directory choice.
+
+## Implementation notes (F10): the packaged app always runs its bundled VoxLoom
+
+A machine may already run a VoxLoom (a team service, one in a terminal). Before F10 the app attached to whatever held
+VoxLoom's default data directory: a server with other features (no A2A), another owner, another lifetime. Now, when the
+binary in use is the bundled one (`SidecarManager`, `#bundled`):
+
+- it is always started and never attached to: the discovery file is not read, and `voxloom up` exiting 7 is retried with
+  the usual backoff (a Flybots that is still closing) and then fails with "Another program is using Flybots' data
+  directory (…)" instead of adopting the other instance;
+- its data directory is the user's choice (setting, `FLYBOTS_VOXLOOM_DATA_DIR`) or else Flybots' own,
+  `<userData>/voxloom` (`ownDataDir`), so it cannot collide with a VoxLoom on the default directory. The key holder and the
+  fix commands in the UI name the same directory;
+- an engine on a server (F9) likewise keeps its data in `~/.flybots/data` there, apart from a VoxLoom that machine runs.
+
+A build without a bundled VoxLoom (from source, `voxloomBin`, PATH) behaves as before, attach included. Consequence for
+an existing packaged install: bots and models made before F10 are in `~/.voxloom`; setting *Data directory* to it brings
+them back. Nothing is migrated or copied (that directory may belong to a live service).
+Verified: `tests/sidecar.test.ts` (a discoverable foreign server is neither used nor stopped; own directory; chosen
+directory wins; exit 7), `tests/remote.test.ts`. Not verified: the packaged app next to a real VoxLoom service.

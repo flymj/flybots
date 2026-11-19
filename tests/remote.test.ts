@@ -36,6 +36,7 @@ function world(engineBody?: string) {
     `mkdir -p ${home} && cd ${home} && exec sh -c "$*"`,
   ].join("\n"))
   const engine = script(join(dir, "local"), "voxloom", engineBody ?? [
+    `[ "$1" = --data-dir ] && shift 2`,
     `if [ "$1" = endpoint ]; then echo '{"origin":"'"$(cat ${dir}/origin)"'","account":{"accountId":"acc-1"},"token":"${TOKEN}"}'; exit 0; fi`,
     `port=0; while [ $# -gt 0 ]; do [ "$1" = --port ] && port="$2"; shift; done`,
     `echo $$ > ${pidFile}`,
@@ -85,7 +86,7 @@ describe("SidecarManager on a server", () => {
     expect(m.dataDir).toBeUndefined() // the local data directory means nothing there
     expect(views.some((v) => v.state === "starting" && v.step === "installing")).toBe(true)
     expect(hashFile(join(w.home, remoteBinaryPath(sha))).sha256).toBe(sha)
-    expect(w.commands().at(-1)).toBe(`devbox: exec ${remoteBinaryPath(sha)} up --exit-with-parent --json --port 45111`)
+    expect(w.commands().at(-1)).toBe(`devbox: exec ${remoteBinaryPath(sha)} --data-dir .flybots/data up --exit-with-parent --json --port 45111`)
 
     const keys = new KeyHolder({ command: (words) => m.cliCommand(words), env: { PATH: "/usr/bin:/bin" } })
     expect(await keys.refresh()).toMatchObject({ ok: true, key: { origin: "http://127.0.0.1:45111", token: TOKEN } })
@@ -128,7 +129,7 @@ describe("SidecarManager on a server", () => {
     const view = await new SidecarManager(w.config("devbox"), { hash: () => ({ sha256: "0".repeat(64), size: 1 }) }).start()
     expect(view.state).toBe("failed")
     expect(view.reason).toContain("does not match its checksum")
-    expect(w.commands().some((line) => line.includes(" up "))).toBe(false)
+    expect(w.commands().some((line) => line.includes(" up --exit"))).toBe(false)
   })
 
   test("a ready line for another port is not ours; an engine already in use there is said so", async () => {
@@ -145,7 +146,7 @@ describe("SidecarManager on a server", () => {
     const w = world()
     const m = new SidecarManager({ ...w.config("devbox"), binSetting: undefined, env: { PATH: "/usr/bin:/bin", FLYBOTS_REMOTE_VOXLOOM_BIN: w.engine } }, { freePort: async () => 45_114 })
     expect((await m.start()).state).toBe("running")
-    expect(w.commands()).toEqual([`devbox: exec ${w.engine} up --exit-with-parent --json --port 45114`])
+    expect(w.commands()).toEqual([`devbox: exec ${w.engine} --data-dir .flybots/data up --exit-with-parent --json --port 45114`])
     await m.stop()
   })
 })

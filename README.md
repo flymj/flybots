@@ -1,7 +1,7 @@
 # Flybots
 
 Desktop app for talking to your personal agents. It is an Electron shell around a local [VoxLoom](../voxloom): it
-starts VoxLoom as a sidecar (or attaches to one that already runs) and speaks to it only through the published Agent API,
+starts its own VoxLoom as a sidecar and speaks to it only through the published Agent API,
 via the vendored `@voxloom/agent-client`. The window lists your Agents and their conversations and streams answers,
 questions, approvals and cancellation. The design is in `docs/design/2026-11-14-flybots-design.md`; the binding rules are
 in `AGENTS.md`.
@@ -28,6 +28,13 @@ The app's own files live in its user-data directory (`~/.config/Flybots` on Linu
 `settings.json` holds `voxloomBin`, `dataDir`, `bots` (`{id, name, agentUrl}`), `quickAskShortcut` and the quick-ask memory.
 `FLYBOTS_VOXLOOM_DATA_DIR` / `FLYBOTS_VOXLOOM_BIN` are used when the setting is absent. The VoxLoom binary is looked up as:
 setting, `FLYBOTS_VOXLOOM_BIN`, the bundled one (checksum verified), `voxloom` on `PATH`.
+
+The packaged app always runs the VoxLoom it was shipped with, whether or not another VoxLoom (a service, one in a
+terminal) already runs on the system: it keeps its bots and models in its own directory (`voxloom/` under the user-data
+directory, unless a data directory is set) and leaves VoxLoom's default `~/.voxloom` alone. A package from before this
+kept them in `~/.voxloom`; to keep using those, set *Data directory* in Settings to `~/.voxloom` (nothing else may be
+running VoxLoom there). Only without a bundled VoxLoom (running from source, or with `voxloomBin` set) does the app
+attach to a VoxLoom that already runs on the data directory.
 
 ## What it does
 

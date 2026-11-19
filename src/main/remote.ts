@@ -29,6 +29,9 @@ const SAFE_WORD = /^[A-Za-z0-9_./=:-]{1,512}$/u
 /** Where a VoxLoom with this checksum lives on the server, relative to the home directory (where ssh starts a command). */
 export const remoteBinaryPath = (sha256: string): string => `.flybots/voxloom/${sha256.slice(0, 16)}/voxloom`
 
+/** Where the engine keeps its data on the server (relative to the home directory): Flybots' own, apart from a VoxLoom that machine may already run. */
+export const REMOTE_DATA_DIR = ".flybots/data"
+
 export function sshArgs(host: string, command: string, extra: readonly string[] = []): string[] {
   return [...SSH_OPTIONS, ...extra, host, command]
 }

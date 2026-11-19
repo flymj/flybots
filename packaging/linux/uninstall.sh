@@ -19,4 +19,4 @@ if [ -f "$ENTRY" ] && grep -q "^Exec=\"$APP/flybots\"" "$ENTRY"; then rm -f "$EN
 if [ -f "$AUTOSTART" ] && grep -q "^Exec=\"$APP/flybots\"" "$AUTOSTART"; then rm -f "$AUTOSTART"; echo "Removed $AUTOSTART"; fi
 if [ -d "$APP" ]; then rm -rf "$APP"; echo "Removed $APP"; fi
 rmdir "$DATA/flybots" 2>/dev/null || true
-echo "Flybots $VERSION is removed. Your settings (~/.config/Flybots) and VoxLoom data (~/.voxloom) were left alone."
+echo "Flybots $VERSION is removed. Your settings and bots (~/.config/Flybots) and ~/.voxloom were left alone."
