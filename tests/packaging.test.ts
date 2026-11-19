@@ -271,6 +271,9 @@ describe("the Linux launcher", () => {
     const { result, home } = run({ FLYBOTS_NO_SANDBOX: "1" })
     expect(result.stdout).toContain("ARGS:--no-sandbox --hidden x y")
     expect(result.stderr).toContain("--no-sandbox")
-    expect(readFileSync(join(home, ".config", "Flybots", "desktop.log"), "utf8")).toContain("FLYBOTS_NO_SANDBOX=1")
+    const log = readFileSync(join(home, ".config", "Flybots", "desktop.log"), "utf8")
+    expect(log).toContain("Chromium sandbox disabled")
+    // Where the system already locks the sandbox (root, AppArmor, disabled userns) the launcher logs that reason first.
+    if (!sandboxLocked()) expect(log).toContain("FLYBOTS_NO_SANDBOX=1")
   })
 })

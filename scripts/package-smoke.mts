@@ -95,7 +95,11 @@ try {
     check(listed.ok === true && listed.value.status === "listed" && listed.value.models.length === 0, "the bundled VoxLoom lists its models, and there are none yet")
     await providerSetup.click()
     await first.page.waitForSelector("[role=dialog][aria-modal=true] input", { timeout: 30_000 })
-    check((await first.page.locator("[role=dialog][aria-modal=true] input[type=password]").count()) === 0, "the welcome's button opens the Add a model provider form, which never asks for the key in the page")
+    // The stored provider key is collected in the secure-input window, never here. The form may show one optional,
+    // unsaved key used only to list models (discoverProviderModels); no other password field belongs in the page.
+    const dialogPasswords = first.page.locator("[role=dialog][aria-modal=true] input[type=password]")
+    const discoveryKeyOnly = first.page.locator('[role=dialog][aria-modal=true] input[type=password][placeholder="Used only to fetch /models below; not saved here"]')
+    check((await dialogPasswords.count()) === (await discoveryKeyOnly.count()), "the welcome's button opens the Add a model provider form, which never asks for the stored key in the page")
     await first.page.locator("[role=dialog][aria-modal=true] input").first().focus()
     await first.page.keyboard.press("Escape")
     await first.page.waitForSelector("[role=dialog][aria-modal=true]", { state: "detached", timeout: 10_000 })
