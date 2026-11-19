@@ -44,7 +44,7 @@ function world(engineBody?: string) {
     `echo '{"event":"ready","origin":"http://127.0.0.1:'"$port"'","pid":1,"executor":"connected","model":"missing","agent":"Assistant"}'`,
     `cat >/dev/null`,
   ].join("\n"))
-  const config = (host: string, extra: Partial<SidecarConfig> = {}): SidecarConfig => ({ binSetting: engine, env: { PATH: "/usr/bin:/bin" }, remoteHost: host, sshBin: ssh, ...fast, ...extra })
+  const config = (host: string, extra: Partial<SidecarConfig> = {}): SidecarConfig => ({ binSetting: engine, env: { PATH: "/usr/bin:/bin:/sbin" }, remoteHost: host, sshBin: ssh, ...fast, ...extra })
   const commands = (): string[] => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [])
   return { dir, home, engine, ssh, config, commands, pid: () => Number(readFileSync(pidFile, "utf8")) }
 }
@@ -88,7 +88,7 @@ describe("SidecarManager on a server", () => {
     expect(hashFile(join(w.home, remoteBinaryPath(sha))).sha256).toBe(sha)
     expect(w.commands().at(-1)).toBe(`devbox: exec ${remoteBinaryPath(sha)} --data-dir .flybots/data up --exit-with-parent --json --port 45111`)
 
-    const keys = new KeyHolder({ command: (words) => m.cliCommand(words), env: { PATH: "/usr/bin:/bin" } })
+    const keys = new KeyHolder({ command: (words) => m.cliCommand(words), env: { PATH: "/usr/bin:/bin:/sbin" } })
     expect(await keys.refresh()).toMatchObject({ ok: true, key: { origin: "http://127.0.0.1:45111", token: TOKEN } })
 
     const pid = w.pid()
@@ -144,7 +144,7 @@ describe("SidecarManager on a server", () => {
 
   test("FLYBOTS_REMOTE_VOXLOOM_BIN names an engine already on the server: nothing is copied", async () => {
     const w = world()
-    const m = new SidecarManager({ ...w.config("devbox"), binSetting: undefined, env: { PATH: "/usr/bin:/bin", FLYBOTS_REMOTE_VOXLOOM_BIN: w.engine } }, { freePort: async () => 45_114 })
+    const m = new SidecarManager({ ...w.config("devbox"), binSetting: undefined, env: { PATH: "/usr/bin:/bin:/sbin", FLYBOTS_REMOTE_VOXLOOM_BIN: w.engine } }, { freePort: async () => 45_114 })
     expect((await m.start()).state).toBe("running")
     expect(w.commands()).toEqual([`devbox: exec ${w.engine} --data-dir .flybots/data up --exit-with-parent --json --port 45114`])
     await m.stop()
