@@ -3,39 +3,38 @@ import type { AppStatus } from "../../shared/model.ts"
 import { modelFixCommand } from "./failure.ts"
 
 export type Tone = "ok" | "busy" | "warn" | "bad"
-export interface StatusLine { tone: Tone; text: string; detail?: string; /** A command the user can copy. */ command?: string; retry: boolean; openConsole: boolean; /** The line offers the in-app Add a model button. */ addModel?: boolean }
+export interface StatusLine { tone: Tone; text: string; detail?: string; /** A command the user can copy. */ command?: string; retry: boolean; /** The line offers the in-app Add a model button. */ addModel?: boolean }
 
 /** `canAddModel`: this server can take a model from Flybots (capability `changeFields`); the no-model line then offers the button. */
 export function describeStatus(status: AppStatus | null, options: { canAddModel?: boolean } = {}): StatusLine {
-  if (status === null) return { tone: "busy", text: "Starting…", retry: false, openConsole: false }
+  if (status === null) return { tone: "busy", text: "Starting…", retry: false }
   const { sidecar } = status
-  const openConsole = status.consoleAvailable
   if (sidecar.remote !== undefined) return describeServer(status, sidecar.remote, options)
   switch (sidecar.state) {
     case "not_installed":
       return {
-        tone: "bad", text: "VoxLoom is not installed.", retry: true, openConsole: false,
+        tone: "bad", text: "VoxLoom is not installed.", retry: true,
         detail: `Install it so that \`voxloom\` is on your PATH, or set voxloomBin in settings.json (or FLYBOTS_VOXLOOM_BIN). Looked in: ${(sidecar.searched ?? []).join("; ")}.`,
       }
-    case "starting": return { tone: "busy", text: sidecar.reason === undefined ? "Starting VoxLoom…" : `Restarting VoxLoom (${sidecar.reason})…`, retry: false, openConsole: false }
-    case "failed": return { tone: "bad", text: "VoxLoom did not start.", ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true, openConsole: false }
-    case "already_running_elsewhere": return { tone: "warn", text: "Another VoxLoom holds this data directory but is not reachable yet.", detail: "Wait a moment, then retry.", retry: true, openConsole: false }
-    case "stopped": return { tone: "warn", text: "VoxLoom is stopped.", retry: true, openConsole: false }
+    case "starting": return { tone: "busy", text: sidecar.reason === undefined ? "Starting VoxLoom…" : `Restarting VoxLoom (${sidecar.reason})…`, retry: false }
+    case "failed": return { tone: "bad", text: "VoxLoom did not start.", ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true }
+    case "already_running_elsewhere": return { tone: "warn", text: "Another VoxLoom holds this data directory but is not reachable yet.", detail: "Wait a moment, then retry.", retry: true }
+    case "stopped": return { tone: "warn", text: "VoxLoom is stopped.", retry: true }
     case "attached":
     case "running": {
       // The packaged VoxLoom says so (its checksum was verified before it started): "VoxLoom (bundled 1.2.3) is running".
       const tag = sidecar.bundled === undefined ? "" : ` (bundled${sidecar.bundled.version === null ? "" : ` ${sidecar.bundled.version}`})`
       const where = sidecar.state === "attached" ? "Connected to the VoxLoom that is already running" : `VoxLoom${tag} is running`
-      if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true, openConsole }
+      if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true }
       const ready = sidecar.ready
       if (ready?.model === "missing") {
-        if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Add one here, or run this in a terminal. VoxLoom picks it up within a few seconds.", retry: false, openConsole, addModel: true }
-        return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false, openConsole }
+        if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Add one here, or run this in a terminal. VoxLoom picks it up within a few seconds.", retry: false, addModel: true }
+        return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false }
       }
       if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {
-        return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false, openConsole }
+        return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false }
       }
-      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false, openConsole }
+      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false }
     }
   }
 }
@@ -43,28 +42,27 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
 /** The same line for a bot that runs on a server: it names the server, never the engine, and never a command for this machine. */
 function describeServer(status: AppStatus, host: string, options: { canAddModel?: boolean }): StatusLine {
   const { sidecar } = status
-  const openConsole = status.consoleAvailable
   switch (sidecar.state) {
-    case "not_installed": return { tone: "bad", text: `Flybots has nothing to set ${host} up with.`, detail: "This Flybots was started without its engine. Install the packaged Flybots, then retry.", retry: true, openConsole: false }
+    case "not_installed": return { tone: "bad", text: `Flybots has nothing to set ${host} up with.`, detail: "This Flybots was started without its engine. Install the packaged Flybots, then retry.", retry: true }
     case "starting":
-      if (sidecar.step === "installing") return { tone: "busy", text: `Setting up ${host} (the first time takes a moment)…`, retry: false, openConsole: false }
-      return { tone: "busy", text: sidecar.reason === undefined ? `Connecting to ${host}…` : `Reconnecting to ${host} (${sidecar.reason})…`, retry: false, openConsole: false }
-    case "failed": return { tone: "bad", text: `${host} could not be used.`, ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true, openConsole: false }
-    case "already_running_elsewhere": return { tone: "warn", text: `Your bots on ${host} are already in use by another Flybots.`, detail: "Close the other Flybots (or the terminal that runs them there), then retry.", retry: true, openConsole: false }
-    case "stopped": return { tone: "warn", text: `Not connected to ${host}.`, retry: true, openConsole: false }
+      if (sidecar.step === "installing") return { tone: "busy", text: `Setting up ${host} (the first time takes a moment)…`, retry: false }
+      return { tone: "busy", text: sidecar.reason === undefined ? `Connecting to ${host}…` : `Reconnecting to ${host} (${sidecar.reason})…`, retry: false }
+    case "failed": return { tone: "bad", text: `${host} could not be used.`, ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true }
+    case "already_running_elsewhere": return { tone: "warn", text: `Your bots on ${host} are already in use by another Flybots.`, detail: "Close the other Flybots (or the terminal that runs them there), then retry.", retry: true }
+    case "stopped": return { tone: "warn", text: `Not connected to ${host}.`, retry: true }
     case "attached":
     case "running": {
       const where = `Connected to ${host}`
-      if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but it did not hand out its key.`, detail: "Retry; if it stays like this, remove the server and add it again.", retry: true, openConsole }
+      if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but it did not hand out its key.`, detail: "Retry; if it stays like this, remove the server and add it again.", retry: true }
       const ready = sidecar.ready
       if (ready?.model === "missing") {
-        if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Add one here. Each server keeps its own models.", retry: false, openConsole, addModel: true }
-        return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Add one in the Console.", retry: false, openConsole }
+        if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Add one here. Each server keeps its own models.", retry: false, addModel: true }
+        return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Update VoxLoom on that server (`voxloom update`) so Flybots can add a model.", retry: false }
       }
       if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {
-        return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false, openConsole }
+        return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false }
       }
-      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false, openConsole }
+      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false }
     }
   }
 }

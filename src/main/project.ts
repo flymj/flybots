@@ -1,7 +1,7 @@
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunActivity, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type ActivityItemView, type ActivityToolPhase, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type TurnView } from "../shared/model.ts"
+import { AgentApiError, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type ActivityItemView, type ActivityToolPhase, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -110,7 +110,7 @@ function detailOf(item: ApprovalInfo): ApprovalDetail | undefined {
 
 /** `host`: the Agent's own configuration and write-tier MCP calls; decidable here only when the server advertises `hostApprovals`. */
 function approvals(items: readonly ApprovalInfo[] | undefined, consoleOnly: boolean, host: boolean): ApprovalView[] {
-  // The typed detail and the item's own revision are for deciding here; where only the Console decides, the card keeps its older line.
+  // The typed detail and the item's own revision are for deciding here; older servers that omit `hostApprovals` cannot take decisions over Agent API.
   const typed = host && !consoleOnly
   return (Array.isArray(items) ? items : []).filter(pending).flatMap((item) => {
     const approvalId = str(item.approvalId, 128)
@@ -135,7 +135,7 @@ export function userInput(stored: string): string {
 }
 
 export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunViewModel {
-  // Without `hostApprovals` the Agent's own configuration and write-tier tools can only be decided in the Console (the server answers `confirmation_required`).
+  // Without `hostApprovals` the Agent's own configuration and write-tier tools cannot be decided over Agent API (the server answers `confirmation_required`).
   const consoleOnly = features.hostApprovals !== true
   return {
     runId: run.taskId,
@@ -172,18 +172,52 @@ function effortOf(agent: AgentInfo, ownAccountId: string | null): { thinkingEffo
   return {}
 }
 
+function stringIdList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: string[] = []
+  for (const item of raw.slice(0, 64)) {
+    const clean = str(item, 128)?.trim()
+    if (clean !== undefined && clean !== "" && !out.includes(clean)) out.push(clean)
+  }
+  return out
+}
+
 export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null): AgentView {
   const reason = str(agent.callable?.reason)
   const label = str(agent.ownerLabel)
+  const owned = ownAccountId !== null && agent.ownerAccountId === ownAccountId
+  const skills = owned ? stringIdList(agent.skills) : undefined
+  const mcpServers = owned ? stringIdList(agent.mcpServers) : undefined
+  const workspaceCount = owned && typeof agent.workspaceCount === "number" && Number.isSafeInteger(agent.workspaceCount) && agent.workspaceCount >= 0
+    ? agent.workspaceCount
+    : undefined
   return {
     ref: agent.ref, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: agent.name,
     ...(label === undefined ? {} : { ownerLabel: label }),
     enabled: agent.enabled === true,
-    owned: ownAccountId !== null && agent.ownerAccountId === ownAccountId,
+    owned,
     ...modelOf(agent, ownAccountId),
     ...effortOf(agent, ownAccountId),
     callable: agent.callable?.submitTask === true && agent.enabled === true,
     ...(reason === undefined ? {} : { callableReason: reason }),
+    ...(skills === undefined ? {} : { skills }),
+    ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(workspaceCount === undefined ? {} : { workspaceCount }),
+  }
+}
+
+export function toScheduleView(info: ScheduleInfo): ScheduleView {
+  const destKind = info.destination?.kind
+  const destinationKind: ScheduleView["destinationKind"] =
+    destKind === "task_page" || destKind === "agent_thread" || destKind === "conversation" ? destKind : "unknown"
+  return {
+    scheduleId: text(info.scheduleId, 128),
+    agentId: text(info.agentId, 128),
+    summary: text(info.summary, 300),
+    enabled: info.enabled === true,
+    nextRunAt: typeof info.nextRunAt === "string" && info.nextRunAt !== "" ? info.nextRunAt.slice(0, 64) : null,
+    destinationKind,
+    lastDeliveryOutcome: text(info.lastDeliveryOutcome, 200),
   }
 }
 

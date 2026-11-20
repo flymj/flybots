@@ -1,133 +1,197 @@
-// Main-process provider administration for the local VoxLoom instance. Uses the local loopback Console origin and
-// `console-token` (never exposed to the renderer) so the Models page can list, test/refresh, edit, and delete providers.
-import { readFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { join } from "node:path"
-import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { ProviderDiscoveryOutcome, ProvidersListOutcome, ProviderView } from "../shared/model.ts"
-import { LOCAL_VOXLOOM_ID } from "./backends.ts"
-import type { SidecarManager } from "./sidecar.ts"
+// Main-process provider administration via Agent API v1 and Changes tools.
+// Works uniformly for both local and remote SSH VoxLoom instances without ever reading local auth files or passing
+// plaintext API keys through the renderer on provider edits.
+import { AgentApiError, supportsChangeFields, supportsChanges, supportsProviders, type ProviderListResult, type ProviderSummary } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, ProviderView } from "../shared/model.ts"
+import type { BackendRegistry } from "./backends.ts"
+import type { ModelSetup } from "./model-setup.ts"
+import type { SecureInput } from "./secure-input.ts"
 
-interface ProvisionsResponse {
-  revision?: unknown
-  providers?: unknown
-  code?: unknown
-  message?: unknown
+export const UPDATE_MODEL_PROVIDER_TOOL = "update_model_provider"
+export const ROTATE_PROVIDER_KEY_TOOL = "rotate_model_provider_key"
+export const REMOVE_MODEL_PROVIDER_TOOL = "remove_model_provider"
+
+const NEEDS_NEWER_PROVIDERS = "Model provider management needs a newer VoxLoom (voxloom update)."
+const NOT_VOXLOOM_PROVIDERS = "Model provider management is only available for VoxLoom bots."
+const UPDATE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["provider", "label", "baseUrl", "apiFormat", "models", "sharedModels"])
+const REMOVE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["provider", "models", "defaultModel"])
+
+function toProviderView(row: ProviderSummary): ProviderView {
+  const apiFormat = row.apiFormat === "openai" || row.apiFormat === "openai-responses" || row.apiFormat === "anthropic" ? row.apiFormat : "openai"
+  return {
+    providerId: String(row.providerId),
+    label: String(row.label),
+    baseUrl: String(row.baseUrl),
+    apiFormat,
+    apiKeyConfigured: row.apiKeyConfigured === true,
+    models: Array.isArray(row.models) ? row.models.filter((m): m is string => typeof m === "string") : [],
+    sharedModels: Array.isArray(row.sharedModels) ? row.sharedModels.filter((m): m is string => typeof m === "string") : [],
+  }
 }
 
-function localConsoleCredentials(sidecar: SidecarManager, botId: string): { origin: string; token: string } | { unsupported: string } {
-  if (botId !== LOCAL_VOXLOOM_ID || sidecar.remoteHost !== null) {
-    return { unsupported: "Provider management is only available for the local VoxLoom instance." }
+function projectProviderList(result: ProviderListResult): ProvidersListOutcome {
+  return {
+    status: "ok",
+    revision: typeof result.revision === "number" && Number.isSafeInteger(result.revision) ? result.revision : 0,
+    providers: (Array.isArray(result.providers) ? result.providers : []).map(toProviderView),
   }
-  const origin = sidecar.origin
-  if (origin === null) {
-    return { unsupported: "VoxLoom is not running." }
-  }
-  const dir = sidecar.dataDir ?? join(homedir(), ".voxloom")
+}
+
+function isUnsupportedProviderAccess(error: unknown): error is AgentApiError {
+  return error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)
+}
+
+export async function listProviders(registry: BackendRegistry, botId: string): Promise<ProvidersListOutcome> {
+  if (registry.get(botId)?.kind === "a2a") return { status: "unsupported", reason: NOT_VOXLOOM_PROVIDERS }
   try {
-    const token = readFileSync(join(dir, "console-token"), "utf8").trim()
-    if (!/^[a-f0-9]{32,}$/u.test(token)) return { unsupported: "Local VoxLoom console token is not available." }
-    return { origin, token }
-  } catch {
-    return { unsupported: "Local VoxLoom console token is not available." }
+    return await registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsProviders(meta) || backend.providers === undefined) {
+        return { status: "unsupported", reason: NEEDS_NEWER_PROVIDERS }
+      }
+      return projectProviderList(await backend.providers())
+    })
+  } catch (error) {
+    if (isUnsupportedProviderAccess(error)) return { status: "unsupported", reason: error.message }
+    throw error
   }
 }
 
-function projectProviders(payload: ProvisionsResponse): ProvidersListOutcome {
-  if (!Number.isSafeInteger(payload.revision) || !Array.isArray(payload.providers)) {
-    throw new AgentApiError("internal_error", "VoxLoom returned an unexpected provisions payload.", 0)
-  }
-  const providers: ProviderView[] = payload.providers.flatMap((row) => {
-    if (row === null || typeof row !== "object") return []
-    const r = row as Record<string, unknown>
-    if (typeof r.providerId !== "string" || typeof r.label !== "string" || typeof r.baseUrl !== "string") return []
-    const apiFormat = r.apiFormat === "openai" || r.apiFormat === "openai-responses" || r.apiFormat === "anthropic" ? r.apiFormat : "openai"
-    const models = Array.isArray(r.models) ? r.models.filter((m): m is string => typeof m === "string") : []
-    const sharedModels = Array.isArray(r.sharedModels) ? r.sharedModels.filter((m): m is string => typeof m === "string") : models
-    return [{
-      providerId: r.providerId,
-      label: r.label,
-      baseUrl: r.baseUrl,
-      apiFormat,
-      apiKeyConfigured: r.apiKeyConfigured === true,
-      models,
-      sharedModels,
-    }]
+export async function discoverStoredProvider(registry: BackendRegistry, botId: string, providerId: string): Promise<ProviderDiscoveryOutcome> {
+  if (registry.get(botId)?.kind === "a2a") throw new AgentApiError("unsupported", NOT_VOXLOOM_PROVIDERS, 0)
+  return await registry.call(botId, async (backend) => {
+    const meta = await backend.meta()
+    if (!supportsProviders(meta) || backend.discoverProvider === undefined) {
+      throw new AgentApiError("unsupported", NEEDS_NEWER_PROVIDERS, 0)
+    }
+    const result = await backend.discoverProvider(providerId)
+    if (result.status === "listed") {
+      return { status: "listed", models: Array.isArray(result.models) ? result.models.filter((m): m is string => typeof m === "string") : [] }
+    }
+    if (result.status === "auth_required") return { status: "auth_required", message: String(result.message) }
+    return { status: "unreachable", message: String(result.message) }
   })
-  return { status: "ok", revision: payload.revision as number, providers }
-}
-
-async function callProvisions(creds: { origin: string; token: string }, path: string, init: { method: string; body?: unknown }): Promise<ProvisionsResponse> {
-  const response = await fetch(`${creds.origin}${path}`, {
-    method: init.method,
-    headers: {
-      authorization: `Bearer ${creds.token}`,
-      origin: creds.origin,
-      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    signal: AbortSignal.timeout(8_000),
-  })
-  const payload = (await response.json().catch(() => ({}))) as ProvisionsResponse
-  if (!response.ok) {
-    const msg = typeof payload.message === "string" ? payload.message : `VoxLoom returned HTTP ${response.status}.`
-    throw new AgentApiError(response.status === 404 ? "not_found" : response.status === 409 ? "conflict" : "invalid_request", msg, response.status)
-  }
-  return payload
-}
-
-export async function listProviders(sidecar: SidecarManager, botId: string): Promise<ProvidersListOutcome> {
-  const creds = localConsoleCredentials(sidecar, botId)
-  if ("unsupported" in creds) return { status: "unsupported", reason: creds.unsupported }
-  return projectProviders(await callProvisions(creds, "/api/admin/v1/provisions", { method: "GET" }))
-}
-
-export async function discoverStoredProvider(sidecar: SidecarManager, botId: string, providerId: string): Promise<ProviderDiscoveryOutcome> {
-  const creds = localConsoleCredentials(sidecar, botId)
-  if ("unsupported" in creds) throw new AgentApiError("unsupported", creds.unsupported, 0)
-  const res = await fetch(`${creds.origin}/api/admin/v1/provisions/providers/${encodeURIComponent(providerId)}/discover`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${creds.token}`, origin: creds.origin, "content-type": "application/json" },
-    body: "{}",
-    signal: AbortSignal.timeout(8_000),
-  })
-  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>
-  if (!res.ok) {
-    throw new AgentApiError(res.status === 404 ? "not_found" : "unavailable", typeof payload.message === "string" ? payload.message : `VoxLoom returned HTTP ${res.status}.`, res.status)
-  }
-  if (payload.status === "listed" && Array.isArray(payload.models)) {
-    return { status: "listed", models: payload.models.filter((m): m is string => typeof m === "string") }
-  }
-  if (payload.status === "auth_required" && typeof payload.message === "string") {
-    return { status: "auth_required", message: payload.message }
-  }
-  return { status: "unreachable", message: typeof payload.message === "string" ? payload.message : "Could not discover models." }
 }
 
 export async function updateProvider(
-  sidecar: SidecarManager,
-  botId: string,
-  input: { providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; apiKey?: string; revision?: number },
+  registry: BackendRegistry,
+  models: ModelSetup,
+  input: {
+    botId: string
+    providerId: string
+    label: string
+    baseUrl: string
+    apiFormat: "openai" | "openai-responses" | "anthropic"
+    models: string[]
+    sharedModels?: string[]
+    revision?: number
+  },
 ): Promise<ProvidersListOutcome> {
-  const creds = localConsoleCredentials(sidecar, botId)
-  if ("unsupported" in creds) return { status: "unsupported", reason: creds.unsupported }
-  return projectProviders(await callProvisions(creds, "/api/admin/v1/provisions/providers", {
-    method: "POST",
-    body: {
+  if (registry.get(input.botId)?.kind === "a2a") return { status: "unsupported", reason: NOT_VOXLOOM_PROVIDERS }
+  const outcome = await registry.call(input.botId, async (backend): Promise<ProvidersListOutcome> => {
+    const meta = await backend.meta()
+    if (!supportsProviders(meta) || !supportsChanges(meta) || !supportsChangeFields(meta) || backend.providers === undefined || backend.createChange === undefined || backend.decideChange === undefined) {
+      return { status: "unsupported", reason: NEEDS_NEWER_PROVIDERS }
+    }
+    const args: Record<string, unknown> = {
       providerId: input.providerId,
       label: input.label,
       baseUrl: input.baseUrl,
       apiFormat: input.apiFormat,
       models: input.models,
       ...(input.sharedModels === undefined ? {} : { sharedModels: input.sharedModels }),
-      ...(input.apiKey === undefined ? {} : { apiKey: input.apiKey }),
       ...(input.revision === undefined ? {} : { revision: input.revision }),
-    },
-  }))
+    }
+    const { change } = await backend.createChange({ tool: UPDATE_MODEL_PROVIDER_TOOL, args })
+    if (change.state === "pending") {
+      const noFields = !Array.isArray(change.fields) || change.fields.length === 0
+      const itemsOk = change.items.length > 0 && change.items.every((item) => UPDATE_ALLOWED_ITEM_KEYS.has(item.key))
+      if (change.tool !== UPDATE_MODEL_PROVIDER_TOOL || !noFields || !itemsOk) {
+        await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+        throw new AgentApiError("proposal_changed", "VoxLoom proposed something other than the provider update you asked for, so nothing was applied.", 0)
+      }
+      const decided = await backend.decideChange(change.changeId, { decision: "approve", digest: change.digest })
+      if (decided.state !== "applied") {
+        const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+        throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not apply the provider update (state: ${decided.state}).${why}`, 0)
+      }
+    } else if (change.state !== "applied" || change.tool !== UPDATE_MODEL_PROVIDER_TOOL) {
+      throw new AgentApiError(change.failure?.code ?? "not_applied", `VoxLoom did not apply the provider update (state: ${change.state}).`, 0)
+    }
+    return projectProviderList(await backend.providers())
+  })
+  if (outcome.status === "ok") await models.afterApplied(input.botId).catch(() => undefined)
+  return outcome
 }
 
-export async function removeProvider(sidecar: SidecarManager, botId: string, providerId: string): Promise<ProvidersListOutcome> {
-  const creds = localConsoleCredentials(sidecar, botId)
-  if ("unsupported" in creds) return { status: "unsupported", reason: creds.unsupported }
-  return projectProviders(await callProvisions(creds, `/api/admin/v1/provisions/providers/${encodeURIComponent(providerId)}`, { method: "DELETE" }))
+export async function rotateProviderKey(
+  registry: BackendRegistry,
+  secure: SecureInput,
+  botId: string,
+  providerId: string,
+  revision?: number,
+): Promise<ProviderRotateKeyOutcome> {
+  if (registry.get(botId)?.kind === "a2a") throw new AgentApiError("unsupported", NOT_VOXLOOM_PROVIDERS, 0)
+  const change = await registry.call(botId, async (backend) => {
+    const meta = await backend.meta()
+    if (!supportsProviders(meta) || !supportsChanges(meta) || !supportsChangeFields(meta) || backend.createChange === undefined) {
+      throw new AgentApiError("unsupported", NEEDS_NEWER_PROVIDERS, 0)
+    }
+    return (await backend.createChange({
+      tool: ROTATE_PROVIDER_KEY_TOOL,
+      args: { providerId, ...(revision === undefined ? {} : { revision }) },
+    })).change
+  })
+  if (
+    change.tool !== ROTATE_PROVIDER_KEY_TOOL ||
+    change.state !== "pending" ||
+    !Array.isArray(change.fields) ||
+    change.fields.length !== 1 ||
+    change.fields[0]?.name !== "apiKey" ||
+    change.fields[0].secret !== true
+  ) {
+    throw new AgentApiError("proposal_changed", "VoxLoom did not ask for the provider's API key securely. Try again.", 0)
+  }
+  const opened = secure.open(botId, change, "add_model", { legacyLabels: false })
+  return opened.status === "opened"
+    ? { status: "awaiting_key", changeId: change.changeId }
+    : { status: "busy", changeId: change.changeId, message: opened.message }
+}
+
+export async function removeProvider(
+  registry: BackendRegistry,
+  models: ModelSetup,
+  botId: string,
+  providerId: string,
+  revision?: number,
+): Promise<ProvidersListOutcome> {
+  if (registry.get(botId)?.kind === "a2a") return { status: "unsupported", reason: NOT_VOXLOOM_PROVIDERS }
+  const outcome = await registry.call(botId, async (backend): Promise<ProvidersListOutcome> => {
+    const meta = await backend.meta()
+    if (!supportsProviders(meta) || !supportsChanges(meta) || !supportsChangeFields(meta) || backend.providers === undefined || backend.createChange === undefined || backend.decideChange === undefined) {
+      return { status: "unsupported", reason: NEEDS_NEWER_PROVIDERS }
+    }
+    const { change } = await backend.createChange({
+      tool: REMOVE_MODEL_PROVIDER_TOOL,
+      args: { providerId, ...(revision === undefined ? {} : { revision }) },
+    })
+    if (change.state === "pending") {
+      const noFields = !Array.isArray(change.fields) || change.fields.length === 0
+      const itemsOk = change.items.length > 0 && change.items.every((item) => REMOVE_ALLOWED_ITEM_KEYS.has(item.key))
+      if (change.tool !== REMOVE_MODEL_PROVIDER_TOOL || !noFields || !itemsOk) {
+        await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+        throw new AgentApiError("proposal_changed", "VoxLoom proposed something other than removing this provider, so nothing was deleted.", 0)
+      }
+      const decided = await backend.decideChange(change.changeId, { decision: "approve", digest: change.digest })
+      if (decided.state !== "applied") {
+        const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+        throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not delete the provider (state: ${decided.state}).${why}`, 0)
+      }
+    } else if (change.state !== "applied" || change.tool !== REMOVE_MODEL_PROVIDER_TOOL) {
+      throw new AgentApiError(change.failure?.code ?? "not_applied", `VoxLoom did not delete the provider (state: ${change.state}).`, 0)
+    }
+    return projectProviderList(await backend.providers())
+  })
+  if (outcome.status === "ok") await models.afterApplied(botId).catch(() => undefined)
+  return outcome
 }

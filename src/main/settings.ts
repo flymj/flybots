@@ -8,7 +8,8 @@ import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl } from "../shared/agent-url.ts"
 import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
 import { parseRemoteHost } from "../shared/remote-host.ts"
-import type { QuickPrefs } from "../shared/model.ts"
+import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/network-settings.ts"
+import type { A2aSharingSettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
 
 /** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
 export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string }
@@ -32,6 +33,10 @@ export interface Settings {
   onboarding: string[]
   /** The icon picked for an Agent, by `botId|agentRef`. This app's own decoration: safe to lose (the default icon shows). */
   agentIcons: Record<string, string>
+  /** Proxy preference for VoxLoom (`system` inherits launch/shell env, `direct` strips proxy vars, `manual` sets them). */
+  proxy?: ProxySettings
+  /** Local A2A TLS listener preference (`enabled`, optional LAN/custom host, optional port). */
+  a2aSharing?: A2aSharingSettings
 }
 
 const MAX = 4_096
@@ -100,6 +105,22 @@ function parseAgentIcons(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(value).filter(([key, icon]) => key.length <= 400 && isAgentIcon(icon)).slice(-MAX_AGENT_ICONS)) as Record<string, string>
 }
 
+function parseProxy(value: unknown): ProxySettings | undefined {
+  const checked = checkProxySettings(value)
+  return checked.ok ? checked.value : undefined
+}
+
+function parseA2aSharing(value: unknown): A2aSharingSettings | undefined {
+  if (!isRecord(value) || typeof value.enabled !== "boolean") return undefined
+  const host = value.host === undefined ? { ok: true as const, value: undefined } : checkA2aHost(value.host)
+  const port = value.port === undefined ? { ok: true as const, value: undefined } : checkA2aPort(value.port)
+  return {
+    enabled: value.enabled,
+    ...(host.ok && host.value !== undefined ? { host: host.value } : {}),
+    ...(port.ok && port.value !== undefined ? { port: port.value } : {}),
+  }
+}
+
 export function parseSettings(text: string | null): Settings {
   let raw: unknown
   try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
@@ -108,6 +129,10 @@ export function parseSettings(text: string | null): Settings {
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
   if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
   if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut
+  const proxy = parseProxy(record.proxy)
+  if (proxy !== undefined) out.proxy = proxy
+  const a2aSharing = parseA2aSharing(record.a2aSharing)
+  if (a2aSharing !== undefined) out.a2aSharing = a2aSharing
   return out
 }
 

@@ -25,7 +25,7 @@ import { cleanup, tempDir } from "./helpers.ts"
 afterAll(cleanup)
 
 const status = (over: Partial<AppStatus> = {}): AppStatus => ({
-  sidecar: { state: "running", ready: { executor: "connected", model: "ready", agent: "Assistant" } }, login: "ok", consoleAvailable: true, dataDir: null,
+  sidecar: { state: "running", ready: { executor: "connected", model: "ready", agent: "Assistant" } }, login: "ok", dataDir: null,
   shortcut: { accelerator: DEFAULT_SHORTCUT, state: "registered" }, versions: { app: "0", sdk: "1.3.1", apiMajor: 1, apiRevision: 3 }, ...over,
 })
 

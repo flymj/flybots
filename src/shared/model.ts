@@ -38,19 +38,17 @@ export interface AppStatus {
   sidecar: SidecarView
   /** The VoxLoom key: `ok`, `not_logged_in` (a state, not a crash), or `unknown` before the first attempt. */
   login: "ok" | "not_logged_in" | "unknown"
-  /** Whether the app knows a safe Console URL to open (it never tells the renderer the URL). */
-  consoleAvailable: boolean
   /** Set when the user chose a data directory (setting or environment), so fix commands can name it. */
   dataDir: string | null
   /** The global quick-ask shortcut: whether the system accepted it (a failure is shown, never swallowed). */
   shortcut: ShortcutStatus
   versions: { app: string; sdk: string; apiMajor: number; apiRevision: number }
-  /** The same three facts for every server the user added, by bot id (absent: none). */
+  /** The same facts for every server the user added, by bot id (absent: none). */
   servers?: Record<string, ServerStatus>
 }
 
 /** A server's engine, as `AppStatus` tells it for the one on this machine. */
-export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; consoleAvailable: boolean }
+export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown" }
 
 /** Changes whenever any engine (this machine's or a server's) changes state or login: what a list of all bots depends on. */
 export const enginesKey = (status: AppStatus | null): string =>
@@ -98,6 +96,10 @@ export interface BotCapabilities {
   steer?: boolean
   /** The server lists the models an Agent can be given (`supportsModels`; Agent API capability `models`). Always false for an A2A bot. */
   models: boolean
+  /** The server exposes model provider management over Agent API (`supportsProviders`). */
+  providers?: boolean
+  /** The server exposes Agent routine/schedule listing (`supportsSchedules`). */
+  schedules?: boolean
 }
 
 export interface HostEnvironmentToolView {
@@ -136,6 +138,36 @@ export type BotTestResult =
   | { ok: true; name: string; description: string; streaming: boolean; /** The key was sent and the bot did not refuse it (false: no key given, or the bot cannot tell). */ keyVerified: boolean }
   | { ok: false; code: string; message: string }
 
+export type ProxyMode = "system" | "direct" | "manual"
+
+export interface ProxySettings {
+  mode: ProxyMode
+  httpProxy?: string
+  httpsProxy?: string
+  noProxy?: string
+}
+
+export interface A2aInterfaceOption {
+  name: string
+  address: string
+}
+
+export interface A2aSharingSettings {
+  enabled: boolean
+  host?: string
+  port?: number
+}
+
+export interface A2aSharingView {
+  enabled: boolean
+  host: string | null
+  port: number | null
+  /** Currently active LAN/custom A2A origin when sharing is running on this instance; null otherwise. */
+  activeOrigin: string | null
+  /** Non-loopback local IPv4 interfaces detected on this machine. */
+  interfaces: A2aInterfaceOption[]
+}
+
 export interface SettingsView {
   shortcut: ShortcutStatus
   /** The shortcut in use when none is configured. */
@@ -146,6 +178,8 @@ export interface SettingsView {
   keyStorage: "available" | "unavailable"
   /** The system's actual state, read now (not a stored wish). */
   launchAtLogin: LaunchAtLoginView
+  proxy: ProxySettings
+  a2aSharing: A2aSharingView
 }
 
 /** `supported: false` carries the reason (running from source, no launcher, an unsupported session). */
@@ -182,6 +216,12 @@ export interface AgentView {
   /** The user may start runs on this Agent. */
   callable: boolean
   callableReason?: string
+  /** Attached skill names (owned local Agents only; never includes filesystem paths). */
+  skills?: string[]
+  /** Mounted MCP server ids (owned local Agents only). */
+  mcpServers?: string[]
+  /** Configured workspace folder count (owned local Agents only; never includes paths). */
+  workspaceCount?: number
 }
 
 export interface ConversationView {
@@ -203,7 +243,7 @@ export interface ApprovalView {
   approvalId: string
   target?: string
   effect?: string
-  /** Only the Console may decide it (the server answers `confirmation_required`). */
+  /** Only an older VoxLoom may refuse it (the server answers `confirmation_required`). */
   consoleOnly: boolean
   /** The approval's own CAS revision: a host approval is decided with it, not with the run's (`hostApprovals`). */
   revision?: number
@@ -461,18 +501,7 @@ export type ThinkingEffortLevel = (typeof THINKING_EFFORT_LEVELS)[number]
 /** `done`: the Agent now thinks at the chosen effort (or follows the model default again). `unchanged`: it already did. */
 export type AgentEffortOutcome = { status: "done" } | { status: "unchanged" }
 
-// ---------------------------------------------------------------- library skills & MCP servers
-
-/** `applied`: installed immediately. `pending`: VoxLoom inspected the source and held a Change with the skills and levels for approval. */
-export type SkillInstallOutcome = { status: "applied" } | { status: "pending"; change: ChangeView }
-export type SkillRemoveOutcome = { status: "done" }
-/** `applied`: added directly. `pending`: held for approval (e.g. write access or private host). `awaiting_token`: secure window open for bearer token. `busy`: another secure window is open. */
-export type McpAddOutcome =
-  | { status: "applied" }
-  | { status: "pending"; change: ChangeView }
-  | { status: "awaiting_token"; changeId: string }
-  | { status: "busy"; changeId: string; message: string }
-export type McpRemoveOutcome = { status: "done" }
+// ---------------------------------------------------------------- Agent model choices & overrides
 /** Which model an owned VoxLoom Agent uses: one it pinned (an id `models.list` gives), or the default (it follows the default when that changes). */
 export type AgentModelView = { kind: "pinned"; id: string } | { kind: "default" }
 /** The non-secret arguments: text, or a list of ids. */
@@ -512,4 +541,22 @@ export interface ProviderView {
 
 export type ProvidersListOutcome =
   | { status: "ok"; revision: number; providers: ProviderView[] }
+  | { status: "unsupported"; reason: string }
+
+export type ProviderRotateKeyOutcome =
+  | { status: "awaiting_key"; changeId: string }
+  | { status: "busy"; changeId: string; message: string }
+
+export interface ScheduleView {
+  scheduleId: string
+  agentId: string
+  summary: string
+  enabled: boolean
+  nextRunAt: string | null
+  destinationKind: "task_page" | "agent_thread" | "conversation" | "unknown"
+  lastDeliveryOutcome: string
+}
+
+export type SchedulesListOutcome =
+  | { status: "ok"; schedules: ScheduleView[] }
   | { status: "unsupported"; reason: string }

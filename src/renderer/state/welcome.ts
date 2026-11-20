@@ -12,8 +12,6 @@ export interface Welcome {
   discoverModels: boolean
   /** The terminal way: the only way when the button is not offered, and named as the alternative when it is. */
   command: string
-  /** The VoxLoom Console can be opened, for everything Flybots does not show. */
-  console: boolean
 }
 
 export const WELCOME_TITLE = "Welcome to Flybots"
@@ -34,5 +32,5 @@ export function welcome(status: AppStatus | null, bot: BotView | null, options: 
       ? "Enter a T-One API key in the secure window, or choose a model found on this computer."
       : "Connect a model provider to start chatting. Enter its API key in the secure window when prompted."
     : "One step is left: add a model provider. This VoxLoom cannot take one from Flybots, so run the command below in a terminal, then restart Flybots."
-  return { title: WELCOME_TITLE, text: `${engine} ${step}`, discoverModels, addModel: options.canAddModel, command: modelFixCommand(status.dataDir), console: status.consoleAvailable }
+  return { title: WELCOME_TITLE, text: `${engine} ${step}`, discoverModels, addModel: options.canAddModel, command: modelFixCommand(status.dataDir) }
 }

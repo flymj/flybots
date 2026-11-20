@@ -1,10 +1,7 @@
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
-import { readFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { join } from "node:path"
-import { AgentApiError, API_MAJOR, API_REVISION, type AgentBackend, type ChangeInfo, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, API_MAJOR, API_REVISION, supportsSchedules, type AgentBackend, type ChangeInfo, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
@@ -22,14 +19,12 @@ import type { SettingsStore } from "./settings.ts"
 import { decideManagement } from "./management.ts"
 import { MAX_AGENT_ICONS, MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
-import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toTurnView } from "./project.ts"
+import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toScheduleView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
-import { discoverStoredProvider, listProviders, removeProvider, updateProvider } from "./provider-admin.ts"
+import { discoverStoredProvider, listProviders, removeProvider, ROTATE_PROVIDER_KEY_TOOL, rotateProviderKey, updateProvider } from "./provider-admin.ts"
 import { ModelCatalog, setAgentEffort, setAgentModel, setDefaultModel } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, CONNECT_T_ONE_TOOL, type ModelSetup } from "./model-setup.ts"
-import { addMcpServer, removeMcpServer } from "./mcp-setup.ts"
-import { installLibrarySkill, removeLibrarySkill } from "./skills-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -56,6 +51,7 @@ export interface HandlerDeps {
   imeAssets?: ImeAssetReader
   /** Hands an already validated http(s) URL to the system browser. */
   openExternal(url: string): void | Promise<void>
+  restartSidecar?: () => Promise<void>
   log?: (message: string, error: unknown) => void
 }
 
@@ -65,7 +61,6 @@ export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVer
     ...(servers === undefined ? {} : { servers }),
     sidecar: deps.sidecar.view,
     login: deps.keys.login,
-    consoleAvailable: deps.sidecar.origin !== null,
     dataDir: deps.sidecar.dataDir ?? null,
     shortcut: (deps.desktop ?? noDesktop).shortcut(),
     versions: { app: deps.appVersion, sdk: sdkPackage.version, apiMajor: API_MAJOR, apiRevision: API_REVISION },
@@ -92,7 +87,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NO_CREATE = "This bot does not create Agents from Flybots."
   const NO_MODELS = "This bot does not take models from Flybots."
   const ACTIVITY_PAGE = 500
-  const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update it with: voxloom update, or finish this change in the VoxLoom Console."
+  const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update VoxLoom (voxloom update) to complete this change."
   const creation = new AgentCreation(registry)
   const catalog = new ModelCatalog(registry)
   const setOnboarding = (conversationId: string, on: boolean): { conversations: string[] } => {
@@ -244,40 +239,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       })
     }),
     [CHANNELS.openExternal]: handler(CHANNELS.openExternal, async ({ url }) => { await deps.openExternal(url); return null }),
-    [CHANNELS.openConsole]: handler(CHANNELS.openConsole, async ({ botId, mode }) => {
-      const target = (botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar
-      const origin = target.origin
-      if (origin === null) throw new AgentApiError("unavailable", "VoxLoom is not running, so there is no Console to open.", 0)
-      let url = origin
-      if (target.remoteHost == null) {
-        const dir = target.dataDir ?? join(homedir(), ".voxloom")
-        let token: string | null = null
-        try {
-          const stored = readFileSync(join(dir, "console-token"), "utf8").trim()
-          if (/^[a-f0-9]{32,}$/u.test(stored)) token = stored
-        } catch { /* fall back to bare origin when no local console-token is present */ }
-        if (token !== null) {
-          url = `${origin}/#token=${encodeURIComponent(token)}`
-          if (mode !== "operator") {
-            try {
-              const response = await fetch(`${origin}/api/admin/v1/personal-login-link`, {
-                method: "POST",
-                headers: { authorization: `Bearer ${token}`, "content-type": "application/json", origin },
-                body: "{}",
-                signal: AbortSignal.timeout(3_000),
-              })
-              if (response.ok) {
-                const payload = await response.json() as { url?: unknown }
-                if (typeof payload.url === "string" && new URL(payload.url).origin === origin) url = payload.url
-              }
-            } catch { /* fall back to operator console url if personal login link is unavailable */ }
-          }
-        }
-      }
-      await deps.openExternal(url)
-      return null
-    }),
     [CHANNELS.sidecarRetry]: handler(CHANNELS.sidecarRetry, async ({ botId }) => { void ((botId === undefined ? undefined : deps.servers?.engine(botId)?.sidecar) ?? sidecar).retry(); return buildStatus(deps) }),
+    [CHANNELS.sidecarRestart]: handler(CHANNELS.sidecarRestart, async () => {
+      if (deps.restartSidecar !== undefined) await deps.restartSidecar()
+      else await sidecar.restart()
+      return buildStatus(deps)
+    }),
     [CHANNELS.serversAdd]: handler(CHANNELS.serversAdd, async (input) => {
       if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
       return await deps.servers.add(input)
@@ -426,10 +393,6 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
       return await creation.listSkills(botId)
     }),
-    [CHANNELS.skillsInstall]: handler(CHANNELS.skillsInstall, async (input) => await installLibrarySkill(registry, input)),
-    [CHANNELS.skillsRemove]: handler(CHANNELS.skillsRemove, async (input) => await removeLibrarySkill(registry, input)),
-    [CHANNELS.mcpAdd]: handler(CHANNELS.mcpAdd, async (input) => await addMcpServer(registry, deps.secure, input)),
-    [CHANNELS.mcpRemove]: handler(CHANNELS.mcpRemove, async (input) => await removeMcpServer(registry, input)),
     [CHANNELS.onboardingList]: handler(CHANNELS.onboardingList, async () => ({ conversations: deps.store.read().onboarding })),
     [CHANNELS.onboardingSet]: handler(CHANNELS.onboardingSet, async ({ conversationId, on }) => setOnboarding(conversationId, on)),
     [CHANNELS.modelsSpec]: handler(CHANNELS.modelsSpec, ({ botId }) => {
@@ -455,17 +418,37 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return setDefaultModel(registry, catalog, { botId, modelId })
     }),
-    [CHANNELS.providersList]: handler(CHANNELS.providersList, ({ botId }) => listProviders(sidecar, botId)),
-    [CHANNELS.providersDiscover]: handler(CHANNELS.providersDiscover, ({ botId, providerId }) => discoverStoredProvider(sidecar, botId, providerId)),
-    [CHANNELS.providersUpdate]: handler(CHANNELS.providersUpdate, (input) => updateProvider(sidecar, input.botId, input)),
-    [CHANNELS.providersRemove]: handler(CHANNELS.providersRemove, ({ botId, providerId }) => removeProvider(sidecar, botId, providerId)),
+    [CHANNELS.providersList]: handler(CHANNELS.providersList, ({ botId }) => listProviders(registry, botId)),
+    [CHANNELS.providersDiscover]: handler(CHANNELS.providersDiscover, ({ botId, providerId }) => discoverStoredProvider(registry, botId, providerId)),
+    [CHANNELS.providersUpdate]: handler(CHANNELS.providersUpdate, (input) => updateProvider(registry, deps.models, input)),
+    [CHANNELS.providersRotateKey]: handler(CHANNELS.providersRotateKey, ({ botId, providerId, revision }) => rotateProviderKey(registry, deps.secure, botId, providerId, revision)),
+    [CHANNELS.providersRemove]: handler(CHANNELS.providersRemove, ({ botId, providerId, revision }) => removeProvider(registry, deps.models, botId, providerId, revision)),
+    [CHANNELS.schedulesList]: handler(CHANNELS.schedulesList, async ({ botId, agentId }) => {
+      if (isA2a(botId)) return { status: "unsupported", reason: "Routines are only available for VoxLoom bots." }
+      try {
+        return await registry.call(botId, async (backend) => {
+          const meta = await backend.meta()
+          if (!supportsSchedules(meta) || backend.schedules === undefined) {
+            return { status: "unsupported", reason: "Routine listing needs a newer VoxLoom (voxloom update)." }
+          }
+          const list = await backend.schedules(agentId === undefined ? undefined : { agentId })
+          return { status: "ok", schedules: list.map(toScheduleView) }
+        })
+      } catch (error) {
+        if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {
+          return { status: "unsupported", reason: error.message }
+        }
+        throw error
+      }
+    }),
     // A pending Change with fields is opened in the secure window: the main process reads it from the server (the page names only its id).
     [CHANNELS.secureOpen]: handler(CHANNELS.secureOpen, async ({ botId, changeId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       const features = await registry.features(botId, { fresh: true })
       if (!features.changes || !features.changeFields) throw new AgentApiError("unsupported", NEEDS_NEWER_FIELDS, 0)
       const change = await withChanges(botId, (backend) => backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) }))
-      return deps.secure.open(botId, change, change.tool === ADD_MODEL_TOOL || change.tool === CONNECT_T_ONE_TOOL ? "add_model" : "other", { legacyLabels: false })
+      const kind = change.tool === ADD_MODEL_TOOL || change.tool === CONNECT_T_ONE_TOOL || change.tool === ROTATE_PROVIDER_KEY_TOOL ? "add_model" : "other"
+      return deps.secure.open(botId, change, kind, { legacyLabels: false })
     }),
     [CHANNELS.secureRequest]: handler(CHANNELS.secureRequest, async () => deps.secure.view()),
     [CHANNELS.secureSubmit]: handler(CHANNELS.secureSubmit, ({ requestId, values }) => deps.secure.submit(requestId, values)),

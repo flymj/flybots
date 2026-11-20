@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
-import { appReducer, conversationRows, initialState, viewingEarlier, type AppState } from "../src/renderer/state/app-state.ts"
+import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
@@ -284,13 +284,55 @@ describe("app state", () => {
     s = appReducer(s, { type: "conversations", conversations: [{ ...conv("x", 1), agent: { ownerAccountId: "o", agentId: "other" } }] })
     expect(conversationRows(s, 1)).toEqual([])
   })
+
+  test("background/scheduled thread updates mark unselected Agents unread and clear when viewed", () => {
+    const a1 = agent({ ref: "o/a", agentId: "a", name: "Alpha" })
+    const a2 = agent({ ref: "o/b", agentId: "b", name: "Beta" })
+    let s = appReducer(initialState, { type: "bots", bots: [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: null, removable: false, hasKey: false }] })
+    s = appReducer(s, { type: "agents", agents: [a1, a2] })
+    // Initial baseline sets snapshots with zero unread indicators.
+    s = appReducer(s, {
+      type: "conversations",
+      conversations: [
+        { id: "agent.a", agent: { ownerAccountId: "o", agentId: "a" }, title: "Alpha", runCount: 2, createdAt: 100, lastActivityAt: 200, busy: false },
+        { id: "agent.b", agent: { ownerAccountId: "o", agentId: "b" }, title: "Beta", runCount: 1, createdAt: 100, lastActivityAt: 150, busy: false },
+      ],
+    })
+    expect(unreadAgentsOf(s).size).toBe(0)
+
+    // Scheduled run arrives on unselected agent.b (runCount increases); selected agent.a also runs.
+    s = appReducer(s, {
+      type: "conversations",
+      conversations: [
+        { id: "agent.a", agent: { ownerAccountId: "o", agentId: "a" }, title: "Alpha", runCount: 3, createdAt: 100, lastActivityAt: 300, busy: false },
+        { id: "agent.b", agent: { ownerAccountId: "o", agentId: "b" }, title: "Beta", runCount: 2, createdAt: 100, lastActivityAt: 400, busy: false },
+      ],
+    })
+    expect([...unreadAgentsOf(s)]).toEqual(["o/b"])
+
+    // Selecting Beta clears its unread indicator.
+    s = appReducer(s, { type: "select_agent", ref: "o/b" })
+    expect(unreadAgentsOf(s).size).toBe(0)
+
+    // While viewing Settings, activity arriving on Beta marks Beta unread until returning to Chat.
+    s = appReducer(s, { type: "show_view", view: "settings" })
+    s = appReducer(s, {
+      type: "conversations",
+      conversations: [
+        { id: "agent.b", agent: { ownerAccountId: "o", agentId: "b" }, title: "Beta", runCount: 3, createdAt: 100, lastActivityAt: 500, busy: false },
+      ],
+    })
+    expect([...unreadAgentsOf(s)]).toEqual(["o/b"])
+    s = appReducer(s, { type: "show_view", view: "chat" })
+    expect(unreadAgentsOf(s).size).toBe(0)
+  })
 })
 
-const status = (over: Partial<AppStatus> & { sidecar: AppStatus["sidecar"] }): AppStatus => ({ login: "ok", consoleAvailable: true, dataDir: null, shortcut: { accelerator: "CommandOrControl+Shift+Space", state: "registered" }, versions: { app: "0", sdk: "1.3.1", apiMajor: 1, apiRevision: 3 }, ...over })
+const status = (over: Partial<AppStatus> & { sidecar: AppStatus["sidecar"] }): AppStatus => ({ login: "ok", dataDir: null, shortcut: { accelerator: "CommandOrControl+Shift+Space", state: "registered" }, versions: { app: "0", sdk: "1.3.1", apiMajor: 1, apiRevision: 3 }, ...over })
 
 describe("status line", () => {
   test("not installed says so, where it looked, and offers Retry", () => {
-    const line = describeStatus(status({ sidecar: { state: "not_installed", searched: ["voxloom on PATH (3 directories)"] }, consoleAvailable: false }))
+    const line = describeStatus(status({ sidecar: { state: "not_installed", searched: ["voxloom on PATH (3 directories)"] } }))
     expect(line).toMatchObject({ tone: "bad", retry: true, text: "VoxLoom is not installed." })
     expect(line.detail).toContain("voxloom on PATH (3 directories)")
   })

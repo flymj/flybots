@@ -20,7 +20,6 @@ export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
   loadApprovals(turn: Turn): void
   decide(turn: Turn, approvalId: string, decision: "approve" | "reject"): Promise<{ consoleOnly: boolean }>
-  openConsole(): void
   reload(): void
   openInFlybots(): void
 }
@@ -128,8 +127,8 @@ function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals
         <p className="note" role="status">This bot is waiting for an approval that is given on the bot's own side. Flybots cannot decide it.</p>
       )}
       {turn.status === "waiting_approval" && approvals === "decide" && (
-        <ApprovalCard run={turn.run} busy={busy} consoleAvailable={status?.consoleAvailable === true}
-          onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision) => actions.decide(turn, id, decision)} onOpenConsole={actions.openConsole} />
+        <ApprovalCard run={turn.run} busy={busy}
+          onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision) => actions.decide(turn, id, decision)} />
       )}
       {turn.status === "cancelled" && <p className="note">{turn.run?.resultText ? "Interrupted." : "Cancelled."}</p>}
       {failure !== null && (

@@ -47,13 +47,14 @@ export function useAddModel(options: { onAdded(model: ModelAddedView | null, ori
     await requestModel(state, () => state.preset === "t-one" ? window.flybots.connectTOne(state.botId) : window.flybots.addModel(state.botId, valuesOf(state)))
   }, [requestModel])
 
-  /** The secure window ended for a Change: the dialog that made it learns how, and its opener learns when a model was added. */
-  const secureEnded = useCallback((ended: SecureEndedView) => {
+  /** The secure window ended for a Change: the dialog that made it learns how, and its opener learns when a model was added. Returns true if it belonged to this hook. */
+  const secureEnded = useCallback((ended: SecureEndedView): boolean => {
     dispatch({ type: "secure_ended", ended })
     const mine = pending.current
-    if (mine === null || mine.changeId !== ended.changeId) return
+    if (mine === null || mine.changeId !== ended.changeId) return false
     pending.current = null
     if (ended.status === "applied") opts.current.onAdded(ended.model ?? null, mine.origin)
+    return true
   }, [])
 
   return { dialog, dispatch, open, openTOne, submit, secureEnded, close: () => dispatch({ type: "close" }) }

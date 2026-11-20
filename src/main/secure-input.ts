@@ -17,7 +17,7 @@ const modelSetupFailures: Readonly<Record<string, string>> = {
   t_one_key_rejected: "T-One declined this API key. Check the key and try again.",
   t_one_discovery_failed: "Could not read the T-One model list. Check that the T-One gateway is reachable, then try again.",
   t_one_no_models: "T-One returned no chat models for this key. Check the key’s model access, then try again.",
-  model_already_configured: "A default model or T-One is already configured. Use the current model or review providers in VoxLoom Console.",
+  model_already_configured: "A default model or T-One is already configured. Review or edit providers in Models settings.",
 }
 
 /** What it was for: the Add a model Change gets its follow-up (refresh, restart); anything else is only decided. */
@@ -122,7 +122,7 @@ export class SecureInput {
     if (change.state !== "pending") throw new AgentApiError("invalid_request", `This Change is ${change.state}; there is nothing to enter a value for.`, 0)
     if (this.#clock.now() >= change.expiresAt && change.expiresAt > 0) throw new AgentApiError("invalid_request", MESSAGES.expired, 0)
     const fields = fieldsOf(change)
-    if (fields === null || fields.length === 0) throw new AgentApiError("invalid_request", "This Change does not ask for a value, or VoxLoom described its fields in a form this version cannot read. Open the VoxLoom Console to finish it.", 0)
+    if (fields === null || fields.length === 0) throw new AgentApiError("invalid_request", "This Change does not ask for a value, or VoxLoom described its fields in a form this version cannot read. Update VoxLoom or ask the Agent to propose it again.", 0)
     const view = toChangeView(change, reading)
     const requestId = newRequestId()
     const expiresAt = change.expiresAt > 0 ? change.expiresAt : this.#clock.now() + 10 * 60_000

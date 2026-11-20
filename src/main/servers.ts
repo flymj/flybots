@@ -68,7 +68,7 @@ export class ServersService {
   /** By bot id; undefined when no server was added. */
   statuses(): Record<string, ServerStatus> | undefined {
     if (this.#entries.size === 0) return undefined
-    return Object.fromEntries([...this.#entries].map(([id, { sidecar, keys }]) => [id, { sidecar: sidecar.view, login: keys.login, consoleAvailable: sidecar.origin !== null }]))
+    return Object.fromEntries([...this.#entries].map(([id, { sidecar, keys }]) => [id, { sidecar: sidecar.view, login: keys.login }]))
   }
 
   async add(input: { host: string; name?: string }): Promise<BotView> {

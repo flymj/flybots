@@ -32,14 +32,14 @@ export function settledText(state: SettledState): { title: string; next: string 
     case "rejected": return { title: "Rejected", next: "Nothing was changed." }
     case "expired": return { title: "Expired", next: "Nothing was changed. Ask the Agent again if you still want it." }
     case "stale": return { title: "Out of date", next: "The Agent changed after this was proposed, so nothing was applied. Ask the Agent again." }
-    case "failed": return { title: "Failed", next: "Nothing was changed. Ask the Agent again, or look at the Agent in the VoxLoom Console." }
+    case "failed": return { title: "Failed", next: "Nothing was changed. Ask the Agent again." }
     case "undone": return { title: "Undone", next: "The Agent is back to how it was before this change." }
-    case "unknown": return { title: "In a state this version of Flybots does not know", next: "Open the VoxLoom Console to see it, or update Flybots." }
+    case "unknown": return { title: "In a state this version of Flybots does not know", next: "Ask the Agent again, or update Flybots." }
   }
 }
 
 /** Where the server cannot take the value in Flybots (no `changeFields`): the explanation stays, with the way out. */
-export const NEEDS_INPUT_TEXT = "This Change needs a value that only you can type, and this VoxLoom cannot take it in Flybots (it needs Agent API 1.4.3: update it with voxloom update). Make the change in the VoxLoom Console instead."
+export const NEEDS_INPUT_TEXT = "This Change needs a value that only you can type, and this VoxLoom cannot take it in Flybots (it needs Agent API 1.4.3: update it with voxloom update)."
 /** Where it can: the value is typed in a separate window. */
 export const NEEDS_INPUT_SECURE_TEXT = "This Change needs a value that only you can type, such as an API key. You enter it in a separate window that the chat never sees."
 

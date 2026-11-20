@@ -10,11 +10,10 @@ interface Props {
   onAddModel?: (() => void) | undefined
   onConnectTOne?: (() => void) | undefined
   onModelChanged(): void
-  onOpenConsole(): void
 }
 
 /** Models configuration page for the selected VoxLoom bot: list models, set default, add provider, connect T-One, or use local models. */
-export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectTOne, onModelChanged, onOpenConsole }: Props) {
+export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectTOne, onModelChanged }: Props) {
   const [models, setModels] = useState<ModelChoiceView[] | null>(null)
   const [unsupported, setUnsupported] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -34,7 +33,6 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     baseUrl: string
     apiFormat: ProviderView["apiFormat"]
     models: string[]
-    apiKey: string
     discovered: ProviderDiscoveryOutcome | null
   } | null>(null)
   const [providerBusyId, setProviderBusyId] = useState<string | null>(null)
@@ -56,6 +54,9 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     if (pRes.ok) {
       if (pRes.value.status === "unsupported") { setProvidersUnsupported(pRes.value.reason); setProviders(null) }
       else { setProvidersUnsupported(null); setProviders(pRes.value.providers); setProvidersRevision(pRes.value.revision) }
+    } else {
+      setProviders(null)
+      setProvidersUnsupported(`${pRes.error.message} (${pRes.error.code})`)
     }
   }, [botId])
 
@@ -98,7 +99,6 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       baseUrl: p.baseUrl,
       apiFormat: p.apiFormat,
       models: [...p.models],
-      apiKey: "",
       discovered: null,
     })
   }
@@ -118,7 +118,6 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       baseUrl: prev?.providerId === p.providerId ? prev.baseUrl : p.baseUrl,
       apiFormat: prev?.providerId === p.providerId ? prev.apiFormat : p.apiFormat,
       models: prev?.providerId === p.providerId ? prev.models : [...p.models],
-      apiKey: prev?.providerId === p.providerId ? prev.apiKey : "",
       discovered: r.value,
     }))
   }
@@ -134,31 +133,38 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       apiFormat: editing.apiFormat,
       models: editing.models,
       sharedModels: editing.models,
-      ...(editing.apiKey.trim() === "" ? {} : { apiKey: editing.apiKey.trim() }),
       ...(providersRevision === undefined ? {} : { revision: providersRevision }),
     })
     setProviderBusyId(null)
     if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
-    if (r.value.status === "ok") {
-      setProviders(r.value.providers)
-      setProvidersRevision(r.value.revision)
-    }
+    if (r.value.status === "unsupported") { setError(r.value.reason); return }
+    setProviders(r.value.providers)
+    setProvidersRevision(r.value.revision)
     setEditing(null)
     setNotice("Provider updated. VoxLoom reloads the model configuration automatically.")
     await refresh()
     onModelChanged()
   }
 
+  const rotateKey = async (p: ProviderView): Promise<void> => {
+    if (botId === null) return
+    setProviderBusyId(p.providerId); setError(null); setNotice(null)
+    const r = await window.flybots.rotateProviderKey(botId, p.providerId, providersRevision)
+    setProviderBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "busy") { setError(r.value.message); return }
+    setNotice(`Enter the new API key for “${p.label}” in the secure window.`)
+  }
+
   const deleteProvider = async (providerId: string): Promise<void> => {
     if (botId === null) return
     setProviderBusyId(providerId); setConfirmDeleteId(null); setError(null); setNotice(null)
-    const r = await window.flybots.removeProvider(botId, providerId)
+    const r = await window.flybots.removeProvider(botId, providerId, providersRevision)
     setProviderBusyId(null)
     if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
-    if (r.value.status === "ok") {
-      setProviders(r.value.providers)
-      setProvidersRevision(r.value.revision)
-    }
+    if (r.value.status === "unsupported") { setError(r.value.reason); return }
+    setProviders(r.value.providers)
+    setProvidersRevision(r.value.revision)
     if (editing?.providerId === providerId) setEditing(null)
     setNotice(`Deleted provider “${providerId}”.`)
     await refresh()
@@ -188,7 +194,6 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
           {onAddModel !== undefined && <button className="primary" onClick={onAddModel}>Add model provider…</button>}
           {onConnectTOne !== undefined && <button onClick={onConnectTOne}>Connect T-One…</button>}
           <button onClick={() => { void refresh() }}>Refresh</button>
-          <button className="quiet" onClick={onOpenConsole}>Open VoxLoom Console</button>
         </div>
         {models === null && <p className="muted">Loading models…</p>}
         {models !== null && models.length === 0 && unsupported === null && (
@@ -216,6 +221,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
         )}
       </section>
 
+      {providersUnsupported !== null && <p className="note" role="status">{providersUnsupported}</p>}
       {providers !== null && providersUnsupported === null && (
         <section className="card" aria-label="Model providers">
           <p className="card-title">Model providers ({providers.length})</p>
@@ -244,6 +250,9 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
                       <button type="button" disabled={busy} onClick={() => { if (isEditing) setEditing(null); else startEdit(p) }}>
                         {isEditing ? "Close editor" : "Edit / models"}
                       </button>
+                      <button type="button" disabled={busy} onClick={() => { void rotateKey(p) }}>
+                        Update API key…
+                      </button>
                       {confirmDeleteId === p.providerId ? (
                         <>
                           <button type="button" className="danger" disabled={busy} onClick={() => { void deleteProvider(p.providerId) }}>Confirm delete</button>
@@ -270,10 +279,6 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
                             <option value="openai-responses">openai-responses</option>
                             <option value="anthropic">anthropic</option>
                           </select>
-                        </label>
-                        <label className="field">
-                          <span>New API key (optional — leave blank to keep existing)</span>
-                          <input type="password" value={editing.apiKey} disabled={busy} autoComplete="off" spellCheck={false} onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })} />
                         </label>
                         {editing.discovered !== null && editing.discovered.status !== "listed" && (
                           <p className="note warn" role="status">{editing.discovered.message}</p>

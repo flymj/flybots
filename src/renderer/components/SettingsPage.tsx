@@ -65,7 +65,6 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
             <p className="muted">A path or a command name; the data directory must be absolute. Changing the binary asks you to confirm in a system dialog. <strong>Applies after restart.</strong> The environment variables FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR are used when a field is empty.</p>
             <div className="choices">
               <button type="submit" className="primary" disabled={busy}>Save</button>
-              {status?.consoleAvailable === true && <button type="button" className="quiet" onClick={() => { void window.flybots.openConsole(undefined, "operator") }}>Open Operator Console</button>}
             </div>
           </form>
           <section className="card form" aria-label="Launch at login">

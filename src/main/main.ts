@@ -7,15 +7,16 @@ import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/i
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
+import type { ProxySettings } from "../shared/model.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
-import { prepareA2aIdentity, resolveA2aPort } from "./a2a-connection.ts"
+import { A2A_PORT, listA2aHostCandidates, prepareA2aIdentity, resolveA2aPort } from "./a2a-connection.ts"
 import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
 import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
 import type { BundleFiles } from "./bundles.ts"
 import { bundledChecker } from "./bundled-voxloom.ts"
 import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
-import { applyEnvInPlace, buildFallbackHostEnv, resolveHostEnv } from "./host-env.ts"
+import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
 import { appPaths } from "./paths.ts"
 import { clampQuickHeight, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds } from "./quick-window.ts"
@@ -44,7 +45,46 @@ const settingsFile = paths.settingsFile(userData)
 const settings = readSettings(settingsFile)
 const dataDir = resolveDataDir(settings, process.env)
 let a2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
-const sidecarEnv: Record<string, string | undefined> = buildFallbackHostEnv(process.env)
+let resolvedBaseEnv: Record<string, string | undefined> = buildFallbackHostEnv(process.env)
+const sidecarEnv: Record<string, string | undefined> = {
+  ...mergeProxyEnv(resolvedBaseEnv, settings.proxy),
+  VOXLOOM_NO_WEB_UI: "1",
+}
+
+function syncProxyIntoSidecarEnv(proxy: ProxySettings | undefined): void {
+  const next: Record<string, string | undefined> = {
+    ...mergeProxyEnv(resolvedBaseEnv, proxy),
+    VOXLOOM_NO_WEB_UI: "1",
+  }
+  if (a2aIdentity !== null) {
+    next.VOXLOOM_PERSONAL_A2A_ORIGIN = a2aIdentity.origin
+    next.VOXLOOM_PERSONAL_A2A_CERT = a2aIdentity.cert
+    next.VOXLOOM_PERSONAL_A2A_KEY = a2aIdentity.key
+  }
+  applyEnvInPlace(sidecarEnv, next)
+}
+
+async function prepareRuntimeEnv(): Promise<void> {
+  const currentSettings = readSettings(settingsFile)
+  const resolvedEnv = await resolveHostEnv({ baseEnv: process.env })
+  if (quitting) return
+  resolvedBaseEnv = resolvedEnv
+  const a2aEnabled = currentSettings.a2aSharing?.enabled ?? app.isPackaged
+  if (a2aEnabled) {
+    try {
+      const port = await resolveA2aPort(currentSettings.a2aSharing?.port ?? A2A_PORT)
+      if (quitting) return
+      const host = process.env.FLYBOTS_A2A_HOST || currentSettings.a2aSharing?.host
+      a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), host, port)
+    } catch {
+      a2aIdentity = null
+      console.error("[flybots] Could not prepare the TLS identity for A2A sharing.")
+    }
+  } else {
+    a2aIdentity = null
+  }
+  syncProxyIntoSidecarEnv(currentSettings.proxy)
+}
 
 /** Electron's safeStorage, except that Linux's plain-text fallback ("basic_text", no keyring) does not count as secure. */
 const secureStorage: SafeStorageLike = {
@@ -151,6 +191,7 @@ const desktop: DesktopHooks = {
   },
 }
 
+let activeCore: Core | null = null
 const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), bundled: bundledVoxloom, env: sidecarEnv },
   bundleFiles,
@@ -160,10 +201,18 @@ const core: Core = createCore({
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
   clipboard: { readText: () => clipboard.readText() },
   desktop,
+  defaultA2aSharingEnabled: app.isPackaged,
+  listA2aInterfaces: listA2aHostCandidates,
+  onProxyChanged: syncProxyIntoSidecarEnv,
+  restartSidecar: async () => {
+    await prepareRuntimeEnv()
+    await activeCore?.sidecar.restart()
+  },
   // Only http(s) URLs reach here (validated in src/shared/ipc.ts); the system browser opens them, never this app.
   openExternal: (url) => shell.openExternal(url),
   log: (message, error) => console.error(`[flybots] ${message}: ${error instanceof Error ? error.name : "error"}`),
 })
+activeCore = core
 
 /** What a run stream writes to: one renderer, gone when its WebContents is destroyed. */
 function sinkFor(contents: WebContents): RunSink {
@@ -381,23 +430,7 @@ if (singleInstance) {
         keyStorage: () => secureStorage.isEncryptionAvailable(), sidecarBinary: () => core.sidecar.binary, sidecarView: () => core.sidecar.view, about: () => aboutContent(), launchAtLogin: () => autostart.state(), appPath: () => app.getAppPath(),
       }
     }
-    const resolvedEnv = await resolveHostEnv({ baseEnv: process.env })
-    if (quitting) return
-    applyEnvInPlace(sidecarEnv, resolvedEnv)
-    if (app.isPackaged) {
-      try {
-        const port = await resolveA2aPort()
-        if (quitting) return
-        a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), process.env.FLYBOTS_A2A_HOST, port)
-        if (a2aIdentity !== null) {
-          sidecarEnv.VOXLOOM_PERSONAL_A2A_ORIGIN = a2aIdentity.origin
-          sidecarEnv.VOXLOOM_PERSONAL_A2A_CERT = a2aIdentity.cert
-          sidecarEnv.VOXLOOM_PERSONAL_A2A_KEY = a2aIdentity.key
-        }
-      } catch {
-        console.error("[flybots] Could not prepare the TLS identity for A2A sharing.")
-      }
-    }
+    await prepareRuntimeEnv()
     if (quitting) return
     void core.start().catch((error) => console.error("[flybots] sidecar start failed", error instanceof Error ? error.name : "error"))
   })

@@ -4,11 +4,9 @@ import type { ApprovalDetail, RunViewModel } from "../../shared/model.ts"
 interface Props {
   run: RunViewModel | null
   busy: boolean
-  consoleAvailable: boolean
   /** Fetches the run's current view (the list of pending approvals). Called once when the card appears. */
   onNeedView(): void
   onDecide(approvalId: string, decision: "approve" | "reject"): Promise<{ consoleOnly: boolean }>
-  onOpenConsole(): void
 }
 
 const LEVEL: Record<"write" | "high", string> = { write: "Changes data", high: "High impact" }
@@ -38,8 +36,8 @@ function Detail({ detail }: { detail: ApprovalDetail }) {
   )
 }
 
-export function ApprovalCard({ run, busy, consoleAvailable, onNeedView, onDecide, onOpenConsole }: Props) {
-  // Approvals the server refused to take here (`confirmation_required`) are shown like the console-only ones.
+export function ApprovalCard({ run, busy, onNeedView, onDecide }: Props) {
+  // Approvals an older server refused to take here (`confirmation_required`) need a newer VoxLoom (`voxloom update`).
   const [refused, setRefused] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => { onNeedView() }, [])
   if (run === null) return <div className="card approval"><p className="card-text">Loading the approval details…</p></div>
@@ -62,8 +60,7 @@ export function ApprovalCard({ run, busy, consoleAvailable, onNeedView, onDecide
       {(consoleOnly.length > 0 || run.approvals.length === 0) && (
         <div className="approval-item">
           {consoleOnly.map((item) => <p className="card-text" key={item.approvalId}>{item.target ?? item.effect ?? "An approval"}</p>)}
-          <p className="muted">This approval can only be given in the VoxLoom Console (it changes the Agent itself or uses a write-capable tool).</p>
-          {consoleAvailable ? <button onClick={onOpenConsole}>Open the Console</button> : <p className="muted">Open the VoxLoom Console to decide it.</p>}
+          <p className="muted">This version of VoxLoom cannot accept this approval from Flybots (it changes the Agent itself or uses a write-capable tool). Update VoxLoom (<code>voxloom update</code>) to decide it directly in Flybots.</p>
         </div>
       )}
     </div>

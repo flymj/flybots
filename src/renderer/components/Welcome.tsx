@@ -62,7 +62,7 @@ function DiscoveredModels({ onEnabled }: { onEnabled(): void }) {
   </section>
 }
 
-export function WelcomeCard({ welcome, onAddModel, onConnectTOne, onModelEnabled, onOpenConsole }: { welcome: Welcome; onAddModel?: (() => void) | undefined; onConnectTOne?: (() => void) | undefined; onModelEnabled(): void; onOpenConsole(): void }) {
+export function WelcomeCard({ welcome, onAddModel, onConnectTOne, onModelEnabled }: { welcome: Welcome; onAddModel?: (() => void) | undefined; onConnectTOne?: (() => void) | undefined; onModelEnabled(): void }) {
   const button = welcome.addModel && onAddModel !== undefined
   return (
     <section className="card welcome" aria-label={welcome.title}>
@@ -75,7 +75,6 @@ export function WelcomeCard({ welcome, onAddModel, onConnectTOne, onModelEnabled
         <summary>{button ? "Or add it in a terminal" : "In a terminal"}</summary>
         <pre className="command">{welcome.command}</pre>
       </details>
-      {welcome.console && <div className="choices"><button className="quiet" onClick={onOpenConsole}>Open the VoxLoom Console</button></div>}
     </section>
   )
 }

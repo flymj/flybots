@@ -14,7 +14,7 @@ export const ADD_MODEL_TOOL = "add_model_provider"
 export const CONNECT_T_ONE_TOOL = "connect_t_one"
 const USE_LOCAL_MODEL_TOOL = "use_discovered_local_model"
 export const NEEDS_NEWER_MODELS = "Adding a model from Flybots needs a newer VoxLoom (Agent API 1.4.3). Update it with: voxloom update"
-export const NOT_OPERATOR = "This VoxLoom login cannot add model providers (it needs the owner's operator login). Sign in as the owner (voxloom login), or add one in the VoxLoom Console."
+export const NOT_OPERATOR = "This VoxLoom login cannot add model providers (it needs the owner's operator login). Sign in as the owner (voxloom login)."
 
 const humanise = (name: string): string => {
   const words = name.replace(/([a-z0-9])([A-Z])/gu, "$1 $2").toLowerCase()
@@ -143,7 +143,7 @@ export class ModelSetup {
 
   #openKey(botId: string, change: ChangeInfo): ModelAddOutcome {
     if (change.state !== "pending" || !Array.isArray(change.fields) || change.fields.length === 0) {
-      throw new AgentApiError("internal_error", `VoxLoom did not hold this change for your key (state: ${change.state}). Look at Changes in the sidebar, or use the VoxLoom Console.`, 0)
+      throw new AgentApiError("internal_error", `VoxLoom did not hold this change for your key (state: ${change.state}). Look at Changes in the sidebar and try again.`, 0)
     }
     const opened = this.#secure.open(botId, change, "add_model", { legacyLabels: false })
     return opened.status === "opened" ? { status: "awaiting_key", changeId: change.changeId } : { status: "busy", changeId: change.changeId, message: opened.message }

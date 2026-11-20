@@ -191,7 +191,7 @@ describe("the Add a model dialog reducer and spec", () => {
     expect(d).toMatchObject({ problem: null, note: "Added", phase: "form" })
   })
   test("capability gating: the status line and the card offer the secure path only where the server can take it", () => {
-    const status = { sidecar: { state: "running", ready: { executor: "connected", model: "missing", agent: "A" } }, login: "ok", consoleAvailable: true, dataDir: null } as never
+    const status = { sidecar: { state: "running", ready: { executor: "connected", model: "missing", agent: "A" } }, login: "ok", dataDir: null } as never
     expect(describeStatus(status, { canAddModel: true }).addModel).toBe(true)
     expect(describeStatus(status).addModel).toBeUndefined()
     const view = { state: "pending", fields: [{ name: "apiKey", label: "k", secret: true }], expiresAt: 0 } as unknown as ChangeView

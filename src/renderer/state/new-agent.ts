@@ -32,8 +32,8 @@ export function newAgentAvailability(bot: BotView | null): NewAgentAvailability 
 export type ProblemFix = { kind: "command"; command: string } | { kind: "add_model"; command: string }
 export interface Problem { text: string; fix?: ProblemFix; code: string }
 
-/** Says where skills come from: in conversation (a Git or archive link, or a folder the Agent made), or the VoxLoom Console. */
-export const NO_SKILLS_TEXT = "Your skill library is empty, so this Agent starts without skills. To add one later, ask the Agent in its conversation (give it a Git or archive link, or have it make the skill): it installs it for itself, or for all your Agents once you approve. You can also add skills in the VoxLoom Console under Personal resources → Skill."
+/** Says where skills come from: in conversation (a Git or archive link, or a folder the Agent made). */
+export const NO_SKILLS_TEXT = "Your skill library is empty, so this Agent starts without skills. To add one later, ask the Agent in its conversation (give it a Git or archive link, or have it make the skill): it installs it for itself, or for all your Agents once you approve."
 
 /** A failure of a step, in words, with what to do next. `step`: where it happened. Every one is retryable from the dialog. */
 export function problemOf(error: IpcError, step: "create" | "attach", dataDir: string | null, canAddModel = false): Problem {

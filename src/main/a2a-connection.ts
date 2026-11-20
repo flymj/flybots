@@ -9,6 +9,8 @@ import { Readable } from "node:stream"
 import { connect, type TLSSocket } from "node:tls"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { checkAgentUrl } from "../shared/agent-url.ts"
+import type { A2aInterfaceOption } from "../shared/model.ts"
+import { checkA2aHost } from "../shared/network-settings.ts"
 
 export const A2A_PORT = 47822
 export const A2A_PIN = /^[a-f0-9]{64}$/u
@@ -45,12 +47,34 @@ export function resolveA2aPort(preferred = A2A_PORT): Promise<number> {
   return tryListen(preferred).catch(() => tryListen(0))
 }
 
-export function prepareA2aIdentity(directory: string, hostOverride?: string, port = A2A_PORT): { origin: string; cert: string; key: string; pin: string } | null {
+/** Lists non-loopback, non-link-local IPv4 addresses on this machine (`en0` first when present). */
+export function listA2aHostCandidates(): A2aInterfaceOption[] {
   const interfaces = networkInterfaces()
-  const defaultAddress = (interfaces.en0 ?? []).concat(...Object.values(interfaces).filter(items => items !== undefined))
-    .find(item => item.family === "IPv4" && !item.internal && !item.address.startsWith("169.254."))?.address
-  const host = hostOverride ?? defaultAddress
-  if (host === undefined || !isIPv4(host) || host === "0.0.0.0" || host.startsWith("127.")) return null
+  const ordered: Array<[string, NonNullable<ReturnType<typeof networkInterfaces>[string]>]> = []
+  if (interfaces.en0 !== undefined) ordered.push(["en0", interfaces.en0])
+  for (const [name, items] of Object.entries(interfaces)) {
+    if (name !== "en0" && items !== undefined) ordered.push([name, items])
+  }
+  const seen = new Set<string>()
+  const out: A2aInterfaceOption[] = []
+  for (const [name, items] of ordered) {
+    for (const item of items) {
+      if (item.family !== "IPv4" || item.internal || item.address === "0.0.0.0" || item.address.startsWith("127.") || item.address.startsWith("169.254.")) continue
+      if (seen.has(item.address)) continue
+      seen.add(item.address)
+      out.push({ name, address: item.address })
+      if (out.length >= 32) return out
+    }
+  }
+  return out
+}
+
+export function prepareA2aIdentity(directory: string, hostOverride?: string, port = A2A_PORT): { origin: string; cert: string; key: string; pin: string } | null {
+  const defaultAddress = listA2aHostCandidates()[0]?.address
+  const candidate = hostOverride?.trim() === "" ? undefined : hostOverride
+  const checked = candidate === undefined ? (defaultAddress === undefined ? null : { ok: true as const, value: defaultAddress }) : checkA2aHost(candidate)
+  const host = checked?.ok ? checked.value : undefined
+  if (host === undefined) return null
   const cert = join(directory, "certificate.pem")
   const key = join(directory, "private-key.pem")
   mkdirSync(directory, { recursive: true, mode: 0o700 })

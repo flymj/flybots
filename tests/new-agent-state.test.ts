@@ -54,7 +54,7 @@ describe("the New Agent dialog", () => {
     expect(NO_SKILLS_TEXT).toContain("library is empty")
     // It says how to add one, not only that it can be done "later".
     expect(NO_SKILLS_TEXT).toContain("ask the Agent")
-    expect(NO_SKILLS_TEXT).toContain("Console")
+    expect(NO_SKILLS_TEXT).not.toContain("Console")
     const unticked = run([{ type: "tick", name: "pdf-reader", on: false }, { type: "tick", name: "web-notes", on: false }], ready()) as NewAgentDialog
     expect(canCreate(unticked)).toBe(true)
   })

@@ -21,9 +21,10 @@ interface Props {
   onImport(): void
   /** New Agent (VoxLoom only, gated by the server's capabilities): the small + on the bot's row. */
   onNewAgent(): void
+  unreadAgents?: ReadonlySet<string>
 }
 
-export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport, onNewAgent, onPublish, sharing }: Props) {
+export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef, status, onSelectBot, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadAgents }: Props) {
   const shown = bots.length > 0 ? bots : [{ id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false }]
   return (
     <section className="rail" aria-label="Bots and Agents">
@@ -52,6 +53,7 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
                       <button className={`row agent ${agent.ref === selectedRef ? "selected" : ""}`} disabled={!agent.callable} title={agent.callable ? undefined : (agent.callableReason ?? "You cannot run this Agent")} onClick={() => onSelect(agent.ref)}>
                         <AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />
                         <span className="agent-name" title={agent.name}>{agent.name}</span>
+                        {unreadAgents?.has(agent.ref) === true && <span className="unread-dot" aria-label="New activity" title="New background or scheduled activity" />}
                         {!agent.owned && agent.ownerLabel !== undefined && <span className="agent-owner muted" title={agent.ownerLabel}>{agent.ownerLabel}</span>}
                       </button>
                       {bot.kind === "voxloom" && agent.owned && (

@@ -4,12 +4,13 @@
 // into the preload script and the renderer too).
 import { checkAccelerator } from "./accelerator.ts"
 import { isAgentIcon } from "./agent-icons.ts"
-import type { AgentExchangeView } from "./model.ts"
+import type { AgentExchangeView, ProxySettings } from "./model.ts"
 import { checkAgentUrl } from "./agent-url.ts"
+import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpAddOutcome, McpRemoveOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillInstallOutcome, SkillRemoveOutcome, SkillsListOutcome, TurnView } from "./model.ts"
+import type { AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -69,8 +70,8 @@ export const CHANNELS = {
   runsActivity: "flybots:runs.activity",
   agentExchanges: "flybots:agents.exchanges",
   openExternal: "flybots:app.openExternal",
-  openConsole: "flybots:app.openConsole",
   sidecarRetry: "flybots:sidecar.retry",
+  sidecarRestart: "flybots:sidecar.restart",
   botsAdd: "flybots:bots.add",
   botsRemove: "flybots:bots.remove",
   serversAdd: "flybots:servers.add",
@@ -102,10 +103,6 @@ export const CHANNELS = {
   agentsSetModel: "flybots:agents.setModel",
   agentsSetEffort: "flybots:agents.setEffort",
   skillsList: "flybots:skills.list",
-  skillsInstall: "flybots:skills.install",
-  skillsRemove: "flybots:skills.remove",
-  mcpAdd: "flybots:mcp.add",
-  mcpRemove: "flybots:mcp.remove",
   onboardingList: "flybots:onboarding.list",
   onboardingSet: "flybots:onboarding.set",
   modelsSpec: "flybots:models.spec",
@@ -119,7 +116,9 @@ export const CHANNELS = {
   providersList: "flybots:providers.list",
   providersDiscover: "flybots:providers.discover",
   providersUpdate: "flybots:providers.update",
+  providersRotateKey: "flybots:providers.rotateKey",
   providersRemove: "flybots:providers.remove",
+  schedulesList: "flybots:schedules.list",
   secureOpen: "flybots:secure.open",
   secureRequest: "flybots:secure.request",
   secureSubmit: "flybots:secure.submit",
@@ -145,7 +144,15 @@ export const runChannel = (runId: string): string => `flybots:run:${runId}`
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
 export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
-export interface SettingsPatch { shortcut?: string; voxloomBin?: string | null; dataDir?: string | null; launchAtLogin?: boolean }
+export interface A2aSharingPatch { enabled?: boolean; host?: string | null; port?: number | null }
+export interface SettingsPatch {
+  shortcut?: string
+  voxloomBin?: string | null
+  dataDir?: string | null
+  launchAtLogin?: boolean
+  proxy?: ProxySettings
+  a2aSharing?: A2aSharingPatch
+}
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
 export interface Payloads {
@@ -166,9 +173,8 @@ export interface Payloads {
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
   [CHANNELS.agentExchanges]: AgentTarget
   [CHANNELS.openExternal]: { url: string }
-  /** `botId`: a bot on a server (its own engine); absent: the engine on this machine. */
-  [CHANNELS.openConsole]: { botId?: string; mode?: "personal" | "operator" }
   [CHANNELS.sidecarRetry]: { botId?: string }
+  [CHANNELS.sidecarRestart]: undefined
   /** `host` is an ssh destination (shared/remote-host.ts); the main process asks the user to confirm it natively. */
   [CHANNELS.serversAdd]: { host: string; name?: string }
   [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
@@ -206,10 +212,6 @@ export interface Payloads {
   /** `effort`: a level the Agent's model offers, `auto`, or null for the model default. The pick is the owner's confirmation of that one change. */
   [CHANNELS.agentsSetEffort]: { botId: string; ref: string; effort: string | null }
   [CHANNELS.skillsList]: { botId: string }
-  [CHANNELS.skillsInstall]: { botId: string; source: string; subdirectory?: string; ref?: string; force?: boolean }
-  [CHANNELS.skillsRemove]: { botId: string; name: string }
-  [CHANNELS.mcpAdd]: { botId: string; serverId: string; label: string; url: string; readOnly?: boolean; allowPrivate?: boolean; withToken?: boolean }
-  [CHANNELS.mcpRemove]: { botId: string; serverId: string }
   [CHANNELS.onboardingList]: undefined
   /** `on`: the conversation is in setup mode (the main process then attaches the interview note to its runs); off ends it. */
   [CHANNELS.onboardingSet]: { conversationId: string; on: boolean }
@@ -226,8 +228,10 @@ export interface Payloads {
   [CHANNELS.modelsSetDefault]: { botId: string; modelId: string }
   [CHANNELS.providersList]: { botId: string }
   [CHANNELS.providersDiscover]: { botId: string; providerId: string }
-  [CHANNELS.providersUpdate]: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; apiKey?: string; revision?: number }
-  [CHANNELS.providersRemove]: { botId: string; providerId: string }
+  [CHANNELS.providersUpdate]: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; revision?: number }
+  [CHANNELS.providersRotateKey]: { botId: string; providerId: string; revision?: number }
+  [CHANNELS.providersRemove]: { botId: string; providerId: string; revision?: number }
+  [CHANNELS.schedulesList]: { botId: string; agentId?: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
   [CHANNELS.secureOpen]: { botId: string; changeId: string }
   /** Secure-input window only: the one request it was opened for. */
@@ -253,8 +257,8 @@ export interface Responses {
   [CHANNELS.runsActivity]: RunActivityView
   [CHANNELS.agentExchanges]: AgentExchangeView[]
   [CHANNELS.openExternal]: null
-  [CHANNELS.openConsole]: null
   [CHANNELS.sidecarRetry]: AppStatus
+  [CHANNELS.sidecarRestart]: AppStatus
   [CHANNELS.botsAdd]: BotView
   [CHANNELS.botsRemove]: null
   [CHANNELS.serversAdd]: BotView
@@ -286,10 +290,6 @@ export interface Responses {
   [CHANNELS.agentsSetModel]: AgentModelOutcome
   [CHANNELS.agentsSetEffort]: AgentEffortOutcome
   [CHANNELS.skillsList]: SkillsListOutcome
-  [CHANNELS.skillsInstall]: SkillInstallOutcome
-  [CHANNELS.skillsRemove]: SkillRemoveOutcome
-  [CHANNELS.mcpAdd]: McpAddOutcome
-  [CHANNELS.mcpRemove]: McpRemoveOutcome
   [CHANNELS.onboardingList]: OnboardingState
   [CHANNELS.onboardingSet]: OnboardingState
   [CHANNELS.modelsSpec]: ModelSpecOutcome
@@ -303,7 +303,9 @@ export interface Responses {
   [CHANNELS.providersList]: ProvidersListOutcome
   [CHANNELS.providersDiscover]: ProviderDiscoveryOutcome
   [CHANNELS.providersUpdate]: ProvidersListOutcome
+  [CHANNELS.providersRotateKey]: ProviderRotateKeyOutcome
   [CHANNELS.providersRemove]: ProvidersListOutcome
+  [CHANNELS.schedulesList]: SchedulesListOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
   /** Null when the request ended (answered, cancelled or expired) or there is none. */
   [CHANNELS.secureRequest]: SecureRequestView | null
@@ -327,7 +329,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsSteer]: MAIN,
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
   [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
-  [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.openConsole]: MAIN, [CHANNELS.sidecarRetry]: MAIN,
+  [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
@@ -336,11 +338,11 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
   [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
-  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.skillsInstall]: MAIN, [CHANNELS.skillsRemove]: MAIN, [CHANNELS.mcpAdd]: MAIN, [CHANNELS.mcpRemove]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
-  [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRemove]: MAIN,
+  [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.schedulesList]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.modelsConnectTOne]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
@@ -560,13 +562,8 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), ...(r.after === undefined ? {} : { after: r.after }) }
   },
   [CHANNELS.openExternal]: (raw) => ({ url: parseExternalUrl(record(raw, "app.openExternal", ["url"]).url) }),
-  [CHANNELS.openConsole]: (raw) => {
-    if (raw === undefined) return {}
-    const r = record(raw, "app.openConsole", ["botId", "mode"])
-    if (r.mode !== undefined && r.mode !== "personal" && r.mode !== "operator") throw new IpcValidationError("app.openConsole.mode must be 'personal' or 'operator'")
-    return { ...(r.botId === undefined ? {} : { botId: opaque(r.botId, "botId") }), ...(r.mode === undefined ? {} : { mode: r.mode }) }
-  },
   [CHANNELS.sidecarRetry]: optionalBot("sidecar.retry"),
+  [CHANNELS.sidecarRestart]: nothing,
   [CHANNELS.serversAdd]: (raw) => {
     const r = record(raw, "servers.add", ["host", "name"])
     const host = parseRemoteHost(text(r.host, "host", 320))
@@ -587,7 +584,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.settingsGet]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
-    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin"])
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing"])
     const out: SettingsPatch = {}
     if (r.shortcut !== undefined) {
       const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
@@ -597,6 +594,36 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (r.voxloomBin !== undefined) out.voxloomBin = pathOrNull(r.voxloomBin, "voxloomBin", { absolute: false })
     if (r.dataDir !== undefined) out.dataDir = pathOrNull(r.dataDir, "dataDir", { absolute: true })
     if (r.launchAtLogin !== undefined) { if (typeof r.launchAtLogin !== "boolean") throw new IpcValidationError("launchAtLogin must be true or false"); out.launchAtLogin = r.launchAtLogin }
+    if (r.proxy !== undefined) {
+      const checked = checkProxySettings(r.proxy)
+      if (!checked.ok) throw new IpcValidationError(checked.message)
+      out.proxy = checked.value
+    }
+    if (r.a2aSharing !== undefined) {
+      const a = record(r.a2aSharing, "a2aSharing", ["enabled", "host", "port"])
+      const patch: A2aSharingPatch = {}
+      if (a.enabled !== undefined) {
+        if (typeof a.enabled !== "boolean") throw new IpcValidationError("a2aSharing.enabled must be true or false")
+        patch.enabled = a.enabled
+      }
+      if (a.host !== undefined) {
+        if (a.host === null) patch.host = null
+        else {
+          const checked = checkA2aHost(a.host)
+          if (!checked.ok) throw new IpcValidationError(checked.message)
+          patch.host = checked.value ?? null
+        }
+      }
+      if (a.port !== undefined) {
+        if (a.port === null) patch.port = null
+        else {
+          const checked = checkA2aPort(a.port)
+          if (!checked.ok) throw new IpcValidationError(checked.message)
+          patch.port = checked.value ?? null
+        }
+      }
+      out.a2aSharing = patch
+    }
     return out
   },
   [CHANNELS.quickLoad]: nothing,
@@ -684,42 +711,6 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), effort: thinkingEffort(r.effort) }
   },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
-  [CHANNELS.skillsInstall]: (raw) => {
-    const r = record(raw, "skills.install", ["botId", "source", "subdirectory", "ref", "force"])
-    const source = text(r.source, "source", LIMITS.url).trim()
-    const subdirectory = r.subdirectory === undefined ? undefined : text(r.subdirectory, "subdirectory", 1024).trim()
-    const ref = r.ref === undefined ? undefined : text(r.ref, "ref", 512).trim()
-    if (r.force !== undefined && typeof r.force !== "boolean") throw new IpcValidationError("force must be true or false")
-    return { botId: opaque(r.botId, "botId"), source, ...(subdirectory === undefined ? {} : { subdirectory }), ...(ref === undefined ? {} : { ref }), ...(r.force === undefined ? {} : { force: r.force }) }
-  },
-  [CHANNELS.skillsRemove]: (raw) => {
-    const r = record(raw, "skills.remove", ["botId", "name"])
-    return { botId: opaque(r.botId, "botId"), name: pattern(r.name, "name", SKILL_NAME) }
-  },
-  [CHANNELS.mcpAdd]: (raw) => {
-    const r = record(raw, "mcp.add", ["botId", "serverId", "label", "url", "readOnly", "allowPrivate", "withToken"])
-    const serverId = opaque(r.serverId, "serverId")
-    const label = text(r.label, "label", 200).trim()
-    const urlText = text(r.url, "url", LIMITS.url).trim()
-    let parsedUrl: URL
-    try { parsedUrl = new URL(urlText) } catch { throw new IpcValidationError("url must be a valid http or https URL") }
-    if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "") {
-      throw new IpcValidationError("url must be http or https without credentials")
-    }
-    for (const flag of ["readOnly", "allowPrivate", "withToken"] as const) {
-      if (r[flag] !== undefined && typeof r[flag] !== "boolean") throw new IpcValidationError(`${flag} must be true or false`)
-    }
-    return {
-      botId: opaque(r.botId, "botId"), serverId, label, url: urlText,
-      ...(r.readOnly === undefined ? {} : { readOnly: r.readOnly as boolean }),
-      ...(r.allowPrivate === undefined ? {} : { allowPrivate: r.allowPrivate as boolean }),
-      ...(r.withToken === undefined ? {} : { withToken: r.withToken as boolean }),
-    }
-  },
-  [CHANNELS.mcpRemove]: (raw) => {
-    const r = record(raw, "mcp.remove", ["botId", "serverId"])
-    return { botId: opaque(r.botId, "botId"), serverId: opaque(r.serverId, "serverId") }
-  },
   [CHANNELS.onboardingList]: nothing,
   [CHANNELS.onboardingSet]: (raw) => {
     const r = record(raw, "onboarding.set", ["conversationId", "on"])
@@ -758,7 +749,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim() }
   },
   [CHANNELS.providersUpdate]: (raw) => {
-    const r = record(raw, "providers.update", ["botId", "providerId", "label", "baseUrl", "apiFormat", "models", "sharedModels", "apiKey", "revision"])
+    const r = record(raw, "providers.update", ["botId", "providerId", "label", "baseUrl", "apiFormat", "models", "sharedModels", "revision"])
     const botId = opaque(r.botId, "botId")
     const providerId = text(r.providerId, "providerId", 128).trim()
     const label = text(r.label, "label", 120).trim()
@@ -767,18 +758,26 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (!Array.isArray(r.models) || r.models.length === 0 || r.models.length > 64) throw new IpcValidationError("models must be a non-empty list of up to 64 model ids")
     const models = r.models.map((item, idx) => text(item, `models[${idx}]`, 200).trim())
     const sharedModels = r.sharedModels === undefined ? undefined : (Array.isArray(r.sharedModels) && r.sharedModels.length <= 64 ? r.sharedModels.map((item, idx) => text(item, `sharedModels[${idx}]`, 200).trim()) : (() => { throw new IpcValidationError("sharedModels must be a list of up to 64 model ids") })())
-    const apiKey = r.apiKey === undefined ? undefined : text(r.apiKey, "apiKey", 512).trim()
-    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 0 ? r.revision : (() => { throw new IpcValidationError("revision must be a non-negative integer") })())
+    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
     return {
       botId, providerId, label, baseUrl, apiFormat: r.apiFormat, models,
       ...(sharedModels === undefined ? {} : { sharedModels }),
-      ...(apiKey === undefined || apiKey === "" ? {} : { apiKey }),
       ...(revision === undefined ? {} : { revision }),
     }
   },
+  [CHANNELS.providersRotateKey]: (raw) => {
+    const r = record(raw, "providers.rotateKey", ["botId", "providerId", "revision"])
+    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
+    return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim(), ...(revision === undefined ? {} : { revision }) }
+  },
   [CHANNELS.providersRemove]: (raw) => {
-    const r = record(raw, "providers.remove", ["botId", "providerId"])
-    return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim() }
+    const r = record(raw, "providers.remove", ["botId", "providerId", "revision"])
+    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
+    return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim(), ...(revision === undefined ? {} : { revision }) }
+  },
+  [CHANNELS.schedulesList]: (raw) => {
+    const r = record(raw, "schedules.list", ["botId", "agentId"])
+    return { botId: opaque(r.botId, "botId"), ...(r.agentId === undefined ? {} : { agentId: opaque(r.agentId, "agentId") }) }
   },
   [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.secureRequest]: nothing,
@@ -816,9 +815,8 @@ export interface FlybotsApi {
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
   agentExchanges(agent: AgentTarget): Promise<Result<AgentExchangeView[]>>
   openExternal(url: string): Promise<Result<null>>
-  /** `botId`: a bot on a server; absent (or any other bot): the engine on this machine. */
-  openConsole(botId?: string, mode?: "personal" | "operator"): Promise<Result<null>>
   retrySidecar(botId?: string): Promise<Result<AppStatus>>
+  restartSidecar(): Promise<Result<AppStatus>>
   /** Adds a server (an ssh destination) whose bots run there. The user confirms it in a system dialog. */
   addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
   addBot(input: { name: string; agentUrl: string; key?: string }): Promise<Result<BotView>>
@@ -863,10 +861,6 @@ export interface FlybotsApi {
   setAgentEffort(botId: string, ref: string, effort: string | null): Promise<Result<AgentEffortOutcome>>
   /** The owner's installed library skills (name, description, access level). */
   librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
-  installSkill(input: { botId: string; source: string; subdirectory?: string; ref?: string; force?: boolean }): Promise<Result<SkillInstallOutcome>>
-  removeSkill(botId: string, name: string): Promise<Result<SkillRemoveOutcome>>
-  addMcpServer(input: { botId: string; serverId: string; label: string; url: string; readOnly?: boolean; allowPrivate?: boolean; withToken?: boolean }): Promise<Result<McpAddOutcome>>
-  removeMcpServer(botId: string, serverId: string): Promise<Result<McpRemoveOutcome>>
   /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */
   onboarding(): Promise<Result<OnboardingState>>
   setOnboarding(conversationId: string, on: boolean): Promise<Result<OnboardingState>>
@@ -882,8 +876,10 @@ export interface FlybotsApi {
   setDefaultModel(botId: string, modelId: string): Promise<Result<DefaultModelOutcome>>
   listProviders(botId: string): Promise<Result<ProvidersListOutcome>>
   discoverStoredProvider(botId: string, providerId: string): Promise<Result<ProviderDiscoveryOutcome>>
-  updateProvider(input: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; apiKey?: string; revision?: number }): Promise<Result<ProvidersListOutcome>>
-  removeProvider(botId: string, providerId: string): Promise<Result<ProvidersListOutcome>>
+  updateProvider(input: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; revision?: number }): Promise<Result<ProvidersListOutcome>>
+  rotateProviderKey(botId: string, providerId: string, revision?: number): Promise<Result<ProviderRotateKeyOutcome>>
+  removeProvider(botId: string, providerId: string, revision?: number): Promise<Result<ProvidersListOutcome>>
+  listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */
   openSecureInput(botId: string, changeId: string): Promise<Result<SecureOpenOutcome>>
   /** Secure-input window only. `secureSubmit` hands the typed values to the main process once; the page keeps nothing of them afterwards. */

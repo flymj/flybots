@@ -377,7 +377,7 @@ export class SidecarManager {
     try { port = await this.#freePort() } catch { if (generation === this.#generation) this.#set({ state: "failed", reason: "No free local port could be found for the connection to the server." }); return }
     if (generation !== this.#generation) return
     // The same number on both sides: the origin the server reports is the origin this machine calls.
-    const command = remoteCommand(remoteBin, ["--data-dir", REMOTE_DATA_DIR, "up", "--exit-with-parent", "--json", "--port", String(port)])
+    const command = remoteCommand(remoteBin, ["--data-dir", REMOTE_DATA_DIR, "up", "--exit-with-parent", "--json", "--no-web-ui", "--port", String(port)])
     if (command === null) { this.#set({ state: "failed", reason: "The path of the engine on the server is not a plain path." }); return }
     const forward = ["-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`]
     this.#spawnChild(generation, this.#ssh, sshArgs(host, command, forward), { host, expectOrigin: `http://127.0.0.1:${port}` })

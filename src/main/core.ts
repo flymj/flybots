@@ -15,7 +15,7 @@ import { memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
-import type { AppStatus } from "../shared/model.ts"
+import type { A2aInterfaceOption, AppStatus, ProxySettings } from "../shared/model.ts"
 
 export interface CoreOptions {
   sidecar: SidecarConfig
@@ -34,6 +34,11 @@ export interface CoreOptions {
   desktop?: DesktopHooks
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
   imeAssetsDir?: string
+  /** Default A2A sharing state when unset in settings.json (packaged builds default true). */
+  defaultA2aSharingEnabled?: boolean
+  listA2aInterfaces?: () => A2aInterfaceOption[]
+  onProxyChanged?: (proxy: ProxySettings | undefined) => void
+  restartSidecar?: () => Promise<void>
   /** Injection points of the A2A bots (tests): the backend factory and `fetch`. */
   a2a?: Pick<A2aBotDeps, "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
   openExternal(url: string): void | Promise<void>
@@ -88,7 +93,12 @@ export function createCore(options: CoreOptions): Core {
     store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => emit(),
     ...(options.sidecarDeps === undefined ? {} : { sidecarDeps: options.sidecarDeps }), ...(options.keys === undefined ? {} : { keys: options.keys }),
   })
-  const settings = new SettingsService({ store, keys: keyStore, desktop })
+  const settings = new SettingsService({
+    store, keys: keyStore, desktop,
+    ...(options.defaultA2aSharingEnabled === undefined ? {} : { defaultA2aSharingEnabled: options.defaultA2aSharingEnabled }),
+    ...(options.listA2aInterfaces === undefined ? {} : { listA2aInterfaces: options.listA2aInterfaces }),
+    ...(options.onProxyChanged === undefined ? {} : { onProxyChanged: options.onProxyChanged }),
+  })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   // The secure-input window and what follows an added model. `models` is created after `secure` and read by it only when a request is applied.
   // eslint-disable-next-line prefer-const
@@ -102,7 +112,9 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     sidecar, keys, registry, runs, bots, servers, bundles, settings, store, desktop, secure, models, clipboard: options.clipboard ?? { readText: async () => "" },
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
-    appVersion: options.appVersion, openExternal: options.openExternal, ...(options.log === undefined ? {} : { log: options.log }),
+    appVersion: options.appVersion, openExternal: options.openExternal,
+    ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
+    ...(options.log === undefined ? {} : { log: options.log }),
   }
   const status = (): AppStatus => buildStatus(deps)
 

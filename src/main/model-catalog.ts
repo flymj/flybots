@@ -101,7 +101,7 @@ export class ModelCatalog {
 /** What VoxLoom stores for an Agent that follows the default model. Named here, in the main process only; the page sends null. */
 export const FOLLOW_DEFAULT = "platform:default"
 const UPDATE_TOOL = "update_agent"
-export const NEEDS_NEWER_MODEL_CHANGE = "Changing an Agent's model from Flybots needs a newer VoxLoom (voxloom update). You can change it in the VoxLoom Console."
+export const NEEDS_NEWER_MODEL_CHANGE = "Changing an Agent's model from Flybots needs a newer VoxLoom (voxloom update)."
 export const MODEL_PROPOSAL_CHANGED = "VoxLoom proposed something other than the model you picked, so nothing was approved. Pick the model again."
 
 /**
@@ -147,7 +147,7 @@ export async function setAgentModel(registry: BackendRegistry, catalog: ModelCat
 }
 
 const SET_DEFAULT_MODEL_TOOL = "set_default_model"
-export const NEEDS_NEWER_DEFAULT_MODEL = "Changing the default model from Flybots needs a newer VoxLoom (voxloom update). You can change it in the VoxLoom Console."
+export const NEEDS_NEWER_DEFAULT_MODEL = "Changing the default model from Flybots needs a newer VoxLoom (voxloom update)."
 
 /**
  * Sets VoxLoom's platform default model to `modelId` (`<providerId>/<model>` as listed by `models.list`).
@@ -187,7 +187,7 @@ export async function setDefaultModel(registry: BackendRegistry, catalog: ModelC
 
 // ---------------------------------------------------------------- changing an Agent's thinking effort
 
-export const NEEDS_NEWER_EFFORT_CHANGE = "Changing an Agent's thinking effort from Flybots needs a newer VoxLoom (voxloom update). You can change it in the VoxLoom Console."
+export const NEEDS_NEWER_EFFORT_CHANGE = "Changing an Agent's thinking effort from Flybots needs a newer VoxLoom (voxloom update)."
 export const EFFORT_PROPOSAL_CHANGED = "VoxLoom proposed something other than the thinking effort you picked, so nothing was approved. Pick the effort again."
 export const EFFORT_NOT_OFFERED = "This model does not offer that thinking effort. Pick one it lists, or choose the model default."
 

@@ -58,7 +58,8 @@ describe("the server address", () => {
     expect(parsers[CHANNELS.serversAdd]({ host: " me@devbox " })).toEqual({ host: "me@devbox" })
     expect(() => parsers[CHANNELS.serversAdd]({ host: "-oProxyCommand=evil" })).toThrow()
     expect(parsers[CHANNELS.sidecarRetry](undefined)).toEqual({})
-    expect(parsers[CHANNELS.openConsole]({ botId: "srv-1" })).toEqual({ botId: "srv-1" })
+    expect(() => parsers[CHANNELS.sidecarRestart]({ extra: 1 })).toThrow()
+    expect(parsers[CHANNELS.sidecarRestart](undefined)).toBeUndefined()
   })
   test("a remote command takes only words that need no quoting", () => {
     expect(remoteCommand(".flybots/voxloom/abc/voxloom", ["up", "--port", "4000"])).toBe("exec .flybots/voxloom/abc/voxloom up --port 4000")
@@ -86,7 +87,7 @@ describe("SidecarManager on a server", () => {
     expect(m.dataDir).toBeUndefined() // the local data directory means nothing there
     expect(views.some((v) => v.state === "starting" && v.step === "installing")).toBe(true)
     expect(hashFile(join(w.home, remoteBinaryPath(sha))).sha256).toBe(sha)
-    expect(w.commands().at(-1)).toBe(`devbox: exec ${remoteBinaryPath(sha)} --data-dir .flybots/data up --exit-with-parent --json --port 45111`)
+    expect(w.commands().at(-1)).toBe(`devbox: exec ${remoteBinaryPath(sha)} --data-dir .flybots/data up --exit-with-parent --json --no-web-ui --port 45111`)
 
     const keys = new KeyHolder({ command: (words) => m.cliCommand(words), env: { PATH: "/usr/bin:/bin:/sbin" } })
     expect(await keys.refresh()).toMatchObject({ ok: true, key: { origin: "http://127.0.0.1:45111", token: TOKEN } })
@@ -146,12 +147,12 @@ describe("SidecarManager on a server", () => {
     const w = world()
     const m = new SidecarManager({ ...w.config("devbox"), binSetting: undefined, env: { PATH: "/usr/bin:/bin:/sbin", FLYBOTS_REMOTE_VOXLOOM_BIN: w.engine } }, { freePort: async () => 45_114 })
     expect((await m.start()).state).toBe("running")
-    expect(w.commands()).toEqual([`devbox: exec ${w.engine} --data-dir .flybots/data up --exit-with-parent --json --port 45114`])
+    expect(w.commands()).toEqual([`devbox: exec ${w.engine} --data-dir .flybots/data up --exit-with-parent --json --no-web-ui --port 45114`])
     await m.stop()
   })
 })
 
-const status = (sidecar: SidecarView, over: Partial<AppStatus> = {}): AppStatus => ({ sidecar, login: "ok", consoleAvailable: false, dataDir: null, shortcut: { accelerator: "", state: "off" }, versions: { app: "0", sdk: "0", apiMajor: 1, apiRevision: 4 }, ...over })
+const status = (sidecar: SidecarView, over: Partial<AppStatus> = {}): AppStatus => ({ sidecar, login: "ok", dataDir: null, shortcut: { accelerator: "", state: "off" }, versions: { app: "0", sdk: "0", apiMajor: 1, apiRevision: 4 }, ...over })
 
 describe("ServersService", () => {
   function service(w: ReturnType<typeof world>, confirm: boolean) {

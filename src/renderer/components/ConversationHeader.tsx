@@ -1,5 +1,6 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
+import type { ScheduleView } from "../../shared/model.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import type { ManagementHeader } from "../state/management.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
@@ -13,15 +14,35 @@ import { AgentAvatar } from "./AgentAvatar.tsx"
 export interface HeaderModelProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
 /** The Agent's thinking effort, offered only when its model has levels (state/agent-effort.ts). Same shape as the model's. */
 export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
+/** Read-only Agent capability & schedule summary drawer with quick-fill actions for the composer. */
+export interface HeaderCapabilitiesProps {
+  skills?: string[] | undefined
+  mcpServers?: string[] | undefined
+  workspaceCount?: number | undefined
+  schedules: ScheduleView[]
+  schedulesSupported: boolean
+  schedulesError: string | null
+  onQuickFill?: ((prompt: string) => void) | undefined
+}
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined }) {
+function capabilitiesSummary(cap: HeaderCapabilitiesProps): string {
+  const parts: string[] = []
+  if (cap.skills !== undefined && cap.skills.length > 0) parts.push(`${cap.skills.length} skill${cap.skills.length === 1 ? "" : "s"}`)
+  if (cap.mcpServers !== undefined && cap.mcpServers.length > 0) parts.push(`${cap.mcpServers.length} MCP`)
+  if (cap.schedules.length > 0) parts.push(`${cap.schedules.length} routine${cap.schedules.length === 1 ? "" : "s"}`)
+  return parts.length > 0 ? parts.join(" · ") : "Capabilities"
+}
+
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort, capabilities }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined }) {
   const [picking, setPicking] = useState(false)
+  const [openCaps, setOpenCaps] = useState(false)
+  useEffect(() => { setPicking(false); setOpenCaps(false) }, [agentRef])
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
   return (
-    <header className="conversation-header">
+    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenCaps(false) } }}>
       {agentName !== null && (onIcon === undefined
         ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
-        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => setPicking(!picking)}><AgentAvatar icon={shown} /></button>)}
+        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenCaps(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
       {model !== undefined && (
         <label className="header-model" title="The model this Agent thinks with. Default follows your default model, also when you change it later.">
@@ -41,6 +62,11 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
           {effort.busy && <span className="muted" role="status">Changing…</span>}
         </label>
       )}
+      {capabilities !== undefined && (
+        <button type="button" className="header-cap-toggle" aria-expanded={openCaps} onClick={() => { setPicking(false); setOpenCaps(!openCaps) }}>
+          {capabilitiesSummary(capabilities)}
+        </button>
+      )}
       {management.kind === "switch" && (
         <label className="management-switch" title="When on, this Agent can change VoxLoom for you in this conversation. Anything big waits for your approval; small changes show a receipt with Undo.">
           <input type="checkbox" role="switch" aria-checked={management.on} checked={management.on} onChange={(event) => onToggle(event.target.checked)} />
@@ -51,6 +77,54 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
       {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
       {effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
+      {openCaps && capabilities !== undefined && (
+        <section className="header-capabilities card" aria-label="Agent capabilities and routines">
+          <div className="cap-row">
+            <strong>Skills</strong>
+            <span className="muted">{capabilities.skills === undefined ? "Unavailable on this engine" : capabilities.skills.length === 0 ? "None attached" : capabilities.skills.join(", ")}</span>
+            {capabilities.onQuickFill !== undefined && (
+              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Install a skill for this Agent: ") }}>Install a skill…</button>
+            )}
+          </div>
+          <div className="cap-row">
+            <strong>MCP servers</strong>
+            <span className="muted">{capabilities.mcpServers === undefined ? "Unavailable on this engine" : capabilities.mcpServers.length === 0 ? "None connected" : capabilities.mcpServers.join(", ")}</span>
+            {capabilities.onQuickFill !== undefined && (
+              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Add an MCP server for this Agent: ") }}>Add an MCP server…</button>
+            )}
+          </div>
+          {capabilities.workspaceCount !== undefined && (
+            <div className="cap-row">
+              <strong>Workspaces</strong>
+              <span className="muted">{capabilities.workspaceCount === 0 ? "None configured" : `${capabilities.workspaceCount} folder${capabilities.workspaceCount === 1 ? "" : "s"}`}</span>
+            </div>
+          )}
+          <div className="cap-row">
+            <strong>Routines</strong>
+            {!capabilities.schedulesSupported ? (
+              <span className="muted">Update VoxLoom (`voxloom update`) to view scheduled routines.</span>
+            ) : capabilities.schedulesError !== null ? (
+              <span className="note warn">{capabilities.schedulesError}</span>
+            ) : capabilities.schedules.length === 0 ? (
+              <span className="muted">No routines yet.</span>
+            ) : (
+              <ul className="cap-schedules">
+                {capabilities.schedules.map((s) => (
+                  <li key={s.scheduleId}>
+                    <span>{s.summary || s.scheduleId}</span>{" "}
+                    <span className="chip">{s.enabled ? "Active" : "Paused"}</span>
+                    {s.nextRunAt !== null && <span className="muted"> · Next: {s.nextRunAt}</span>}
+                    {s.lastDeliveryOutcome !== "" && <span className="muted"> · Last: {s.lastDeliveryOutcome}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {capabilities.onQuickFill !== undefined && (
+              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Create a recurring routine for this Agent: ") }}>Create a routine…</button>
+            )}
+          </div>
+        </section>
+      )}
     </header>
   )
 }

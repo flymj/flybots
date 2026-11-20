@@ -9,7 +9,6 @@ export function useTurnActions(options: {
   botId: string | null
   conversationId: string | null
   dispatchChat(action: ChatAction): void
-  openConsole?(): void
   reload?(): void
   /** Quick ask has no approval card: it hands the conversation to the chat window instead. */
   openInFlybots?(): void
@@ -52,7 +51,6 @@ export function useTurnActions(options: {
       refuse(r.error)
       return { consoleOnly: false }
     }),
-    openConsole: () => { options.openConsole?.() },
     reload: () => { options.reload?.() },
     openInFlybots: () => { options.openInFlybots?.() },
   }

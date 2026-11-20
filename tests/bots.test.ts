@@ -346,7 +346,7 @@ describe("handlers are honest about A2A limits", () => {
 
   test("channels are served per window: quick ask cannot add bots or change settings; the chat window cannot use quick-ask calls", async () => {
     const { call } = core()
-    for (const channel of [CHANNELS.botsAdd, CHANNELS.botsRemove, CHANNELS.botsTest, CHANNELS.settingsGet, CHANNELS.settingsUpdate, CHANNELS.runsApprove, CHANNELS.sidecarRetry, CHANNELS.openConsole]) {
+    for (const channel of [CHANNELS.botsAdd, CHANNELS.botsRemove, CHANNELS.botsTest, CHANNELS.settingsGet, CHANNELS.settingsUpdate, CHANNELS.runsApprove, CHANNELS.sidecarRetry, CHANNELS.sidecarRestart, CHANNELS.providersRotateKey, CHANNELS.schedulesList]) {
       expect(await call(channel, undefined, "quick")).toMatchObject({ ok: false, error: { code: "not_granted" } })
     }
     for (const channel of [CHANNELS.quickLoad, CHANNELS.quickSave, CHANNELS.quickClipboard, CHANNELS.quickHide, CHANNELS.quickResize, CHANNELS.quickOpen, CHANNELS.quickShowMain]) {

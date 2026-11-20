@@ -6,20 +6,42 @@ import { dirname } from "node:path"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import type { SettingsPatch } from "../shared/ipc.ts"
-import type { SettingsView } from "../shared/model.ts"
+import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/network-settings.ts"
+import type { A2aInterfaceOption, A2aSharingSettings, ProxySettings, SettingsView } from "../shared/model.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { effectiveShortcut, type SettingsStore } from "./settings.ts"
+
+export interface SettingsServiceDeps {
+  store: SettingsStore
+  keys: BotKeyStore
+  desktop: DesktopHooks
+  defaultA2aSharingEnabled?: boolean
+  listA2aInterfaces?: () => A2aInterfaceOption[]
+  onProxyChanged?: (proxy: ProxySettings | undefined) => void
+}
 
 export class SettingsService {
   readonly #store: SettingsStore
   readonly #keys: BotKeyStore
   readonly #desktop: DesktopHooks
-  constructor(deps: { store: SettingsStore; keys: BotKeyStore; desktop: DesktopHooks }) { this.#store = deps.store; this.#keys = deps.keys; this.#desktop = deps.desktop }
+  readonly #defaultA2aSharingEnabled: boolean
+  readonly #listA2aInterfaces: () => A2aInterfaceOption[]
+  readonly #onProxyChanged: ((proxy: ProxySettings | undefined) => void) | undefined
+
+  constructor(deps: SettingsServiceDeps) {
+    this.#store = deps.store
+    this.#keys = deps.keys
+    this.#desktop = deps.desktop
+    this.#defaultA2aSharingEnabled = deps.defaultA2aSharingEnabled ?? false
+    this.#listA2aInterfaces = deps.listA2aInterfaces ?? (() => [])
+    this.#onProxyChanged = deps.onProxyChanged
+  }
 
   view(): SettingsView {
     const settings = this.#store.read()
     const live = this.#desktop.shortcut()
+    const a2a = settings.a2aSharing
     return {
       shortcut: live.state === "off" && live.accelerator === "" ? { accelerator: effectiveShortcut(settings) ?? "", state: "off" } : live,
       defaultShortcut: DEFAULT_SHORTCUT,
@@ -27,6 +49,14 @@ export class SettingsService {
       dataDir: settings.dataDir ?? null,
       keyStorage: this.#keys.available() ? "available" : "unavailable",
       launchAtLogin: this.#desktop.launchAtLogin(),
+      proxy: settings.proxy ?? { mode: "system" },
+      a2aSharing: {
+        enabled: a2a?.enabled ?? this.#defaultA2aSharingEnabled,
+        host: a2a?.host ?? null,
+        port: a2a?.port ?? null,
+        activeOrigin: this.#desktop.a2aSharing?.origin ?? null,
+        interfaces: this.#listA2aInterfaces(),
+      },
     }
   }
 
@@ -38,6 +68,36 @@ export class SettingsService {
     }
     if (patch.dataDir !== undefined && patch.dataDir !== null && !isUsableDirectory(patch.dataDir)) {
       throw new AgentApiError("invalid_request", "This is not a directory, and its parent directory does not exist either.", 0)
+    }
+    let nextProxy: ProxySettings | undefined
+    if (patch.proxy !== undefined) {
+      const checked = checkProxySettings(patch.proxy)
+      if (!checked.ok) throw new AgentApiError("invalid_request", checked.message, 0)
+      nextProxy = checked.value
+    }
+    let nextA2a: A2aSharingSettings | undefined
+    if (patch.a2aSharing !== undefined) {
+      const prev = current.a2aSharing ?? { enabled: this.#defaultA2aSharingEnabled }
+      const enabled = patch.a2aSharing.enabled ?? prev.enabled
+      let host = prev.host
+      if (patch.a2aSharing.host !== undefined) {
+        if (patch.a2aSharing.host === null) host = undefined
+        else {
+          const checked = checkA2aHost(patch.a2aSharing.host)
+          if (!checked.ok) throw new AgentApiError("invalid_request", checked.message, 0)
+          host = checked.value
+        }
+      }
+      let port = prev.port
+      if (patch.a2aSharing.port !== undefined) {
+        if (patch.a2aSharing.port === null) port = undefined
+        else {
+          const checked = checkA2aPort(patch.a2aSharing.port)
+          if (!checked.ok) throw new AgentApiError("invalid_request", checked.message, 0)
+          port = checked.value
+        }
+      }
+      nextA2a = { enabled, ...(host === undefined ? {} : { host }), ...(port === undefined ? {} : { port }) }
     }
     if (patch.voxloomBin !== undefined && patch.voxloomBin !== null && patch.voxloomBin !== current.voxloomBin) {
       if (!(await this.#desktop.confirmBinaryChange(patch.voxloomBin))) throw new AgentApiError("not_granted", "The change was not confirmed, so it was not applied.", 0)
@@ -54,11 +114,14 @@ export class SettingsService {
         try { this.#desktop.setLaunchAtLogin(patch.launchAtLogin) } catch (error) { throw new AgentApiError("unavailable", error instanceof Error ? error.message : "Launch at login could not be changed.", 0) }
       }
     }
-    this.#store.update((raw) => {
+    const saved = this.#store.update((raw) => {
       if (patch.shortcut !== undefined) raw.quickAskShortcut = patch.shortcut
       if (patch.voxloomBin !== undefined) { if (patch.voxloomBin === null) delete raw.voxloomBin; else raw.voxloomBin = patch.voxloomBin }
       if (patch.dataDir !== undefined) { if (patch.dataDir === null) delete raw.dataDir; else raw.dataDir = patch.dataDir }
+      if (nextProxy !== undefined) raw.proxy = nextProxy
+      if (nextA2a !== undefined) raw.a2aSharing = nextA2a
     })
+    if (nextProxy !== undefined) this.#onProxyChanged?.(saved.proxy)
     return this.view()
   }
 }

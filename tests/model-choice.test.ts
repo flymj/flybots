@@ -81,15 +81,15 @@ describe("the first-run welcome", () => {
   const bot: BotView = { id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true }, removable: false, hasKey: false }
   const status = (over: Partial<AppStatus["sidecar"]> = {}, rest: Partial<AppStatus> = {}): AppStatus => ({
     sidecar: { state: "running", bundled: { version: "1.0.0" }, ready: { executor: "connected", model: "missing", agent: "Assistant" }, ...over },
-    login: "ok", consoleAvailable: true, dataDir: null, shortcut: { state: "active", accelerator: "Alt+Space" } as never, versions: { app: "1", sdk: "1", apiMajor: 1, apiRevision: 4 }, ...rest,
+    login: "ok", dataDir: null, shortcut: { state: "active", accelerator: "Alt+Space" } as never, versions: { app: "1", sdk: "1", apiMajor: 1, apiRevision: 4 }, ...rest,
   })
 
-  test("shown while the bundled VoxLoom runs without a model, with the button, the terminal way and the Console", () => {
+  test("shown while the bundled VoxLoom runs without a model, with the button and the terminal way", () => {
     const shown = welcome(status(), bot, { canAddModel: true })!
     expect(shown.title).toBe(WELCOME_TITLE)
     expect(shown.text).toContain("came with Flybots")
     expect(shown.text).toContain("secure window")
-    expect(shown).toMatchObject({ addModel: true, console: true, discoverModels: true })
+    expect(shown).toMatchObject({ addModel: true, discoverModels: true })
     expect(shown.command).toContain("provisions add-provider")
     const { bundled: _bundled, ...unbundled } = status().sidecar
     expect(welcome({ ...status(), sidecar: unbundled }, bot, { canAddModel: true })?.discoverModels).toBe(false)

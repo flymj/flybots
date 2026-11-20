@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { BotsService } from "../src/main/a2a-bots.ts"
@@ -51,19 +48,19 @@ describe("IPC handlers", () => {
     expect(odd).toEqual({ ok: false, error: { code: "internal_error", message: "Something went wrong inside the app." } })
   })
 
-  test("openExternal validates, then opens through the system; openConsole opens the endpoint origin the renderer never sees", async () => {
+  test("openExternal validates, then opens through the system; sidecarRestart delegates and returns AppStatus without origins", async () => {
     const { call, opened } = setup()
     expect(await call(CHANNELS.openExternal, { url: "file:///etc/passwd" })).toMatchObject({ ok: false, error: { code: "invalid_request" } })
     expect(await call(CHANNELS.openExternal, { url: "https://example.com/x" })).toEqual({ ok: true, value: null })
-    expect(await call(CHANNELS.openConsole)).toEqual({ ok: true, value: null })
-    expect(opened).toEqual(["https://example.com/x", "http://127.0.0.1:4000"])
+    expect(opened).toEqual(["https://example.com/x"])
   })
 
-  test("status carries versions and never a token or origin", async () => {
+  test("status carries versions and never a token, origin, or consoleAvailable", async () => {
     const { call } = setup()
     const result = await call(CHANNELS.appStatus)
-    expect(result).toMatchObject({ ok: true, value: { sidecar: { state: "running" }, login: "ok", consoleAvailable: true, versions: { apiMajor: 1 } } })
+    expect(result).toMatchObject({ ok: true, value: { sidecar: { state: "running" }, login: "ok", versions: { apiMajor: 1 } } })
     expect(JSON.stringify(result)).not.toContain("127.0.0.1")
+    expect(JSON.stringify(result)).not.toContain("consoleAvailable")
   })
 
   test("conversations.runs treats an unknown conversation as empty", async () => {
@@ -71,23 +68,10 @@ describe("IPC handlers", () => {
     backend.failures.conversationRuns = [new AgentApiError("not_found", "no such conversation", 404)]
     expect(await call(CHANNELS.conversationsRuns, { botId: "voxloom", conversationId: "c1" })).toEqual({ ok: true, value: [] })
   })
-
-  test("openConsole appends #token= from dataDir/console-token when present", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "fb-console-"))
-    const token = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
-    writeFileSync(join(dir, "console-token"), `${token}\n`)
-    try {
-      const { call, opened } = setup({ dataDir: dir })
-      expect(await call(CHANNELS.openConsole)).toEqual({ ok: true, value: null })
-      expect(opened).toEqual([`http://127.0.0.1:4000/#token=${token}`])
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
 })
 
 describe("projection", () => {
-  test("pending approvals are listed; Console-only ones are marked; unknown fields and entry points are dropped", () => {
+  test("pending approvals are listed; legacy host-only ones are marked; unknown fields and entry points are dropped", () => {
     const view = toRunView(runView({
       status: "waiting_for_approval",
       approvals: [{ approvalId: "a1", state: "pending", targetSummary: "Send mail", effectSummary: "Sends to x" }, { approvalId: "a0", state: "approved" }],

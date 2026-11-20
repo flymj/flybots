@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import type { AgentBackend, ChangeInfo } from "../vendor/voxloom-agent-client/src/index.ts"
-import { BackendRegistry } from "../src/main/backends.ts"
+import { BackendRegistry, LocalVoxloomBot } from "../src/main/backends.ts"
+import { KeyHolder } from "../src/main/voxloom-key.ts"
 import { BotsService } from "../src/main/a2a-bots.ts"
 import { BundleService } from "../src/main/bundles.ts"
 import { noDesktop } from "../src/main/desktop.ts"
 import { createHandlers } from "../src/main/ipc-handlers.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
+import { toAgentView, toScheduleView } from "../src/main/project.ts"
 import { Runs } from "../src/main/runs.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
@@ -63,10 +65,53 @@ function setup(kind: "voxloom" | "a2a" = "voxloom") {
 }
 
 describe("config pages IPC validators and surfaces", () => {
-  test("new channels are main-surface only", () => {
-    for (const ch of [CHANNELS.modelsSetDefault, CHANNELS.modelsDiscoverProvider, CHANNELS.skillsInstall, CHANNELS.skillsRemove, CHANNELS.mcpAdd, CHANNELS.mcpRemove]) {
+  test("config, provider, schedule, and restart channels are main-surface only", () => {
+    for (const ch of [
+      CHANNELS.modelsSetDefault,
+      CHANNELS.modelsDiscoverProvider,
+      CHANNELS.providersList,
+      CHANNELS.providersDiscover,
+      CHANNELS.providersUpdate,
+      CHANNELS.providersRotateKey,
+      CHANNELS.providersRemove,
+      CHANNELS.schedulesList,
+      CHANNELS.sidecarRestart,
+    ]) {
       expect(CHANNEL_SURFACES[ch]).toEqual(["main"])
     }
+  })
+
+  test("providers.update forbids plaintext apiKey across IPC", () => {
+    expect(() =>
+      parsers[CHANNELS.providersUpdate]({
+        botId: "voxloom",
+        providerId: "openai",
+        label: "OpenAI",
+        baseUrl: "https://api.openai.com/v1",
+        apiFormat: "openai",
+        models: ["gpt-4o"],
+        apiKey: "sk-plaintext",
+      }),
+    ).toThrow()
+    expect(
+      parsers[CHANNELS.providersUpdate]({
+        botId: "voxloom",
+        providerId: "openai",
+        label: "OpenAI",
+        baseUrl: "https://api.openai.com/v1",
+        apiFormat: "openai",
+        models: ["gpt-4o"],
+        revision: 2,
+      }),
+    ).toEqual({
+      botId: "voxloom",
+      providerId: "openai",
+      label: "OpenAI",
+      baseUrl: "https://api.openai.com/v1",
+      apiFormat: "openai",
+      models: ["gpt-4o"],
+      revision: 2,
+    })
   })
 
   test("models.discoverProvider validates baseUrl and probes /models", async () => {
@@ -81,15 +126,6 @@ describe("config pages IPC validators and surfaces", () => {
     const auth = await discoverProviderModels("https://example.com/v1", "openai", async () =>
       new Response("unauthorized", { status: 401 }))
     expect(auth.status).toBe("auth_required")
-  })
-
-  test("mcp.add validates URL scheme and forbids embedded credentials and extra keys", () => {
-    expect(() => parsers[CHANNELS.mcpAdd]({ botId: "voxloom", serverId: "gh", label: "GH", url: "file:///etc/passwd" })).toThrow()
-    expect(() => parsers[CHANNELS.mcpAdd]({ botId: "voxloom", serverId: "gh", label: "GH", url: "https://user:pass@example.com/mcp" })).toThrow()
-    expect(() => parsers[CHANNELS.mcpAdd]({ botId: "voxloom", serverId: "gh", label: "GH", url: "https://example.com/mcp", token: "secret" })).toThrow()
-    expect(parsers[CHANNELS.mcpAdd]({ botId: "voxloom", serverId: "gh", label: "GH", url: "https://example.com/mcp", readOnly: true, withToken: true })).toEqual({
-      botId: "voxloom", serverId: "gh", label: "GH", url: "https://example.com/mcp", readOnly: true, withToken: true,
-    })
   })
 })
 
@@ -127,51 +163,185 @@ describe("models.setDefault", () => {
     expect(res).toMatchObject({ ok: false, error: { code: "proposal_changed" } })
     expect(decisions).toEqual(["reject"])
   })
-})
-
-describe("skills.install and skills.remove", () => {
-  test("install returns pending change view for confirmation; remove approves matching change", async () => {
-    const { backend, call } = setup()
-    backend.createChange = async (input) => {
-      if (input.tool === "install_library_skill") {
-        return { change: changeInfo({ changeId: "chg-skill", tool: "install_library_skill", summary: "Install my-skill (read)", items: [{ key: "skill:my-skill", field: "skills", label: "my-skill", before: "", after: "read", action: "add" }] }) }
-      }
-      return { change: changeInfo({ changeId: "chg-rm", tool: "remove_library_skill", items: [{ key: "skill:my-skill", field: "skills", label: "my-skill", before: "read", after: "", action: "remove" }] }) }
-    }
-    backend.decideChange = async () => changeInfo({ state: "applied" })
-
-    const installed = await call(CHANNELS.skillsInstall, { botId: "voxloom", source: "https://github.com/org/skill" })
-    expect(installed).toMatchObject({ ok: true, value: { status: "pending", change: { changeId: "chg-skill", summary: "Install my-skill (read)" } } })
-
-    const removed = await call(CHANNELS.skillsRemove, { botId: "voxloom", name: "my-skill" })
-    expect(removed).toEqual({ ok: true, value: { status: "done" } })
-  })
-})
-
-describe("mcp.add and mcp.remove", () => {
-  test("add without token returns applied or pending; add with token opens secure window", async () => {
-    const { backend, shellCalls, call } = setup()
-    backend.createChange = async (input) => {
-      if (input.tool === "add_mcp_server_with_token") {
-        return { change: changeInfo({ changeId: "chg-mcp-tok", tool: "add_mcp_server_with_token", fields: [{ name: "bearerToken", label: "Bearer Token", secret: true }] }) }
-      }
-      if (input.tool === "remove_mcp_server") {
-        return { change: changeInfo({ changeId: "chg-mcp-rm", tool: "remove_mcp_server", state: "applied" }) }
-      }
-      return { change: changeInfo({ changeId: "chg-mcp", tool: "add_mcp_server", state: "applied" }) }
-    }
-
-    backend.decideChange = async () => changeInfo({ state: "applied" })
-    expect(await call(CHANNELS.mcpAdd, { botId: "voxloom", serverId: "gh", label: "GitHub", url: "https://example.com/mcp", readOnly: true })).toEqual({ ok: true, value: { status: "applied" } })
-    expect(await call(CHANNELS.mcpAdd, { botId: "voxloom", serverId: "gh", label: "GitHub", url: "https://example.com/mcp", withToken: true })).toEqual({ ok: true, value: { status: "awaiting_token", changeId: "chg-mcp-tok" } })
-    expect(shellCalls.shown).toBe(1)
-    expect(await call(CHANNELS.mcpRemove, { botId: "voxloom", serverId: "gh" })).toEqual({ ok: true, value: { status: "done" } })
-  })
 
   test("refuses A2A bots", async () => {
     const { call } = setup("a2a")
     expect(await call(CHANNELS.modelsSetDefault, { botId: "voxloom", modelId: "a/b" })).toMatchObject({ ok: false, error: { code: "unsupported" } })
-    expect(await call(CHANNELS.skillsInstall, { botId: "voxloom", source: "https://example.com/s" })).toMatchObject({ ok: false, error: { code: "unsupported" } })
-    expect(await call(CHANNELS.mcpAdd, { botId: "voxloom", serverId: "gh", label: "GH", url: "https://example.com/mcp" })).toMatchObject({ ok: false, error: { code: "unsupported" } })
+    expect(await call(CHANNELS.providersList, { botId: "voxloom" })).toMatchObject({ ok: true, value: { status: "unsupported" } })
+    expect(await call(CHANNELS.schedulesList, { botId: "voxloom" })).toMatchObject({ ok: true, value: { status: "unsupported" } })
+  })
+})
+
+describe("providers over Agent API (no console-token) and schedules/agent capabilities", () => {
+  test("lists, discovers, updates via Change, rotates key in secure window, and removes providers for local or remote VoxLoom", async () => {
+    const fake = new FakeBackend()
+    fake.metaValue = {
+      ...fake.metaValue,
+      capabilities: { ...fake.metaValue.capabilities, models: true, providers: true, schedules: true },
+    }
+    const backend = fake as unknown as AgentBackend
+    const created: Array<{ tool: string; args?: Record<string, unknown> }> = []
+    const decided: Array<{ id: string; decision: string; fields?: Record<string, string> }> = []
+    let providerRev = 3
+    let currentProviders = [
+      { providerId: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiFormat: "openai" as const, apiKeyConfigured: true, models: ["gpt-4o"], sharedModels: ["gpt-4o"] },
+    ]
+    backend.providers = async () => ({ revision: providerRev, defaultModel: { providerId: "openai", model: "gpt-4o" }, providers: currentProviders })
+    backend.discoverProvider = async () => ({ status: "listed", models: ["gpt-4o", "gpt-4.1"] })
+    backend.createChange = async (input) => {
+      created.push(input)
+      if (input.tool === "update_model_provider") {
+        return {
+          change: changeInfo({
+            changeId: "chg-upd",
+            tool: "update_model_provider",
+            items: [{ key: "models", field: "models", label: "Models", before: "gpt-4o", after: "gpt-4o, gpt-4.1", action: "change" }],
+          }),
+        }
+      }
+      if (input.tool === "rotate_model_provider_key") {
+        return {
+          change: changeInfo({
+            changeId: "chg-rot",
+            tool: "rotate_model_provider_key",
+            fields: [{ name: "apiKey", label: "API Key", secret: true }],
+            items: [{ key: "apiKey", field: "apiKey", label: "API Key", before: "Configured", after: "New", action: "change" }],
+          }),
+        }
+      }
+      return {
+        change: changeInfo({
+          changeId: "chg-rm",
+          tool: "remove_model_provider",
+          items: [{ key: "provider", field: "provider", label: "Provider", before: "OpenAI", after: "Removed", action: "remove" }],
+        }),
+      }
+    }
+    backend.decideChange = async (id, input) => {
+      decided.push({ id, decision: input.decision, ...(input.fields === undefined ? {} : { fields: input.fields }) })
+      if (id === "chg-upd") {
+        providerRev = 4
+        currentProviders = [{ ...currentProviders[0]!, models: ["gpt-4o", "gpt-4.1"], sharedModels: ["gpt-4o", "gpt-4.1"] }]
+      } else if (id === "chg-rm") {
+        providerRev = 5
+        currentProviders = []
+      }
+      return changeInfo({ changeId: id, state: "applied" })
+    }
+
+    // Use a remote-server FakeBot id ("srv-dev") to verify remote VoxLoom works without console-token or local filesystem access.
+    const bot = new FakeBot("srv-dev", backend)
+    const registry = new BackendRegistry([bot])
+    const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, noteModelAdded: () => undefined, retry: async () => undefined } as never
+    const keys = { login: "ok", current: () => ({ account: { accountId: "o" } }) } as never
+    const store = new SettingsStore(memorySettingsIo())
+    const runs = new Runs(registry)
+    const keyStore = new BotKeyStore("/nonexistent/k.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("x") }, decryptString: () => { throw new Error("x") } })
+    const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
+    const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
+    const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
+    const sec = secureDeps(registry)
+    const handlers = createHandlers({
+      ...sec, sidecar, keys, registry, runs, bots, bundles, settings, store,
+      clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: () => undefined,
+    })
+    const call = (ch: keyof typeof handlers, payload?: unknown) => handlers[ch](payload, { sink: { send: () => true }, surface: "main" })
+
+    expect(await call(CHANNELS.providersList, { botId: "srv-dev" })).toMatchObject({
+      ok: true,
+      value: { status: "ok", revision: 3, providers: [{ providerId: "openai", models: ["gpt-4o"] }] },
+    })
+    expect(await call(CHANNELS.providersDiscover, { botId: "srv-dev", providerId: "openai" })).toEqual({
+      ok: true,
+      value: { status: "listed", models: ["gpt-4o", "gpt-4.1"] },
+    })
+    expect(await call(CHANNELS.providersUpdate, {
+      botId: "srv-dev", providerId: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiFormat: "openai", models: ["gpt-4o", "gpt-4.1"], revision: 3,
+    })).toMatchObject({
+      ok: true,
+      value: { status: "ok", revision: 4, providers: [{ providerId: "openai", models: ["gpt-4o", "gpt-4.1"] }] },
+    })
+    expect(await call(CHANNELS.providersRotateKey, { botId: "srv-dev", providerId: "openai", revision: 4 })).toEqual({
+      ok: true,
+      value: { status: "awaiting_key", changeId: "chg-rot" },
+    })
+    expect(sec.shell.shown).toBe(1)
+    const req = (await handlers[CHANNELS.secureRequest](undefined, { sink: { send: () => true }, surface: "secure" })) as { ok: true; value: { requestId: string } }
+    await handlers[CHANNELS.secureSubmit]({ requestId: req.value.requestId, values: { apiKey: "sk-rotated" } }, { sink: { send: () => true }, surface: "secure" })
+    expect(decided.at(-1)).toEqual({ id: "chg-rot", decision: "approve", fields: { apiKey: "sk-rotated" } })
+
+    expect(await call(CHANNELS.providersRemove, { botId: "srv-dev", providerId: "openai", revision: 4 })).toMatchObject({
+      ok: true,
+      value: { status: "ok", revision: 5, providers: [] },
+    })
+    expect(created.map((c) => c.tool)).toEqual(["update_model_provider", "rotate_model_provider_key", "remove_model_provider"])
+  })
+
+  test("schedules.list, LocalVoxloomBot.describe, and toAgentView project S2 capability and schedule fields", async () => {
+    const { backend, call } = setup()
+    const raw = backend as unknown as FakeBackend
+    raw.metaValue = {
+      ...raw.metaValue,
+      capabilities: { ...raw.metaValue.capabilities, providers: true, schedules: true },
+    }
+    backend.schedules = async (opts) => [
+      {
+        scheduleId: "sched-1",
+        ownerAccountId: "o",
+        agentId: opts?.agentId ?? "a",
+        summary: "Every morning at 9am",
+        enabled: true,
+        revision: 2,
+        nextRunAt: "2026-11-21T09:00:00Z",
+        destination: { kind: "agent_thread", conversationId: "agent.a" },
+        lastDeliveryOutcome: "sent",
+      },
+    ]
+    expect(await call(CHANNELS.schedulesList, { botId: "voxloom", agentId: "a" })).toEqual({
+      ok: true,
+      value: {
+        status: "ok",
+        schedules: [
+          {
+            scheduleId: "sched-1",
+            agentId: "a",
+            summary: "Every morning at 9am",
+            enabled: true,
+            nextRunAt: "2026-11-21T09:00:00Z",
+            destinationKind: "agent_thread",
+            lastDeliveryOutcome: "sent",
+          },
+        ],
+      },
+    })
+
+    const localBot = new LocalVoxloomBot({
+      sidecar: { origin: "http://127.0.0.1:4000", view: { state: "running" }, onChange: () => () => undefined } as never,
+      keys: new KeyHolder({ binary: () => null }),
+      createClient: () => backend as unknown as AgentBackend,
+    })
+    // LocalVoxloomBot queries keys before client creation; supply a stubbed current key.
+    ;(localBot as unknown as { backend(): Promise<AgentBackend> }).backend = async () => backend as unknown as AgentBackend
+    expect((await localBot.describe()).capabilities).toMatchObject({ providers: true, schedules: true })
+
+    const ownedView = toAgentView({
+      ref: "o/a", ownerAccountId: "o", agentId: "a", revision: 1, name: "A", access: "off", serviceProfile: "x", kind: "local",
+      enabled: true, callable: { submitTask: true, getTask: true, update: true },
+      skills: ["pdf-reader", "  web-notes  "], mcpServers: ["github"], workspaceCount: 2,
+    }, "o")
+    expect(ownedView).toMatchObject({ owned: true, skills: ["pdf-reader", "web-notes"], mcpServers: ["github"], workspaceCount: 2 })
+
+    const otherView = toAgentView({
+      ref: "other/b", ownerAccountId: "other", agentId: "b", revision: 1, name: "B", access: "off", serviceProfile: "x", kind: "local",
+      enabled: true, callable: { submitTask: true, getTask: true, update: true },
+      skills: ["secret-skill"], mcpServers: ["secret-mcp"], workspaceCount: 5,
+    }, "o")
+    expect(otherView.skills).toBeUndefined()
+    expect(otherView.mcpServers).toBeUndefined()
+    expect(otherView.workspaceCount).toBeUndefined()
+    expect(toScheduleView({
+      scheduleId: "s", ownerAccountId: "o", agentId: "a", summary: "Daily", enabled: false, revision: 1, nextRunAt: null,
+      destination: { kind: "task_page" }, lastDeliveryOutcome: "",
+    }).destinationKind).toBe("task_page")
   })
 })
