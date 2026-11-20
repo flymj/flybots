@@ -15,6 +15,9 @@ export function cardKind(change: ChangeView, now: number): ChangeCardKind {
   return "settled"
 }
 
+/** Only a Change that asks the reader something is a card; one that is applied or settled is a trace at the right. */
+export const needsAnswer = (kind: ChangeCardKind): boolean => kind === "confirm" || kind === "needs_input"
+
 export function settledState(change: ChangeView, now: number): SettledState {
   if (isExpired(change, now)) return "expired"
   if (change.state === "applied") return "undone"

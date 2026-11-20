@@ -250,7 +250,11 @@ structured fields, never from message text, so a model cannot draw a
 look-alike. The card has four states: *receipt* (applied, with **Undo** while
 `undoable`), *confirm* (items, approve / reject, expiry), *needs input*
 (opens the secure window) and *settled* (approved, rejected, expired, stale,
-failed — the server's word). Pending Changes also appear in a rail inbox with
+failed — the server's word). In the conversation only the two kinds that wait
+for the owner (*confirm*, *needs input*) are cards; an applied or settled
+Change is one small line at the right, like the trace of a call to another
+Agent, keeping **Undo** and **Ask again** where they still mean something. The
+inbox keeps the card for all four. Pending Changes also appear in a rail inbox with
 a count, including ones raised from Workbench or DingTalk conversations, so
 flybots is where the owner answers for their Agents wherever the question
 came from.

@@ -176,6 +176,16 @@ body.quick-body, body.quick-body #root { height: auto; overflow: hidden; }
 .card.change { border-color: var(--line); }
 .card.change-confirm, .card.change-needs_input { border-color: var(--warn); }
 .card.change-receipt { border-color: var(--ok); }
+/* An applied or settled Change is one small trace at the right, like a call to another Agent; only a Change that asks something is a card. */
+.change-trace { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 3px 8px; margin: 4px 10px 12px; color: var(--muted); font-size: 12.5px; }
+.change-trace-dot { align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: none; }
+.change-trace[data-change-state="applied"] .change-trace-dot { background: var(--ok); }
+.change-trace[data-change-state="failed"] .change-trace-dot, .change-trace[data-change-state="stale"] .change-trace-dot { background: var(--bad); }
+.change-trace-word { color: var(--text); }
+.change-trace-summary { overflow-wrap: anywhere; }
+.change-trace button { font-size: 12px; }
+.change-trace-detail { flex-basis: 100%; text-align: right; font-size: 12px; }
+.change-trace-detail.warn { color: var(--warn); }
 .change-items { list-style: none; margin: 4px 0 8px; padding: 0; }
 .change-item { padding: 6px 0; border-top: 1px solid var(--line); }
 .change-item:first-child { border-top: none; }

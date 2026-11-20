@@ -34,8 +34,9 @@ export function ChangeItems({ items }: { items: readonly ChangeItemView[] }) {
 }
 
 /**
- * A configuration Change, drawn by the app from the server's structured fields (design D9): an Agent's message text can
- * say anything, so nothing here comes from it. Four looks: receipt, confirm, needs input, settled.
+ * A configuration Change that asks the reader something, drawn by the app from the server's structured fields (design D9):
+ * an Agent's message text can say anything, so nothing here comes from it. Only the two kinds that wait for the reader are
+ * cards — confirm and needs input. Applied and settled Changes are drawn by `ChangeTrace` instead.
  */
 export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: number; actions: ChangeCardActions }) {
   const { change, busy, notice } = entry
@@ -88,6 +89,34 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
           {change.failureCode !== undefined && <p className="muted">Reason: {change.failureCode}</p>}
         </>
       )}
+    </div>
+  )
+}
+
+/**
+ * A Change that asks nothing: applied, or settled by the server or by an earlier answer. It reads as one small line at the
+ * right of the conversation, like the trace of a call to another Agent, so the answer itself keeps the room. It is drawn from
+ * the same structured fields as the card, and keeps the actions that still mean something here (Undo, Ask again).
+ */
+export function ChangeTrace({ entry, now, actions }: { entry: ChangeEntry; now: number; actions: ChangeCardActions }) {
+  const { change, busy, notice } = entry
+  const kind = cardKind(change, now)
+  const state = settledState(change, now)
+  const word = kind === "receipt" ? "Applied" : settledText(state).title
+  const details = kind === "receipt"
+    ? change.outcome === null ? [] : [change.outcome]
+    : [settledText(state).next, ...(change.outcome === null ? [] : [`VoxLoom says: ${change.outcome}`]), ...(change.failureCode === undefined ? [] : [`Reason: ${change.failureCode}`])]
+  const undoable = kind === "receipt" && change.undoable
+  const askable = kind === "settled" && actions.askAgain !== undefined && canAskAgain(change, now)
+  return (
+    <div className={`change-trace change-trace-${kind}`} role="group" aria-label={`Change: ${change.summary}`} data-change-id={change.changeId} data-change-kind={kind} data-change-state={kind === "receipt" ? "applied" : state}>
+      <span className="change-trace-dot" aria-hidden="true" />
+      <span className="change-trace-word">{word}</span>
+      <span className="change-trace-summary">{change.summary}</span>
+      {undoable && <button className="quiet" disabled={busy !== null} onClick={() => actions.undo(entry)}>{busy === "undo" ? "Undoing…" : "Undo"}</button>}
+      {askable && <button className="quiet" disabled={actions.canAskAgain === false} title={actions.canAskAgain === false ? "Wait for the current answer to finish." : undefined} onClick={() => actions.askAgain!(entry)}>Ask again</button>}
+      {details.map((line, index) => <span className="change-trace-detail" key={index}>{line}</span>)}
+      {notice !== null && <span className="change-trace-detail warn" role="alert">{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></span>}
     </div>
   )
 }

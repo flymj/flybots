@@ -5,10 +5,10 @@ import { displayBlocks } from "../state/answer-stream.ts"
 import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
 import { useNow } from "../hooks/use-now.ts"
-import { entryFor, type ChangesState } from "../state/changes.ts"
+import { entryFor, cardKind, needsAnswer, type ChangesState } from "../state/changes.ts"
 import { pausedNote } from "../state/management.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
-import { ChangeCard, type ChangeCardActions } from "./ChangeCard.tsx"
+import { ChangeCard, ChangeTrace, type ChangeCardActions } from "./ChangeCard.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { QuestionCard } from "./QuestionCard.tsx"
 import { Steps } from "./Steps.tsx"
@@ -79,7 +79,12 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
           {pausedNote(turn.management) !== null && <p className="note warn" role="status">{pausedNote(turn.management)}</p>}
           <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps}
             notices={notes.filter(note => note.at >= (turn.run?.createdAt ?? Infinity) && note.at < (chat.turns[index + 1]?.run?.createdAt ?? Infinity))} />
-          {changes !== undefined && (turn.run?.changes ?? []).map((change) => <ChangeCard key={change.changeId} entry={entryFor(changes.state, change)} now={now} actions={changes.actions} />)}
+          {changes !== undefined && (turn.run?.changes ?? []).map((change) => {
+            const entry = entryFor(changes.state, change)
+            return needsAnswer(cardKind(entry.change, now))
+              ? <ChangeCard key={change.changeId} entry={entry} now={now} actions={changes.actions} />
+              : <ChangeTrace key={change.changeId} entry={entry} now={now} actions={changes.actions} />
+          })}
         </article>
       ))}
       <div ref={end} />

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { BotView, ChangeView, RunViewModel } from "../src/shared/model.ts"
 import { appReducer, initialState } from "../src/renderer/state/app-state.ts"
-import { cardKind, changesReducer, entryFor, formatExpiry, initialChanges, isExpired, pendingCount, settledState, settledText, type ChangesState } from "../src/renderer/state/changes.ts"
+import { cardKind, changesReducer, entryFor, formatExpiry, initialChanges, isExpired, needsAnswer, pendingCount, settledState, settledText, type ChangesState } from "../src/renderer/state/changes.ts"
 import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
 import { managementHeader, pausedNote } from "../src/renderer/state/management.ts"
 
@@ -36,6 +36,17 @@ describe("card kinds", () => {
     expect(settledText("stale").next).toContain("Ask the Agent again")
     expect(settledText("expired").title).toBe("Expired")
     expect(settledText("unknown").next).toContain("update Flybots")
+  })
+
+  test("only a Change that waits for the reader is a card; applied and settled ones are a trace", () => {
+    expect(needsAnswer("confirm")).toBe(true)
+    expect(needsAnswer("needs_input")).toBe(true)
+    expect(needsAnswer("receipt")).toBe(false)
+    expect(needsAnswer("settled")).toBe(false)
+    for (const view of [change(), change({ fields: [{ name: "k", label: "Key", secret: true }] }), change({ state: "applied", undoable: true }), change({ state: "rejected" }), change({ expiresAt: NOW })]) {
+      const kind = cardKind(view, NOW)
+      expect(needsAnswer(kind)).toBe(kind === "confirm" || kind === "needs_input")
+    }
   })
 
   test("expiry text", () => {
