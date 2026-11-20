@@ -1,7 +1,7 @@
 # Flybots 原生化演进设计：零内置网页、Chat-First 配置、宿主环境共享与 A2A 对称导入导出
 
 日期：2026-11-20
-状态：提案（待确认后分阶段落地）
+状态：已实现（S1–S4，2026-11-21）
 范围：双仓协同 —— `flybots`（桌面前端与 Electron 主进程）+ `voxloom`（个人模式 `voxloom up`、Agent API v1、Control Catalog 与 CLI）
 
 ---
