@@ -140,6 +140,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update VoxLoom (voxloom update) to complete this change."
   const ownAccountOf = (botId: string): string | null =>
     registry.get(botId)?.kind === "voxloom" ? (deps.servers?.engine(botId)?.keys ?? deps.keys).current()?.account.accountId ?? null : null
+  const sidecarFor = (botId: string): SidecarManager => deps.servers?.engine(botId)?.sidecar ?? sidecar
   const decorateAgent = (botId: string, view: ReturnType<typeof toAgentView>) => {
     const icon = deps.store.read().agentIcons[agentIconKey(botId, view.ref)]
     return icon === undefined ? view : { ...view, icon }
@@ -448,13 +449,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return deps.models.add(botId, values)
     }),
-    [CHANNELS.modelsList]: handler(CHANNELS.modelsList, ({ botId }) => {
+    [CHANNELS.modelsList]: handler(CHANNELS.modelsList, async ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
-      return catalog.list(botId)
+      const listed = await catalog.list(botId)
+      if (listed.status === "listed" && listed.models.some((model) => model.isDefault)) {
+        sidecarFor(botId).noteModelAdded?.()
+      }
+      return listed
     }),
-    [CHANNELS.modelsSetDefault]: handler(CHANNELS.modelsSetDefault, ({ botId, modelId }) => {
+    [CHANNELS.modelsSetDefault]: handler(CHANNELS.modelsSetDefault, async ({ botId, modelId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
-      return setDefaultModel(registry, catalog, { botId, modelId })
+      const result = await setDefaultModel(registry, catalog, { botId, modelId })
+      sidecarFor(botId).noteModelAdded?.()
+      return result
     }),
     [CHANNELS.providersList]: handler(CHANNELS.providersList, ({ botId }) => listProviders(registry, botId)),
     [CHANNELS.providersDiscover]: handler(CHANNELS.providersDiscover, ({ botId, providerId }) => discoverStoredProvider(registry, botId, providerId)),

@@ -1,7 +1,7 @@
 // The first-run welcome: what a person who just installed Flybots sees in place of an empty chat. VoxLoom comes with the app and
 // creates the owner's first Agent itself, so the one thing left to do is add a model provider. Pure; the card is
 // components/Welcome.tsx. Shown only while it is true, so it disappears on its own once a model is there.
-import type { AppStatus, BotView } from "../../shared/model.ts"
+import type { AgentView, AppStatus, BotView } from "../../shared/model.ts"
 import { modelFixCommand } from "./failure.ts"
 
 export interface Welcome {
@@ -16,10 +16,15 @@ export interface Welcome {
 
 export const WELCOME_TITLE = "Welcome to Flybots"
 
-/** The welcome, or null: only for the local VoxLoom, once it runs and is signed in, while it has no model. */
-export function welcome(status: AppStatus | null, bot: BotView | null, options: { canAddModel: boolean }): Welcome | null {
+/** The welcome, or null: only for the local VoxLoom, once it runs and is signed in, while it has no model at all. */
+export function welcome(
+  status: AppStatus | null,
+  bot: BotView | null,
+  options: { canAddModel: boolean; hasConfiguredModels?: boolean },
+): Welcome | null {
   // Until the app knows what this VoxLoom can do, it cannot say whether the model is added here or in a terminal: no welcome yet.
   if (status === null || bot === null || bot.kind !== "voxloom" || bot.capabilities === null) return null
+  if (options.hasConfiguredModels === true) return null
   const sidecar = status.sidecar
   // A bot on a server is added after the first run; its status line says what is missing there.
   if (sidecar.remote !== undefined) return null
@@ -33,4 +38,20 @@ export function welcome(status: AppStatus | null, bot: BotView | null, options: 
       : "Connect a model provider to start chatting. Enter its API key in the secure window when prompted."
     : "One step is left: add a model provider. This VoxLoom cannot take one from Flybots, so run the command below in a terminal, then restart Flybots."
   return { title: WELCOME_TITLE, text: `${engine} ${step}`, discoverModels, addModel: options.canAddModel, command: modelFixCommand(status.dataDir) }
+}
+
+/**
+ * Whether the Chat view should show the first-run WelcomeCard instead of the selected Agent's conversation.
+ * Never replaces an Agent that already has a pinned model or runs on a remote A2A provider, and waits while the model
+ * catalog is still loading so existing configured providers are never hidden behind local-model discovery.
+ */
+export function showWelcome(
+  card: Welcome | null,
+  ctx: { conversationId: string | null; earlier: boolean; turnsCount: number; agent?: AgentView | null; modelsLoading?: boolean },
+): boolean {
+  if (card === null) return false
+  if (ctx.modelsLoading === true) return false
+  if (ctx.conversationId === null) return true
+  if (ctx.agent?.kind === "a2a" || ctx.agent?.model?.kind === "pinned") return false
+  return !ctx.earlier && card.discoverModels && ctx.turnsCount === 0
 }

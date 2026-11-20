@@ -1,8 +1,23 @@
 import type { AppStatus } from "../../shared/model.ts"
 import { describeStatus, shortcutNote } from "../state/status-text.ts"
 
-export function StatusLine({ status, onRetry, onAddModel }: { status: AppStatus | null; onRetry(): void; /** Present when the selected server can take a model from this app. */ onAddModel?: (() => void) | undefined }) {
-  const line = describeStatus(status, { canAddModel: onAddModel !== undefined })
+export function StatusLine({
+  status,
+  onRetry,
+  onAddModel,
+  hasConfiguredModels,
+  onOpenModels,
+}: {
+  status: AppStatus | null
+  onRetry(): void
+  /** Present when the selected server can take a model from this app. */
+  onAddModel?: (() => void) | undefined
+  /** True when the selected VoxLoom already has shared models configured. */
+  hasConfiguredModels?: boolean | undefined
+  /** Present when the user can jump directly to the Models view. */
+  onOpenModels?: (() => void) | undefined
+}) {
+  const line = describeStatus(status, { canAddModel: onAddModel !== undefined, ...(hasConfiguredModels === undefined ? {} : { hasConfiguredModels }) })
   const shortcut = shortcutNote(status)
   return (
     <footer className={`status status-${line.tone}`} role="status">
@@ -13,6 +28,7 @@ export function StatusLine({ status, onRetry, onAddModel }: { status: AppStatus 
         {line.command !== undefined && <pre className="command">{line.command}</pre>}
         {shortcut !== null && <div className="status-shortcut">{shortcut}</div>}
       </div>
+      {line.chooseDefaultModel === true && onOpenModels !== undefined && <button className="primary" onClick={onOpenModels}>Choose default model</button>}
       {line.addModel === true && onAddModel !== undefined && <button className="primary" onClick={onAddModel}>Add a model…</button>}
       {line.retry && <button onClick={onRetry}>Retry</button>}
       {status !== null && <span className="versions" title="app / SDK / Agent API">v{status.versions.app} · SDK {status.versions.sdk}</span>}

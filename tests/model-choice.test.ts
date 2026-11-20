@@ -1,12 +1,12 @@
 // The page's side of choosing a model: the catalog projection, the New Agent dialog's model state, and the first-run welcome.
 import { describe, expect, test } from "bun:test"
-import { toModelChoices, MODEL_LIST_MAX } from "../src/main/model-catalog.ts"
+import { resolveProviderAndModel, toModelChoices, MODEL_LIST_MAX } from "../src/main/model-catalog.ts"
 import type { AgentView, AppStatus, BotView, ModelChoiceView, ModelReasoningView } from "../src/shared/model.ts"
 import { toAgentView } from "../src/main/project.ts"
 import { FOLLOW_DEFAULT_VALUE, modelChangeText, modelOptions, modelValue, showsModel } from "../src/renderer/state/agent-model.ts"
 import { effectiveReasoning, effortChangeText, effortOptions, effortSupported, effortValue, showsEffort } from "../src/renderer/state/agent-effort.ts"
 import { canCreate, chosenEffort, chosenModel, dialogReasoning, lacksModel, modelLabel, newAgentReducer, problemOf, type NewAgentDialog, type NewAgentState } from "../src/renderer/state/new-agent.ts"
-import { welcome, WELCOME_TITLE } from "../src/renderer/state/welcome.ts"
+import { showWelcome, welcome, WELCOME_TITLE } from "../src/renderer/state/welcome.ts"
 
 describe("toModelChoices", () => {
   test("ids exactly as written, labels cleaned, the first default only, duplicates and odd rows dropped", () => {
@@ -96,14 +96,53 @@ describe("the first-run welcome", () => {
     expect(welcome({ ...status(), sidecar: unbundled }, bot, { canAddModel: false })!.text).toContain("restart Flybots")
   })
 
-  test("not shown once there is a model, before VoxLoom runs, when signed out, or for an A2A bot", () => {
+  test("not shown once there is a model, when models are already configured, before VoxLoom runs, when signed out, or for an A2A bot", () => {
     expect(welcome(status({ ready: { executor: "connected", model: "ready", agent: "A" } }), bot, { canAddModel: true })).toBeNull()
+    expect(welcome(status(), bot, { canAddModel: true, hasConfiguredModels: true })).toBeNull()
     expect(welcome(status({ state: "starting" }), bot, { canAddModel: true })).toBeNull()
     expect(welcome(status({}, { login: "not_logged_in" }), bot, { canAddModel: true })).toBeNull()
     expect(welcome(status(), { ...bot, kind: "a2a" }, { canAddModel: true })).toBeNull()
     expect(welcome(null, bot, { canAddModel: true })).toBeNull()
     // Before the app knows what the server can do, it says nothing rather than the wrong way to add a model.
     expect(welcome(status(), { ...bot, capabilities: null }, { canAddModel: false })).toBeNull()
+  })
+
+  test("showWelcome never hijacks a newly created Agent with a pinned model, a remote A2A Agent, or while models are still loading", () => {
+    const card = welcome(status(), bot, { canAddModel: true })!
+    const baseAgent: AgentView = { ref: "o/cfo", ownerAccountId: "o", agentId: "cfo", name: "CFO", enabled: true, owned: true, callable: true, model: { kind: "default" } }
+    // Genuine fresh install (no models configured, default-following Agent with 0 turns): shows WelcomeCard.
+    expect(showWelcome(card, { conversationId: "thread:cfo", earlier: false, turnsCount: 0, agent: baseAgent, modelsLoading: false })).toBe(true)
+    // While models are loading on startup: do not flash WelcomeCard or trigger local scans.
+    expect(showWelcome(card, { conversationId: "thread:cfo", earlier: false, turnsCount: 0, agent: baseAgent, modelsLoading: true })).toBe(false)
+    // Newly created Agent with an explicit pinned model (0 turns): never replaced by WelcomeCard.
+    expect(showWelcome(card, { conversationId: "thread:cfo", earlier: false, turnsCount: 0, agent: { ...baseAgent, model: { kind: "pinned", id: "bailian.deepseek-v4.1-flash-1017" } }, modelsLoading: false })).toBe(false)
+    // Remote A2A Agent (0 turns): uses provider's LLM, never local model setup.
+    expect(showWelcome(card, { conversationId: "thread:a2a", earlier: false, turnsCount: 0, agent: { ...baseAgent, kind: "a2a" }, modelsLoading: false })).toBe(false)
+    // Existing conversation with turns: never replaced.
+    expect(showWelcome(card, { conversationId: "thread:cfo", earlier: false, turnsCount: 2, agent: baseAgent, modelsLoading: false })).toBe(false)
+    // Once models are configured, card is null.
+    expect(showWelcome(null, { conversationId: null, earlier: false, turnsCount: 0, agent: null, modelsLoading: false })).toBe(false)
+  })
+})
+
+describe("resolveProviderAndModel", () => {
+  test("resolves real VoxLoom dot-separated IDs, dotted provider IDs, and sanitized upstream names via providers", () => {
+    const providers = [
+      { providerId: "bailian", sharedModels: ["deepseek-v4.1-flash-1017", "qwen3.8-flash"] },
+      { providerId: "my.corp", sharedModels: ["gpt-4.1"] },
+      { providerId: "openrouter", sharedModels: ["anthropic/claude-3.5-sonnet"] },
+    ]
+    expect(resolveProviderAndModel("bailian.deepseek-v4.1-flash-1017", providers)).toEqual({ providerId: "bailian", model: "deepseek-v4.1-flash-1017" })
+    expect(resolveProviderAndModel("my.corp.gpt-4.1", providers)).toEqual({ providerId: "my.corp", model: "gpt-4.1" })
+    expect(resolveProviderAndModel("openrouter.anthropic-claude-3.5-sonnet", providers)).toEqual({ providerId: "openrouter", model: "anthropic/claude-3.5-sonnet" })
+  })
+
+  test("falls back cleanly to slash or dot splitting without providers and rejects unsplittable ids", () => {
+    expect(resolveProviderAndModel("openai/gpt-4o")).toEqual({ providerId: "openai", model: "gpt-4o" })
+    expect(resolveProviderAndModel("bailian.deepseek-v4.1-flash-1017")).toEqual({ providerId: "bailian", model: "deepseek-v4.1-flash-1017" })
+    expect(resolveProviderAndModel("plain")).toBeNull()
+    expect(resolveProviderAndModel(".leading")).toBeNull()
+    expect(resolveProviderAndModel("trailing.")).toBeNull()
   })
 })
 

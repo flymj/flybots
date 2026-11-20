@@ -2,7 +2,8 @@
 // upstream model name or a key) and sends back one id; that id is checked against a fresh list here before `create_agent` sees it.
 // The list is VoxLoom's `GET /models` (Agent API capability `models`, SDK `listModels()`); an older server answers `unsupported` with
 // the reason, and a new Agent then gets the default model.
-import { AgentApiError, supportsModels, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { createHash } from "node:crypto"
+import { AgentApiError, supportsModels, supportsProviders, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { THINKING_EFFORT_LEVELS, type AgentEffortOutcome, type AgentModelOutcome, type DefaultModelOutcome, type ModelChoiceView, type ModelListOutcome, type ModelReasoningView } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
@@ -149,8 +150,60 @@ export async function setAgentModel(registry: BackendRegistry, catalog: ModelCat
 const SET_DEFAULT_MODEL_TOOL = "set_default_model"
 export const NEEDS_NEWER_DEFAULT_MODEL = "Changing the default model from Flybots needs a newer VoxLoom (voxloom update)."
 
+// Mirrors VoxLoom's `sharedModelId` (`src/executor/link-server.ts` & `src/accounts/provision-applier.ts`) so a catalog model id
+// from `GET /models` maps back reliably to its `(providerId, model)` pair even when provider or model ids contain dots or slashes.
+const RUNTIME_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/
+function sanitizeModelSegment(modelId: string): string {
+  return modelId.replace(/[^a-zA-Z0-9_.:-]+/gu, "-").replace(/^[^a-zA-Z0-9]+/u, "")
+}
+function voxloomSharedModelId(providerId: string, modelId: string): string {
+  const sanitized = sanitizeModelSegment(modelId)
+  const direct = `${providerId}.${sanitized}`
+  if (sanitized !== "" && direct.length <= 128 && RUNTIME_ID_RE.test(direct)) return direct
+  const digest = createHash("sha256").update(modelId).digest("hex").slice(0, 32)
+  const safeProvider = sanitizeModelSegment(providerId) || "provider"
+  return `${safeProvider.slice(0, 95)}.${digest}`.slice(0, 128)
+}
+
+export interface ProviderModelsHint {
+  providerId: string
+  sharedModels: readonly string[]
+  models?: readonly string[]
+}
+
 /**
- * Sets VoxLoom's platform default model to `modelId` (`<providerId>/<model>` as listed by `models.list`).
+ * Resolves a catalog `modelId` (from `GET /models`) back to `{ providerId, model }` for `set_default_model`.
+ * Uses the provider catalog when available (exact match against VoxLoom's `sharedModelId`, `<provider>.<model>`, or `<provider>/<model>`),
+ * and falls back to splitting on `/` or `.` when the server does not expose `GET /providers`.
+ */
+export function resolveProviderAndModel(modelId: string, providers?: readonly ProviderModelsHint[]): { providerId: string; model: string } | null {
+  if (providers !== undefined) {
+    for (const provider of providers) {
+      const candidates = provider.sharedModels.length > 0 ? provider.sharedModels : (provider.models ?? [])
+      for (const model of candidates) {
+        if (
+          voxloomSharedModelId(provider.providerId, model) === modelId
+          || `${provider.providerId}.${model}` === modelId
+          || `${provider.providerId}/${model}` === modelId
+        ) {
+          return { providerId: provider.providerId, model }
+        }
+      }
+    }
+  }
+  const slash = modelId.indexOf("/")
+  if (slash > 0 && slash < modelId.length - 1) {
+    return { providerId: modelId.slice(0, slash), model: modelId.slice(slash + 1) }
+  }
+  const dot = modelId.indexOf(".")
+  if (dot > 0 && dot < modelId.length - 1) {
+    return { providerId: modelId.slice(0, dot), model: modelId.slice(dot + 1) }
+  }
+  return null
+}
+
+/**
+ * Sets VoxLoom's platform default model to `modelId` (as listed by `models.list`).
  * Confirms the pending `set_default_model` Change only when it sets that exact default model.
  */
 export async function setDefaultModel(registry: BackendRegistry, catalog: ModelCatalog, input: { botId: string; modelId: string }): Promise<DefaultModelOutcome> {
@@ -161,19 +214,30 @@ export async function setDefaultModel(registry: BackendRegistry, catalog: ModelC
   const choice = listed.models.find((m) => m.id === input.modelId)
   if (choice === undefined) throw new AgentApiError("model_unavailable", MODEL_GONE, 0)
   if (choice.isDefault) return { status: "unchanged" }
-  const slash = input.modelId.indexOf("/")
-  if (slash <= 0 || slash === input.modelId.length - 1) {
-    throw new AgentApiError("invalid_request", "This model id cannot be split into a provider and model.", 0)
-  }
-  const providerId = input.modelId.slice(0, slash)
-  const model = input.modelId.slice(slash + 1)
   return await registry.call(input.botId, async (backend): Promise<DefaultModelOutcome> => {
     if (backend.createChange === undefined || backend.decideChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_DEFAULT_MODEL, 0)
+    let providers: readonly ProviderModelsHint[] | undefined
+    try {
+      const meta = await backend.meta()
+      if (supportsProviders(meta) && backend.providers !== undefined) {
+        providers = (await backend.providers()).providers
+      }
+    } catch {
+      providers = undefined
+    }
+    const resolved = resolveProviderAndModel(input.modelId, providers)
+    if (resolved === null) {
+      throw new AgentApiError("invalid_request", "This model id cannot be split into a provider and model.", 0)
+    }
+    const { providerId, model } = resolved
+    const expectedAfter = `${providerId}/${model}`
     const { change } = await backend.createChange({ tool: SET_DEFAULT_MODEL_TOOL, args: { providerId, model } })
     if (change.state === "applied" && change.tool === SET_DEFAULT_MODEL_TOOL) return { status: "done" }
+    const after = change.items[0]?.after
     const matches = change.tool === SET_DEFAULT_MODEL_TOOL && change.state === "pending"
       && (!Array.isArray(change.fields) || change.fields.length === 0)
-      && change.items.length === 1 && change.items[0]?.key === "defaultModel" && change.items[0]?.after === input.modelId
+      && change.items.length === 1 && change.items[0]?.key === "defaultModel"
+      && (after === expectedAfter || after === input.modelId)
     if (!matches) {
       if (change.state === "pending") await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
       throw new AgentApiError("proposal_changed", MODEL_PROPOSAL_CHANGED, 0)

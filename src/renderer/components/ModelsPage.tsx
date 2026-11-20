@@ -40,16 +40,17 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
   const botId = bot?.kind === "voxloom" ? bot.id : null
   const canDiscoverLocal = bot?.id === "voxloom" && status?.sidecar.state === "running" && status.sidecar.bundled !== undefined
 
-  const refresh = useCallback(async () => {
-    if (botId === null) return
+  const refresh = useCallback(async (): Promise<ModelChoiceView[] | null> => {
+    if (botId === null) return null
     setError(null)
     const [mRes, pRes] = await Promise.all([
       window.flybots.listModels(botId),
       window.flybots.listProviders(botId),
     ])
-    if (!mRes.ok) { setError(`${mRes.error.message} (${mRes.error.code})`); return }
-    if (mRes.value.status === "unsupported") { setUnsupported(mRes.value.reason); setModels([]) }
-    else { setUnsupported(null); setModels(mRes.value.models) }
+    let listedModels: ModelChoiceView[] | null = null
+    if (!mRes.ok) { setError(`${mRes.error.message} (${mRes.error.code})`); return null }
+    if (mRes.value.status === "unsupported") { setUnsupported(mRes.value.reason); setModels([]); listedModels = [] }
+    else { setUnsupported(null); setModels(mRes.value.models); listedModels = mRes.value.models }
 
     if (pRes.ok) {
       if (pRes.value.status === "unsupported") { setProvidersUnsupported(pRes.value.reason); setProviders(null) }
@@ -58,6 +59,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       setProviders(null)
       setProvidersUnsupported(`${pRes.error.message} (${pRes.error.code})`)
     }
+    return listedModels
   }, [botId])
 
   useEffect(() => { void refresh() }, [refresh, refreshKey])
@@ -66,10 +68,15 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     if (botId === null) return
     setBusyId(modelId); setError(null); setNotice(null)
     const r = await window.flybots.setDefaultModel(botId, modelId)
-    setBusyId(null)
-    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (!r.ok) { setBusyId(null); setError(`${r.error.message} (${r.error.code})`); return }
     setNotice(r.value.status === "unchanged" ? "That model is already the default." : "Default model updated.")
-    await refresh()
+    // VoxLoom reconciles the tenant's default model asynchronously (usually <= 1-2s); wait briefly so the Default chip flips right away.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const latest = await refresh()
+      if (latest === null || latest.some((model) => model.id === modelId && model.isDefault)) break
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
+    setBusyId(null)
     onModelChanged()
   }
 
@@ -198,6 +205,11 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
         {models === null && <p className="muted">Loading models…</p>}
         {models !== null && models.length === 0 && unsupported === null && (
           <p className="muted">No models configured yet. Add a model provider or connect T-One above.</p>
+        )}
+        {models !== null && models.length > 0 && !models.some((model) => model.isDefault) && (
+          <p className="note warn" role="status">
+            No default model is set yet. Click “Set as default” on a model below so new Agents and Agents following the default use it automatically.
+          </p>
         )}
         {models !== null && models.length > 0 && (
           <ul className="bot-list">

@@ -41,7 +41,8 @@ function setup(kind: "voxloom" | "a2a" = "voxloom") {
   const bot = new FakeBot("voxloom", backend)
   if (kind === "a2a") (bot as { kind: string }).kind = "a2a"
   const registry = new BackendRegistry([bot])
-  const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, retry: async () => undefined } as never
+  let sidecarNoted = 0
+  const sidecar = { view: { state: "running" }, origin: "http://127.0.0.1:4000", dataDir: undefined, noteModelAdded: () => { sidecarNoted += 1 }, retry: async () => undefined } as never
   const keys = { login: "ok", current: () => ({ account: { accountId: "o" } }) } as never
   const store = new SettingsStore(memorySettingsIo())
   const runs = new Runs(registry)
@@ -60,6 +61,8 @@ function setup(kind: "voxloom" | "a2a" = "voxloom") {
   const sink = { send: () => true }
   return {
     backend: backend as unknown as AgentBackend,
+    fake: backend,
+    sidecarNoted: () => sidecarNoted,
     shellCalls: sec.shell,
     call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" | "secure" = "main") => handlers[channel](payload, { sink, surface }),
   }
@@ -154,6 +157,43 @@ describe("models.setDefault", () => {
     expect(await call(CHANNELS.modelsSetDefault, { botId: "voxloom", modelId: "anthropic/claude-3-7" })).toEqual({ ok: true, value: { status: "done" } })
     expect(created).toEqual([{ tool: "set_default_model", args: { providerId: "anthropic", model: "claude-3-7" } }])
     expect(decided).toEqual([{ id: "chg-1", decision: "approve" }])
+  })
+
+  test("resolves real VoxLoom dot-separated model IDs via providers, approves slash-formatted Change, and clears sidecar missing-model flag", async () => {
+    const { backend, fake, sidecarNoted, call } = setup()
+    fake.metaValue = { ...fake.metaValue, capabilities: { ...fake.metaValue.capabilities, models: true, providers: true } }
+    backend.listModels = async () => [
+      { modelId: "bailian.deepseek-v4.1-flash-1017", label: "bailian deepseek-v4.1-flash-1017", default: false },
+      { modelId: "bailian-mu.dtu-poc-qwen3.8-flash-ptg", label: "bailian-mu dtu-poc-qwen3.8-flash-ptg", default: false },
+    ]
+    backend.providers = async () => ({
+      revision: 11,
+      defaultModel: null,
+      providers: [
+        { providerId: "bailian", label: "bailian", baseUrl: "https://example.test/v1", apiFormat: "openai", apiKeyConfigured: true, models: ["deepseek-v4.1-flash-1017"], sharedModels: ["deepseek-v4.1-flash-1017"] },
+        { providerId: "bailian-mu", label: "bailian-mu", baseUrl: "https://example.test/v1", apiFormat: "openai", apiKeyConfigured: true, models: ["dtu-poc-qwen3.8-flash-ptg"], sharedModels: ["dtu-poc-qwen3.8-flash-ptg"] },
+      ],
+    })
+    // Listing models without a default does NOT falsely clear sidecar missing-model state.
+    expect(await call(CHANNELS.modelsList, { botId: "voxloom" })).toMatchObject({ ok: true, value: { status: "listed" } })
+    expect(sidecarNoted()).toBe(0)
+
+    const created: Array<{ tool: string; args?: Record<string, unknown> }> = []
+    backend.createChange = async (input) => {
+      created.push(input)
+      // VoxLoom's set_default_model formats item.after as `${providerId}/${model}`.
+      return { change: changeInfo({ tool: "set_default_model", items: [{ key: "defaultModel", field: "defaultModel", label: "平台默认模型", before: "未设置", after: "bailian/deepseek-v4.1-flash-1017", action: "set" }] }) }
+    }
+    backend.decideChange = async () => changeInfo({ state: "applied" })
+
+    expect(await call(CHANNELS.modelsSetDefault, { botId: "voxloom", modelId: "bailian.deepseek-v4.1-flash-1017" })).toEqual({ ok: true, value: { status: "done" } })
+    expect(created).toEqual([{ tool: "set_default_model", args: { providerId: "bailian", model: "deepseek-v4.1-flash-1017" } }])
+    expect(sidecarNoted()).toBe(1)
+
+    // Listing models once a default exists also notifies the sidecar.
+    backend.listModels = async () => [{ modelId: "bailian.deepseek-v4.1-flash-1017", label: "bailian deepseek-v4.1-flash-1017", default: true }]
+    expect(await call(CHANNELS.modelsList, { botId: "voxloom" })).toMatchObject({ ok: true, value: { status: "listed" } })
+    expect(sidecarNoted()).toBe(2)
   })
 
   test("rejects mismatched proposal", async () => {

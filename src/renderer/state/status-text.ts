@@ -3,10 +3,10 @@ import type { AppStatus } from "../../shared/model.ts"
 import { modelFixCommand } from "./failure.ts"
 
 export type Tone = "ok" | "busy" | "warn" | "bad"
-export interface StatusLine { tone: Tone; text: string; detail?: string; /** A command the user can copy. */ command?: string; retry: boolean; /** The line offers the in-app Add a model button. */ addModel?: boolean }
+export interface StatusLine { tone: Tone; text: string; detail?: string; /** A command the user can copy. */ command?: string; retry: boolean; /** The line offers the in-app Add a model button. */ addModel?: boolean; /** Models already exist, only the default model is unset: jump to Models. */ chooseDefaultModel?: boolean }
 
-/** `canAddModel`: this server can take a model from Flybots (capability `changeFields`); the no-model line then offers the button. */
-export function describeStatus(status: AppStatus | null, options: { canAddModel?: boolean } = {}): StatusLine {
+/** `canAddModel`: this server can take a model from Flybots (capability `changeFields`); `hasConfiguredModels`: shared models already exist on this bot. */
+export function describeStatus(status: AppStatus | null, options: { canAddModel?: boolean; hasConfiguredModels?: boolean } = {}): StatusLine {
   if (status === null) return { tone: "busy", text: "Starting…", retry: false }
   const { sidecar } = status
   if (sidecar.remote !== undefined) return describeServer(status, sidecar.remote, options)
@@ -28,6 +28,9 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
       if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true }
       const ready = sidecar.ready
       if (ready?.model === "missing") {
+        if (options.hasConfiguredModels === true) {
+          return { tone: "warn", text: `${where}, but no default model is set yet.`, detail: "Choose a default model in Models so new Agents use it automatically.", retry: false, chooseDefaultModel: true }
+        }
         if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Add one here, or run this in a terminal. VoxLoom picks it up within a few seconds.", retry: false, addModel: true }
         return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false }
       }
@@ -40,7 +43,7 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
 }
 
 /** The same line for a bot that runs on a server: it names the server, never the engine, and never a command for this machine. */
-function describeServer(status: AppStatus, host: string, options: { canAddModel?: boolean }): StatusLine {
+function describeServer(status: AppStatus, host: string, options: { canAddModel?: boolean; hasConfiguredModels?: boolean }): StatusLine {
   const { sidecar } = status
   switch (sidecar.state) {
     case "not_installed": return { tone: "bad", text: `Flybots has nothing to set ${host} up with.`, detail: "This Flybots was started without its engine. Install the packaged Flybots, then retry.", retry: true }
@@ -56,6 +59,9 @@ function describeServer(status: AppStatus, host: string, options: { canAddModel?
       if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but it did not hand out its key.`, detail: "Retry; if it stays like this, remove the server and add it again.", retry: true }
       const ready = sidecar.ready
       if (ready?.model === "missing") {
+        if (options.hasConfiguredModels === true) {
+          return { tone: "warn", text: `${where}, but no default model is set yet.`, detail: "Choose a default model in Models so new Agents on this server use it automatically.", retry: false, chooseDefaultModel: true }
+        }
         if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Add one here. Each server keeps its own models.", retry: false, addModel: true }
         return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Update VoxLoom on that server (`voxloom update`) so Flybots can add a model.", retry: false }
       }

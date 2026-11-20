@@ -336,11 +336,16 @@ describe("status line", () => {
     expect(line).toMatchObject({ tone: "bad", retry: true, text: "VoxLoom is not installed." })
     expect(line.detail).toContain("voxloom on PATH (3 directories)")
   })
-  test("missing model shows the add-provider fix, with the data dir when one is set", () => {
+  test("missing model shows the add-provider fix, with the data dir when one is set; existing models with unset default asks to choose default", () => {
     const line = describeStatus(status({ sidecar: { state: "running", ready: { executor: "connected", model: "missing", agent: "Assistant" } }, dataDir: "/d" }))
     expect(line.tone).toBe("warn")
     expect(line.command).toBe('voxloom --data-dir "/d" provisions add-provider --provider ID --label TEXT --base-url URL --api-key KEY --models ID,ID')
     expect(line.detail).toContain("restart")
+    const unsetDefault = describeStatus(status({ sidecar: { state: "running", ready: { executor: "connected", model: "missing", agent: "Assistant" } }, dataDir: "/d" }), { canAddModel: true, hasConfiguredModels: true })
+    expect(unsetDefault).toMatchObject({ tone: "warn", chooseDefaultModel: true, retry: false })
+    expect(unsetDefault.text).toContain("no default model is set yet")
+    expect(unsetDefault.addModel).toBeUndefined()
+    expect(unsetDefault.command).toBeUndefined()
   })
   test("running, attached, failed, not logged in", () => {
     expect(describeStatus(status({ sidecar: { state: "running", ready: { executor: "connected", model: "ready", agent: "Assistant" } } }))).toMatchObject({ tone: "ok", text: "VoxLoom is running · Agent: Assistant" })
