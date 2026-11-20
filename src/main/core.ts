@@ -1,5 +1,6 @@
 // Assembles the Electron-free part of the main process: sidecar manager, key holder, backend registry, run streams and
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
+import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts"
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { BackendRegistry, LocalVoxloomBot } from "./backends.ts"
 import { ModelSetup } from "./model-setup.ts"
@@ -30,6 +31,8 @@ export interface CoreOptions {
   clipboard?: ClipboardLike
   /** Native dialogs and files for Agent bundles; refuses (no dialogs) when absent. */
   bundleFiles?: BundleFiles
+  /** Native dialogs and files for `.a2a.json` connections; refuses when absent. */
+  a2aFiles?: A2aFiles
   bundles?: Pick<BundleServiceOptions, "clock" | "ttlMs" | "maxBytes" | "newHandle">
   desktop?: DesktopHooks
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
@@ -100,6 +103,7 @@ export function createCore(options: CoreOptions): Core {
     ...(options.onProxyChanged === undefined ? {} : { onProxyChanged: options.onProxyChanged }),
   })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
+  const clipboard = options.clipboard ?? { readText: async () => "" }
   // The secure-input window and what follows an added model. `models` is created after `secure` and read by it only when a request is applied.
   // eslint-disable-next-line prefer-const
   let models: ModelSetup
@@ -109,8 +113,17 @@ export function createCore(options: CoreOptions): Core {
     afterModelAdded: (botId) => models.afterApplied(botId),
   })
   models = new ModelSetup({ registry, secure, sidecar, sidecarOf: (botId) => servers.engine(botId)?.sidecar })
+  const a2aTransfer = new A2aTransferService({
+    registry, sidecar, keys, bots, clipboard,
+    secure, store, botKeys: keyStore,
+    files: options.a2aFiles ?? noA2aFiles,
+    getSharing: () => desktop.a2aSharing,
+    ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }),
+    ...(options.bundles?.ttlMs === undefined ? {} : { ttlMs: options.bundles.ttlMs }),
+    ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
+  })
   const deps = {
-    sidecar, keys, registry, runs, bots, servers, bundles, settings, store, desktop, secure, models, clipboard: options.clipboard ?? { readText: async () => "" },
+    sidecar, keys, registry, runs, bots, servers, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -134,6 +147,6 @@ export function createCore(options: CoreOptions): Core {
     refreshStatus: emit,
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { servers.startAll(); await sidecar.start() },
-    async stop() { runs.stopAll(); bundles.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }

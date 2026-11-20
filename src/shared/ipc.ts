@@ -10,7 +10,7 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settin
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -77,7 +77,18 @@ export const CHANNELS = {
   serversAdd: "flybots:servers.add",
   botsTest: "flybots:bots.test",
   a2aPublish: "flybots:a2a.publish",
+  a2aShareCopy: "flybots:a2a.shareCopy",
+  a2aShareSaveFile: "flybots:a2a.shareSaveFile",
+  a2aShareCancel: "flybots:a2a.shareCancel",
   a2aImport: "flybots:a2a.import",
+  a2aImportPreview: "flybots:a2a.importPreview",
+  a2aImportConfirm: "flybots:a2a.importConfirm",
+  a2aImportCancel: "flybots:a2a.importCancel",
+  a2aRefreshAgent: "flybots:a2a.refreshAgent",
+  a2aRemoveAgent: "flybots:a2a.removeAgent",
+  a2aInvitesList: "flybots:a2a.invitesList",
+  a2aInvitesRevoke: "flybots:a2a.invitesRevoke",
+  a2aMigrateLegacy: "flybots:a2a.migrateLegacy",
   settingsGet: "flybots:settings.get",
   settingsUpdate: "flybots:settings.update",
   quickLoad: "flybots:quick.load",
@@ -181,7 +192,18 @@ export interface Payloads {
   [CHANNELS.botsRemove]: { botId: string }
   [CHANNELS.botsTest]: BotTestPayload
   [CHANNELS.a2aPublish]: AgentTarget
+  [CHANNELS.a2aShareCopy]: { handle: string }
+  [CHANNELS.a2aShareSaveFile]: { handle: string }
+  [CHANNELS.a2aShareCancel]: { handle: string }
   [CHANNELS.a2aImport]: undefined
+  [CHANNELS.a2aImportPreview]: A2aImportSourcePayload
+  [CHANNELS.a2aImportConfirm]: { handle: string; name: string; allowPrivate: boolean }
+  [CHANNELS.a2aImportCancel]: { handle: string }
+  [CHANNELS.a2aRefreshAgent]: { botId: string; ref: string }
+  [CHANNELS.a2aRemoveAgent]: { botId: string; ref: string }
+  [CHANNELS.a2aInvitesList]: { botId: string }
+  [CHANNELS.a2aInvitesRevoke]: { botId: string; tokenId: string }
+  [CHANNELS.a2aMigrateLegacy]: { botId: string }
   [CHANNELS.settingsGet]: undefined
   [CHANNELS.settingsUpdate]: SettingsPatch
   [CHANNELS.quickLoad]: undefined
@@ -263,8 +285,19 @@ export interface Responses {
   [CHANNELS.botsRemove]: null
   [CHANNELS.serversAdd]: BotView
   [CHANNELS.botsTest]: BotTestResult
-  [CHANNELS.a2aPublish]: boolean
+  [CHANNELS.a2aPublish]: A2aPublishOutcome
+  [CHANNELS.a2aShareCopy]: null
+  [CHANNELS.a2aShareSaveFile]: A2aShareSaveOutcome
+  [CHANNELS.a2aShareCancel]: null
   [CHANNELS.a2aImport]: BotView
+  [CHANNELS.a2aImportPreview]: A2aImportPreviewOutcome
+  [CHANNELS.a2aImportConfirm]: A2aImportConfirmOutcome
+  [CHANNELS.a2aImportCancel]: null
+  [CHANNELS.a2aRefreshAgent]: AgentView
+  [CHANNELS.a2aRemoveAgent]: null
+  [CHANNELS.a2aInvitesList]: A2aInvitesOutcome
+  [CHANNELS.a2aInvitesRevoke]: null
+  [CHANNELS.a2aMigrateLegacy]: A2aMigrateOutcome
   [CHANNELS.settingsGet]: SettingsView
   [CHANNELS.settingsUpdate]: SettingsView
   [CHANNELS.quickLoad]: QuickPrefs
@@ -323,7 +356,9 @@ const MAIN: readonly Surface[] = ["main"]
 const QUICK: readonly Surface[] = ["quick"]
 const SECURE: readonly Surface[] = ["secure"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
-  [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aImport]: MAIN,
+  [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
+  [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
+  [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   [CHANNELS.runsSteer]: MAIN,
@@ -644,7 +679,48 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const agent = record(raw, "a2a.publish", ["ownerAccountId", "agentId"])
     return { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
   },
+  [CHANNELS.a2aShareCopy]: (raw) => ({ handle: bundleHandle(record(raw, "a2a.shareCopy", ["handle"]).handle) }),
+  [CHANNELS.a2aShareSaveFile]: (raw) => ({ handle: bundleHandle(record(raw, "a2a.shareSaveFile", ["handle"]).handle) }),
+  [CHANNELS.a2aShareCancel]: (raw) => ({ handle: bundleHandle(record(raw, "a2a.shareCancel", ["handle"]).handle) }),
   [CHANNELS.a2aImport]: nothing,
+  [CHANNELS.a2aImportPreview]: (raw) => {
+    const r = record(raw, "a2a.importPreview", ["botId", "mode", "cardUrl", "allowPrivate", "requiresKey"])
+    const botId = opaque(r.botId, "botId")
+    if (r.mode === "clipboard" || r.mode === "file") {
+      if (r.cardUrl !== undefined || r.allowPrivate !== undefined || r.requiresKey !== undefined) {
+        throw new IpcValidationError("a2a.importPreview clipboard/file mode does not take URL fields")
+      }
+      return { botId, mode: r.mode }
+    }
+    if (r.mode === "url") {
+      const checked = checkAgentUrl(r.cardUrl)
+      if (!checked.ok) throw new IpcValidationError(checked.message)
+      if (typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
+      if (typeof r.requiresKey !== "boolean") throw new IpcValidationError("requiresKey must be true or false")
+      return { botId, mode: "url", cardUrl: checked.url, allowPrivate: r.allowPrivate, requiresKey: r.requiresKey }
+    }
+    throw new IpcValidationError("mode must be clipboard, file, or url")
+  },
+  [CHANNELS.a2aImportConfirm]: (raw) => {
+    const r = record(raw, "a2a.importConfirm", ["handle", "name", "allowPrivate"])
+    if (typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
+    return { handle: bundleHandle(r.handle), name: botName(r.name), allowPrivate: r.allowPrivate }
+  },
+  [CHANNELS.a2aImportCancel]: (raw) => ({ handle: bundleHandle(record(raw, "a2a.importCancel", ["handle"]).handle) }),
+  [CHANNELS.a2aRefreshAgent]: (raw) => {
+    const r = record(raw, "a2a.refreshAgent", ["botId", "ref"])
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF) }
+  },
+  [CHANNELS.a2aRemoveAgent]: (raw) => {
+    const r = record(raw, "a2a.removeAgent", ["botId", "ref"])
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF) }
+  },
+  [CHANNELS.a2aInvitesList]: (raw) => ({ botId: opaque(record(raw, "a2a.invitesList", ["botId"]).botId, "botId") }),
+  [CHANNELS.a2aInvitesRevoke]: (raw) => {
+    const r = record(raw, "a2a.invitesRevoke", ["botId", "tokenId"])
+    return { botId: opaque(r.botId, "botId"), tokenId: opaque(r.tokenId, "tokenId") }
+  },
+  [CHANNELS.a2aMigrateLegacy]: (raw) => ({ botId: opaque(record(raw, "a2a.migrateLegacy", ["botId"]).botId, "botId") }),
   [CHANNELS.bundlesExport]: (raw) => {
     const r = record(raw, "bundles.export", ["botId", "agent", "memory", "knowledge"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -835,8 +911,19 @@ export interface FlybotsApi {
   quickShowMain(): Promise<Result<null>>
   /** Asks the main process to save the Agent as a `.vxagent` file through a native save dialog: the page gets the outcome, not the bytes. */
   exportAgent(payload: BundleExportPayload): Promise<Result<BundleExportOutcome>>
-  publishA2a(agent: AgentTarget): Promise<Result<boolean>>
+  publishA2a(agent: AgentTarget): Promise<Result<A2aPublishOutcome>>
+  copyA2aShare(handle: string): Promise<Result<null>>
+  saveA2aShareFile(handle: string): Promise<Result<A2aShareSaveOutcome>>
+  cancelA2aShare(handle: string): Promise<Result<null>>
   importA2a(): Promise<Result<BotView>>
+  previewA2aImport(source: A2aImportSourcePayload): Promise<Result<A2aImportPreviewOutcome>>
+  confirmA2aImport(input: { handle: string; name: string; allowPrivate: boolean }): Promise<Result<A2aImportConfirmOutcome>>
+  cancelA2aImport(handle: string): Promise<Result<null>>
+  refreshA2aAgent(botId: string, ref: string): Promise<Result<AgentView>>
+  removeA2aAgent(botId: string, ref: string): Promise<Result<null>>
+  listA2aInvites(botId: string): Promise<Result<A2aInvitesOutcome>>
+  revokeA2aInvite(botId: string, tokenId: string): Promise<Result<null>>
+  migrateLegacyA2a(botId: string): Promise<Result<A2aMigrateOutcome>>
   /** Native open dialog, then the plan of what importing the chosen file would create. The bytes stay in the main process under `handle`. */
   importPreview(botId: string): Promise<Result<BundlePreviewOutcome>>
   importConfirm(handle: string, confirm: string): Promise<Result<BundleConfirmOutcome>>

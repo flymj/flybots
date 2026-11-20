@@ -8,6 +8,7 @@ import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import type { ProxySettings } from "../shared/model.ts"
+import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
 import { A2A_PORT, listA2aHostCandidates, prepareA2aIdentity, resolveA2aPort } from "./a2a-connection.ts"
 import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
@@ -104,31 +105,44 @@ const bundledVoxloom = app.isPackaged ? bundledChecker(join(process.resourcesPat
 
 const dialogParent = (): BrowserWindow | undefined => (mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined)
 
-/** Native dialogs and files for Agent bundles. The page never sees a path: these run in this process, on the user's own choice. */
-const bundleFiles: BundleFiles = {
-  async chooseSavePath(defaultName) {
-    const options = {
-      title: "Export Agent", buttonLabel: "Save", defaultPath: join(app.getPath("documents"), defaultName),
-      filters: [{ name: "Agent bundle", extensions: [BUNDLE_EXTENSION.slice(1)] }],
-      // Linux asks before replacing a file only when told to; macOS and Windows always do.
-      properties: ["createDirectory" as const, "showOverwriteConfirmation" as const],
-    }
-    const parent = dialogParent()
-    const answer = parent === undefined ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(parent, options)
-    if (answer.canceled || answer.filePath === "") return null
-    // A name typed without the extension gets it; that new name was not the one the dialog confirmed, so it never counts as an agreed overwrite.
-    const path = answer.filePath.toLowerCase().endsWith(BUNDLE_EXTENSION) ? answer.filePath : `${answer.filePath}${BUNDLE_EXTENSION}`
-    return { path, exists: path === answer.filePath && existsSync(path) }
-  },
-  async chooseOpenPath() {
-    const options = { title: "Import Agent", buttonLabel: "Open", properties: ["openFile" as const], filters: [{ name: "Agent bundle", extensions: [BUNDLE_EXTENSION.slice(1)] }, { name: "All files", extensions: ["*"] }] }
-    const parent = dialogParent()
-    const answer = parent === undefined ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(parent, options)
-    return answer.canceled || answer.filePaths[0] === undefined ? null : answer.filePaths[0]
-  },
-  read: (path, maxBytes) => readBundleFile(path, maxBytes),
-  write: (path, bytes, options) => writeBundleFile(path, bytes, options),
+function makeTransferFiles(spec: { saveTitle: string; openTitle: string; filterName: string; saveExtensions: string[]; openExtensions: string[]; suffix: string }): BundleFiles {
+  return {
+    async chooseSavePath(defaultName) {
+      const options = {
+        title: spec.saveTitle, buttonLabel: "Save", defaultPath: join(app.getPath("documents"), defaultName),
+        filters: [{ name: spec.filterName, extensions: spec.saveExtensions }],
+        // Linux asks before replacing a file only when told to; macOS and Windows always do.
+        properties: ["createDirectory" as const, "showOverwriteConfirmation" as const],
+      }
+      const parent = dialogParent()
+      const answer = parent === undefined ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(parent, options)
+      if (answer.canceled || answer.filePath === "") return null
+      // A name typed without the extension gets it; that new name was not the one the dialog confirmed, so it never counts as an agreed overwrite.
+      const path = answer.filePath.toLowerCase().endsWith(spec.suffix) ? answer.filePath : `${answer.filePath}${spec.suffix}`
+      return { path, exists: path === answer.filePath && existsSync(path) }
+    },
+    async chooseOpenPath() {
+      const options = { title: spec.openTitle, buttonLabel: "Open", properties: ["openFile" as const], filters: [{ name: spec.filterName, extensions: spec.openExtensions }, { name: "All files", extensions: ["*"] }] }
+      const parent = dialogParent()
+      const answer = parent === undefined ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(parent, options)
+      return answer.canceled || answer.filePaths[0] === undefined ? null : answer.filePaths[0]
+    },
+    read: (path, maxBytes) => readBundleFile(path, maxBytes),
+    write: (path, bytes, options) => writeBundleFile(path, bytes, options),
+  }
 }
+
+/** Native dialogs and files for Agent bundles. The page never sees a path: these run in this process, on the user's own choice. */
+const bundleFiles: BundleFiles = makeTransferFiles({
+  saveTitle: "Export Agent", openTitle: "Import Agent", filterName: "Agent bundle",
+  saveExtensions: [BUNDLE_EXTENSION.slice(1)], openExtensions: [BUNDLE_EXTENSION.slice(1)], suffix: BUNDLE_EXTENSION,
+})
+
+/** Native dialogs and files for `.a2a.json` connections. */
+const a2aFiles: A2aFiles = makeTransferFiles({
+  saveTitle: "Save A2A Connection", openTitle: "Open A2A Connection", filterName: "Flybots A2A connection",
+  saveExtensions: ["json"], openExtensions: ["json"], suffix: A2A_FILE_EXTENSION,
+})
 
 /** Launch at login: macOS through Electron's login item, Linux through an XDG autostart entry for the installed launcher. */
 const autostart = new Autostart({
@@ -195,6 +209,7 @@ let activeCore: Core | null = null
 const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), bundled: bundledVoxloom, env: sidecarEnv },
   bundleFiles,
+  a2aFiles,
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),

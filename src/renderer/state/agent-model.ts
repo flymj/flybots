@@ -7,10 +7,10 @@ export const FOLLOW_DEFAULT_VALUE = ""
 
 export interface ModelOption { value: string; label: string; disabled?: boolean }
 
-/** Whether the header offers the model: the owner's own VoxLoom Agent, on a server that lists models and takes Changes from the app. */
+/** Whether the header offers the model: the owner's own local VoxLoom Agent, on a server that lists models and takes Changes from the app. */
 export function showsModel(bot: BotView | null, agent: AgentView | null): agent is AgentView & { model: AgentModelView } {
   const caps = bot?.capabilities
-  return bot?.kind === "voxloom" && caps?.models === true && caps.changes && caps.changeFields && agent !== null && agent.owned && agent.model !== undefined
+  return bot?.kind === "voxloom" && caps?.models === true && caps.changes && caps.changeFields && agent !== null && agent.owned && agent.kind !== "a2a" && agent.model !== undefined
 }
 
 /**

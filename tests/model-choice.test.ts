@@ -111,10 +111,11 @@ describe("the Agent's model in the conversation header", () => {
   const voxloom = (models: boolean): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models }, removable: false, hasKey: false })
   const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Scout", enabled: true, owned: true, callable: true, model: { kind: "default" }, ...over })
 
-  test("shown only for the owner's own Agent, on a server that lists models, when the server said which model it uses", () => {
+  test("shown only for the owner's own local Agent, on a server that lists models, when the server said which model it uses", () => {
     expect(showsModel(voxloom(true), agent())).toBe(true)
     expect(showsModel(voxloom(false), agent())).toBe(false)
     expect(showsModel(voxloom(true), agent({ owned: false }))).toBe(false)
+    expect(showsModel(voxloom(true), agent({ kind: "a2a" }))).toBe(false)
     const { model: _model, ...unknown } = agent()
     expect(showsModel(voxloom(true), unknown)).toBe(false)
     expect(showsModel(voxloom(true), null)).toBe(false)
@@ -185,6 +186,7 @@ describe("the Agent's thinking effort in the conversation header", () => {
     expect(showsEffort(bot, agent({ model: { kind: "pinned", id: "m3" } }), CHOICES)).toBe(false)
     expect(showsEffort(bot, agent(), null)).toBe(false)
     expect(showsEffort(bot, agent({ owned: false }), CHOICES)).toBe(false)
+    expect(showsEffort(bot, agent({ kind: "a2a" }), CHOICES)).toBe(false)
     expect(showsEffort({ ...bot, capabilities: { ...bot.capabilities!, models: false } }, agent(), CHOICES)).toBe(false)
   })
 

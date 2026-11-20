@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { enginesKey, statusFor, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type SettingsView } from "../../shared/model.ts"
+import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
@@ -10,10 +10,11 @@ const CUSTOM_HOST = "__custom__"
 interface Props {
   status: AppStatus | null
   onChanged(bots: BotView[]): void
+  onAgentsChanged?: (() => void) | undefined
 }
 
-/** Network configuration: VoxLoom HTTP/HTTPS proxy, remote SSH servers, LAN A2A sharing, and external A2A Agents. */
-export function NetworkPage({ status, onChanged }: Props) {
+/** Network configuration: VoxLoom HTTP/HTTPS proxy, remote SSH servers, LAN A2A sharing, active A2A invites, and legacy external A2A bots. */
+export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
   const [bots, setBots] = useState<BotView[]>([])
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [keyStorage, setKeyStorage] = useState<SettingsView["keyStorage"] | null>(null)
@@ -31,14 +32,20 @@ export function NetworkPage({ status, onChanged }: Props) {
   const [serverHost, setServerHost] = useState("")
   const [serverMessage, setServerMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
 
-  // A2A LAN sharing
+  // A2A LAN sharing & invites
   const [a2aEnabled, setA2aEnabled] = useState(false)
   const [a2aHostChoice, setA2aHostChoice] = useState<string>("")
   const [a2aCustomHost, setA2aCustomHost] = useState("")
   const [a2aPort, setA2aPort] = useState("")
   const [a2aMessage, setA2aMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
+  const [invites, setInvites] = useState<A2aInvitesOutcome | null>(null)
+  const [invitesError, setInvitesError] = useState<string | null>(null)
+  const [revokingId, setRevokingId] = useState<string | null>(null)
 
-  // External A2A bot connection form (advanced / legacy until S3)
+  // External A2A bot connection form & legacy migration
+  const [migrating, setMigrating] = useState(false)
+  const [migrateError, setMigrateError] = useState<string | null>(null)
+  const [migrateResult, setMigrateResult] = useState<A2aMigrateOutcome | null>(null)
   const [form, setForm] = useState({ name: "", agentUrl: "", key: "" })
   const [formError, setFormError] = useState<string | null>(null)
   const [formTest, setFormTest] = useState<BotTestResult | null>(null)
@@ -82,13 +89,23 @@ export function NetworkPage({ status, onChanged }: Props) {
     else setProxyMessage({ tone: "warn", text: r.error.message })
   }
 
+  const refreshInvites = async (): Promise<void> => {
+    const r = await window.flybots.listA2aInvites("voxloom")
+    if (r.ok) { setInvites(r.value); setInvitesError(null) }
+    else setInvitesError(r.error.message)
+  }
+
   useEffect(() => {
     void refreshBots()
     void refreshSettings()
+    void refreshInvites()
   }, [])
 
   const engines = enginesKey(status)
-  useEffect(() => { void refreshBots() }, [engines])
+  useEffect(() => {
+    void refreshBots()
+    void refreshInvites()
+  }, [engines])
 
   const restartEngine = async (target: "proxy" | "a2a"): Promise<void> => {
     setRestarting(true)
@@ -102,6 +119,7 @@ export function NetworkPage({ status, onChanged }: Props) {
     }
     setRestartNeeded(false)
     await refreshSettings()
+    void refreshInvites()
     const okMsg = { tone: "ok" as const, text: "VoxLoom restarted with the updated network settings." }
     if (target === "proxy") setProxyMessage(okMsg)
     else setA2aMessage(okMsg)
@@ -213,8 +231,27 @@ export function NetworkPage({ status, onChanged }: Props) {
     await refreshBots()
   }
 
+  const revokeInvite = async (tokenId: string): Promise<void> => {
+    setRevokingId(tokenId); setInvitesError(null)
+    const r = await window.flybots.revokeA2aInvite("voxloom", tokenId)
+    setRevokingId(null)
+    if (!r.ok) { setInvitesError(r.error.message); return }
+    await refreshInvites()
+  }
+
+  const migrateLegacy = async (): Promise<void> => {
+    setMigrating(true); setMigrateError(null); setMigrateResult(null)
+    const r = await window.flybots.migrateLegacyA2a("voxloom")
+    setMigrating(false)
+    if (!r.ok) { setMigrateError(r.error.message); return }
+    setMigrateResult(r.value)
+    await refreshBots()
+    onAgentsChanged?.()
+  }
+
   const remoteServers = bots.filter((bot) => bot.server !== undefined)
   const externalBots = bots.filter((bot) => bot.kind === "a2a")
+  const canFirstClassImport = bots.find((bot) => bot.id === "voxloom")?.capabilities?.a2aImport === true
   const interfaces = settings?.a2aSharing.interfaces ?? []
 
   return (
@@ -313,6 +350,80 @@ export function NetworkPage({ status, onChanged }: Props) {
         </div>
       </form>
 
+      <section className="card" aria-label="Active A2A invites">
+        <p className="card-title">Active A2A invites</p>
+        <p className="muted">Connection keys you shared from your local Agents. Revoking an invite blocks future access immediately.</p>
+        {invitesError !== null && <p className="note warn" role="alert">{invitesError}</p>}
+        {invites === null && invitesError === null && <p className="muted">Loading invites…</p>}
+        {invites?.status === "unsupported" && <p className="muted">{invites.reason}</p>}
+        {invites?.status === "ok" && invites.invites.length === 0 && <p className="muted">No A2A invites issued yet.</p>}
+        {invites?.status === "ok" && invites.invites.length > 0 && (
+          <ul className="bot-list">
+            {invites.invites.map((invite) => {
+              const expired = invite.expiresAt <= Date.now()
+              const stateLabel = invite.revokedAt !== null ? "Revoked" : expired ? "Expired" : "Active"
+              return (
+                <li className="card" key={invite.tokenId}>
+                  <p className="card-title">
+                    {invite.agentName ?? invite.agentRef} <span className="chip">{stateLabel}</span>
+                  </p>
+                  <p className="muted">
+                    {invite.agentName !== null ? `${invite.agentRef} · ` : ""}
+                    Expires {new Date(invite.expiresAt).toLocaleString()}
+                    {invite.lastUsedAt !== null ? ` · Last used ${new Date(invite.lastUsedAt).toLocaleString()}` : " · Never used"}
+                    {invite.revokedAt !== null ? ` · Revoked ${new Date(invite.revokedAt).toLocaleString()}` : ""}
+                  </p>
+                  {invite.revokedAt === null && (
+                    <div className="choices">
+                      <button type="button" disabled={revokingId !== null || busy || restarting} onClick={() => { void revokeInvite(invite.tokenId) }}>
+                        {revokingId === invite.tokenId ? "Revoking…" : "Revoke"}
+                      </button>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        <div className="choices">
+          <button type="button" disabled={busy || restarting || revokingId !== null} onClick={() => { void refreshInvites() }}>Refresh invites</button>
+        </div>
+      </section>
+
+      {((externalBots.length > 0 && canFirstClassImport) || migrateResult !== null || migrateError !== null) && (
+        <section className="card" aria-label="Migrate legacy external A2A bots">
+          <p className="card-title">Move external A2A bots into VoxLoom</p>
+          {externalBots.length > 0 && (
+            <p className="muted">
+              Flybots found {externalBots.length} legacy external A2A {externalBots.length === 1 ? "bot" : "bots"}. Migrate {externalBots.length === 1 ? "it" : "them"} into VoxLoom so remote Agents appear alongside your other Agents with keys stored on the engine.
+            </p>
+          )}
+          {migrateError !== null && <p className="note warn" role="alert">{migrateError}</p>}
+          {migrateResult !== null && (
+            <>
+              <p className="note" role="status">
+                Migrated {migrateResult.migrated} {migrateResult.migrated === 1 ? "Agent" : "Agents"}.
+                {migrateResult.failed.length > 0 ? ` ${migrateResult.failed.length} failed and remain below.` : ""}
+              </p>
+              {migrateResult.failed.length > 0 && (
+                <ul className="bot-list">
+                  {migrateResult.failed.map((item) => (
+                    <li className="note warn" key={item.botId}>{item.name}: {item.reason}</li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+          {externalBots.length > 0 && canFirstClassImport && (
+            <div className="choices">
+              <button type="button" className="primary" disabled={migrating || busy || restarting} onClick={() => { void migrateLegacy() }}>
+                {migrating ? "Migrating…" : `Migrate ${externalBots.length} legacy A2A ${externalBots.length === 1 ? "bot" : "bots"}`}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
       {externalBots.length > 0 && (
         <ul className="bot-list" aria-label="Connected external A2A Agents">
           {externalBots.map((bot) => {
@@ -340,7 +451,10 @@ export function NetworkPage({ status, onChanged }: Props) {
       )}
 
       <details className="card advanced">
-        <summary>Connect an external A2A Agent (advanced)</summary>
+        <summary>{canFirstClassImport ? "Connect a standalone external A2A bot (legacy)" : "Connect an external A2A Agent (advanced)"}</summary>
+        {canFirstClassImport && (
+          <p className="muted">Use <strong>Import Agent…</strong> in the left sidebar to import remote A2A Agents into VoxLoom. Use this legacy section only for standalone A2A bots outside VoxLoom.</p>
+        )}
         <button type="button" disabled={busy || keyDisabled} onClick={async () => {
           setBusy(true)
           setFormError(null)
@@ -349,7 +463,7 @@ export function NetworkPage({ status, onChanged }: Props) {
           if (result.ok) await refreshBots()
           else setFormError(result.error.message)
         }}>Paste Flybots connection</button>
-        <p className="muted">For an Agent someone else hosts, or one on another machine. It must speak A2A; you need the address its owner gave you.</p>
+        {!canFirstClassImport && <p className="muted">For an Agent someone else hosts, or one on another machine. It must speak A2A; you need the address its owner gave you.</p>}
         <form className="form" onSubmit={(event) => { event.preventDefault(); void addExternalBot() }} aria-label="Add an A2A Agent">
           <label>Name<input type="text" value={form.name} maxLength={80} autoComplete="off" onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
           <label>Agent address<input type="text" value={form.agentUrl} placeholder="https://host/a2a/agents/ID" autoComplete="off" spellCheck={false} onChange={(event) => setForm({ ...form, agentUrl: event.target.value })} /></label>

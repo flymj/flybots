@@ -1,7 +1,7 @@
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type ActivityItemView, type ActivityToolPhase, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
+import { AgentApiError, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -27,7 +27,7 @@ function toItems(items: unknown): ChangeItemView[] {
   })
 }
 
-const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set(["create_agent", "delete_agent"])
+const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set(["create_agent", "delete_agent", "import_a2a_agent", "import_a2a_agent_with_key"])
 
 /**
  * How a server's Change items are read. A server that advertises `changeFields` (Agent API 1.4.3) writes `key` and `field` on every item, and
@@ -182,20 +182,49 @@ function stringIdList(raw: unknown): string[] | undefined {
   return out
 }
 
+function toA2aSummaryView(raw: unknown): AgentA2aSummaryView | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+  const r = raw as Record<string, unknown>
+  const host = str(r.host, 256)
+  if (host === undefined) return undefined
+  const skills: A2aImportSkillView[] = Array.isArray(r.skills)
+    ? r.skills.slice(0, 64).flatMap((item): A2aImportSkillView[] => {
+        if (typeof item !== "object" || item === null || Array.isArray(item)) return []
+        const s = item as Record<string, unknown>
+        const id = str(s.id, 128) ?? ""
+        const name = str(s.name, 128) ?? id
+        if (name === "") return []
+        return [{ id: id || name, name, description: text(s.description, 300) }]
+      })
+    : []
+  return {
+    host,
+    auth: r.auth === "bearer" ? "bearer" : "none",
+    pinned: r.pinned === true,
+    allowPrivate: r.allowPrivate === true,
+    skills,
+  }
+}
+
 export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null): AgentView {
   const reason = str(agent.callable?.reason)
   const label = str(agent.ownerLabel)
   const owned = ownAccountId !== null && agent.ownerAccountId === ownAccountId
-  const skills = owned ? stringIdList(agent.skills) : undefined
-  const mcpServers = owned ? stringIdList(agent.mcpServers) : undefined
-  const workspaceCount = owned && typeof agent.workspaceCount === "number" && Number.isSafeInteger(agent.workspaceCount) && agent.workspaceCount >= 0
+  const kind: "local" | "a2a" = agent.kind === "a2a" ? "a2a" : "local"
+  const revision = typeof agent.revision === "number" && Number.isSafeInteger(agent.revision) && agent.revision >= 1 ? agent.revision : undefined
+  const skills = owned && kind === "local" ? stringIdList(agent.skills) : undefined
+  const mcpServers = owned && kind === "local" ? stringIdList(agent.mcpServers) : undefined
+  const workspaceCount = owned && kind === "local" && typeof agent.workspaceCount === "number" && Number.isSafeInteger(agent.workspaceCount) && agent.workspaceCount >= 0
     ? agent.workspaceCount
     : undefined
+  const a2aSummary = kind === "a2a" ? toA2aSummaryView(agent.a2aSummary) : undefined
   return {
     ref: agent.ref, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: agent.name,
     ...(label === undefined ? {} : { ownerLabel: label }),
     enabled: agent.enabled === true,
     owned,
+    kind,
+    ...(revision === undefined ? {} : { revision }),
     ...modelOf(agent, ownAccountId),
     ...effortOf(agent, ownAccountId),
     callable: agent.callable?.submitTask === true && agent.enabled === true,
@@ -203,6 +232,20 @@ export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null
     ...(skills === undefined ? {} : { skills }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
     ...(workspaceCount === undefined ? {} : { workspaceCount }),
+    ...(a2aSummary === undefined ? {} : { a2aSummary }),
+  }
+}
+
+export function toA2aInviteView(invite: A2aInviteInfo): A2aInviteView {
+  return {
+    tokenId: text(invite.tokenId, 128),
+    agentRef: text(invite.agentRef, 256),
+    agentName: typeof invite.agentName === "string" && invite.agentName !== "" ? invite.agentName.slice(0, 120) : null,
+    audience: text(invite.audience, 128),
+    createdAt: num(invite.createdAt),
+    expiresAt: num(invite.expiresAt),
+    lastUsedAt: typeof invite.lastUsedAt === "number" && Number.isFinite(invite.lastUsedAt) ? invite.lastUsedAt : null,
+    revokedAt: typeof invite.revokedAt === "number" && Number.isFinite(invite.revokedAt) ? invite.revokedAt : null,
   }
 }
 

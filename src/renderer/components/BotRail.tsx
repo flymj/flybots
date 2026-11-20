@@ -50,13 +50,19 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
                 <ul className="agents">
                   {agents.map((agent) => (
                     <li key={agent.ref} className="agent-line">
-                      <button className={`row agent ${agent.ref === selectedRef ? "selected" : ""}`} disabled={!agent.callable} title={agent.callable ? undefined : (agent.callableReason ?? "You cannot run this Agent")} onClick={() => onSelect(agent.ref)}>
+                      <button
+                        className={`row agent ${agent.ref === selectedRef ? "selected" : ""}`}
+                        disabled={!agent.callable}
+                        title={!agent.callable ? (agent.callableReason ?? "You cannot run this Agent") : agent.kind === "a2a" ? `Remote A2A on ${agent.a2aSummary?.host ?? "provider"}` : undefined}
+                        onClick={() => onSelect(agent.ref)}
+                      >
                         <AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />
                         <span className="agent-name" title={agent.name}>{agent.name}</span>
+                        {agent.kind === "a2a" && <span className="chip" title={agent.a2aSummary ? `Remote on ${agent.a2aSummary.host}` : "Remote A2A Agent"}>A2A</span>}
                         {unreadAgents?.has(agent.ref) === true && <span className="unread-dot" aria-label="New activity" title="New background or scheduled activity" />}
                         {!agent.owned && agent.ownerLabel !== undefined && <span className="agent-owner muted" title={agent.ownerLabel}>{agent.ownerLabel}</span>}
                       </button>
-                      {bot.kind === "voxloom" && agent.owned && (
+                      {bot.kind === "voxloom" && agent.owned && agent.kind !== "a2a" && (
                         <AgentActions name={agent.name}
                           onExport={bot.capabilities?.bundles === true ? () => onExport(agent) : undefined}
                           onShare={agent.callable ? () => onPublish(agent) : undefined} />
@@ -67,8 +73,8 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
               )}
               {selected && bot.kind === "voxloom" && sharing !== null && <p className={`note ${sharing.error ? "warn" : ""}`} role="status">{sharing.message}</p>}
               {selected && availability.kind === "disabled" && <p className="note quiet" role="status">New Agent is unavailable: {availability.reason}</p>}
-              {selected && bot.kind === "voxloom" && bot.capabilities?.bundles === true && (
-                <button className="quiet rail-action" title="Create a new Agent from a .vxagent file" onClick={onImport}>Import Agent…</button>
+              {selected && bot.kind === "voxloom" && (
+                <button className="quiet rail-action" title="Import a remote A2A Agent or a local .vxagent file" onClick={onImport}>Import Agent…</button>
               )}
               {selected && agents.length === 0 && agentsError === null && <p className="note">{bot.kind === "voxloom" ? "No Agents yet." : "Reading the agent card…"}</p>}
             </li>

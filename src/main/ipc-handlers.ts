@@ -11,6 +11,7 @@ import type { BotsService } from "./a2a-bots.ts"
 import type { ServersService } from "./servers.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { readConnection } from "./a2a-connection.ts"
+import { A2aTransferService } from "./a2a-transfer.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
@@ -41,6 +42,7 @@ export interface HandlerDeps {
   servers?: ServersService
   settings: SettingsService
   bundles: BundleService
+  a2aTransfer?: A2aTransferService
   store: SettingsStore
   clipboard: ClipboardLike
   desktop?: DesktopHooks
@@ -88,8 +90,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NO_MODELS = "This bot does not take models from Flybots."
   const ACTIVITY_PAGE = 500
   const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update VoxLoom (voxloom update) to complete this change."
+  const ownAccountOf = (botId: string): string | null =>
+    registry.get(botId)?.kind === "voxloom" ? (deps.servers?.engine(botId)?.keys ?? deps.keys).current()?.account.accountId ?? null : null
+  const decorateAgent = (botId: string, view: ReturnType<typeof toAgentView>) => {
+    const icon = deps.store.read().agentIcons[agentIconKey(botId, view.ref)]
+    return icon === undefined ? view : { ...view, icon }
+  }
   const creation = new AgentCreation(registry)
   const catalog = new ModelCatalog(registry)
+  const a2aTransfer = deps.a2aTransfer ?? new A2aTransferService({
+    registry, sidecar, keys: deps.keys, bots: deps.bots, clipboard: deps.clipboard, secure: deps.secure, store: deps.store, getSharing: () => desktop.a2aSharing,
+  })
   const setOnboarding = (conversationId: string, on: boolean): { conversations: string[] } => {
     const settings = deps.store.update((raw) => {
       const current = Array.isArray(raw.onboarding) ? raw.onboarding.filter((id): id is string => typeof id === "string") : []
@@ -156,9 +167,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.
-      const own = registry.get(botId)?.kind === "voxloom" ? (deps.servers?.engine(botId)?.keys ?? deps.keys).current()?.account.accountId ?? null : null
-      const icons = deps.store.read().agentIcons
-      return agents.map((agent) => { const view = toAgentView(agent, own); const icon = icons[agentIconKey(botId, view.ref)]; return icon === undefined ? view : { ...view, icon } })
+      const own = ownAccountOf(botId)
+      return agents.map((agent) => decorateAgent(botId, toAgentView(agent, own)))
     }),
     [CHANNELS.conversationsList]: handler(CHANNELS.conversationsList, async ({ botId }) => {
       // Not "no conversations": a bot with no shared session has no list at all, and the UI must be able to tell.
@@ -278,38 +288,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (!result.keyVerified) throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)
       return deps.bots.add(connection)
     }),
-    [CHANNELS.a2aPublish]: handler(CHANNELS.a2aPublish, async (ref) => {
-      const sharing = desktop.a2aSharing
-      if (sharing === undefined) throw new AgentApiError("unavailable", "A2A sharing needs an active local network connection. Reopen Flybots after connecting.", 0)
-      if (sidecar.view.state === "attached" || !sidecar.hasChild) {
-        throw new AgentApiError("unavailable", "Only Flybots' own VoxLoom can publish an A2A Agent. Stop any external VoxLoom and restart Flybots.", 0)
-      }
-      return registry.call("voxloom", async (backend) => {
-        if (backend.createA2aInvite === undefined || (await backend.meta()).capabilities.a2aSharing !== true) {
-          throw new AgentApiError("unavailable", "This VoxLoom does not have a Flybots A2A listener. Use the bundled VoxLoom and restart Flybots.", 0)
-        }
-        const agent = (await backend.agents()).find(row => row.ownerAccountId === ref.ownerAccountId && row.agentId === ref.agentId)
-        if (agent === undefined || agent.ownerAccountId !== deps.keys.current()?.account.accountId || agent.kind !== "local" || !agent.enabled) {
-          throw new AgentApiError("not_granted", "Only your own enabled local Agent can be shared.", 0)
-        }
-        if (!await sharing.confirm(agent.name)) return false
-        const invite = await backend.createA2aInvite(ref, agent.revision)
-        const address = new URL(invite.address)
-        if (address.origin !== sharing.origin) {
-          const attached = sidecar.view.state === "attached" || !sidecar.hasChild
-          throw new AgentApiError(
-            "unavailable",
-            attached
-              ? `The running VoxLoom is advertising ${address.origin}, while Flybots is on ${sharing.origin}. Stop that external VoxLoom process and restart Flybots to publish with the current address.`
-              : `The published address (${address.origin}) does not match the current network address (${sharing.origin}). Restart Flybots and try again.`,
-            0,
-          )
-        }
-        const connection = { format: "flybots.a2a.v1", name: agent.name.slice(0, 80), agentUrl: address.href, key: invite.key, pin: sharing.pin }
-        await sharing.copy(JSON.stringify(connection))
-        return true
-      })
-    }),
+    [CHANNELS.a2aPublish]: handler(CHANNELS.a2aPublish, (ref) => a2aTransfer.startShare(ref)),
+    [CHANNELS.a2aShareCopy]: handler(CHANNELS.a2aShareCopy, ({ handle }) => a2aTransfer.copyShare(handle)),
+    [CHANNELS.a2aShareSaveFile]: handler(CHANNELS.a2aShareSaveFile, ({ handle }) => a2aTransfer.saveShareFile(handle)),
+    [CHANNELS.a2aShareCancel]: handler(CHANNELS.a2aShareCancel, async ({ handle }) => { a2aTransfer.cancelShare(handle); return null }),
+    [CHANNELS.a2aImportPreview]: handler(CHANNELS.a2aImportPreview, (source) => a2aTransfer.previewImport(source)),
+    [CHANNELS.a2aImportConfirm]: handler(CHANNELS.a2aImportConfirm, (input) => a2aTransfer.confirmImport(input)),
+    [CHANNELS.a2aImportCancel]: handler(CHANNELS.a2aImportCancel, async ({ handle }) => { a2aTransfer.cancelImport(handle); return null }),
+    [CHANNELS.a2aRefreshAgent]: handler(CHANNELS.a2aRefreshAgent, async ({ botId, ref }) => decorateAgent(botId, await a2aTransfer.refreshA2aAgent(botId, ref, ownAccountOf(botId)))),
+    [CHANNELS.a2aRemoveAgent]: handler(CHANNELS.a2aRemoveAgent, ({ botId, ref }) => a2aTransfer.removeA2aAgent(botId, ref)),
+    [CHANNELS.a2aInvitesList]: handler(CHANNELS.a2aInvitesList, ({ botId }) => a2aTransfer.listInvites(botId)),
+    [CHANNELS.a2aInvitesRevoke]: handler(CHANNELS.a2aInvitesRevoke, ({ botId, tokenId }) => a2aTransfer.revokeInvite(botId, tokenId)),
+    [CHANNELS.a2aMigrateLegacy]: handler(CHANNELS.a2aMigrateLegacy, ({ botId }) => a2aTransfer.migrateLegacyBots(botId)),
     [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => deps.settings.view()),
     [CHANNELS.settingsUpdate]: handler(CHANNELS.settingsUpdate, (patch) => deps.settings.update(patch)),
     [CHANNELS.quickLoad]: handler(CHANNELS.quickLoad, async () => deps.store.read().quickAsk),

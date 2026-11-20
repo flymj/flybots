@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type IpcError, type Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
+import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
 import { BundleDialogs } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
@@ -9,6 +10,7 @@ import { ChangesView } from "./components/ChangesView.tsx"
 import { ConversationHeader, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
+import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
 import { NetworkPage } from "./components/NetworkPage.tsx"
@@ -44,6 +46,10 @@ async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value:
 
 export function App() {
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
+  const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [remoteBusy, setRemoteBusy] = useState(false)
+  const [remoteError, setRemoteError] = useState<string | null>(null)
   const sharingInProgress = useRef(false)
   const [state, dispatch] = useReducer(appReducer, initialState)
   const bot = selectedBot(state)
@@ -160,6 +166,10 @@ export function App() {
     const agents = await unwrap(window.flybots.agents(botId))
     if (agents.ok) dispatch({ type: "agents", agents: agents.value })
   }, [botId])
+  useEffect(() => {
+    setRemoteBusy(false)
+    setRemoteError(null)
+  }, [botId, agent?.ref])
   const agentEffort = useAgentEffort({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents })
   const agentModel = useAgentModel({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents, afterPick: async ({ ref, model, choices }) => {
     // An effort the new model does not offer goes back to the model default (the effort itself cannot have changed during the pick).
@@ -179,17 +189,17 @@ export function App() {
   const [composerPrefill, setComposerPrefill] = useState<{ nonce: number; text: string } | undefined>(undefined)
   const schedulesSupported = bot?.kind === "voxloom" && bot.capabilities?.schedules === true
   const refreshSchedules = useCallback(async () => {
-    if (botId === null || !ready || agent === null || !agent.owned || !schedulesSupported) {
+    if (botId === null || !ready || agent === null || !agent.owned || agent.kind === "a2a" || !schedulesSupported) {
       setSchedules([]); setSchedulesError(null); return
     }
     const r = await unwrap(window.flybots.listSchedules(botId, agent.agentId))
     if (!r.ok) { setSchedulesError(r.error.message); return }
     if (r.value.status === "unsupported") { setSchedules([]); setSchedulesError(null); return }
     setSchedules(r.value.schedules); setSchedulesError(null)
-  }, [botId, ready, agent?.agentId, agent?.owned, schedulesSupported])
+  }, [botId, ready, agent?.agentId, agent?.owned, agent?.kind, schedulesSupported])
   useEffect(() => { void refreshSchedules() }, [refreshSchedules])
 
-  const allExchanges = useAgentExchanges(agent?.ownerAccountId, agent?.agentId, state.view === "chat" && agent?.owned === true && bot?.capabilities?.chatTimeline === true)
+  const allExchanges = useAgentExchanges(agent?.ownerAccountId, agent?.agentId, state.view === "chat" && agent?.owned === true && agent.kind !== "a2a" && bot?.capabilities?.chatTimeline === true)
   const threadId = agent === null ? null : agentThreadId(agent)
   const exchanges = useMemo(() => allExchanges.filter(exchange => (exchange.conversationId ?? threadId) === conversationId), [allExchanges, threadId, conversationId])
   const rows = useMemo(() => conversationRows(state, Date.now()), [state])
@@ -251,13 +261,16 @@ export function App() {
   reloadAfterModelRef.current = reloadAfterModel
   const onSecureEnded = useCallback((ended: SecureEndedView) => {
     const handled = addModel.secureEnded(ended)
-    if (!handled && ended.status === "applied" && ended.model !== undefined) reloadAfterModelRef.current()
+    if (!handled && ended.status === "applied") {
+      if (ended.model !== undefined) reloadAfterModelRef.current()
+      else if (ended.botId === botId) void refreshAgents()
+    }
     void (async () => {
       const r = await unwrap(window.flybots.change(ended.botId, ended.changeId))
       if (r.ok) dispatch({ type: "change", action: { type: "seen", changes: [r.value] } })
       void changes.refresh()
     })()
-  }, [addModel, changes])
+  }, [addModel, changes, botId, refreshAgents])
   const secureEndedRef = useRef(onSecureEnded)
   secureEndedRef.current = onSecureEnded
   useEffect(() => window.flybots.onSecureEnded((ended) => secureEndedRef.current(ended)), [])
@@ -378,14 +391,14 @@ export function App() {
       <aside className="sidebar">
         <BotRail bots={state.bots} selectedBotId={botId} agents={state.agents} agentsError={state.agentsError} selectedRef={state.selectedAgentRef} status={state.status} unreadAgents={unreadAgentsOf(state)}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onSelect={(ref) => { dispatch({ type: "select_agent", ref }); show("chat") }}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) void bundles.startImport(botId) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }}
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) setImportOpen(true) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }}
           sharing={sharing} onPublish={(target) => {
             if (sharingInProgress.current) return
             sharingInProgress.current = true
             setSharing(null)
             void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
               if (!result.ok) setSharing({ message: result.error.message, error: true })
-              else if (result.value) setSharing({ message: "Connection copied. The recipient can use Paste Flybots connection on the Network page.", error: false })
+              else if (result.value.status === "ready") setA2aShare(result.value)
             }).finally(() => { sharingInProgress.current = false })
           }} />
         <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />
@@ -408,7 +421,7 @@ export function App() {
       <main className="main">
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changes.actions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
-        {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} />}
+        {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
         {state.view === "chat" && (firstRun !== null && (conversationId === null || (!earlier && firstRun.discoverModels && chat.turns.length === 0))
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
@@ -417,13 +430,34 @@ export function App() {
           : conversationId === null
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>
-              <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
+              <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={bot?.kind === "voxloom" && agent?.kind === "a2a" ? { kind: "none" } : managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
                 effort={headerEffort}
-                capabilities={bot?.kind === "voxloom" && agent !== null && agent.owned ? {
+                capabilities={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? {
                   skills: agent.skills, mcpServers: agent.mcpServers, workspaceCount: agent.workspaceCount,
                   schedules, schedulesSupported, schedulesError,
                   onQuickFill: gate.enabled ? (prompt) => setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) : undefined,
+                } : undefined}
+                remoteA2a={bot?.kind === "voxloom" && agent !== null && agent.kind === "a2a" && botId !== null ? {
+                  summary: agent.a2aSummary ?? { host: "remote provider", auth: "none", pinned: false, allowPrivate: false, skills: [] },
+                  busy: remoteBusy,
+                  error: remoteError,
+                  onRefresh: () => {
+                    setRemoteBusy(true); setRemoteError(null)
+                    void unwrap(window.flybots.refreshA2aAgent(botId, agent.ref)).then(async (r) => {
+                      setRemoteBusy(false)
+                      if (!r.ok) { setRemoteError(r.error.message); return }
+                      await refreshAgents()
+                    })
+                  },
+                  onRemove: () => {
+                    setRemoteBusy(true); setRemoteError(null)
+                    void unwrap(window.flybots.removeA2aAgent(botId, agent.ref)).then(async (r) => {
+                      setRemoteBusy(false)
+                      if (!r.ok) { setRemoteError(r.error.message); return }
+                      await refreshAgents()
+                    })
+                  },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
               <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
@@ -432,6 +466,22 @@ export function App() {
             </>)}
       </main>
       <BundleDialogs bundles={bundles} />
+      <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />
+      <ImportAgentDialog open={importOpen} bot={bot} onClose={() => setImportOpen(false)}
+        onChooseLocalBundle={(targetBotId) => { void bundles.startImport(targetBotId) }}
+        onRemoteImported={(outcome, targetBotId) => {
+          if (outcome.status === "imported_bot") {
+            void refreshBots().then(() => { dispatch({ type: "select_bot", id: outcome.bot.id }) })
+          } else if (outcome.status === "imported_agent") {
+            void unwrap(window.flybots.agents(targetBotId)).then((r) => {
+              if (r.ok) {
+                dispatch({ type: "agents", agents: r.value })
+                dispatch({ type: "select_agent", ref: outcome.agentRef })
+                show("chat")
+              }
+            })
+          }
+        }} />
       <NewAgentDialogView state={newAgent} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       <AddModelDialogView state={addModel} />
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} />

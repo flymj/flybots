@@ -1,0 +1,758 @@
+// Main-process A2A export handles (.a2a.json save / clipboard copy) and symmetric A2A import preview/confirm handles.
+// Keys and file paths never leave this process: the renderer only receives short-lived opaque handles and sanitized metadata.
+import { randomBytes } from "node:crypto"
+import { isIPv4, isIPv6 } from "node:net"
+import { basename } from "node:path"
+import {
+  AgentApiError,
+  supportsA2aImport,
+  supportsA2aInvites,
+  supportsChangeFields,
+  supportsChanges,
+  type AgentBackend,
+  type ChangeInfo,
+} from "../../vendor/voxloom-agent-client/src/index.ts"
+import { checkAgentUrl } from "../shared/agent-url.ts"
+import type { AgentTarget } from "../shared/ipc.ts"
+import type {
+  AgentView,
+  A2aImportConfirmOutcome,
+  A2aImportPreviewOutcome,
+  A2aImportPreviewView,
+  A2aImportSkillView,
+  A2aImportSourcePayload,
+  A2aInvitesOutcome,
+  A2aMigrateOutcome,
+  A2aPublishOutcome,
+  A2aShareSaveOutcome,
+} from "../shared/model.ts"
+import type { BotsService } from "./a2a-bots.ts"
+import { readConnection } from "./a2a-connection.ts"
+import type { BackendRegistry } from "./backends.ts"
+import { noBundleFiles, type BundleFiles } from "./bundles.ts"
+import type { ClipboardLike, DesktopHooks } from "./desktop.ts"
+import { KeyStoreError, type BotKeyStore } from "./key-store.ts"
+import { toA2aInviteView, toAgentView } from "./project.ts"
+import type { SecureInput } from "./secure-input.ts"
+import type { SettingsStore } from "./settings.ts"
+import { systemClock, type Clock, type SidecarManager } from "./sidecar.ts"
+import type { KeyHolder } from "./voxloom-key.ts"
+
+export const A2A_FILE_EXTENSION = ".a2a.json"
+export const A2A_FILE_MAX_BYTES = 64 * 1024
+export const A2A_HANDLE_TTL_MS = 10 * 60 * 1000
+const MAX_PENDING = 8
+
+export const IMPORT_A2A_TOOL = "import_a2a_agent"
+export const IMPORT_A2A_WITH_KEY_TOOL = "import_a2a_agent_with_key"
+export const REFRESH_A2A_TOOL = "refresh_a2a_agent"
+const UPDATE_AGENT_TOOL = "update_agent"
+const DELETE_AGENT_TOOL = "delete_agent"
+
+const IMPORT_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["agent", "cardUrl", "tlsPin", "allowPrivate", "bearerToken"])
+const DELETE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["agent"])
+const NEEDS_NEWER_A2A_IMPORT = "Importing first-class A2A Agents needs a newer VoxLoom (voxloom update)."
+const NEEDS_NEWER_A2A_INVITES = "Managing A2A invites needs a newer VoxLoom (voxloom update)."
+
+export type A2aFiles = BundleFiles
+
+export const noA2aFiles: A2aFiles = noBundleFiles
+
+export function suggestedA2aFilename(agentName: string | undefined): string {
+  // eslint-disable-next-line no-control-regex
+  let name = basename((agentName ?? "").replace(/\\/gu, "/")).replace(/[\u0000-\u001f\u007f<>:"|?*]/gu, "_").trim().replace(/^\.+/u, "")
+  if (name === "") name = "agent"
+  if (name.toLowerCase().endsWith(A2A_FILE_EXTENSION)) return name.slice(-120)
+  if (name.toLowerCase().endsWith(".json")) name = name.slice(0, -5) || "agent"
+  return `${name.slice(0, 100)}${A2A_FILE_EXTENSION}`
+}
+
+export function formatPinFingerprint(pin: string): string {
+  const clean = pin.trim().toLowerCase()
+  const prefix = clean.slice(0, 16)
+  return prefix.match(/.{1,4}/gu)?.join(":") ?? prefix
+}
+
+function isPrivateIpv4(ip: string): boolean {
+  const parts = ip.split(".").map(Number)
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false
+  const [a, b] = parts as [number, number, number, number]
+  return (
+    a === 10 ||
+    a === 127 ||
+    a === 0 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  )
+}
+
+function isPrivateIpv6(ip: string): boolean {
+  const lower = ip.toLowerCase()
+  if (lower === "::1" || lower === "::") return true
+  if (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80:")) return true
+  const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/u)
+  return mapped?.[1] !== undefined && isPrivateIpv4(mapped[1])
+}
+
+export function isPrivateNetworkUrl(rawUrl: string): boolean {
+  let parsed: URL
+  try { parsed = new URL(rawUrl) } catch { return false }
+  const host = parsed.hostname.replace(/^\[|\]$/gu, "").toLowerCase()
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || !host.includes(".")) {
+    if (!isIPv4(host) && !isIPv6(host)) return true
+  }
+  if (isIPv4(host)) return isPrivateIpv4(host)
+  if (isIPv6(host)) return isPrivateIpv6(host)
+  return false
+}
+
+export interface A2aTransferOptions {
+  registry: BackendRegistry
+  sidecar: SidecarManager
+  keys: KeyHolder
+  bots: BotsService
+  clipboard: ClipboardLike
+  secure?: SecureInput
+  store?: SettingsStore
+  botKeys?: BotKeyStore
+  files?: A2aFiles
+  getSharing?: () => DesktopHooks["a2aSharing"]
+  clock?: Clock
+  ttlMs?: number
+  newHandle?: () => string
+}
+
+interface PendingShare {
+  handle: string
+  agentName: string
+  serialized: string
+  expiry: unknown
+}
+
+interface PendingImport {
+  handle: string
+  botId: string
+  backendMode: "first_class" | "legacy_bot"
+  cardUrl: string
+  auth: "none" | "bearer"
+  description: string
+  skillNames: string[]
+  key?: string
+  pin?: string
+  isPrivateAddress: boolean
+  requiresSecureKey: boolean
+  expiry: unknown
+}
+
+const SHARE_GONE = "This A2A connection dialog has expired or closed. Share the Agent again."
+const IMPORT_GONE = "This A2A import preview has expired or closed. Choose the source again."
+
+function sanitizeSkills(raw: unknown): A2aImportSkillView[] {
+  if (!Array.isArray(raw)) return []
+  return raw.slice(0, 64).flatMap((item): A2aImportSkillView[] => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return []
+    const s = item as Record<string, unknown>
+    const id = typeof s.id === "string" ? s.id.trim().slice(0, 128) : ""
+    const name = typeof s.name === "string" && s.name.trim() !== "" ? s.name.trim().slice(0, 128) : id
+    if (name === "") return []
+    const description = typeof s.description === "string" ? s.description.slice(0, 300) : ""
+    return [{ id: id || name, name, description }]
+  })
+}
+
+function skillNamesFrom(skills: readonly A2aImportSkillView[]): string[] {
+  const out: string[] = []
+  for (const skill of skills) {
+    const label = (skill.name || skill.id).trim().slice(0, 200)
+    if (label !== "" && !out.includes(label)) out.push(label)
+  }
+  return out.slice(0, 64)
+}
+
+async function resolveConfirmedChange(
+  backend: AgentBackend,
+  change: ChangeInfo,
+  expectedTool: string,
+  allowedItemKeys: ReadonlySet<string>,
+  fields?: Record<string, string>,
+): Promise<ChangeInfo> {
+  if (change.tool !== expectedTool) {
+    if (change.state === "pending") await backend.decideChange?.(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+    throw new AgentApiError("proposal_changed", "VoxLoom proposed a different operation than requested, so nothing was applied.", 0)
+  }
+  if (change.state === "applied") {
+    if (fields !== undefined) throw new AgentApiError("proposal_changed", "VoxLoom applied a Change without waiting for its required key.", 0)
+    return change
+  }
+  if (change.state !== "pending") {
+    throw new AgentApiError(change.failure?.code ?? "not_applied", `VoxLoom could not apply this Change (state: ${change.state}).`, 0)
+  }
+  const hasUnexpectedItem = change.items.some((item) => !allowedItemKeys.has(item.key))
+  const expectedFields = fields !== undefined
+  const fieldsOk = expectedFields
+    ? Array.isArray(change.fields) && change.fields.length === 1 && change.fields[0]?.name === "bearerToken" && change.fields[0].secret === true
+    : !Array.isArray(change.fields) || change.fields.length === 0
+  if (hasUnexpectedItem || !fieldsOk || backend.decideChange === undefined) {
+    await backend.decideChange?.(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+    throw new AgentApiError("proposal_changed", "VoxLoom's proposal did not match what you confirmed, so nothing was applied.", 0)
+  }
+  const decided = await backend.decideChange(change.changeId, {
+    decision: "approve",
+    digest: change.digest,
+    ...(fields === undefined ? {} : { fields }),
+  })
+  if (decided.state !== "applied") {
+    const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+    throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not complete this Change (state: ${decided.state}).${why}`, 0)
+  }
+  return decided
+}
+
+export class A2aTransferService {
+  readonly #deps: A2aTransferOptions
+  readonly #files: A2aFiles
+  readonly #clock: Clock
+  readonly #ttl: number
+  readonly #newHandle: () => string
+  readonly #shares = new Map<string, PendingShare>()
+  readonly #imports = new Map<string, PendingImport>()
+
+  constructor(options: A2aTransferOptions) {
+    this.#deps = options
+    this.#files = options.files ?? noA2aFiles
+    this.#clock = options.clock ?? systemClock
+    this.#ttl = options.ttlMs ?? A2A_HANDLE_TTL_MS
+    this.#newHandle = options.newHandle ?? (() => randomBytes(16).toString("hex"))
+  }
+
+  get shareHandles(): number { return this.#shares.size }
+  get importHandles(): number { return this.#imports.size }
+
+  async startShare(ref: AgentTarget): Promise<A2aPublishOutcome> {
+    const sharing = this.#deps.getSharing?.()
+    if (sharing === undefined) {
+      throw new AgentApiError("unavailable", "A2A sharing needs an active local network connection. Enable A2A sharing in Network settings and restart Flybots.", 0)
+    }
+    if (this.#deps.sidecar.view.state === "attached" || !this.#deps.sidecar.hasChild) {
+      throw new AgentApiError("unavailable", "Only Flybots' own VoxLoom can publish an A2A Agent. Stop any external VoxLoom and restart Flybots.", 0)
+    }
+    return await this.#deps.registry.call("voxloom", async (backend) => {
+      if (backend.createA2aInvite === undefined || (await backend.meta()).capabilities.a2aSharing !== true) {
+        throw new AgentApiError("unavailable", "This VoxLoom does not have a Flybots A2A listener. Use the bundled VoxLoom and restart Flybots.", 0)
+      }
+      const agent = (await backend.agents()).find((row) => row.ownerAccountId === ref.ownerAccountId && row.agentId === ref.agentId)
+      if (agent === undefined || agent.ownerAccountId !== this.#deps.keys.current()?.account.accountId || agent.kind !== "local" || !agent.enabled) {
+        throw new AgentApiError("not_granted", "Only your own enabled local Agent can be shared.", 0)
+      }
+      if (!await sharing.confirm(agent.name)) return { status: "cancelled" }
+      const invite = await backend.createA2aInvite(ref, agent.revision)
+      const address = new URL(invite.address)
+      if (address.origin !== sharing.origin) {
+        const attached = this.#deps.sidecar.view.state === "attached" || !this.#deps.sidecar.hasChild
+        throw new AgentApiError(
+          "unavailable",
+          attached
+            ? `The running VoxLoom is advertising ${address.origin}, while Flybots is on ${sharing.origin}. Stop that external VoxLoom process and restart Flybots to publish with the current address.`
+            : `The published address (${address.origin}) does not match the current network address (${sharing.origin}). Restart Flybots and try again.`,
+          0,
+        )
+      }
+      const agentName = agent.name.slice(0, 80)
+      const connection = { format: "flybots.a2a.v1", name: agentName, agentUrl: address.href, key: invite.key, pin: sharing.pin }
+      const handle = this.#newHandle()
+      this.#trimOldest(this.#shares, (item) => this.#clock.clearTimeout(item.expiry))
+      const expiry = this.#clock.setTimeout(() => { this.#shares.delete(handle) }, this.#ttl)
+      this.#shares.set(handle, { handle, agentName, serialized: JSON.stringify(connection, null, 2), expiry })
+      return {
+        status: "ready",
+        handle,
+        agentName,
+        host: address.host,
+        origin: sharing.origin,
+        pinFingerprint: formatPinFingerprint(sharing.pin),
+        expiresAt: invite.expiresAt,
+      }
+    })
+  }
+
+  async copyShare(handle: string): Promise<null> {
+    const sharing = this.#deps.getSharing?.()
+    if (sharing === undefined) throw new AgentApiError("unavailable", "Clipboard sharing hook is not available.", 0)
+    const entry = this.#shares.get(handle)
+    if (entry === undefined) throw new AgentApiError("not_found", SHARE_GONE, 404)
+    await sharing.copy(entry.serialized)
+    return null
+  }
+
+  async saveShareFile(handle: string): Promise<A2aShareSaveOutcome> {
+    const entry = this.#shares.get(handle)
+    if (entry === undefined) throw new AgentApiError("not_found", SHARE_GONE, 404)
+    const choice = await this.#files.chooseSavePath(suggestedA2aFilename(entry.agentName))
+    if (choice === null) return { saved: false }
+    try {
+      this.#files.write(choice.path, Buffer.from(`${entry.serialized}\n`, "utf8"), { overwrite: choice.exists })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new AgentApiError("invalid_request", "A file with that name appeared while saving, so nothing was overwritten. Choose another name.", 0)
+      }
+      throw new AgentApiError("unavailable", `The file could not be written${(error as NodeJS.ErrnoException).code === undefined ? "" : ` (${(error as NodeJS.ErrnoException).code})`}. Choose another folder.`, 0)
+    }
+    return { saved: true, fileName: basename(choice.path) }
+  }
+
+  cancelShare(handle: string): void {
+    const entry = this.#shares.get(handle)
+    if (entry === undefined) return
+    this.#clock.clearTimeout(entry.expiry)
+    entry.serialized = ""
+    this.#shares.delete(handle)
+  }
+
+  async previewImport(source: A2aImportSourcePayload): Promise<A2aImportPreviewOutcome> {
+    let defaultName = ""
+    let cardUrl = ""
+    let key: string | undefined
+    let pin: string | undefined
+    let requiresSecureKey = false
+
+    if (source.mode === "clipboard") {
+      const parsed = readConnection(await this.#deps.clipboard.readText())
+      defaultName = parsed.name
+      cardUrl = parsed.agentUrl
+      key = parsed.key
+      pin = parsed.pin
+    } else if (source.mode === "file") {
+      const path = await this.#files.chooseOpenPath()
+      if (path === null) return { status: "cancelled" }
+      const read = this.#files.read(path, A2A_FILE_MAX_BYTES)
+      if (!read.ok) {
+        if (read.reason === "too_large") throw new AgentApiError("payload_too_large", "This .a2a.json file is too large.", 0)
+        throw new AgentApiError("invalid_request", read.reason === "not_a_file" ? "That is not a file." : "The file could not be read.", 0)
+      }
+      const parsed = readConnection(Buffer.from(read.bytes).toString("utf8"))
+      defaultName = parsed.name
+      cardUrl = parsed.agentUrl
+      key = parsed.key
+      pin = parsed.pin
+    } else {
+      const checked = checkAgentUrl(source.cardUrl)
+      if (!checked.ok) throw new AgentApiError("invalid_request", checked.message, 0)
+      cardUrl = checked.url
+      requiresSecureKey = source.requiresKey
+    }
+
+    const parsedHost = new URL(cardUrl).host
+    const detectedPrivate = isPrivateNetworkUrl(cardUrl)
+    if (source.mode === "url" && detectedPrivate && !source.allowPrivate) {
+      throw new AgentApiError("invalid_request", "This looks like a private or LAN address. Enable \"Allow private / LAN address\" to connect.", 0)
+    }
+
+    const bot = this.#deps.registry.get(source.botId)
+    let useFirstClass = false
+    if (bot?.kind === "voxloom") {
+      useFirstClass = await this.#deps.registry.call(source.botId, async (backend) => {
+        const meta = await backend.meta()
+        return supportsA2aImport(meta) && supportsChanges(meta) && supportsChangeFields(meta) && backend.previewA2a !== undefined
+      })
+    }
+
+    let backendMode: "first_class" | "legacy_bot" = useFirstClass ? "first_class" : "legacy_bot"
+    let name = defaultName || parsedHost
+    let description = ""
+    let host = parsedHost
+    let skills: A2aImportSkillView[] = []
+    let streaming = false
+    let keyVerified = false
+    let auth: "none" | "bearer" = key !== undefined || requiresSecureKey ? "bearer" : "none"
+    let isPrivateAddress = detectedPrivate
+    let pinned = pin !== undefined
+
+    if (useFirstClass) {
+      const previewAllowPrivate = source.mode === "url" ? source.allowPrivate : detectedPrivate
+      try {
+        const res = await this.#deps.registry.call(source.botId, async (backend) =>
+          await backend.previewA2a!({
+            cardUrl,
+            ...(key === undefined ? {} : { token: key }),
+            ...(pin === undefined ? {} : { certPin: pin }),
+            allowPrivate: previewAllowPrivate,
+          }),
+        )
+        name = defaultName || res.name || parsedHost
+        description = typeof res.description === "string" ? res.description.slice(0, 600) : ""
+        host = typeof res.host === "string" && res.host !== "" ? res.host : parsedHost
+        cardUrl = typeof res.cardUrl === "string" && res.cardUrl !== "" ? res.cardUrl : cardUrl
+        skills = sanitizeSkills(res.skills)
+        streaming = res.streaming === true
+        auth = requiresSecureKey ? "bearer" : (res.auth === "bearer" ? "bearer" : "none")
+        keyVerified = res.keyVerified === true
+        isPrivateAddress = res.isPrivateAddress === true || detectedPrivate
+        pinned = res.pinned === true || pin !== undefined
+        if (key !== undefined && !keyVerified) {
+          throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)
+        }
+      } catch (error) {
+        if (source.mode === "url" && requiresSecureKey && error instanceof AgentApiError && (error.code === "unauthorized" || error.code === "not_granted")) {
+          auth = "bearer"
+          description = "Authentication required. You will enter the access key in the secure window when importing."
+        } else {
+          throw error
+        }
+      }
+    } else {
+      backendMode = "legacy_bot"
+      const testResult = await this.#deps.bots.test({
+        agentUrl: cardUrl,
+        ...(key === undefined ? {} : { key }),
+        ...(pin === undefined ? {} : { pin }),
+      })
+      if (testResult.ok) {
+        name = defaultName || testResult.name || parsedHost
+        description = testResult.description
+        streaming = testResult.streaming
+        keyVerified = testResult.keyVerified
+        if (key !== undefined && !keyVerified) {
+          throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)
+        }
+      } else if (source.mode === "url" && requiresSecureKey && (testResult.code === "unauthorized" || testResult.code === "not_granted")) {
+        auth = "bearer"
+        description = "Authentication required. You will enter the access key in the secure window when importing."
+      } else {
+        throw new AgentApiError(testResult.code, testResult.message, 0)
+      }
+    }
+
+    const handle = this.#newHandle()
+    this.#trimOldest(this.#imports, (item) => this.#clock.clearTimeout(item.expiry))
+    const expiry = this.#clock.setTimeout(() => { this.cancelImport(handle) }, this.#ttl)
+    this.#imports.set(handle, {
+      handle,
+      botId: source.botId,
+      backendMode,
+      cardUrl,
+      auth,
+      description,
+      skillNames: skillNamesFrom(skills),
+      ...(key === undefined ? {} : { key }),
+      ...(pin === undefined ? {} : { pin }),
+      isPrivateAddress,
+      requiresSecureKey,
+      expiry,
+    })
+
+    const preview: A2aImportPreviewView = {
+      handle,
+      backendMode,
+      name: name.slice(0, 80),
+      description,
+      host,
+      cardUrl,
+      skills,
+      streaming,
+      auth,
+      keyVerified,
+      hasKey: key !== undefined,
+      requiresSecureKey,
+      isPrivateAddress,
+      pinned,
+      ...(pin === undefined ? {} : { pinFingerprint: formatPinFingerprint(pin) }),
+      allowPrivate: source.mode === "url" ? source.allowPrivate : false,
+    }
+    return { status: "preview", preview }
+  }
+
+  async confirmImport(input: { handle: string; name: string; allowPrivate: boolean }): Promise<A2aImportConfirmOutcome> {
+    const pending = this.#imports.get(input.handle)
+    if (pending === undefined) throw new AgentApiError("not_found", IMPORT_GONE, 404)
+    if (pending.isPrivateAddress && !input.allowPrivate) {
+      throw new AgentApiError("invalid_request", "Connecting to a private or LAN address requires your explicit confirmation.", 0)
+    }
+    const cleanName = input.name.trim().slice(0, 80)
+    if (cleanName === "") throw new AgentApiError("invalid_request", "Enter a name for this Agent.", 0)
+    try {
+      if (pending.backendMode === "legacy_bot") {
+        if (pending.requiresSecureKey && pending.key === undefined) {
+          throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_IMPORT, 0)
+        }
+        const bot = this.#deps.bots.add({
+          name: cleanName,
+          agentUrl: pending.cardUrl,
+          ...(pending.key === undefined ? {} : { key: pending.key }),
+          ...(pending.pin === undefined ? {} : { pin: pending.pin }),
+        })
+        return { status: "imported_bot", bot }
+      }
+
+      const applied = await this.#applyFirstClassImport(pending.botId, {
+        name: cleanName,
+        cardUrl: pending.cardUrl,
+        ...(pending.pin === undefined ? {} : { pin: pending.pin }),
+        allowPrivate: pending.isPrivateAddress ? input.allowPrivate : false,
+        description: pending.description,
+        skills: pending.skillNames,
+        withKey: pending.auth === "bearer" || pending.requiresSecureKey || pending.key !== undefined,
+        ...(pending.key === undefined ? {} : { key: pending.key }),
+      })
+      if (applied.kind === "secure") {
+        if (this.#deps.secure === undefined) {
+          throw new AgentApiError("unavailable", "Secure input window is not available here.", 0)
+        }
+        const opened = this.#deps.secure.open(pending.botId, applied.change, "other", { legacyLabels: false })
+        return opened.status === "opened"
+          ? { status: "awaiting_key", changeId: applied.change.changeId }
+          : { status: "busy", changeId: applied.change.changeId, message: opened.message }
+      }
+      return { status: "imported_agent", agentRef: applied.agentRef, name: applied.name }
+    } finally {
+      this.cancelImport(input.handle)
+    }
+  }
+
+  async #applyFirstClassImport(
+    botId: string,
+    params: {
+      name: string
+      cardUrl: string
+      pin?: string
+      allowPrivate: boolean
+      description?: string
+      skills?: string[]
+      withKey: boolean
+      key?: string
+    },
+  ): Promise<{ kind: "imported"; agentRef: string; name: string } | { kind: "secure"; change: ChangeInfo }> {
+    return await this.#deps.registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsA2aImport(meta) || !supportsChanges(meta) || !supportsChangeFields(meta) || backend.createChange === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_IMPORT, 0)
+      }
+      const beforeRefs = new Set((await backend.agents()).map((a) => a.ref))
+      const tool = params.withKey ? IMPORT_A2A_WITH_KEY_TOOL : IMPORT_A2A_TOOL
+      const args: Record<string, unknown> = {
+        name: params.name,
+        cardUrl: params.cardUrl,
+        ...(params.pin === undefined ? {} : { certPin: params.pin }),
+        ...(params.allowPrivate ? { allowPrivate: true } : {}),
+        ...(params.description !== undefined && params.description !== "" ? { description: params.description.slice(0, 600) } : {}),
+        ...(params.skills !== undefined && params.skills.length > 0 ? { skills: params.skills } : {}),
+      }
+      const { change } = await backend.createChange({ tool, args })
+      if (params.withKey && params.key === undefined) {
+        const hasTokenField = Array.isArray(change.fields) && change.fields.length === 1 && change.fields[0]?.name === "bearerToken" && change.fields[0].secret === true
+        if (change.tool !== IMPORT_A2A_WITH_KEY_TOOL || change.state !== "pending" || !hasTokenField) {
+          if (change.state === "pending") await backend.decideChange?.(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+          throw new AgentApiError("proposal_changed", "VoxLoom did not ask for the A2A access key securely.", 0)
+        }
+        return { kind: "secure", change }
+      }
+      const decided = await resolveConfirmedChange(
+        backend,
+        change,
+        tool,
+        IMPORT_ALLOWED_ITEM_KEYS,
+        params.key === undefined ? undefined : { bearerToken: params.key },
+      )
+      const afterAgents = await backend.agents()
+      const created = (decided.agent !== undefined
+        ? afterAgents.find((a) => a.ownerAccountId === decided.agent!.ownerAccountId && a.agentId === decided.agent!.agentId)
+        : undefined) ?? afterAgents.find((a) => !beforeRefs.has(a.ref) && a.kind === "a2a")
+      if (created === undefined) {
+        throw new AgentApiError("internal_error", "The A2A Agent was imported, but could not be located in the Agent list.", 0)
+      }
+      return { kind: "imported", agentRef: created.ref, name: created.name }
+    })
+  }
+
+  async refreshA2aAgent(botId: string, ref: string, ownAccountId: string | null): Promise<AgentView> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      throw new AgentApiError("unsupported", "Refreshing an imported A2A Agent is only available on a VoxLoom bot.", 0)
+    }
+    return await this.#deps.registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsA2aImport(meta) || !supportsChanges(meta) || backend.createChange === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_IMPORT, 0)
+      }
+      const current = (await backend.agents()).find((a) => a.ref === ref)
+      if (current === undefined || current.kind !== "a2a") {
+        throw new AgentApiError("not_found", "This A2A Agent no longer exists on VoxLoom.", 404)
+      }
+      const { change } = await backend.createChange({
+        tool: REFRESH_A2A_TOOL,
+        args: { ref, expectedRevision: current.revision },
+      })
+      if (change.state === "pending") {
+        await resolveConfirmedChange(backend, change, REFRESH_A2A_TOOL, new Set(["agent", "skills", "description", "card"]))
+      } else if (change.state !== "applied" || change.tool !== REFRESH_A2A_TOOL) {
+        throw new AgentApiError(change.failure?.code ?? "not_applied", "Could not refresh this A2A Agent card.", 0)
+      }
+      const updated = (await backend.agents()).find((a) => a.ref === ref)
+      if (updated === undefined) throw new AgentApiError("not_found", "This A2A Agent no longer exists on VoxLoom.", 404)
+      return toAgentView(updated, ownAccountId)
+    })
+  }
+
+  async removeA2aAgent(botId: string, ref: string): Promise<null> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      throw new AgentApiError("unsupported", "Removing an imported A2A Agent here is only available on a VoxLoom bot.", 0)
+    }
+    await this.#deps.registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsChanges(meta) || backend.createChange === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_IMPORT, 0)
+      }
+      let current = (await backend.agents()).find((a) => a.ref === ref)
+      if (current === undefined || current.kind !== "a2a") {
+        throw new AgentApiError("not_found", "This A2A Agent no longer exists on VoxLoom.", 404)
+      }
+      if (current.enabled) {
+        const disabled = await backend.createChange({
+          tool: UPDATE_AGENT_TOOL,
+          args: { ref, expectedRevision: current.revision, enabled: false },
+        })
+        if (disabled.change.state === "pending") {
+          await resolveConfirmedChange(backend, disabled.change, UPDATE_AGENT_TOOL, new Set(["enabled", "agent"]))
+        } else if (disabled.change.state !== "applied" || disabled.change.tool !== UPDATE_AGENT_TOOL) {
+          throw new AgentApiError(disabled.change.failure?.code ?? "not_applied", "Could not disable this A2A Agent before removing it.", 0)
+        }
+        current = (await backend.agents()).find((a) => a.ref === ref) ?? current
+      }
+      const deleted = await backend.createChange({
+        tool: DELETE_AGENT_TOOL,
+        args: { ref, expectedRevision: current.revision },
+      })
+      await resolveConfirmedChange(backend, deleted.change, DELETE_AGENT_TOOL, DELETE_ALLOWED_ITEM_KEYS)
+    })
+    return null
+  }
+
+  async listInvites(botId: string): Promise<A2aInvitesOutcome> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      return { status: "unsupported", reason: "A2A invites are only available on a VoxLoom bot." }
+    }
+    try {
+      return await this.#deps.registry.call(botId, async (backend) => {
+        const meta = await backend.meta()
+        if (!supportsA2aInvites(meta) || backend.listA2aInvites === undefined) {
+          return { status: "unsupported", reason: NEEDS_NEWER_A2A_INVITES }
+        }
+        const rows = await backend.listA2aInvites()
+        return { status: "ok", invites: rows.map(toA2aInviteView) }
+      })
+    } catch (error) {
+      if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {
+        return { status: "unsupported", reason: error.message }
+      }
+      throw error
+    }
+  }
+
+  async revokeInvite(botId: string, tokenId: string): Promise<null> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      throw new AgentApiError("unsupported", "A2A invites are only available on a VoxLoom bot.", 0)
+    }
+    await this.#deps.registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsA2aInvites(meta) || backend.revokeA2aInvite === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_INVITES, 0)
+      }
+      await backend.revokeA2aInvite(tokenId)
+    })
+    return null
+  }
+
+  async migrateLegacyBots(targetBotId: string): Promise<A2aMigrateOutcome> {
+    if (this.#deps.registry.get(targetBotId)?.kind !== "voxloom") {
+      throw new AgentApiError("unsupported", "Select a VoxLoom bot to migrate legacy A2A bots into.", 0)
+    }
+    const records = [...(this.#deps.store?.read().bots ?? [])]
+    if (records.length === 0) return { migrated: 0, failed: [] }
+
+    await this.#deps.registry.call(targetBotId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsA2aImport(meta) || !supportsChanges(meta) || !supportsChangeFields(meta) || backend.previewA2a === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_IMPORT, 0)
+      }
+    })
+
+    let migrated = 0
+    const failed: Array<{ botId: string; name: string; reason: string }> = []
+
+    for (const record of records) {
+      let key: string | undefined
+      try {
+        key = this.#deps.botKeys?.get(record.id)
+      } catch (error) {
+        failed.push({
+          botId: record.id,
+          name: record.name,
+          reason: error instanceof KeyStoreError ? error.message : "Could not read the stored encrypted key.",
+        })
+        continue
+      }
+      try {
+        const allowPrivate = isPrivateNetworkUrl(record.agentUrl)
+        const preview = await this.#deps.registry.call(targetBotId, async (backend) =>
+          await backend.previewA2a!({
+            cardUrl: record.agentUrl,
+            ...(key === undefined ? {} : { token: key }),
+            ...(record.pin === undefined ? {} : { certPin: record.pin }),
+            allowPrivate,
+          }),
+        )
+        if (key !== undefined && !preview.keyVerified) {
+          failed.push({ botId: record.id, name: record.name, reason: "The remote peer did not verify the stored key." })
+          continue
+        }
+        const skills = skillNamesFrom(sanitizeSkills(preview.skills))
+        const outcome = await this.#applyFirstClassImport(targetBotId, {
+          name: record.name,
+          cardUrl: preview.cardUrl || record.agentUrl,
+          ...(record.pin === undefined ? {} : { pin: record.pin }),
+          allowPrivate,
+          description: preview.description,
+          skills,
+          withKey: key !== undefined || preview.auth === "bearer",
+          ...(key === undefined ? {} : { key }),
+        })
+        if (outcome.kind === "secure") {
+          failed.push({ botId: record.id, name: record.name, reason: "This legacy bot requires an access key." })
+          continue
+        }
+        this.#deps.bots.remove(record.id)
+        migrated += 1
+      } catch (error) {
+        failed.push({
+          botId: record.id,
+          name: record.name,
+          reason: error instanceof Error ? error.message : "Migration failed.",
+        })
+      }
+    }
+
+    return { migrated, failed }
+  }
+
+  cancelImport(handle: string): void {
+    const entry = this.#imports.get(handle)
+    if (entry === undefined) return
+    this.#clock.clearTimeout(entry.expiry)
+    delete entry.key
+    this.#imports.delete(handle)
+  }
+
+  dispose(): void {
+    for (const handle of [...this.#shares.keys()]) this.cancelShare(handle)
+    for (const handle of [...this.#imports.keys()]) this.cancelImport(handle)
+  }
+
+  #trimOldest<T extends { expiry: unknown }>(map: Map<string, T>, clear: (entry: T) => void): void {
+    while (map.size >= MAX_PENDING) {
+      const oldest = map.entries().next().value
+      if (oldest === undefined) break
+      clear(oldest[1])
+      map.delete(oldest[0])
+    }
+  }
+}

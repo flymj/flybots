@@ -100,6 +100,10 @@ export interface BotCapabilities {
   providers?: boolean
   /** The server exposes Agent routine/schedule listing (`supportsSchedules`). */
   schedules?: boolean
+  /** The server can preview/import first-class `kind: "a2a"` Agents (`supportsA2aImport`). */
+  a2aImport?: boolean
+  /** The server can list/revoke A2A invites (`supportsA2aInvites`). */
+  a2aInvites?: boolean
 }
 
 export interface HostEnvironmentToolView {
@@ -222,6 +226,12 @@ export interface AgentView {
   mcpServers?: string[]
   /** Configured workspace folder count (owned local Agents only; never includes paths). */
   workspaceCount?: number
+  /** Whether the Agent runs locally on VoxLoom or proxies a remote A2A provider. */
+  kind?: "local" | "a2a"
+  /** Agent revision for optimistic concurrency on updates/refresh/delete. */
+  revision?: number
+  /** Sanitized remote provider summary when `kind === "a2a"` (never contains tokens). */
+  a2aSummary?: AgentA2aSummaryView
 }
 
 export interface ConversationView {
@@ -560,3 +570,77 @@ export interface ScheduleView {
 export type SchedulesListOutcome =
   | { status: "ok"; schedules: ScheduleView[] }
   | { status: "unsupported"; reason: string }
+
+export type A2aPublishOutcome =
+  | { status: "cancelled" }
+  | { status: "ready"; handle: string; agentName: string; host: string; origin: string; pinFingerprint: string; expiresAt: number }
+
+export type A2aShareSaveOutcome = { saved: false } | { saved: true; fileName: string }
+
+export type A2aImportSourcePayload =
+  | { botId: string; mode: "clipboard" }
+  | { botId: string; mode: "file" }
+  | { botId: string; mode: "url"; cardUrl: string; allowPrivate: boolean; requiresKey: boolean }
+
+export interface A2aImportSkillView {
+  id: string
+  name: string
+  description: string
+}
+
+export interface AgentA2aSummaryView {
+  host: string
+  auth: "none" | "bearer"
+  pinned: boolean
+  allowPrivate: boolean
+  skills: A2aImportSkillView[]
+}
+
+export interface A2aInviteView {
+  tokenId: string
+  agentRef: string
+  agentName: string | null
+  audience: string
+  createdAt: number
+  expiresAt: number
+  lastUsedAt: number | null
+  revokedAt: number | null
+}
+
+export type A2aInvitesOutcome =
+  | { status: "ok"; invites: A2aInviteView[] }
+  | { status: "unsupported"; reason: string }
+
+export interface A2aMigrateOutcome {
+  migrated: number
+  failed: Array<{ botId: string; name: string; reason: string }>
+}
+
+export interface A2aImportPreviewView {
+  handle: string
+  backendMode: "first_class" | "legacy_bot"
+  name: string
+  description: string
+  host: string
+  cardUrl: string
+  skills: A2aImportSkillView[]
+  streaming: boolean
+  auth: "none" | "bearer"
+  keyVerified: boolean
+  hasKey: boolean
+  requiresSecureKey: boolean
+  isPrivateAddress: boolean
+  pinned: boolean
+  pinFingerprint?: string
+  allowPrivate: boolean
+}
+
+export type A2aImportPreviewOutcome =
+  | { status: "cancelled" }
+  | { status: "preview"; preview: A2aImportPreviewView }
+
+export type A2aImportConfirmOutcome =
+  | { status: "imported_agent"; agentRef: string; name: string }
+  | { status: "awaiting_key"; changeId: string }
+  | { status: "busy"; changeId: string; message: string }
+  | { status: "imported_bot"; bot: BotView }

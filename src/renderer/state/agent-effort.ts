@@ -20,7 +20,7 @@ export function effectiveReasoning(choices: readonly ModelChoiceView[], current:
 
 /** Whether the header offers the effort: everything the model select needs, plus a server that reports the effort and a model that offers levels. */
 export function showsEffort(bot: BotView | null, agent: AgentView | null, choices: readonly ModelChoiceView[] | null): agent is AgentView & { model: AgentModelView; thinkingEffort: string | null } {
-  return showsModel(bot, agent) && agent.thinkingEffort !== undefined && choices !== null && effectiveReasoning(choices, agent.model) !== undefined
+  return showsModel(bot, agent) && agent.kind !== "a2a" && agent.thinkingEffort !== undefined && choices !== null && effectiveReasoning(choices, agent.model) !== undefined
 }
 
 /** Whether the model's profile accepts this effort (`auto` and null always pass; `none` only when thinking may be turned off). */

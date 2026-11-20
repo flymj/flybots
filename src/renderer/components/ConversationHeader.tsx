@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
-import type { ScheduleView } from "../../shared/model.ts"
+import type { AgentA2aSummaryView, ScheduleView } from "../../shared/model.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import type { ManagementHeader } from "../state/management.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
@@ -24,6 +24,14 @@ export interface HeaderCapabilitiesProps {
   schedulesError: string | null
   onQuickFill?: ((prompt: string) => void) | undefined
 }
+/** Honest provider summary & actions for a first-class remote `kind: "a2a"` Agent. */
+export interface HeaderRemoteA2aProps {
+  summary: AgentA2aSummaryView
+  busy: boolean
+  error: string | null
+  onRefresh(): void
+  onRemove(): void
+}
 
 function capabilitiesSummary(cap: HeaderCapabilitiesProps): string {
   const parts: string[] = []
@@ -33,16 +41,18 @@ function capabilitiesSummary(cap: HeaderCapabilitiesProps): string {
   return parts.length > 0 ? parts.join(" · ") : "Capabilities"
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort, capabilities }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort, capabilities, remoteA2a }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openCaps, setOpenCaps] = useState(false)
-  useEffect(() => { setPicking(false); setOpenCaps(false) }, [agentRef])
+  const [openRemote, setOpenRemote] = useState(false)
+  const [confirmRemove, setConfirmRemove] = useState(false)
+  useEffect(() => { setPicking(false); setOpenCaps(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
   return (
-    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenCaps(false) } }}>
+    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenCaps(false); setOpenRemote(false); setConfirmRemove(false) } }}>
       {agentName !== null && (onIcon === undefined
         ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
-        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenCaps(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
+        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenCaps(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
       {model !== undefined && (
         <label className="header-model" title="The model this Agent thinks with. Default follows your default model, also when you change it later.">
@@ -63,8 +73,13 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
         </label>
       )}
       {capabilities !== undefined && (
-        <button type="button" className="header-cap-toggle" aria-expanded={openCaps} onClick={() => { setPicking(false); setOpenCaps(!openCaps) }}>
+        <button type="button" className="header-cap-toggle" aria-expanded={openCaps} onClick={() => { setPicking(false); setOpenRemote(false); setOpenCaps(!openCaps) }}>
           {capabilitiesSummary(capabilities)}
+        </button>
+      )}
+      {remoteA2a !== undefined && (
+        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenCaps(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
+          Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
       {management.kind === "switch" && (
@@ -77,6 +92,42 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
       {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
       {effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
+      {openRemote && remoteA2a !== undefined && (
+        <section className="header-capabilities card" aria-label="Remote A2A provider">
+          <p className="muted">Runs remotely on <strong>{remoteA2a.summary.host}</strong>. Model, skills, and tools stay on that provider.</p>
+          <div className="choices">
+            <span className="chip">{remoteA2a.summary.pinned ? "TLS pinned" : "Standard HTTPS"}</span>
+            <span className="chip">{remoteA2a.summary.auth === "bearer" ? "Bearer key stored in VoxLoom" : "No authentication"}</span>
+            {remoteA2a.summary.allowPrivate && <span className="chip">LAN / private allowed</span>}
+          </div>
+          <div className="cap-row">
+            <strong>Declared skills</strong>
+            {remoteA2a.summary.skills.length === 0 ? (
+              <span className="muted">None declared</span>
+            ) : (
+              <ul className="cap-schedules">
+                {remoteA2a.summary.skills.map((skill) => (
+                  <li key={skill.id}><strong>{skill.name}</strong>{skill.description !== "" ? ` — ${skill.description}` : ""}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {remoteA2a.error !== null && <p className="note warn" role="alert">{remoteA2a.error}</p>}
+          <div className="choices">
+            <button type="button" disabled={remoteA2a.busy} onClick={remoteA2a.onRefresh}>
+              {remoteA2a.busy ? "Working…" : "Refresh card"}
+            </button>
+            {confirmRemove ? (
+              <>
+                <button type="button" className="danger" disabled={remoteA2a.busy} onClick={() => { setConfirmRemove(false); remoteA2a.onRemove() }}>Confirm remove</button>
+                <button type="button" disabled={remoteA2a.busy} onClick={() => setConfirmRemove(false)}>Cancel</button>
+              </>
+            ) : (
+              <button type="button" disabled={remoteA2a.busy} onClick={() => setConfirmRemove(true)}>Remove</button>
+            )}
+          </div>
+        </section>
+      )}
       {openCaps && capabilities !== undefined && (
         <section className="header-capabilities card" aria-label="Agent capabilities and routines">
           <div className="cap-row">
