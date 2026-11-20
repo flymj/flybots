@@ -293,3 +293,6 @@ span.header-icon { border: 1px solid transparent; }
 .header-model { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-size: 13px; }
 .header-model select { max-width: 220px; }
 .header-model-error { flex-basis: 100%; }
+.host-tools { margin: 8px 0 0; padding-left: 18px; }
+.host-tools li + li { margin-top: 4px; }
+.host-tools code { font: 12.5px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }

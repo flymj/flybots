@@ -347,6 +347,7 @@ export function App() {
     if (viewMenu.current !== null) viewMenu.current.open = false
     dispatch({ type: "show_view", view })
   }
+  const settingsBot = bot?.kind === "voxloom" ? bot : (state.bots.find((candidate) => candidate.id === "voxloom") ?? state.bots.find((candidate) => candidate.kind === "voxloom") ?? null)
   // ---- the first-run welcome: VoxLoom came with the app and has no model yet
   const firstRun = welcome(status, bot, { canAddModel: openAddModel !== undefined })
   return (
@@ -387,7 +388,7 @@ export function App() {
         {state.view === "mcp" && <McpPage bot={bot} onOpenConsole={() => { void window.flybots.openConsole(botId ?? undefined) }} />}
         {state.view === "skills" && <SkillsPage bot={bot} agents={state.agents} onOpenConsole={() => { void window.flybots.openConsole(botId ?? undefined) }} />}
         {state.view === "bots" && <BotsView status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} create={createBot} />}
-        {state.view === "settings" && <SettingsPage status={status} />}
+        {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
         {state.view === "chat" && (firstRun !== null && (conversationId === null || (!earlier && firstRun.discoverModels && chat.turns.length === 0))
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
             onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}

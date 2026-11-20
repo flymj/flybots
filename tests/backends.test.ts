@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { AgentApiError, type AgentBackend } from "../vendor/voxloom-agent-client/src/index.ts"
-import { BackendRegistry, LocalVoxloomBot } from "../src/main/backends.ts"
+import { BackendRegistry, LocalVoxloomBot, projectHostEnvironment } from "../src/main/backends.ts"
 import { KeyHolder, type ExecFile } from "../src/main/voxloom-key.ts"
 import type { SidecarManager } from "../src/main/sidecar.ts"
 import { FakeBackend, FakeBot, logged } from "./fakes.ts"
@@ -99,5 +99,43 @@ describe("LocalVoxloomBot", () => {
   test("describe reports capabilities from meta()", async () => {
     const { bot } = setup(["t1"])
     expect(await bot.describe()).toMatchObject({ id: "voxloom", kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true } })
+  })
+
+  test("describe projects meta.hostEnvironment and filters invalid/unfound tools", async () => {
+    const { bot, backends } = setup(["t1"])
+    await bot.backend()
+    backends[0]!.metaValue = {
+      ...backends[0]!.metaValue,
+      hostEnvironment: {
+        mode: "host",
+        detectedTools: [
+          { id: "dws", cli: "dws", binary: "/Users/alice/.local/bin/dws" },
+          { id: "github", cli: "gh", binary: "/opt/homebrew/bin/gh" },
+        ],
+      },
+    }
+    expect(await bot.describe()).toMatchObject({
+      id: "voxloom",
+      hostEnvironment: {
+        mode: "host",
+        detectedTools: [
+          { id: "dws", cli: "dws", binary: "/Users/alice/.local/bin/dws" },
+          { id: "github", cli: "gh", binary: "/opt/homebrew/bin/gh" },
+        ],
+      },
+    })
+    expect(projectHostEnvironment({ mode: "bogus", detectedTools: [] })).toBeUndefined()
+    expect(projectHostEnvironment({ mode: "isolated" })).toEqual({ mode: "isolated", detectedTools: [] })
+    expect(projectHostEnvironment({
+      mode: "host",
+      detectedTools: [
+        { id: "dws", cli: "dws", binary: "/Users/alice/.local/bin/dws", extra: "dropped" },
+        { id: "a1", cli: "a1", binary: "", found: false },
+        { id: "bad", cli: "", binary: "/bin/bad" },
+      ],
+    })).toEqual({
+      mode: "host",
+      detectedTools: [{ id: "dws", cli: "dws", binary: "/Users/alice/.local/bin/dws" }],
+    })
   })
 })

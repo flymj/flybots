@@ -2,8 +2,7 @@
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { delimiter, dirname, join } from "node:path"
+import { dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
@@ -16,6 +15,7 @@ import type { BundleFiles } from "./bundles.ts"
 import { bundledChecker } from "./bundled-voxloom.ts"
 import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
+import { applyEnvInPlace, buildFallbackHostEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
 import { appPaths } from "./paths.ts"
 import { clampQuickHeight, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds } from "./quick-window.ts"
@@ -43,18 +43,8 @@ let quitting = false
 const settingsFile = paths.settingsFile(userData)
 const settings = readSettings(settingsFile)
 const dataDir = resolveDataDir(settings, process.env)
-const extraPathDirs = process.platform === "win32" ? [] : [join(homedir(), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
-const basePathDirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean)
-const mergedPath = [...new Set([...basePathDirs, ...extraPathDirs])].join(delimiter)
-
 let a2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
-const sidecarEnv: Record<string, string | undefined> = {
-  ...process.env,
-  PATH: mergedPath,
-  VOXLOOM_PERSONAL_A2A_ORIGIN: undefined,
-  VOXLOOM_PERSONAL_A2A_CERT: undefined,
-  VOXLOOM_PERSONAL_A2A_KEY: undefined,
-}
+const sidecarEnv: Record<string, string | undefined> = buildFallbackHostEnv(process.env)
 
 /** Electron's safeStorage, except that Linux's plain-text fallback ("basic_text", no keyring) does not count as secure. */
 const secureStorage: SafeStorageLike = {
@@ -391,9 +381,13 @@ if (singleInstance) {
         keyStorage: () => secureStorage.isEncryptionAvailable(), sidecarBinary: () => core.sidecar.binary, sidecarView: () => core.sidecar.view, about: () => aboutContent(), launchAtLogin: () => autostart.state(), appPath: () => app.getAppPath(),
       }
     }
+    const resolvedEnv = await resolveHostEnv({ baseEnv: process.env })
+    if (quitting) return
+    applyEnvInPlace(sidecarEnv, resolvedEnv)
     if (app.isPackaged) {
       try {
         const port = await resolveA2aPort()
+        if (quitting) return
         a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), process.env.FLYBOTS_A2A_HOST, port)
         if (a2aIdentity !== null) {
           sidecarEnv.VOXLOOM_PERSONAL_A2A_ORIGIN = a2aIdentity.origin
@@ -404,6 +398,7 @@ if (singleInstance) {
         console.error("[flybots] Could not prepare the TLS identity for A2A sharing.")
       }
     }
+    if (quitting) return
     void core.start().catch((error) => console.error("[flybots] sidecar start failed", error instanceof Error ? error.name : "error"))
   })
 

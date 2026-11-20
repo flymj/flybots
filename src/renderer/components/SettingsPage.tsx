@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
-import type { AppStatus, SettingsView } from "../../shared/model.ts"
+import type { AppStatus, BotView, SettingsView } from "../../shared/model.ts"
+import { describeHostEnvironment } from "../state/host-env-view.ts"
 import { shortcutNote } from "../state/status-text.ts"
 import {
   readBuiltinImePreference,
@@ -8,7 +9,7 @@ import {
   type BuiltinImePreference,
 } from "../ime/enabled-storage.ts"
 
-export function SettingsPage({ status }: { status: AppStatus | null }) {
+export function SettingsPage({ status, bot = null }: { status: AppStatus | null; bot?: BotView | null }) {
   const [view, setView] = useState<SettingsView | null>(null)
   const [shortcut, setShortcut] = useState("")
   const [bin, setBin] = useState("")
@@ -28,6 +29,7 @@ export function SettingsPage({ status }: { status: AppStatus | null }) {
   }
 
   const note = shortcutNote(status)
+  const hostEnv = describeHostEnvironment(bot)
   return (
     <div className="page">
       <h1>Settings</h1>
@@ -35,6 +37,20 @@ export function SettingsPage({ status }: { status: AppStatus | null }) {
       {message !== null && <p className={`note ${message.tone === "warn" ? "warn" : ""}`} role={message.tone === "warn" ? "alert" : "status"}>{message.text}</p>}
       {view === null ? <p className="muted">Loading…</p> : (
         <>
+          <section className="card form" aria-label="Host environment">
+            <p className="card-title">{hostEnv.title}</p>
+            <p className="muted">{hostEnv.summary}</p>
+            {hostEnv.detail !== undefined && <p className="muted">{hostEnv.detail}</p>}
+            {hostEnv.tools.length > 0 && (
+              <ul className="host-tools">
+                {hostEnv.tools.map((tool) => (
+                  <li key={`${tool.id}:${tool.binary}`}>
+                    <strong>{tool.cli}</strong> <code>{tool.binary}</code>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
           <form className="card form" onSubmit={(event) => { event.preventDefault(); void save({ shortcut: shortcut.trim() }, shortcut.trim() === "" ? "The global shortcut is off." : "The shortcut is active.") }} aria-label="Quick-ask shortcut">
             <p className="card-title">Quick-ask shortcut</p>
             <label>Shortcut<input type="text" value={shortcut} placeholder={view.defaultShortcut} autoComplete="off" spellCheck={false} onChange={(event) => setShortcut(event.target.value)} /></label>

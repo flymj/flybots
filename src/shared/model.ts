@@ -100,12 +100,25 @@ export interface BotCapabilities {
   models: boolean
 }
 
+export interface HostEnvironmentToolView {
+  id: string
+  cli: string
+  binary: string
+}
+
+export interface HostEnvironmentView {
+  mode: "host" | "isolated"
+  detectedTools: HostEnvironmentToolView[]
+}
+
 export interface BotView {
   id: string
   kind: "voxloom" | "a2a"
   name: string
   /** Null until the backend could be asked (sidecar not ready, not logged in). */
   capabilities: BotCapabilities | null
+  /** Read-only host CLI sharing status and detected tools reported by a VoxLoom backend. */
+  hostEnvironment?: HostEnvironmentView
   /** Why the backend cannot be used now, in words. */
   problem?: string
   /** Only user-added bots can be removed; the local VoxLoom cannot. */

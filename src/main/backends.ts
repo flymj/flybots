@@ -2,7 +2,7 @@
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
 import { AgentApiError, checkCompatible, createAgentClient, supportsActivity, supportsModels, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsHostApprovals, supportsLibrarySkills, supportsManagement, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { BotView } from "../shared/model.ts"
+import type { BotView, HostEnvironmentToolView, HostEnvironmentView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
 
@@ -159,15 +159,37 @@ export class LocalVoxloomBot implements Bot {
       const compatible = checkCompatible(meta)
       if (!compatible.ok) return { ...base, capabilities: null, problem: `${compatible.reason} Update VoxLoom or this app.` }
       const conversations = supportsConversations(meta)
+      const hostEnvironment = projectHostEnvironment(meta.hostEnvironment)
       return {
         ...base,
         capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), models: supportsModels(meta), ...(meta.capabilities.chatTimeline === true ? { chatTimeline: true } : {}), ...(meta.capabilities.steer === true ? { steer: true } : {}) },
+        ...(hostEnvironment === undefined ? {} : { hostEnvironment }),
         ...(conversations ? {} : { problem: "This VoxLoom is too old for conversations; update it (voxloom update)." }),
       }
     } catch (error) {
       return { ...base, capabilities: null, problem: error instanceof AgentApiError ? error.message : "VoxLoom could not be reached." }
     }
   }
+}
+
+/** Whitelists and bounds the optional `meta.hostEnvironment` summary before crossing IPC. */
+export function projectHostEnvironment(raw: unknown): HostEnvironmentView | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  if (record.mode !== "host" && record.mode !== "isolated") return undefined
+  const tools = Array.isArray(record.detectedTools) ? record.detectedTools : []
+  const detectedTools: HostEnvironmentToolView[] = []
+  for (const item of tools.slice(0, 64)) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue
+    const tool = item as Record<string, unknown>
+    if (tool.found === false) continue
+    const id = typeof tool.id === "string" ? tool.id.trim().slice(0, 64) : ""
+    const cli = typeof tool.cli === "string" ? tool.cli.trim().slice(0, 64) : ""
+    const binary = typeof tool.binary === "string" ? tool.binary.trim().slice(0, 512) : ""
+    if (id === "" || cli === "" || binary === "") continue
+    detectedTools.push({ id, cli, binary })
+  }
+  return { mode: record.mode, detectedTools }
 }
 
 function unavailableText(state: string, reason: string | undefined, host?: string): string {
