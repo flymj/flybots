@@ -1,6 +1,13 @@
 import type { ChangeItemView } from "../../shared/model.ts"
+import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import { canAskAgain } from "../state/onboarding.ts"
 import { cardKind, formatExpiry, NEEDS_INPUT_SECURE_TEXT, NEEDS_INPUT_TEXT, settledState, settledText, type ChangeEntry } from "../state/changes.ts"
+
+export interface ChangeCardOAuthUi {
+  byServer: Readonly<Record<string, McpOAuthEntry>>
+  onAuthorize(serverId: string): void
+  onCheckStatus(serverId: string): void
+}
 
 export interface ChangeCardActions {
   decide(entry: ChangeEntry, decision: "approve" | "reject"): void
@@ -12,6 +19,45 @@ export interface ChangeCardActions {
   askAgain?(entry: ChangeEntry): void
   /** Whether the conversation can take a message now (no run in progress). */
   canAskAgain?: boolean
+  /** OAuth loopback handoff when this Change added/targets an OAuth MCP server. */
+  oauth?: ChangeCardOAuthUi | undefined
+}
+
+function OAuthActionBar({ serverId, oauth }: { serverId: string; oauth: ChangeCardOAuthUi }) {
+  const entry = oauth.byServer[serverId]
+  const status = entry?.status?.status
+  const configured = entry?.status?.configured === true
+  const busy = entry?.busy === true
+  return (
+    <div className="choices">
+      {(status === "completed" || configured) ? (
+        <>
+          <span className="chip">OAuth authorized</span>
+          <button type="button" className="quiet" disabled={busy} onClick={() => oauth.onAuthorize(serverId)}>
+            {busy ? "Opening…" : "Re-authorize…"}
+          </button>
+        </>
+      ) : status === "pending" ? (
+        <>
+          <span className="chip">Waiting for browser sign-in…</span>
+          <button type="button" disabled={busy} onClick={() => oauth.onAuthorize(serverId)}>
+            {busy ? "Opening…" : "Open browser again"}
+          </button>
+          <button type="button" className="quiet" onClick={() => oauth.onCheckStatus(serverId)}>Check status</button>
+        </>
+      ) : (
+        <>
+          {(status === "expired" || status === "failed") && (
+            <span className="chip chip-bad">{status === "expired" ? "OAuth expired" : "OAuth failed"}</span>
+          )}
+          <button type="button" className="primary" disabled={busy} onClick={() => oauth.onAuthorize(serverId)}>
+            {busy ? "Opening browser…" : "Authorize in browser…"}
+          </button>
+        </>
+      )}
+      {entry?.error != null && <p className="note warn" role="alert">{entry.error}</p>}
+    </div>
+  )
 }
 
 const ACTION_WORD: Record<ChangeItemView["action"], string> = { set: "Set", add: "Add", change: "Change", remove: "Remove" }
@@ -64,6 +110,7 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
       {kind === "needs_input" && (
         <>
           <p className="card-text">{actions.openSecure === undefined ? NEEDS_INPUT_TEXT : NEEDS_INPUT_SECURE_TEXT}</p>
+          {change.fields.length > 0 && <p className="muted">Requested fields: {change.fields.map((field) => field.label).join(", ")}</p>}
           <p className="muted">{formatExpiry(change.expiresAt, now)}</p>
           <div className="choices">
             {actions.openSecure !== undefined && <button className="primary" disabled={busy !== null} onClick={() => actions.openSecure!(entry)}>Enter in secure window…</button>}
@@ -74,6 +121,9 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
       {kind === "receipt" && (
         <>
           {change.outcome !== null && <p className="muted">{change.outcome}</p>}
+          {change.oauthServerId !== undefined && actions.oauth !== undefined && (
+            <OAuthActionBar serverId={change.oauthServerId} oauth={actions.oauth} />
+          )}
           {change.undoable
             ? <div className="choices"><button disabled={busy !== null} onClick={() => actions.undo(entry)}>{busy === "undo" ? "Undoing…" : "Undo"}</button></div>
             : <p className="muted">This change cannot be undone from here.</p>}
@@ -114,6 +164,9 @@ export function ChangeTrace({ entry, now, actions }: { entry: ChangeEntry; now: 
       <span className="change-trace-word">{word}</span>
       <span className="change-trace-summary">{change.summary}</span>
       {undoable && <button className="quiet" disabled={busy !== null} onClick={() => actions.undo(entry)}>{busy === "undo" ? "Undoing…" : "Undo"}</button>}
+      {kind === "receipt" && change.oauthServerId !== undefined && actions.oauth !== undefined && (
+        <OAuthActionBar serverId={change.oauthServerId} oauth={actions.oauth} />
+      )}
       {askable && <button className="quiet" disabled={actions.canAskAgain === false} title={actions.canAskAgain === false ? "Wait for the current answer to finish." : undefined} onClick={() => actions.askAgain!(entry)}>Ask again</button>}
       {details.map((line, index) => <span className="change-trace-detail" key={index}>{line}</span>)}
       {notice !== null && <span className="change-trace-detail warn" role="alert">{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></span>}

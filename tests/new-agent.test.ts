@@ -47,18 +47,26 @@ describe("the starter persona", () => {
 })
 
 describe("the setup interview words", () => {
-  test("the note names the tool, asks for the full instructions, never asks for secrets, and is bounded", () => {
+  test("the note names the tool, asks for the full instructions, teaches layered setup, never asks for secrets, and is bounded", () => {
     expect(ONBOARDING_INSTRUCTIONS_TOOL).toBe("update_agent")
     expect(ONBOARDING_NOTE).toContain("update_agent")
     expect(ONBOARDING_NOTE).toContain("instructions")
     expect(ONBOARDING_NOTE).toContain("memory tools")
+    expect(ONBOARDING_NOTE).toContain("Skills")
+    expect(ONBOARDING_NOTE).toContain("Routines")
+    expect(ONBOARDING_NOTE).toContain("source")
     expect(ONBOARDING_NOTE).toContain("in the language the owner writes in")
     expect(ONBOARDING_NOTE).toContain("Never ask for passwords, API keys, tokens or other secrets")
+    expect(ONBOARDING_NOTE).toContain("secure window")
+    expect(ONBOARDING_NOTE).toContain("never in chat")
     expect(ONBOARDING_NOTE).toContain("approves or rejects")
+    expect(ONBOARDING_NOTE).toContain("configured")
+    expect(ONBOARDING_NOTE).toContain("verified")
+    expect(ONBOARDING_NOTE).toContain("blocked")
     expect(ONBOARDING_NOTE.length).toBeLessThanOrEqual(ONBOARDING_NOTE_MAX)
     expect(ONBOARDING_NOTE_MAX).toBeLessThan(CONTEXT_ITEM_LIMIT)
-    // The only sentences that mention a secret are the ones that forbid asking for it.
-    for (const sentence of ONBOARDING_NOTE.split(/(?<=[.!?])\s+/u)) if (/password|api key|token|secret/iu.test(sentence)) expect(sentence).toMatch(/never|do not|tell the owner to add it in VoxLoom/iu)
+    // The only sentences that mention a secret are the ones that forbid asking for it or route to the secure window.
+    for (const sentence of ONBOARDING_NOTE.split(/(?<=[.!?])\s+/u)) if (/password|api key|token|secret/iu.test(sentence)) expect(sentence).toMatch(/never|do not|secure window/iu)
     expect(ONBOARDING_NOTE_LABEL.length).toBeLessThan(80)
   })
   test("the two fixed messages are short single lines the page may send", () => {

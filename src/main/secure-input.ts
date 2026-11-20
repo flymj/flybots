@@ -8,7 +8,7 @@
 // again once the window is closed.
 import { randomBytes } from "node:crypto"
 import { AgentApiError, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { FIELD_NAME } from "../shared/ipc.ts"
+import { isSafeFieldName, MAX_SECURE_FIELDS } from "../shared/ipc.ts"
 import type { ChangeFieldView, ModelAddedView, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome } from "../shared/model.ts"
 import { toChangeView, type ItemReading } from "./project.ts"
 import type { BackendRegistry } from "./backends.ts"
@@ -69,14 +69,17 @@ export const MESSAGES = {
   settled: (state: string) => `VoxLoom did not apply this Change (state: ${state}). Nothing was changed.`,
 } as const
 
-/** Replaces every occurrence of each secret in `text`: a server or library error can echo what it was given. */
+/** Replaces every occurrence of each secret in `text` (longest-first so substring secrets never leave fragments behind). */
 export function scrub(text: string, values: Record<string, string>): string {
-  let out = text
+  const needles = new Set<string>()
   for (const value of Object.values(values)) {
-    if (value.length === 0) continue
-    out = out.split(value).join("[redacted]")
+    if (value.length > 0) needles.add(value)
     const trimmed = value.trim()
-    if (trimmed !== "" && trimmed !== value) out = out.split(trimmed).join("[redacted]")
+    if (trimmed !== "") needles.add(trimmed)
+  }
+  let out = text
+  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
+    out = out.split(needle).join("[redacted]")
   }
   return out
 }
@@ -144,7 +147,7 @@ export class SecureInput {
     if (open.submitting) throw new AgentApiError("conversation_busy", MESSAGES.submitting, 0)
     const declared = open.fields.map((field) => field.name)
     const given = Object.keys(values)
-    const missing = declared.filter((name) => !given.includes(name))
+    const missing = declared.filter((name) => !Object.hasOwn(values, name) || typeof values[name] !== "string" || values[name].trim() === "")
     const unknown = given.filter((name) => !declared.includes(name))
     // Names only, never a value.
     if (missing.length > 0) throw new AgentApiError("invalid_request", MESSAGES.needsFields(missing), 0)
@@ -246,14 +249,17 @@ export class SecureInput {
   }
 }
 
-/** The fields of a Change as the window needs them, or null when any is unreadable (never guessed). */
+/** The fields of a Change as the window needs them, or null when any is unreadable or exceeds the bound (never guessed or dropped). */
 function fieldsOf(change: ChangeInfo): ChangeFieldView[] | null {
   const raw = (change as { fields?: unknown }).fields
   if (!Array.isArray(raw)) return []
+  if (raw.length > MAX_SECURE_FIELDS) return null
   const out: ChangeFieldView[] = []
-  for (const entry of raw.slice(0, 8)) {
+  const seen = new Set<string>()
+  for (const entry of raw) {
     const field = (typeof entry === "object" && entry !== null ? entry : {}) as { name?: unknown; label?: unknown }
-    if (typeof field.name !== "string" || !FIELD_NAME.test(field.name)) return null
+    if (typeof field.name !== "string" || !isSafeFieldName(field.name) || seen.has(field.name)) return null
+    seen.add(field.name)
     out.push({ name: field.name, label: typeof field.label === "string" && field.label !== "" ? field.label.slice(0, 200) : field.name, secret: true })
   }
   return out

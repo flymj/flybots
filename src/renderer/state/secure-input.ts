@@ -33,10 +33,18 @@ export const SECURE_WORDS = {
   changed: "This change was updated after you opened this window, so nothing was applied. Read what it says now; what you typed is still here. Submit again to approve it.",
 } as const
 
-/** The error text: its message and code, with anything that looks like a typed value taken out. */
+/** The error text: its message and code, with anything that looks like a typed value taken out (longest-first). */
 export function safeError(error: IpcError, values: Record<string, string>): string {
+  const needles = new Set<string>()
+  for (const value of Object.values(values)) {
+    if (value !== "") needles.add(value)
+    const trimmed = value.trim()
+    if (trimmed !== "") needles.add(trimmed)
+  }
   let message = error.message
-  for (const value of Object.values(values)) if (value !== "") message = message.split(value).join("[hidden]")
+  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
+    message = message.split(needle).join("[hidden]")
+  }
   return `${message} (${error.code})`
 }
 

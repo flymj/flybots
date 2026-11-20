@@ -24,6 +24,7 @@ import { useAgentModel } from "./hooks/use-agent-model.ts"
 import { useAgentEffort } from "./hooks/use-agent-effort.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
+import { useMcpOAuth } from "./hooks/use-mcp-oauth.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
@@ -235,6 +236,45 @@ export function App() {
     // An approved instructions Change ends setup mode in the main process; learn it.
     onDecided: (change) => { if (change.affects === "instructions") void refreshOnboarding() },
   })
+  const mcpOAuthSupported = bot?.kind === "voxloom" && bot.capabilities?.mcpOAuth === true
+  const mcpOAuth = useMcpOAuth({
+    botId,
+    enabled: mcpOAuthSupported,
+    onCompleted: () => { void refreshAgents(); void changes.refresh() },
+  })
+  const oauthServerIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const entry of Object.values(state.changes.entries)) {
+      if (entry.change.oauthServerId !== undefined && entry.change.state === "applied" && entry.change.undoneAt === null) {
+        ids.add(entry.change.oauthServerId)
+      }
+    }
+    for (const turn of chat.turns) {
+      for (const chg of turn.run?.changes ?? []) {
+        if (chg.oauthServerId !== undefined && chg.state === "applied" && chg.undoneAt === null) {
+          ids.add(chg.oauthServerId)
+        }
+      }
+    }
+    for (const [id, entry] of Object.entries(mcpOAuth.entries)) {
+      if (entry.status !== null && entry.status.status !== "none") ids.add(id)
+    }
+    return [...ids]
+  }, [state.changes.entries, chat.turns, mcpOAuth.entries])
+  const oauthServerKey = oauthServerIds.join("\0")
+  useEffect(() => {
+    if (mcpOAuthSupported && oauthServerIds.length > 0) mcpOAuth.checkKnown(oauthServerIds)
+  }, [mcpOAuthSupported, oauthServerKey, mcpOAuth.checkKnown])
+  const changeActions = mcpOAuthSupported
+    ? {
+        ...changes.actions,
+        oauth: {
+          byServer: mcpOAuth.entries,
+          onAuthorize: (serverId: string) => { void mcpOAuth.authorize(serverId) },
+          onCheckStatus: (serverId: string) => { void mcpOAuth.refreshStatus(serverId) },
+        },
+      }
+    : changes.actions
   const now = useNow()
   const latest = useRef(state)
   latest.current = state
@@ -419,7 +459,7 @@ export function App() {
         </details>
       </aside>
       <main className="main">
-        {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changes.actions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
+        {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
@@ -437,6 +477,11 @@ export function App() {
                   skills: agent.skills, mcpServers: agent.mcpServers, workspaceCount: agent.workspaceCount,
                   schedules, schedulesSupported, schedulesError,
                   onQuickFill: gate.enabled ? (prompt) => setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) : undefined,
+                  ...(mcpOAuthSupported ? {
+                    oauthServers: [...new Set([...(agent.mcpServers ?? []).filter((id) => oauthServerIds.includes(id)), ...oauthServerIds])]
+                      .map((serverId) => ({ serverId, entry: mcpOAuth.entries[serverId] })),
+                    onAuthorizeOAuth: (serverId) => { void mcpOAuth.authorize(serverId) },
+                  } : {}),
                 } : undefined}
                 remoteA2a={bot?.kind === "voxloom" && agent !== null && agent.kind === "a2a" && botId !== null ? {
                   summary: agent.a2aSummary ?? { host: "remote provider", auth: "none", pinned: false, allowPrivate: false, skills: [] },
@@ -460,7 +505,7 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changes.actions, ...askAgain } } } : {})} />
+              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </>)}

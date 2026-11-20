@@ -1,7 +1,7 @@
 // Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
-import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsActivity, supportsModels, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsProviders, supportsSchedules, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsActivity, supportsModels, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, HostEnvironmentToolView, HostEnvironmentView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -162,7 +162,7 @@ export class LocalVoxloomBot implements Bot {
       const hostEnvironment = projectHostEnvironment(meta.hostEnvironment)
       return {
         ...base,
-        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), models: supportsModels(meta), providers: supportsProviders(meta), schedules: supportsSchedules(meta), a2aImport: supportsA2aImport(meta), a2aInvites: supportsA2aInvites(meta), ...(meta.capabilities.chatTimeline === true ? { chatTimeline: true } : {}), ...(meta.capabilities.steer === true ? { steer: true } : {}) },
+        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), models: supportsModels(meta), providers: supportsProviders(meta), schedules: supportsSchedules(meta), a2aImport: supportsA2aImport(meta), a2aInvites: supportsA2aInvites(meta), mcpOAuth: supportsMcpOAuth(meta), ...(meta.capabilities.chatTimeline === true ? { chatTimeline: true } : {}), ...(meta.capabilities.steer === true ? { steer: true } : {}) },
         ...(hostEnvironment === undefined ? {} : { hostEnvironment }),
         ...(conversations ? {} : { problem: "This VoxLoom is too old for conversations; update it (voxloom update)." }),
       }

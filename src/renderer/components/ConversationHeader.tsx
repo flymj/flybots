@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { AgentA2aSummaryView, ScheduleView } from "../../shared/model.ts"
+import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import type { ManagementHeader } from "../state/management.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
@@ -23,6 +24,8 @@ export interface HeaderCapabilitiesProps {
   schedulesSupported: boolean
   schedulesError: string | null
   onQuickFill?: ((prompt: string) => void) | undefined
+  oauthServers?: Array<{ serverId: string; entry?: McpOAuthEntry | undefined }> | undefined
+  onAuthorizeOAuth?: ((serverId: string) => void) | undefined
 }
 /** Honest provider summary & actions for a first-class remote `kind: "a2a"` Agent. */
 export interface HeaderRemoteA2aProps {
@@ -143,6 +146,34 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
             {capabilities.onQuickFill !== undefined && (
               <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Add an MCP server for this Agent: ") }}>Add an MCP server…</button>
             )}
+            {capabilities.oauthServers !== undefined && capabilities.oauthServers.length > 0 && capabilities.onAuthorizeOAuth !== undefined && (
+              <ul className="cap-schedules">
+                {capabilities.oauthServers.map(({ serverId, entry }) => {
+                  const st = entry?.status?.status
+                  const configured = entry?.status?.configured === true
+                  const busy = entry?.busy === true
+                  const badge = st === "pending"
+                    ? "Waiting for browser sign-in…"
+                    : (st === "completed" || configured)
+                      ? "OAuth authorized"
+                      : st === "expired"
+                        ? "OAuth expired"
+                        : st === "failed"
+                          ? "OAuth failed"
+                          : "OAuth authorization needed"
+                  return (
+                    <li key={serverId}>
+                      <span>{serverId}</span>{" "}
+                      <span className={`chip ${st === "expired" || st === "failed" ? "chip-bad" : ""}`}>{badge}</span>{" "}
+                      <button type="button" className={configured ? "quiet" : ""} disabled={busy} onClick={() => capabilities.onAuthorizeOAuth?.(serverId)}>
+                        {busy ? "Opening…" : configured ? "Re-authorize…" : "Authorize in browser…"}
+                      </button>
+                      {entry?.error != null && <span className="note warn">{entry.error}</span>}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
           </div>
           {capabilities.workspaceCount !== undefined && (
             <div className="cap-row">
@@ -171,9 +202,16 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
               </ul>
             )}
             {capabilities.onQuickFill !== undefined && (
-              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Create a recurring routine for this Agent: ") }}>Create a routine…</button>
+              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Create a routine for this Agent: ") }}>Create a routine…</button>
             )}
           </div>
+          {capabilities.onQuickFill !== undefined && (
+            <div className="cap-row">
+              <strong>Workflows</strong>
+              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Design or audit a bot: check existing Agents first, ask 1–2 questions at a time, and set up Skills, MCP tools, and Routines: ") }}>Design or audit a bot…</button>
+              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Configure integrations and search keys: ") }}>Configure integrations…</button>
+            </div>
+          )}
         </section>
       )}
     </header>

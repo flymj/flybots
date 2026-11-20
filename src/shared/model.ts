@@ -104,6 +104,8 @@ export interface BotCapabilities {
   a2aImport?: boolean
   /** The server can list/revoke A2A invites (`supportsA2aInvites`). */
   a2aInvites?: boolean
+  /** The server supports personal MCP OAuth browser loopback authorization (`supportsMcpOAuth`). */
+  mcpOAuth?: boolean
 }
 
 export interface HostEnvironmentToolView {
@@ -295,6 +297,8 @@ export interface ChangeView {
   undoneAt: number | null
   outcome: string | null
   failureCode?: string
+  /** Set in main process when this Change created or references an OAuth MCP server that can be authorized in browser. */
+  oauthServerId?: string
 }
 
 /** What a decision or an undo did. `refreshed`: the server refused it because the Change had moved on; here is its current state, nothing was applied. */
@@ -644,3 +648,25 @@ export type A2aImportConfirmOutcome =
   | { status: "awaiting_key"; changeId: string }
   | { status: "busy"; changeId: string; message: string }
   | { status: "imported_bot"; bot: BotView }
+
+// ---------------------------------------------------------------- MCP OAuth loopback handoff
+
+export type McpOAuthStateView = "none" | "pending" | "completed" | "expired" | "failed"
+
+export interface McpOAuthStatusView {
+  serverId: string
+  status: McpOAuthStateView
+  configured: boolean
+  expiresAt?: number
+  error?: string
+}
+
+export interface McpOAuthStartOutcome {
+  serverId: string
+  status: "pending"
+  expiresAt: number
+}
+
+export type McpOAuthStatusOutcome =
+  | { status: "ok"; oauth: McpOAuthStatusView }
+  | { status: "unsupported"; reason: string }

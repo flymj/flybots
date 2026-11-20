@@ -1,9 +1,10 @@
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
-import { AgentApiError, API_MAJOR, API_REVISION, supportsSchedules, type AgentBackend, type ChangeInfo, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { isIPv4, isIPv6 } from "node:net"
+import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, type AgentBackend, type ChangeInfo, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
-import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
+import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
@@ -20,7 +21,7 @@ import type { SettingsStore } from "./settings.ts"
 import { decideManagement } from "./management.ts"
 import { MAX_AGENT_ICONS, MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
-import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toRunView, toScheduleView, toTurnView } from "./project.ts"
+import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
 import { discoverStoredProvider, listProviders, removeProvider, ROTATE_PROVIDER_KEY_TOOL, rotateProviderKey, updateProvider } from "./provider-admin.ts"
@@ -30,6 +31,53 @@ import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
 import type { ImeAssetReader } from "./ime-assets.ts"
+
+function isLoopbackOrLinkLocalHost(rawHost: string): boolean {
+  const host = rawHost.replace(/^\[|\]$/gu, "").toLowerCase()
+  if (host === "" || host === "localhost" || host.endsWith(".localhost")) return true
+  if (isIPv4(host)) {
+    const parts = host.split(".").map(Number)
+    const [a, b] = parts as [number, number, number, number]
+    return a === 127 || a === 0 || (a === 169 && b === 254)
+  }
+  if (isIPv6(host)) {
+    if (host === "::1" || host === "::" || /^fe[89ab][0-9a-f]?:/u.test(host)) return true
+    const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/u)
+    if (mapped?.[1] !== undefined) return isLoopbackOrLinkLocalHost(mapped[1])
+    const hexMapped = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u)
+    if (hexMapped !== null) {
+      const hi = Number.parseInt(hexMapped[1]!, 16)
+      const lo = Number.parseInt(hexMapped[2]!, 16)
+      return isLoopbackOrLinkLocalHost(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
+    }
+  }
+  return false
+}
+
+/** Ensures browser OAuth opens only a clean external HTTPS authorization URL, never http://, credentials, or loopback/metadata hosts. */
+export function validateExternalOAuthUrl(rawUrl: string): string {
+  if (typeof rawUrl !== "string") throw new AgentApiError("invalid_request", "VoxLoom returned an invalid OAuth authorization URL.", 0)
+  const trimmed = rawUrl.trim()
+  if (trimmed === "" || trimmed.length > LIMITS.url || /[\u0000-\u001f\u007f]/u.test(trimmed)) {
+    throw new AgentApiError("invalid_request", "VoxLoom returned an invalid OAuth authorization URL.", 0)
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new AgentApiError("invalid_request", "VoxLoom returned an invalid OAuth authorization URL.", 0)
+  }
+  if (parsed.protocol !== "https:") {
+    throw new AgentApiError("invalid_request", "OAuth authorization URL must use https://.", 0)
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new AgentApiError("invalid_request", "OAuth authorization URL must not contain credentials.", 0)
+  }
+  if (isLoopbackOrLinkLocalHost(parsed.hostname)) {
+    throw new AgentApiError("invalid_request", "OAuth authorization URL must point to an external provider, never localhost or loopback.", 0)
+  }
+  return parsed.href
+}
 
 export interface HandlerDeps {
   sidecar: SidecarManager
@@ -423,6 +471,36 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           }
           const list = await backend.schedules(agentId === undefined ? undefined : { agentId })
           return { status: "ok", schedules: list.map(toScheduleView) }
+        })
+      } catch (error) {
+        if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {
+          return { status: "unsupported", reason: error.message }
+        }
+        throw error
+      }
+    }),
+    [CHANNELS.mcpOAuthStart]: handler(CHANNELS.mcpOAuthStart, async ({ botId, serverId }) => {
+      if (isA2a(botId)) throw new AgentApiError("unsupported", "MCP OAuth is only available for VoxLoom bots.", 0)
+      const started = await registry.call(botId, async (backend) => {
+        const meta = await backend.meta()
+        if (!supportsMcpOAuth(meta) || backend.startMcpOAuth === undefined) {
+          throw new AgentApiError("unsupported", "MCP OAuth needs a newer VoxLoom (voxloom update).", 0)
+        }
+        return await backend.startMcpOAuth(serverId)
+      })
+      const safeUrl = validateExternalOAuthUrl(started.authorizationUrl)
+      await deps.openExternal(safeUrl)
+      return { serverId: started.serverId || serverId, status: "pending" as const, expiresAt: typeof started.expiresAt === "number" && Number.isFinite(started.expiresAt) ? started.expiresAt : 0 }
+    }),
+    [CHANNELS.mcpOAuthStatus]: handler(CHANNELS.mcpOAuthStatus, async ({ botId, serverId }) => {
+      if (isA2a(botId)) return { status: "unsupported", reason: "MCP OAuth is only available for VoxLoom bots." }
+      try {
+        return await registry.call(botId, async (backend) => {
+          const meta = await backend.meta()
+          if (!supportsMcpOAuth(meta) || backend.mcpOAuthStatus === undefined) {
+            return { status: "unsupported", reason: "MCP OAuth needs a newer VoxLoom (voxloom update)." }
+          }
+          return { status: "ok", oauth: toMcpOAuthStatusView(await backend.mcpOAuthStatus(serverId)) }
         })
       } catch (error) {
         if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {

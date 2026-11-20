@@ -91,9 +91,16 @@ function isPrivateIpv4(ip: string): boolean {
 function isPrivateIpv6(ip: string): boolean {
   const lower = ip.toLowerCase()
   if (lower === "::1" || lower === "::") return true
-  if (lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe80:")) return true
+  if (/^(?:fc|fd)/u.test(lower) || /^fe[89ab][0-9a-f]?:/u.test(lower)) return true
   const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/u)
-  return mapped?.[1] !== undefined && isPrivateIpv4(mapped[1])
+  if (mapped?.[1] !== undefined) return isPrivateIpv4(mapped[1])
+  const hexMapped = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u)
+  if (hexMapped !== null) {
+    const hi = Number.parseInt(hexMapped[1]!, 16)
+    const lo = Number.parseInt(hexMapped[2]!, 16)
+    return isPrivateIpv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
+  }
+  return false
 }
 
 export function isPrivateNetworkUrl(rawUrl: string): boolean {

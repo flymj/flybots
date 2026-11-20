@@ -10,7 +10,7 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settin
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -38,12 +38,15 @@ export const SKILL_NAME = /^[^\s\u0000-\u001f\u007f]{1,128}$/u
 export const SUBMISSION_ID = /^[A-Za-z0-9-]{8,64}$/u
 export const MAX_SKILLS = 100
 export const OPAQUE_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
+export const MCP_SERVER_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 /** The digest a Change decision quotes: opaque to the page, which passes back exactly what the server gave it. */
 export const CHANGE_DIGEST = /^[A-Za-z0-9._:+/=-]{1,256}$/u
 /** A secure-input request id: 128 random bits as hex, minted by the main process for one Change. */
 export const SECURE_REQUEST_ID = /^[0-9a-f]{32}$/u
 /** An owner field's name as the server declares it (`apiKey`), and the most that one secret value may hold (Agent API: 1-8192 characters). */
-export const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u
+export const FIELD_NAME = /^(?:[A-Za-z][A-Za-z0-9_]{0,63}|env:[A-Za-z_][A-Za-z0-9_]{0,63}|header:[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64})$/u
+const FORBIDDEN_FIELD_NAMES = new Set(["__proto__", "constructor", "prototype"])
+export const isSafeFieldName = (name: string): boolean => FIELD_NAME.test(name) && !FORBIDDEN_FIELD_NAMES.has(name)
 export const SECRET_VALUE_MAX = 8_192
 export const MAX_SECURE_FIELDS = 8
 /** The Add a model dialog's argument names (the schema's property names) and its bounds. */
@@ -130,6 +133,8 @@ export const CHANNELS = {
   providersRotateKey: "flybots:providers.rotateKey",
   providersRemove: "flybots:providers.remove",
   schedulesList: "flybots:schedules.list",
+  mcpOAuthStart: "flybots:mcp.oauthStart",
+  mcpOAuthStatus: "flybots:mcp.oauthStatus",
   secureOpen: "flybots:secure.open",
   secureRequest: "flybots:secure.request",
   secureSubmit: "flybots:secure.submit",
@@ -254,6 +259,8 @@ export interface Payloads {
   [CHANNELS.providersRotateKey]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.providersRemove]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
+  [CHANNELS.mcpOAuthStart]: { botId: string; serverId: string }
+  [CHANNELS.mcpOAuthStatus]: { botId: string; serverId: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
   [CHANNELS.secureOpen]: { botId: string; changeId: string }
   /** Secure-input window only: the one request it was opened for. */
@@ -339,6 +346,8 @@ export interface Responses {
   [CHANNELS.providersRotateKey]: ProviderRotateKeyOutcome
   [CHANNELS.providersRemove]: ProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
+  [CHANNELS.mcpOAuthStart]: McpOAuthStartOutcome
+  [CHANNELS.mcpOAuthStatus]: McpOAuthStatusOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
   /** Null when the request ended (answered, cancelled or expired) or there is none. */
   [CHANNELS.secureRequest]: SecureRequestView | null
@@ -378,6 +387,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.schedulesList]: MAIN,
+  [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.modelsConnectTOne]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
@@ -543,11 +553,11 @@ function secretValues(raw: unknown): Record<string, string> {
   if (entries.length === 0 || entries.length > MAX_SECURE_FIELDS) throw new IpcValidationError(`values: between 1 and ${MAX_SECURE_FIELDS} fields are required`)
   const out: Record<string, string> = {}
   for (const [name, value] of entries) {
-    if (!FIELD_NAME.test(name)) throw new IpcValidationError("values: a field name is not valid")
+    if (!isSafeFieldName(name)) throw new IpcValidationError("values: a field name is not valid")
     if (typeof value !== "string") throw new IpcValidationError(`${name} must be a string`)
     if (value.trim() === "") throw new IpcValidationError(`${name} must not be empty`)
     if (Array.from(value).length > SECRET_VALUE_MAX) throw new IpcValidationError(`${name} is too long (at most ${SECRET_VALUE_MAX} characters)`)
-    out[name] = value
+    Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true })
   }
   return out
 }
@@ -855,6 +865,14 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "schedules.list", ["botId", "agentId"])
     return { botId: opaque(r.botId, "botId"), ...(r.agentId === undefined ? {} : { agentId: opaque(r.agentId, "agentId") }) }
   },
+  [CHANNELS.mcpOAuthStart]: (raw) => {
+    const r = record(raw, "mcp.oauthStart", ["botId", "serverId"])
+    return { botId: opaque(r.botId, "botId"), serverId: pattern(r.serverId, "serverId", MCP_SERVER_ID) }
+  },
+  [CHANNELS.mcpOAuthStatus]: (raw) => {
+    const r = record(raw, "mcp.oauthStatus", ["botId", "serverId"])
+    return { botId: opaque(r.botId, "botId"), serverId: pattern(r.serverId, "serverId", MCP_SERVER_ID) }
+  },
   [CHANNELS.secureOpen]: (raw) => { const r = record(raw, "secure.open", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.secureRequest]: nothing,
   [CHANNELS.secureSubmit]: (raw) => { const r = record(raw, "secure.submit", ["requestId", "values"]); return { requestId: pattern(r.requestId, "requestId", SECURE_REQUEST_ID), values: secretValues(r.values) } },
@@ -967,6 +985,8 @@ export interface FlybotsApi {
   rotateProviderKey(botId: string, providerId: string, revision?: number): Promise<Result<ProviderRotateKeyOutcome>>
   removeProvider(botId: string, providerId: string, revision?: number): Promise<Result<ProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
+  startMcpOAuth(botId: string, serverId: string): Promise<Result<McpOAuthStartOutcome>>
+  mcpOAuthStatus(botId: string, serverId: string): Promise<Result<McpOAuthStatusOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */
   openSecureInput(botId: string, changeId: string): Promise<Result<SecureOpenOutcome>>
   /** Secure-input window only. `secureSubmit` hands the typed values to the main process once; the page keeps nothing of them afterwards. */

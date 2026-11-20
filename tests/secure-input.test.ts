@@ -13,10 +13,11 @@ import { specFields } from "../src/main/model-setup.ts"
 import { Runs } from "../src/main/runs.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
+import { scrub } from "../src/main/secure-input.ts"
 import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers, SECRET_VALUE_MAX, type InvokeChannel, type Surface } from "../src/shared/ipc.ts"
 import type { ChangeView, ModelFieldSpec, SecureRequestView } from "../src/shared/model.ts"
 import { addModelReducer, canAdd, listEntries, valuesOf, type AddModelState } from "../src/renderer/state/add-model.ts"
-import { canSubmit, initialSecure, secureReducer, type SecureState } from "../src/renderer/state/secure-input.ts"
+import { canSubmit, initialSecure, safeError, secureReducer, type SecureState } from "../src/renderer/state/secure-input.ts"
 import { cardKind } from "../src/renderer/state/changes.ts"
 import { describeStatus } from "../src/renderer/state/status-text.ts"
 import { problemOf, newAgentReducer } from "../src/renderer/state/new-agent.ts"
@@ -359,5 +360,84 @@ describe("CANARY: a typed secret goes to the server call and nowhere else", () =
     expect(everywhere(leaked)).toContain(SECRET)
     const logged = await runCanary(({ logs }) => { logs.push(`oops ${SECRET}`) })
     expect(everywhere(logged)).toContain(SECRET)
+  })
+})
+
+describe("multi-field dynamic secret inputs (env:* and header:*, up to 8 fields)", () => {
+  const EIGHT_FIELDS = [
+    { name: "env:GITHUB_TOKEN", label: "环境变量 GITHUB_TOKEN", secret: true as const },
+    { name: "env:_PRIVATE_KEY", label: "环境变量 _PRIVATE_KEY", secret: true as const },
+    { name: "header:X-Api-Key", label: "请求头 X-Api-Key", secret: true as const },
+    { name: "header:Authorization", label: "请求头 Authorization", secret: true as const },
+    { name: "env:NPM_TOKEN", label: "环境变量 NPM_TOKEN", secret: true as const },
+    { name: "env:BRAVE_KEY", label: "环境变量 BRAVE_KEY", secret: true as const },
+    { name: "header:X-Tenant-Id", label: "请求头 X-Tenant-Id", secret: true as const },
+    { name: "apiKey", label: "API Key", secret: true as const },
+  ]
+  const EIGHT_VALUES: Record<string, string> = {
+    "env:GITHUB_TOKEN": "ghp-short-sub",
+    "env:_PRIVATE_KEY": "prefix-ghp-short-sub-suffix",
+    "header:X-Api-Key": "x-api-1",
+    "header:Authorization": "Bearer secret-auth-token",
+    "env:NPM_TOKEN": "npm_tok_123",
+    "env:BRAVE_KEY": "brv_456",
+    "header:X-Tenant-Id": "tenant-secret-9",
+    apiKey: "sk-main-888",
+  }
+
+  test("validates, renders, submits all 8 dynamic fields, and scrubs substring secrets longest-first without fragment leaks", async () => {
+    const s = setup()
+    const multiChange = modelChange({
+      changeId: "chg-8",
+      tool: "add_stdio_mcp_server",
+      summary: "Add MCP server with 8 secrets",
+      fields: EIGHT_FIELDS,
+    })
+    s.backend.add(multiChange)
+    expect(value<unknown>(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "chg-8" }))).toEqual({ status: "opened" })
+    const view = value<SecureRequestView>(await s.call(CHANNELS.secureRequest, undefined, SECURE))
+    expect(view.fields).toHaveLength(8)
+
+    // Reducer stays blocked until every one of the 8 fields is non-empty.
+    let state = secureReducer(initialSecure, { type: "loaded", request: view })
+    for (const field of EIGHT_FIELDS.slice(0, 7)) {
+      state = secureReducer(state, { type: "edit", name: field.name, value: EIGHT_VALUES[field.name]! })
+    }
+    expect(canSubmit(state)).toBe(false)
+    state = secureReducer(state, { type: "edit", name: EIGHT_FIELDS[7]!.name, value: EIGHT_VALUES[EIGHT_FIELDS[7]!.name]! })
+    expect(canSubmit(state)).toBe(true)
+
+    // Failure echoing substring/superstring secrets scrubs all 8 longest-first (no "prefix-" or "-suffix" leftovers).
+    const noisyError = `Upstream refused ${EIGHT_VALUES["env:_PRIVATE_KEY"]!} and ${EIGHT_VALUES["env:GITHUB_TOKEN"]!} and ${EIGHT_VALUES["header:Authorization"]!}`
+    expect(scrub(noisyError, EIGHT_VALUES)).toBe("Upstream refused [redacted] and [redacted] and [redacted]")
+    const uiErr = safeError({ code: "unavailable", message: noisyError }, EIGHT_VALUES)
+    expect(uiErr).toBe("Upstream refused [hidden] and [hidden] and [hidden] (unavailable)")
+
+    s.backend.failures.decideChange = [new AgentApiError("invalid_request", noisyError, 400)]
+    const firstErr = failure(await s.call(CHANNELS.secureSubmit, { requestId: view.requestId, values: EIGHT_VALUES }, SECURE))
+    for (const secretVal of Object.values(EIGHT_VALUES)) expect(firstErr.message).not.toContain(secretVal)
+    expect(firstErr.message).not.toContain("prefix-")
+
+    // Missing or whitespace-only value is refused before backend is called.
+    expect(failure(await s.call(CHANNELS.secureSubmit, { requestId: view.requestId, values: { ...EIGHT_VALUES, "header:X-Api-Key": "   " } }, SECURE)).code).toBe("invalid_request")
+
+    // Clean final submit sends all 8 values once and clears the request.
+    expect(value<unknown>(await s.call(CHANNELS.secureSubmit, { requestId: view.requestId, values: EIGHT_VALUES }, SECURE))).toEqual({ status: "done" })
+    expect(s.backend.decidedFields.at(-1)).toEqual(EIGHT_VALUES)
+    expect(s.secure.view()).toBeNull()
+  })
+
+  test("refuses >8 fields, duplicate field names, prototype keys, and malformed dynamic field names", async () => {
+    const s = setup()
+    const nineFields = [...EIGHT_FIELDS, { name: "extraKey", label: "9th", secret: true as const }]
+    s.backend.add(modelChange({ changeId: "chg-9", fields: nineFields }))
+    expect(failure(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "chg-9" })).code).toBe("invalid_request")
+
+    s.backend.add(modelChange({ changeId: "chg-dup", fields: [EIGHT_FIELDS[0]!, EIGHT_FIELDS[0]!] }))
+    expect(failure(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "chg-dup" })).code).toBe("invalid_request")
+
+    for (const badName of ["__proto__", "constructor", "bad name", "env:", "header:", "env:bad-name"]) {
+      expect(() => parsers[CHANNELS.secureSubmit]({ requestId: "a".repeat(32), values: { [badName]: "secret-123" } })).toThrow(IpcValidationError)
+    }
   })
 })

@@ -1,7 +1,7 @@
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
+import { AgentApiError, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -27,7 +27,16 @@ function toItems(items: unknown): ChangeItemView[] {
   })
 }
 
-const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set(["create_agent", "delete_agent", "import_a2a_agent", "import_a2a_agent_with_key"])
+const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set([
+  "create_agent",
+  "delete_agent",
+  "import_a2a_agent",
+  "import_a2a_agent_with_key",
+  "refresh_a2a_agent",
+  "restore_agent_revision",
+  "attach_agent_skills",
+  "detach_agent_skills",
+])
 
 /**
  * How a server's Change items are read. A server that advertises `changeFields` (Agent API 1.4.3) writes `key` and `field` on every item, and
@@ -60,6 +69,28 @@ export function changeAgentOf(change: ChangeInfo): { ownerAccountId: string; age
   return typeof agent?.ownerAccountId === "string" && typeof agent.agentId === "string" ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null
 }
 
+const OAUTH_MCP_TOOLS: ReadonlySet<string> = new Set(["add_oauth_mcp_server", "start_mcp_oauth"])
+
+function oauthServerIdOf(raw: Record<string, unknown>): string | undefined {
+  const tool = raw.tool
+  if (typeof tool !== "string") return undefined
+  const name = tool.startsWith("voxloom_admin.") ? tool.slice("voxloom_admin.".length) : tool
+  if (!OAUTH_MCP_TOOLS.has(name) || !Array.isArray(raw.items)) return undefined
+  for (const item of raw.items) {
+    if (typeof item !== "object" || item === null) continue
+    const rec = item as Record<string, unknown>
+    if (rec.key === "serverId" && typeof rec.after === "string") {
+      const id = rec.after.trim()
+      if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(id)) return id
+    }
+    if (rec.key === "mcpServer" && typeof rec.after === "string") {
+      const m = rec.after.match(/[（(]([A-Za-z0-9][A-Za-z0-9._-]{0,127})[）)]\s*$/u)
+      if (m?.[1] !== undefined) return m[1]
+    }
+  }
+  return undefined
+}
+
 /** A Change as the card shows it: only host-written fields; the tool name and arguments never cross. */
 export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): ChangeView {
   const raw = change as unknown as Record<string, unknown>
@@ -74,6 +105,7 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
   const failure = typeof raw.failure === "object" && raw.failure !== null ? str((raw.failure as Record<string, unknown>).code, 128) : undefined
   const runId = str(raw.runId, 128)
   const outcome = str(raw.outcome, 2_000)
+  const oauthServerId = oauthServerIdOf(raw)
   return {
     changeId: text(raw.changeId, 128),
     affects: affectsOf(raw, reading),
@@ -89,6 +121,7 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
     undoneAt: typeof raw.undoneAt === "number" ? raw.undoneAt : null,
     outcome: outcome ?? null,
     ...(failure === undefined ? {} : { failureCode: failure }),
+    ...(oauthServerId === undefined ? {} : { oauthServerId }),
   }
 }
 
@@ -261,6 +294,21 @@ export function toScheduleView(info: ScheduleInfo): ScheduleView {
     nextRunAt: typeof info.nextRunAt === "string" && info.nextRunAt !== "" ? info.nextRunAt.slice(0, 64) : null,
     destinationKind,
     lastDeliveryOutcome: text(info.lastDeliveryOutcome, 200),
+  }
+}
+
+const OAUTH_STATES: ReadonlySet<string> = new Set(["none", "pending", "completed", "expired", "failed"])
+
+export function toMcpOAuthStatusView(info: McpOAuthStatus): McpOAuthStatusView {
+  const status: McpOAuthStateView = OAUTH_STATES.has(info.status) ? info.status : "failed"
+  const expiresAt = typeof info.expiresAt === "number" && Number.isFinite(info.expiresAt) ? info.expiresAt : undefined
+  const error = str(info.error, 400)
+  return {
+    serverId: text(info.serverId, 128),
+    status,
+    configured: info.configured === true,
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+    ...(error === undefined ? {} : { error }),
   }
 }
 
