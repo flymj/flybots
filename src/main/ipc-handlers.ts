@@ -9,6 +9,7 @@ import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
+import { qcaConnection } from "./qca.ts"
 import type { ServersService } from "./servers.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { readConnection } from "./a2a-connection.ts"
@@ -80,6 +81,7 @@ export function validateExternalOAuthUrl(rawUrl: string): string {
 }
 
 export interface HandlerDeps {
+  hostEnv?: Readonly<Record<string, string | undefined>>
   sidecar: SidecarManager
   keys: KeyHolder
   registry: BackendRegistry
@@ -213,6 +215,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
     [CHANNELS.botsList]: handler(CHANNELS.botsList, () => registry.describeAll()),
+    [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, () => qcaConnection(deps.hostEnv ?? {}).catalog()),
+    [CHANNELS.qcaSetup]: handler(CHANNELS.qcaSetup, (input) => qcaConnection(deps.hostEnv ?? {}).setup(input, deps.bots)),
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.

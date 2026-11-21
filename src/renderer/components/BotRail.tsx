@@ -74,7 +74,7 @@ export function BotRail({ bots, selectedBotId, agents, agentsError, selectedRef,
               {selected && bot.kind === "voxloom" && sharing !== null && <p className={`note ${sharing.error ? "warn" : ""}`} role="status">{sharing.message}</p>}
               {selected && availability.kind === "disabled" && <p className="note quiet" role="status">New Agent is unavailable: {availability.reason}</p>}
               {selected && bot.kind === "voxloom" && (
-                <button className="quiet rail-action" title="Import a remote A2A Agent or a local .vxagent file" onClick={onImport}>Import Agent…</button>
+                <button className="quiet rail-action" title="Connect an A2A or Qoder Cloud Agent, or import a local .vxagent file" onClick={onImport}>Import Agent…</button>
               )}
               {selected && agents.length === 0 && agentsError === null && <p className="note">{bot.kind === "voxloom" ? "No Agents yet." : "Reading the agent card…"}</p>}
             </li>

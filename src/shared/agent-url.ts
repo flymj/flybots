@@ -8,6 +8,13 @@
 // Pure and free of Node/DOM APIs besides `URL`: it is used by the IPC validators, the settings reader and the form.
 export const AGENT_URL_MAX = 2_048
 
+/** Qoder Forward PAT cards require one public identity selector, including on subsequent RPCs. */
+export function isQcaCard(url: URL): boolean {
+  return ["https://api.qoder.com", "https://api.qoder.com.cn"].includes(url.origin)
+    && /^\/api\/v1\/forward\/templates\/tmpl_[\w-]+\/a2a\/agent-card\.json$/u.test(url.pathname)
+    && /^\?identity_id=idn_[\w-]+$/u.test(url.search) && !url.hash && !url.username && !url.password
+}
+
 export type AgentUrlCheck = { ok: true; url: string; host: string } | { ok: false; message: string }
 
 const isLoopbackHost = (hostname: string): boolean => {
@@ -31,6 +38,6 @@ export function checkAgentUrl(raw: unknown): AgentUrlCheck {
     return { ok: false, message: "Only https addresses are accepted." }
   }
   if (url.hostname === "") return { ok: false, message: "The address has no host." }
-  if (url.search !== "" || url.hash !== "") return { ok: false, message: "The address must not contain a query or a fragment." }
+  if ((url.search !== "" || url.hash !== "") && !isQcaCard(url)) return { ok: false, message: "The address must not contain a query or a fragment." }
   return { ok: true, url: url.href.replace(/\/+$/u, ""), host: url.host }
 }

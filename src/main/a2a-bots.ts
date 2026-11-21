@@ -10,7 +10,7 @@
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { createA2aBackend, type A2aBackendOptions } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 import type { AgentBackend, Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { checkAgentUrl } from "../shared/agent-url.ts"
+import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import type { BotTestResult, BotView } from "../shared/model.ts"
 import type { Bot, BackendRegistry } from "./backends.ts"
 import { BotKeyStore, KEY_STORAGE_UNAVAILABLE, KeyStoreError } from "./key-store.ts"
@@ -21,6 +21,49 @@ import { pinnedFetch } from "./a2a-connection.ts"
 
 export type A2aBackendFactory = (options: A2aBackendOptions) => AgentBackend
 export type FetchLike = (input: Request | string | URL, init?: RequestInit) => Promise<Response>
+
+async function connectBackend(factory: A2aBackendFactory, address: string, key: string | undefined, guarded: FetchLike): Promise<AgentBackend> {
+  const url = new URL(address)
+  const options = { fetch: guarded as typeof fetch, ...(key === undefined ? {} : { token: key }) }
+  if (!isQcaCard(url)) return factory({ ...options, agentUrl: address })
+  const response = await guarded(url, { headers: { "A2A-Version": "1.0", ...(key === undefined ? {} : { authorization: `Bearer ${key}` }) }, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) })
+  if (!response.ok) throw new AgentApiError(response.status === 401 ? "unauthorized" : "unavailable", `Qoder refused the Agent Card (HTTP ${response.status}). Check the token, template and identity.`, response.status)
+  const raw = await response.json()
+  const card = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  const endpoint = new URL(url)
+  endpoint.pathname = endpoint.pathname.replace(/\/agent-card\.json$/u, "")
+  const iface = Array.isArray(card?.supportedInterfaces) && card.supportedInterfaces.find((item: { protocolVersion?: string; protocolBinding?: string; url?: string } | null) =>
+    item?.protocolVersion === "1.0" && item.protocolBinding === "JSONRPC" && item.url === endpoint.href)
+  if (!iface) throw new AgentApiError("unsupported", "Qoder did not advertise the template's A2A 1.0 endpoint. Check its A2A settings.", 0)
+  return factory({ ...options, fetch: qcaContextFetch(guarded) as typeof fetch, agentUrl: url.origin + url.pathname.split("/a2a/")[0], card: { ...card, supportedInterfaces: [iface] } })
+}
+
+/** Forward creates its own context on the first message and requires that id on subsequent messages. */
+function qcaContextFetch(guarded: FetchLike): FetchLike {
+  const contexts = new Map<string, string>()
+  return async (target, init) => {
+    if (typeof init?.body !== "string") return guarded(target, init)
+    const rpc = JSON.parse(init.body)
+    const message = rpc.method === "SendMessage" ? rpc.params?.message : undefined
+    if (rpc.method === "ListTasks" && typeof rpc.params?.contextId === "string") {
+      const context = contexts.get(rpc.params.contextId)
+      // Never list across all of the identity's sessions when the local thread has no cloud context.
+      if (!context) return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tasks: [] } })
+      rpc.params.contextId = context
+      return guarded(target, { ...init, body: JSON.stringify(rpc) })
+    }
+    if (typeof message?.contextId !== "string" || message.taskId) return guarded(target, init)
+    const local = message.contextId
+    message.contextId = contexts.get(local)
+    const response = await guarded(target, { ...init, body: JSON.stringify(rpc) })
+    if (response.ok) {
+      const frame = await response.clone().json() as { result?: { task?: { contextId?: string }; message?: { contextId?: string }; contextId?: string } }
+      const context = frame?.result?.task?.contextId ?? frame?.result?.message?.contextId ?? frame?.result?.contextId
+      if (typeof context === "string" && context) contexts.set(local, context)
+    }
+    return response
+  }
+}
 
 export const HEADERS_TIMEOUT_MS = 30_000
 export const TEST_TIMEOUT_MS = 10_000
@@ -71,7 +114,7 @@ export class A2aBot implements Bot {
   readonly agentUrl: string
   readonly pin: string | undefined
   readonly #deps: A2aBotDeps
-  #backend: AgentBackend | null = null
+  #backend: Promise<AgentBackend> | null = null
   #described: { at: number; view: BotView } | null = null
 
   constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.pin = record.pin; this.#deps = deps }
@@ -86,7 +129,7 @@ export class A2aBot implements Bot {
       throw error
     }
     const fetchImpl = guardedFetch(this.pin === undefined ? (this.#deps.fetch ?? fetch) : pinnedFetch(this.pin), { origin: new URL(this.agentUrl).origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
-    this.#backend = (this.#deps.createBackend ?? createA2aBackend)({ agentUrl: this.agentUrl, ...(key === undefined ? {} : { token: key }), fetch: fetchImpl as typeof fetch })
+    this.#backend = connectBackend(this.#deps.createBackend ?? createA2aBackend, this.agentUrl, key, fetchImpl).catch(error => { this.#backend = null; throw error })
     return this.#backend
   }
 
@@ -165,7 +208,7 @@ export async function testAgent(options: TestOptions): Promise<BotTestResult> {
   const fetchImpl = guardedFetch(options.pin === undefined ? (options.fetch ?? fetch) : pinnedFetch(options.pin), { origin: new URL(checked.url).origin, signal: controller.signal })
   const check = (async (): Promise<BotTestResult> => {
     try {
-      const backend = (options.createBackend ?? createA2aBackend)({ agentUrl: checked.url, ...(options.key === undefined ? {} : { token: options.key }), fetch: fetchImpl as typeof fetch })
+      const backend = await connectBackend(options.createBackend ?? createA2aBackend, checked.url, options.key, fetchImpl)
       const meta = await backend.meta()
       const [agent] = await backend.agents()
       const keyVerified = options.key === undefined ? false : await verifyKey(backend)

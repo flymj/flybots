@@ -145,6 +145,12 @@ Each server keeps its own bots and its own models, so a model is added once per 
 stay on the server and return when it is added again. Running Flybots from source, set `FLYBOTS_REMOTE_VOXLOOM_BIN` to the
 path of a `voxloom` already on the server.
 
+## Qoder Cloud Agents
+
+In **Import Agent… → Qoder Cloud Agent**, select an A2A-enabled Forward template and its runtime identity. To generate a new agent, choose **Create a new cloud agent…**, enter a name, select its Qoder environment and click **Create and connect**. The new template uses Qoder's `auto` model. Flybots opens the resulting agent as a standalone bot. Removing that bot disconnects Flybots and leaves the cloud template available for reuse.
+
+Setup reads `VOXLOOM_QCA_PAT` from the login environment. For a China account, set `VOXLOOM_QCA_ENDPOINT=https://api.qoder.com.cn/api/v1/cloud` there as well. Restart Flybots after changing these variables. The account needs access to the template, environment and runtime identity. The main process saves the connection credential using the OS keyring. Existing Managed-mode agents and Forward templates have separate catalogs. [Qoder Forward template API](https://docs.qoder.com/cloud-agents/api/forward/templates/create) · [Qoder A2A integration](https://docs.qoder.com/cloud-agents/a2a-integration)
+
 ## Launch at login
 
 Settings has a *Start Flybots when I log in* switch, off by default. It reflects the system's own state, read when the page

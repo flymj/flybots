@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import type { A2aImportConfirmOutcome, A2aImportPreviewView, A2aImportSourcePayload, BotView } from "../../shared/model.ts"
 import { Modal } from "./BundleDialogs.tsx"
+import { QcaSetupForm } from "./QcaSetup.tsx"
 
 interface Props {
   open: boolean
@@ -17,7 +18,8 @@ type Step = "choose" | "loading" | "preview" | "importing" | "done" | "failed"
  * via clipboard connection, `.a2a.json` file, or A2A Card URL) or a local `.vxagent` copy.
  */
 export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onRemoteImported }: Props) {
-  const [tab, setTab] = useState<"remote" | "local">("remote")
+  const [tab, setTab] = useState<"remote" | "local" | "qca">("remote")
+  const [qcaBusy, setQcaBusy] = useState(false)
   const [step, setStep] = useState<Step>("choose")
   const [cardUrl, setCardUrl] = useState("")
   const [urlAllowPrivate, setUrlAllowPrivate] = useState(false)
@@ -48,7 +50,7 @@ export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onR
 
   if (!open || bot === null) return null
 
-  const busy = step === "loading" || step === "importing"
+  const busy = qcaBusy || step === "loading" || step === "importing"
   const supportsBundles = bot.capabilities?.bundles === true
 
   const close = (): void => {
@@ -106,17 +108,19 @@ export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onR
 
   return (
     <Modal title="Import Agent" busy={busy} onClose={close}>
-      {step === "choose" && (
+      {step === "choose" && !qcaBusy && (
         <div className="choices" role="tablist" aria-label="Import kind">
           <button type="button" role="tab" aria-selected={tab === "remote"} className={tab === "remote" ? "primary" : ""} onClick={() => setTab("remote")}>
             Remote A2A Agent
           </button>
+          <button type="button" role="tab" aria-selected={tab === "qca"} className={tab === "qca" ? "primary" : ""} onClick={() => setTab("qca")}>Qoder Cloud Agent</button>
           <button type="button" role="tab" aria-selected={tab === "local"} className={tab === "local" ? "primary" : ""} onClick={() => setTab("local")}>
             Local .vxagent copy
           </button>
         </div>
       )}
 
+      {tab === "qca" && <QcaSetupForm busy={qcaBusy} setBusy={setQcaBusy} onConnected={connected => { onRemoteImported({ status: "imported_bot", bot: connected }, bot.id); close() }} />}
       {tab === "local" && step === "choose" && (
         <div className="form">
           <p className="muted">Imports a local copy from a <code>.vxagent</code> bundle file. It runs on this machine with your models, skills, and tools.</p>
