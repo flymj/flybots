@@ -544,9 +544,8 @@ export function App() {
       </main>
       <BundleDialogs bundles={bundles} />
       <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />
-      {qoderName !== null && <Modal title="Set up Qoder Cloud Agent" busy={qoderBusy} onClose={() => setQoderName(null)}>
-        <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderName} onConnected={openQoder} />
-        <button type="button" disabled={qoderBusy} onClick={() => setQoderName(null)}>Cancel</button>
+      {qoderName !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderName(null)}>
+        <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderName} onClose={() => setQoderName(null)} onConnected={openQoder} />
       </Modal>}
       <ImportAgentDialog open={importOpen} bot={bot} onClose={() => setImportOpen(false)}
         onChooseLocalBundle={(targetBotId) => { void bundles.startImport(targetBotId) }}

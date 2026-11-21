@@ -120,7 +120,7 @@ export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onR
         </div>
       )}
 
-      {tab === "qca" && <QcaSetupForm busy={qcaBusy} setBusy={setQcaBusy} onConnected={connected => { onRemoteImported({ status: "imported_bot", bot: connected }, bot.id); close() }} />}
+      {tab === "qca" && <QcaSetupForm onClose={close} busy={qcaBusy} setBusy={setQcaBusy} onConnected={connected => { onRemoteImported({ status: "imported_bot", bot: connected }, bot.id); close() }} />}
       {tab === "local" && step === "choose" && (
         <div className="form">
           <p className="muted">Imports a local copy from a <code>.vxagent</code> bundle file. It runs on this machine with your models, skills, and tools.</p>

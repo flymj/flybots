@@ -302,3 +302,26 @@ span.header-icon { border: 1px solid transparent; }
 .cap-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-size: 13px; }
 .cap-schedules { margin: 4px 0 0; padding-left: 18px; width: 100%; }
 .cap-schedules li + li { margin-top: 4px; }
+
+/* Qoder setup, shared by chat and the import dialog. */
+.modal:has(.qca-form) { width: min(490px, 100%); padding: 22px 24px 18px; border-radius: 16px; }
+.modal:has(.qca-form) h2 { font-size: 20px; margin-bottom: 16px; }
+.qca-form { display: grid; gap: 16px; }
+.qca-account { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; }
+.qca-account-status, .qca-region { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; }
+.qca-region { color: var(--muted); }
+.qca-region select { width: auto; font-size: 12px; color: var(--text); }
+.qca-mode { display: flex; gap: 3px; padding: 3px; background: var(--panel); border-radius: 9px; }
+.qca-mode button { flex: 1; border: 1px solid transparent; background: transparent; border-radius: 7px; color: var(--muted); }
+.qca-mode button[aria-pressed="true"] { background: var(--agent); color: var(--text); border-color: var(--line); font-weight: 600; box-shadow: 0 1px 2px #0001; }
+.qca-runtime { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); gap: 12px; }
+.qca-field { display: grid; min-width: 0; gap: 6px; font-size: 13px; font-weight: 550; }
+.qca-field input[type="text"], .qca-field select { height: 36px; min-width: 0; padding: 5px 10px; border-radius: 7px; font-weight: 400; }
+.qca-hint, .qca-warning { margin: 0; font-size: 12.5px; line-height: 1.55; }
+.qca-hint { color: var(--muted); }
+.qca-warning { color: var(--warn); }
+.qca-footer, .qca-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qca-footer { padding-top: 14px; border-top: 1px solid var(--line); }
+.qca-actions { margin-left: auto; }
+.qca-actions button { min-height: 34px; padding-inline: 14px; }
+.qca-refresh { background: transparent; border-color: transparent; color: var(--muted); padding-inline: 4px; font-size: 12px; }
