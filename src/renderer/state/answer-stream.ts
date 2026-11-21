@@ -43,8 +43,15 @@ export function applyCommit(state: AnswerState, outputId: string, text: string, 
 
 /** What to draw: committed blocks, then whatever is still streaming. */
 export function displayBlocks(state: AnswerState): DisplayBlock[] {
+  // A peer can report the same reply as both an artifact and a status message, in either order.
+  // Compare complete committed bodies within this turn. Keep the original events for inspection.
+  const comparable = (text: string) => text.replace(/\r\n/g, "\n").trimEnd()
+  const answers = new Set(state.blocks.filter(block => !block.progress).map(block => comparable(block.text)))
   return [
-    ...state.blocks.map((block, index): DisplayBlock => ({ kind: block.progress ? "progress" : "answer", text: block.text, streaming: false, key: `c${index}:${block.outputId}`, ...(block.at === undefined ? {} : { at: block.at }) })),
+    ...state.blocks.flatMap((block, index): DisplayBlock[] => {
+      if (block.progress && answers.has(comparable(block.text))) return []
+      return [{ kind: block.progress ? "progress" : "answer", text: block.text, streaming: false, key: `c${index}:${block.outputId}`, ...(block.at === undefined ? {} : { at: block.at }) }]
+    }),
     ...state.pending.filter((item) => item.text !== "").map((item): DisplayBlock => ({ kind: "answer", text: item.text, streaming: true, key: `p:${item.outputId}` })),
   ]
 }

@@ -69,6 +69,20 @@ describe("answer stream", () => {
     expect(finalText(s, "a")).toBe("one")
     expect(finalText(emptyAnswer)).toBeUndefined()
   })
+
+  test("a QCA reply echoed as progress appears once, with distinct progress still in order", () => {
+    const reply = "Checked the project.\n\n- Build passed"
+    for (const echoFirst of [true, false]) {
+      let state = applyCommit(emptyAnswer, "p1", "Checked the project.", true)
+      if (echoFirst) state = applyCommit(state, "status", reply + "\n", true)
+      if (echoFirst) expect(text(state)).toContain("progress:" + reply + "\n")
+      state = applyCommit(state, "artifact", reply, false)
+      if (!echoFirst) state = applyCommit(state, "status", reply + "\n", true)
+      state = applyCommit(state, "p2", "Saved the report.", true)
+      expect(text(state)).toEqual(["progress:Checked the project.", "answer:" + reply, "progress:Saved the report."])
+      expect(state.commits.map(block => block.outputId)).toContain("status")
+    }
+  })
 })
 
 const ev = (readSeq: number, event: Record<string, unknown> & { kind: string }): LoggedRunEvent => ({ readSeq, at: readSeq, event })
