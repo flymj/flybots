@@ -123,6 +123,7 @@ export function createCore(options: CoreOptions): Core {
     ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
   const deps = {
+    botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
     sidecar, keys, registry, runs, bots, servers, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),

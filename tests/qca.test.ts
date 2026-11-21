@@ -2,7 +2,10 @@ import { expect, test } from "bun:test"
 import { checkAgentUrl } from "../src/shared/agent-url.ts"
 import { A2aBot } from "../src/main/a2a-bots.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
-import { qcaConnection } from "../src/main/qca.ts"
+import { qoderSetupName } from "../src/renderer/state/qoder-setup.ts"
+import { qcaProfile } from "../src/main/qca.ts"
+import { BackendRegistry } from "../src/main/backends.ts"
+import { secureDeps } from "./fakes.ts"
 
 const template = "https://api.qoder.com/api/v1/forward/templates/tmpl_example"
 const card = template + "/a2a/agent-card.json?identity_id=idn_example"
@@ -13,7 +16,7 @@ test("only the official Forward card can carry the identity selector", () => {
   for (const url of [card + "&key=x", card + "#x", card.replace("api.qoder.com", "other.test"), card.replace("idn_example", "../x")]) {
     expect(checkAgentUrl(url).ok).toBe(false)
   }
-  expect(() => qcaConnection({ VOXLOOM_QCA_PAT: "test", VOXLOOM_QCA_ENDPOINT: "https://other.test" })).toThrow("official Qoder")
+  expect(() => qcaProfile({ VOXLOOM_QCA_PAT: "test", VOXLOOM_QCA_ENDPOINT: "https://other.test" }, undefined, [])).toThrow("official Qoder")
 })
 
 test("Qoder card and RPC use the selected identity, bearer and A2A 1.0", async () => {
@@ -38,4 +41,44 @@ test("Qoder card and RPC use the selected identity, bearer and A2A 1.0", async (
   const [agent] = await backend.agents()
   for (const input of ["first", "second"]) await backend.startRun({ agent: agent!, input, conversation: "local-thread" })
   expect(urls).toEqual([card, rpc, rpc])
+})
+
+test("chat setup extracts the requested name and leaves ordinary conversation alone", () => {
+  expect(qoderSetupName("帮我连 Qoder，建一个项目助手")).toBe("项目助手")
+  expect(qoderSetupName("请帮我再建一个 QCA 发布助手")).toBe("发布助手")
+  for (const text of ["怎么连 Qoder？", "不要帮我连接 Qoder，建一个助手", "帮我建一个关于 Qoder 的报告", "帮我建一个助手"]) {
+    expect(qoderSetupName(text)).toBeNull()
+  }
+})
+
+test("the secure window validates once, saves for the selected region, and cancellation discards a pending validation", async () => {
+  const { secure, shell } = secureDeps(new BackendRegistry([]))
+  const saved = new Map<string, string>()
+  class Keys extends BotKeyStore {
+    override get(id: string) { return saved.get(id) }
+    override has(id: string) { return saved.has(id) }
+  }
+  const keys = new Keys("", { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => "" })
+  const global = qcaProfile({}, keys, [], "global")
+  const china = qcaProfile({}, keys, [], "cn")
+  expect(global.current).toThrow("secure token window")
+  const pat = "test-only-opaque-value"
+  let validations = 0
+  secure.openQoder(global.region, async value => { expect(value).toBe(pat); validations++ }, value => saved.set(global.slot, value))
+  const request = secure.view()!
+  expect(request.purpose).toBe("qoder_pat")
+  expect(await secure.submit(request.requestId, { pat })).toEqual({ status: "done" })
+  expect(validations).toBe(1)
+  expect(saved.get(global.slot)).toBe(pat)
+  expect(global.current().catalog).toBeFunction()
+  expect(china.current).toThrow("secure token window")
+  expect(JSON.stringify([request, shell.ended])).not.toContain(pat)
+  const pending = Promise.withResolvers<void>()
+  secure.openQoder(china.region, () => pending.promise, value => saved.set(china.slot, value))
+  const id = secure.view()!.requestId
+  const submission = secure.submit(id, { pat })
+  secure.cancel(id)
+  pending.resolve()
+  await expect(submission).rejects.toThrow()
+  expect(saved.has(china.slot)).toBe(false)
 })

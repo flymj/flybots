@@ -9,7 +9,8 @@ import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
-import { qcaConnection } from "./qca.ts"
+import { qcaProfile } from "./qca.ts"
+import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { readConnection } from "./a2a-connection.ts"
@@ -81,6 +82,7 @@ export function validateExternalOAuthUrl(rawUrl: string): string {
 }
 
 export interface HandlerDeps {
+  botKeys?: BotKeyStore
   hostEnv?: Readonly<Record<string, string | undefined>>
   sidecar: SidecarManager
   keys: KeyHolder
@@ -215,8 +217,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
     [CHANNELS.botsList]: handler(CHANNELS.botsList, () => registry.describeAll()),
-    [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, () => qcaConnection(deps.hostEnv ?? {}).catalog()),
-    [CHANNELS.qcaSetup]: handler(CHANNELS.qcaSetup, (input) => qcaConnection(deps.hostEnv ?? {}).setup(input, deps.bots)),
+    [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, async input => {
+      const profile = qcaProfile(deps.hostEnv ?? {}, deps.botKeys, deps.store.read().bots, input?.region)
+      return { ...await profile.current().catalog(), region: profile.region }
+    }),
+    [CHANNELS.qcaSetup]: handler(CHANNELS.qcaSetup, input => qcaProfile(deps.hostEnv ?? {}, deps.botKeys, deps.store.read().bots, input.region).current().setup(input, deps.bots)),
+    [CHANNELS.qcaCredential]: handler(CHANNELS.qcaCredential, async input => {
+      const keys = deps.botKeys
+      if (!keys?.available()) throw new AgentApiError("unavailable", "Unlock your system keyring and try again.", 0)
+      const profile = qcaProfile(deps.hostEnv ?? {}, keys, deps.store.read().bots, input.region)
+      const outcome = deps.secure.openQoder(profile.region, async pat => { await profile.connection(pat).catalog() }, pat => keys.set(profile.slot, pat))
+      if (outcome.status === "opened") await deps.openExternal(profile.region === "cn" ? "https://qoder.cn/account/integrations" : "https://qoder.com/account/integrations")
+      return outcome
+    }),
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.

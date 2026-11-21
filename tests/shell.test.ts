@@ -324,6 +324,22 @@ describe("chat window state with several bots", () => {
     expect(other.chats["agent.x"]).toBeUndefined()
   })
 
+  test("VoxLoom and a remote bot stay expanded and select the right conversation across groups", () => {
+    let s = appReducer(initialState, { type: "bots", bots })
+    s = appReducer(s, { type: "agents", agents: [agentA] })
+    s = appReducer(s, { type: "select_bot", id: "a2a-1" })
+    s = appReducer(s, { type: "agents", agents: [agentA] })
+    expect(s.railGroups.voxloom).toMatchObject({ expanded: true, agents: [agentA] })
+    expect(s.railGroups["a2a-1"]).toMatchObject({ expanded: true, agents: [agentA] })
+    s = appReducer(s, { type: "select_bot", id: "voxloom" })
+    s = appReducer(s, { type: "select_agent", ref: agentA.ref })
+    expect(s.selectedConversation).toBe(agentThreadId(agentA, "voxloom"))
+    s = appReducer(s, { type: "collapse_bot", id: "a2a-1" })
+    expect(s.railGroups["a2a-1"]?.expanded).toBe(false)
+    expect(s.railGroups.voxloom?.expanded).toBe(true)
+    expect(s.selectedBotId).toBe("voxloom")
+  })
+
   test("a conversation from quick ask opens: the bot and Agent are selected and the conversation shown (as a remote draft when not listed)", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     const target = { botId: "a2a-1", agent: { ownerAccountId: "p", agentId: "x" }, conversationId: "qa-9" }

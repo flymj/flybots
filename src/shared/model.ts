@@ -460,7 +460,7 @@ export interface OnboardingState { conversations: string[] }
  * What the secure-input window shows for the one Change it was opened for: host-written facts only (the Change's summary and items,
  * the field labels). No chat content, no tool name, no arguments, no secret. `requestId` is minted by the main process.
  */
-export interface SecureRequestView { requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number }
+export interface SecureRequestView { requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat" }
 
 /**
  * What a submit did, when the call itself succeeded. `done`: applied (the window clears and closes). `changed`: the Change was re-frozen

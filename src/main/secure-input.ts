@@ -56,6 +56,7 @@ interface Open {
   expiresAt: number
   timer: unknown
   submitting: boolean
+  qoder?: { validate(value: string): Promise<void>; store(value: string): void }
 }
 
 export const MESSAGES = {
@@ -111,11 +112,22 @@ export class SecureInput {
   }
 
   get isOpen(): boolean { return this.#open !== null }
+
+  openQoder(region: "global" | "cn", validate: (value: string) => Promise<void>, store: (value: string) => void): SecureOpenOutcome {
+    const requestId = newRequestId()
+    const now = this.#clock.now()
+    return this.open("flybots-qca", {
+      changeId: `qca-pat-${region}`, origin: "app", tool: "connect_qoder", tier: "confirm", state: "pending", digest: requestId,
+      summary: `Connect your Qoder ${region === "cn" ? "China" : "Global"} account to Flybots`,
+      items: [], fields: [{ name: "pat", label: "Qoder personal access token (PAT)", secret: true }],
+      createdAt: now, expiresAt: now + 600_000, undoable: false, undoneAt: null, outcome: null,
+    }, "other", {}, { validate, store })
+  }
   /** Resolves when the follow-up of the last applied request is done (tests; the app does not wait on it). */
   whenIdle(): Promise<void> { return this.#idle }
 
   /** Opens the window for a pending Change that has fields. `change` is the server's, fetched by the caller. */
-  open(botId: string, change: ChangeInfo, kind: SecureKind, reading: ItemReading = {}): SecureOpenOutcome {
+  open(botId: string, change: ChangeInfo, kind: SecureKind, reading: ItemReading = {}, qoder?: Open["qoder"]): SecureOpenOutcome {
     const open = this.#open
     if (open !== null && this.#clock.now() < open.expiresAt) {
       this.#deps.shell.show()
@@ -131,7 +143,8 @@ export class SecureInput {
     const expiresAt = change.expiresAt > 0 ? change.expiresAt : this.#clock.now() + 10 * 60_000
     const next: Open = {
       requestId, botId, changeId: change.changeId, digest: change.digest, kind, reading, fields,
-      view: { requestId, summary: view.summary, items: view.items, fields, expiresAt }, expiresAt, timer: null, submitting: false,
+      ...(qoder && { qoder }),
+      view: { requestId, summary: view.summary, items: view.items, fields, expiresAt, ...(qoder && { purpose: "qoder_pat" }) }, expiresAt, timer: null, submitting: false,
     }
     next.timer = this.#clock.setTimeout(() => { if (this.#open === next) this.#finish(next, "expired", MESSAGES.expired, { close: true }) }, Math.max(0, expiresAt - this.#clock.now()))
     this.#open = next
@@ -153,6 +166,17 @@ export class SecureInput {
     if (missing.length > 0) throw new AgentApiError("invalid_request", MESSAGES.needsFields(missing), 0)
     if (unknown.length > 0) throw new AgentApiError("invalid_request", `${unknown.slice(0, 3).join(", ")} is not asked for by this Change.`, 0)
     open.submitting = true
+    if (open.qoder) {
+      try {
+        const pat = values.pat!.trim()
+        await open.qoder.validate(pat)
+        if (this.#open !== open || this.#clock.now() >= open.expiresAt) throw new AgentApiError("not_found", MESSAGES.noRequest, 404)
+        open.qoder.store(pat)
+        this.#finish(open, "applied", "Qoder account connected.", { close: true })
+        return { status: "done" }
+      } catch (error) { throw clean(error, values) }
+      finally { open.submitting = false }
+    }
     let decided: ChangeInfo
     try {
       decided = await this.#deps.registry.call(open.botId, async (backend) => {

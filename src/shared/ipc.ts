@@ -31,7 +31,14 @@ export interface QcaCatalog {
   identities: { id: string; name: string }[]
   environments: { id: string; name: string }[]
 }
-export type QcaSetup = { identity: string } & (
+export type QcaRegion = "global" | "cn"
+export type QcaRegionInput = { region?: QcaRegion }
+function qcaRegion(region: unknown): QcaRegionInput {
+  if (region === undefined) return {}
+  if (region === "global" || region === "cn") return { region }
+  throw new IpcValidationError("Choose the global or China Qoder region.")
+}
+export type QcaSetup = QcaRegionInput & { identity: string } & (
   { template: string } | { name: string; environment: string; submission: string }
 )
 export const CONVERSATION_ID = /^[A-Za-z0-9._-]{1,64}$/u
@@ -85,6 +92,7 @@ export const CHANNELS = {
   sidecarRestart: "flybots:sidecar.restart",
   botsAdd: "flybots:bots.add",
   qcaCatalog: "flybots:qca.catalog",
+  qcaCredential: "flybots:qca.credential",
   qcaSetup: "flybots:qca.setup",
   botsRemove: "flybots:bots.remove",
   serversAdd: "flybots:servers.add",
@@ -204,7 +212,8 @@ export interface Payloads {
   /** `host` is an ssh destination (shared/remote-host.ts); the main process asks the user to confirm it natively. */
   [CHANNELS.serversAdd]: { host: string; name?: string }
   [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
-  [CHANNELS.qcaCatalog]: undefined
+  [CHANNELS.qcaCatalog]: QcaRegionInput | undefined
+  [CHANNELS.qcaCredential]: QcaRegionInput
   [CHANNELS.qcaSetup]: QcaSetup
   [CHANNELS.botsRemove]: { botId: string }
   [CHANNELS.botsTest]: BotTestPayload
@@ -301,7 +310,8 @@ export interface Responses {
   [CHANNELS.sidecarRetry]: AppStatus
   [CHANNELS.sidecarRestart]: AppStatus
   [CHANNELS.botsAdd]: BotView
-  [CHANNELS.qcaCatalog]: QcaCatalog
+  [CHANNELS.qcaCatalog]: QcaCatalog & { region: QcaRegion }
+  [CHANNELS.qcaCredential]: SecureOpenOutcome
   [CHANNELS.qcaSetup]: BotView
   [CHANNELS.botsRemove]: null
   [CHANNELS.serversAdd]: BotView
@@ -388,7 +398,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
   [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
-  [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN,
+  [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
@@ -624,18 +634,20 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.openExternal]: (raw) => ({ url: parseExternalUrl(record(raw, "app.openExternal", ["url"]).url) }),
   [CHANNELS.sidecarRetry]: optionalBot("sidecar.retry"),
   [CHANNELS.sidecarRestart]: nothing,
-  [CHANNELS.qcaCatalog]: nothing,
+  [CHANNELS.qcaCatalog]: raw => raw === undefined ? undefined : qcaRegion(record(raw, "qca.catalog", ["region"]).region),
+  [CHANNELS.qcaCredential]: raw => qcaRegion(record(raw, "qca.credential", ["region"]).region),
   [CHANNELS.qcaSetup]: (raw) => {
     const existing = typeof raw === "object" && raw !== null && "template" in raw
-    const r = record(raw, "qca.setup", existing ? ["identity", "template"] : ["identity", "name", "environment", "submission"])
+    const r = record(raw, "qca.setup", existing ? ["identity", "template", "region"] : ["identity", "name", "environment", "submission", "region"])
     const id = (field: string, prefix: string) => {
       const value = opaque(r[field], field)
       if (!value.startsWith(prefix) || !/^[A-Za-z0-9_-]+$/u.test(value)) throw new IpcValidationError(`Invalid Qoder ${field}.`)
       return value
     }
     const identity = id("identity", "idn_")
-    return existing ? { identity, template: id("template", "tmpl_") }
-      : { identity, environment: id("environment", "env_"), name: botName(r.name), submission: opaque(r.submission, "submission") }
+    const region = qcaRegion(r.region)
+    return existing ? { ...region, identity, template: id("template", "tmpl_") }
+      : { ...region, identity, environment: id("environment", "env_"), name: botName(r.name), submission: opaque(r.submission, "submission") }
   },
   [CHANNELS.serversAdd]: (raw) => {
     const r = record(raw, "servers.add", ["host", "name"])
@@ -942,7 +954,8 @@ export interface FlybotsApi {
   /** Adds a server (an ssh destination) whose bots run there. The user confirms it in a system dialog. */
   addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
   addBot(input: { name: string; agentUrl: string; key?: string }): Promise<Result<BotView>>
-  qcaCatalog(): Promise<Result<QcaCatalog>>
+  qcaCatalog(input?: QcaRegionInput): Promise<Result<QcaCatalog & { region: QcaRegion }>>
+  qcaCredential(input: QcaRegionInput): Promise<Result<SecureOpenOutcome>>
   setupQca(input: QcaSetup): Promise<Result<BotView>>
   removeBot(botId: string): Promise<Result<null>>
   testBot(target: BotTestPayload): Promise<Result<BotTestResult>>
