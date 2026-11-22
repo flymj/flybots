@@ -428,10 +428,7 @@ export function App() {
     const inputId = crypto.randomUUID()
     const result = await window.flybots.steer(botId, active.runId, { inputId, message: text })
     if (result.ok && typeof result.value === "object") {
-      const key = `run:${result.value.run.runId}`
-      chatDispatch({ type: "reconciled", run: result.value.previous })
-      chatDispatch({ type: "sending", key, input: text })
-      chatDispatch({ type: "started", key, run: result.value.run })
+      chatDispatch({ type: "continued", previous: result.value.previous, run: result.value.run, input: text })
       void refreshConversations()
       return true
     }

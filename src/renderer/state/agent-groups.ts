@@ -15,7 +15,7 @@ export interface AgentGroup { kind: "agent"; key: string; items: readonly GroupI
 const isAgentBlock = (item: unknown): item is DisplayBlock =>
   typeof item === "object" && item !== null && "streaming" in item && ((item as DisplayBlock).kind === "answer" || (item as DisplayBlock).kind === "progress")
 
-function groupItems(blocks: readonly DisplayBlock[], live: boolean): GroupItem[] {
+function groupItems(blocks: readonly DisplayBlock[], live: boolean, interrupted: boolean): GroupItem[] {
   const items: GroupItem[] = []
   let notes: DisplayBlock[] = []
   for (const block of blocks) {
@@ -25,6 +25,7 @@ function groupItems(blocks: readonly DisplayBlock[], live: boolean): GroupItem[]
     items.push({ kind: "answer", block })
   }
   if (notes.length === 0) return items
+  if (interrupted) return [...items, { kind: "fold", key: `fold:${notes[0]!.key}`, notes }]
   // Notes with no answer after them: the run is still on its way to one (show the latest, fold the rest), or it ended
   // without one (show them all: they are the only account of what happened).
   if (!live) return [...items, ...notes.map((block): GroupItem => ({ kind: "note", block }))]
@@ -34,7 +35,7 @@ function groupItems(blocks: readonly DisplayBlock[], live: boolean): GroupItem[]
 }
 
 /** Folds runs of consecutive Agent blocks into one group each. `live`: the run is still going (only its last group counts as live). */
-export function groupTimeline<T>(timeline: ReadonlyArray<DisplayBlock | T>, live: boolean): Array<AgentGroup | T> {
+export function groupTimeline<T>(timeline: ReadonlyArray<DisplayBlock | T>, live: boolean, interrupted = false): Array<AgentGroup | T> {
   const segments: Array<DisplayBlock[] | T> = []
   for (const item of timeline) {
     const last = segments.at(-1)
@@ -43,7 +44,7 @@ export function groupTimeline<T>(timeline: ReadonlyArray<DisplayBlock | T>, live
   }
   const lastGroup = segments.findLastIndex((segment) => Array.isArray(segment))
   return segments.map((segment, index) => Array.isArray(segment)
-    ? { kind: "agent" as const, key: `g:${segment[0]!.key}`, items: groupItems(segment, live && index === lastGroup) }
+    ? { kind: "agent" as const, key: `g:${segment[0]!.key}`, items: groupItems(segment, live && index === lastGroup, interrupted) }
     : segment)
 }
 

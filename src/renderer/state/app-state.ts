@@ -200,6 +200,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
 function changesIn(action: ChatAction): ChangeView[] {
   switch (action.type) {
     case "history": return action.turns.flatMap((turn) => turn.run.changes)
+    case "continued": return [...action.previous.changes, ...action.run.changes]
     case "started": case "run": return action.run.changes
     case "end": return action.run?.changes ?? []
     default: return []

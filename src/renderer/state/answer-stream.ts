@@ -6,12 +6,13 @@
 //    progress note, not part of the answer;
 //  - the server re-commits the final answer under the result output id right after the model turn's own commit: the same
 //    text twice in a row is shown once.
-export interface CommittedBlock { outputId: string; text: string; progress: boolean; /** When the commit was logged (Unix milliseconds), when the event said. */ at?: number }
+export interface CommittedBlock { outputId: string; text: string; progress: boolean; at?: number; readSeq?: number; startSeq?: number }
+export interface PendingBody { outputId: string; text: string; startSeq?: number }
 export interface AnswerState {
   /** Committed bodies in the order they arrived (duplicates already dropped). */
   blocks: readonly CommittedBlock[]
   /** Streaming text per output that has not been committed yet, in first-seen order. */
-  pending: ReadonlyArray<{ outputId: string; text: string }>
+  pending: readonly PendingBody[]
   /** Every commit as it arrived, duplicates included: the terminal event names one of them by output id. */
   commits: readonly CommittedBlock[]
 }
@@ -20,29 +21,46 @@ export const emptyAnswer: AnswerState = { blocks: [], pending: [], commits: [] }
 
 export interface DisplayBlock { kind: "answer" | "progress"; text: string; streaming: boolean; key: string; at?: number }
 
-function setPending(state: AnswerState, outputId: string, update: (text: string) => string): AnswerState {
-  const found = state.pending.some((item) => item.outputId === outputId)
-  const pending = found
-    ? state.pending.map((item) => (item.outputId === outputId ? { outputId, text: update(item.text) } : item))
-    : [...state.pending, { outputId, text: update("") }]
-  return { ...state, pending }
+function visibleCommit(block: CommittedBlock, previous: CommittedBlock | undefined, lastAnswer: CommittedBlock | undefined): boolean {
+  if (block.text.trim() === "") return false
+  return block.progress ? !(previous?.progress && previous.text === block.text) : lastAnswer?.text !== block.text
 }
 
-export const applyDelta = (state: AnswerState, outputId: string, delta: string): AnswerState => setPending(state, outputId, (text) => text + delta)
-export const applyReset = (state: AnswerState, outputId: string): AnswerState => setPending(state, outputId, () => "")
+/** Apply the same echo rules afresh for each reply, including identical answers to different user messages. */
+export function visibleCommits(commits: readonly CommittedBlock[]): CommittedBlock[] {
+  const blocks: CommittedBlock[] = []
+  let lastAnswer: CommittedBlock | undefined
+  for (const block of commits) {
+    if (!visibleCommit(block, blocks.at(-1), lastAnswer)) continue
+    blocks.push(block)
+    if (!block.progress) lastAnswer = block
+  }
+  return blocks
+}
 
-export function applyCommit(state: AnswerState, outputId: string, text: string, progress: boolean, at?: number): AnswerState {
-  const commit: CommittedBlock = { outputId, text, progress, ...(at === undefined ? {} : { at }) }
+export function applyDelta(state: AnswerState, outputId: string, delta: string, readSeq?: number): AnswerState {
+  const prior = state.pending.find(item => item.outputId === outputId)
+  const startSeq = prior?.startSeq ?? readSeq
+  const body = { outputId, text: (prior?.text ?? "") + delta, ...(startSeq === undefined ? {} : { startSeq }) }
+  const pending = prior ? state.pending.map(item => item === prior ? body : item) : [...state.pending, body]
+  return { ...state, pending }
+}
+export const applyReset = (state: AnswerState, outputId: string): AnswerState => ({ ...state, pending: state.pending.filter(item => item.outputId !== outputId) })
+
+export function applyCommit(state: AnswerState, outputId: string, text: string, progress: boolean, at?: number, readSeq?: number): AnswerState {
+  const startSeq = state.pending.find(item => item.outputId === outputId)?.startSeq
+  const commit: CommittedBlock = { outputId, text, progress, ...(at === undefined ? {} : { at }), ...(readSeq === undefined ? {} : { readSeq }), ...(startSeq === undefined ? {} : { startSeq }) }
   const pending = state.pending.filter((item) => item.outputId !== outputId)
+  // Conversation history seeds progress before the event stream replays it. Keep the full event in its place.
+  const seeded = progress && readSeq !== undefined && state.commits.find(block => block.readSeq === undefined && block.progress && block.outputId === outputId && block.at === at)
+  if (seeded) return { pending, blocks: state.blocks.map(block => block === seeded ? commit : block), commits: state.commits.map(block => block === seeded ? commit : block) }
   const lastAnswer = [...state.blocks].reverse().find((block) => !block.progress)
-  const previousProgress = state.blocks.at(-1)
-  const duplicate = progress ? previousProgress?.progress === true && previousProgress.text === text : lastAnswer?.text === text
-  const blocks = duplicate || text.trim() === "" ? state.blocks : [...state.blocks, commit]
+  const blocks = visibleCommit(commit, state.blocks.at(-1), lastAnswer) ? [...state.blocks, commit] : state.blocks
   return { blocks, pending, commits: [...state.commits, commit] }
 }
 
 /** What to draw: committed blocks, then whatever is still streaming. */
-export function displayBlocks(state: AnswerState): DisplayBlock[] {
+export function displayBlocks(state: Pick<AnswerState, "blocks" | "pending">): DisplayBlock[] {
   // A peer can report the same reply as both an artifact and a status message, in either order.
   // Compare complete committed bodies within this turn. Keep the original events for inspection.
   const comparable = (text: string) => text.replace(/\r\n/g, "\n").trimEnd()

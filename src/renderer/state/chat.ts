@@ -2,12 +2,27 @@
 import type { IpcError, LoggedRunEvent, ManagementDecision, RunActivityView, RunViewModel, TurnView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
 import { applyActivityPage, markUnreadable, noActivity, type TurnActivity } from "./activity.ts"
-import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, type AnswerState } from "./answer-stream.ts"
+import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, visibleCommits, type AnswerState, type CommittedBlock, type PendingBody } from "./answer-stream.ts"
 
 export type TurnStatus = "starting" | "running" | "waiting_input" | "waiting_approval" | "completed" | "failed" | "cancelled"
 export const isTerminalTurn = (status: TurnStatus): boolean => status === "completed" || status === "failed" || status === "cancelled"
 
 export interface Failure { code: string; reasonCode?: string; modelFailureLine?: string }
+
+export interface Steer {
+  id: string
+  input: string
+  at: number
+  /** The stream boundary and the public prefixes on screen there. History summaries only supply the time. */
+  afterSeq?: number
+  pending?: readonly PendingBody[]
+}
+
+export function afterSteer(block: CommittedBlock, steer: Steer): boolean {
+  if (block.readSeq !== undefined && steer.afterSeq !== undefined) return block.readSeq > steer.afterSeq
+  if (block.readSeq === undefined && !block.progress && block.outputId === "result") return true
+  return (block.at ?? Infinity) >= steer.at
+}
 
 export interface Turn {
   /** Local identity: stable before the server has given the run an id. */
@@ -29,7 +44,8 @@ export interface Turn {
   /** What the run did (thinking, tools, calls to other Agents), as far as it was read. Only a bot that reports it fills this. */
   activity: TurnActivity
   /** Messages the active Runtime accepted during this turn. */
-  steers?: readonly { id: string; input: string; at: number }[]
+  steers?: readonly Steer[]
+  lastReadSeq?: number
 }
 
 export interface ChatState {
@@ -59,8 +75,9 @@ export type ChatAction =
   | { type: "activity_want"; key: string }
   | { type: "notice"; error: IpcError }
   | { type: "dismiss_notice" }
-  /** A message sent while a run is active: held here until the conversation is idle. */
+  /** The runtime accepted a message on the existing run. */
   | { type: "steered"; runId: string; id: string; input: string; at: number }
+  | { type: "continued"; previous: RunViewModel; run: RunViewModel; input: string }
 
 const PHASES: Record<string, string> = {
   waiting_account: "Waiting for sign-in…",
@@ -98,12 +115,22 @@ const mapTurn = (state: ChatState, match: (turn: Turn) => boolean, update: (turn
 /** Moves a turn out of a waiting state when the run is evidently working again (events after a question or approval). */
 const resumed = (turn: Turn): Turn => (turn.status === "starting" || turn.status === "waiting_input" || turn.status === "waiting_approval" ? { ...turn, status: "running", question: null } : turn)
 
-function recordSteer(turn: Turn, item: NonNullable<Turn["steers"]>[number]): Turn {
+function recordSteer(turn: Turn, item: Steer, logged = false): Turn {
   const previous = turn.steers ?? []
-  return previous.some(entry => entry.id === item.id) ? turn : { ...turn, steers: [...previous, item] }
+  const existing = previous.find(entry => entry.id === item.id)
+  if (existing?.afterSeq !== undefined && !logged) return turn
+  // The receipt and stream echo may race. Once shown, keep the cut even if more tokens arrived between them.
+  const boundary = existing?.afterSeq !== undefined
+    ? { ...existing, at: item.at }
+    : { ...item, afterSeq: turn.lastReadSeq ?? 0, pending: turn.answer.pending }
+  const steers = existing ? previous.map(entry => entry.id === item.id ? boundary : entry) : [...previous, boundary]
+  return { ...turn, steers, phase: null }
 }
 
 export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
+  if (turn.streamEnded && isTerminalTurn(turn.status) && logged.event.kind.startsWith("body.")) return turn
+  if (turn.lastReadSeq !== undefined && logged.readSeq <= turn.lastReadSeq) return turn
+  turn = { ...turn, lastReadSeq: logged.readSeq }
   const event = logged.event as Record<string, unknown> & { kind: string }
   // A run view fetched early can already say "failed" or "completed" while its events are still on the way: the events
   // still count (they carry the reason and the text), they just cannot move a finished turn back to working.
@@ -111,11 +138,11 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
   switch (event.kind) {
     case "user.steer":
       return typeof event.inputId === "string" && typeof event.text === "string" && typeof logged.at === "number"
-        ? recordSteer(turn, { id: event.inputId, input: event.text, at: logged.at })
+        ? recordSteer(turn, { id: event.inputId, input: event.text, at: logged.at }, true)
         : turn
-    case "body.delta": return { ...resumed(turn), answer: applyDelta(turn.answer, String(event.outputId), String(event.delta)), phase: null }
+    case "body.delta": return { ...resumed(turn), answer: applyDelta(turn.answer, String(event.outputId), String(event.delta), logged.readSeq), phase: null }
     case "body.reset": return { ...resumed(turn), answer: applyReset(turn.answer, String(event.outputId)) }
-    case "body.commit": return { ...resumed(turn), answer: applyCommit(turn.answer, String(event.outputId), String(event.text), event.purpose === "progress", typeof logged.at === "number" ? logged.at : undefined), phase: null }
+    case "body.commit": return { ...resumed(turn), answer: applyCommit(turn.answer, String(event.outputId), String(event.text), event.purpose === "progress", logged.at, logged.readSeq), phase: null }
     case "stage": return live ? { ...resumed(turn), phase: phaseLabel(String(event.code)) } : turn
     case "status": {
       if (!live) return turn
@@ -142,13 +169,27 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
   }
 }
 
-/**
- * A view of the run fetched from the server: its status wins over what events implied. The answer text and a generic
- * failure are filled in from it only once the event stream is over, so they never pre-empt what the events say.
- */
-function applyView(turn: Turn, run: RunViewModel): Turn {
+/** A terminal result settles the latest reply. Earlier replies keep their commits and frozen prefixes. */
+function settledAnswer(answer: AnswerState, run: RunViewModel, lastSteer?: Steer): AnswerState {
+  const result = run.resultText
+  const settled = { ...answer, pending: [] }
+  if (!result) return settled
+  const inLatest = (block: CommittedBlock) => !lastSteer || afterSteer(block, lastSteer)
+  const lastAnswer = answer.commits.findLast(block => !block.progress && inLatest(block) && block.text.trim() !== "")
+  if (lastAnswer?.text === result) return settled
+  const commits = answer.commits.filter(block => block.progress || !inLatest(block))
+  const body = answer.pending.find(item => item.text !== "" && result.startsWith(item.text))
+  const base = { commits, blocks: visibleCommits(commits), pending: body ? [body] : [] }
+  return applyCommit(base, body?.outputId ?? "result", result, false, run.completedAt)
+}
+
+function applyView(turn: Turn, run: RunViewModel, reconcile = false): Turn {
   const status = isTerminalTurn(turn.status) ? turn.status : statusOfView(run.status)
-  const answer = turn.streamEnded && (status === "completed" || status === "cancelled") && !hasAnswer(turn.answer) && run.resultText ? applyCommit(turn.answer, "result", run.resultText, false, run.completedAt) : turn.answer
+  let answer = turn.answer
+  if (turn.streamEnded && (status === "completed" || status === "cancelled") && run.resultText) {
+    const lastSteer = turn.steers?.at(-1)
+    if (reconcile || lastSteer || !hasAnswer(answer)) answer = settledAnswer(answer, run, lastSteer)
+  }
   const question = status === "waiting_input" ? (turn.question ?? (run.question === null ? null : { text: run.question, choices: [] })) : null
   return { ...turn, run, status, answer, question, failure: turn.failure ?? (turn.streamEnded && status === "failed" ? { code: "failed" } : null) }
 }
@@ -167,36 +208,37 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (prior === undefined) return turn
         if (isTerminalTurn(prior.status) && !isTerminalTurn(turn.status)) return prior
         const failure = turn.failure !== null && prior.failure !== null ? prior.failure : turn.failure
-        const hasLiveText = prior.answer.blocks.length !== 0 || prior.answer.pending.length !== 0
-        let answer = turn.answer
-        if (hasLiveText && !isTerminalTurn(turn.status)) answer = prior.answer
-        else if (view.progress === undefined) {
-          const publicNotes = prior.answer.blocks.filter(block => block.progress)
-          answer = [...publicNotes, ...turn.answer.blocks].reduce(
-            (state, block) => applyCommit(state, block.outputId, block.text, block.progress, block.at), emptyAnswer,
-          )
-        }
-        const steers = [...new Map([...(prior.steers ?? []), ...(turn.steers ?? [])].map(item => [item.id, item])).values()]
-        return { ...turn, failure, answer, activity: prior.activity, ...(steers.length === 0 ? {} : { steers }) }
+        const byId = new Map((turn.steers ?? []).map(item => [item.id, item]))
+        for (const item of prior.steers ?? []) byId.set(item.id, { ...item, at: byId.get(item.id)?.at ?? item.at })
+        const steers = [...byId.values()].sort((a, b) => a.afterSeq !== undefined && b.afterSeq !== undefined ? a.afterSeq - b.afterSeq : a.at - b.at)
+        // The summary may add progress, but lacks the event positions and partial bodies we saw live.
+        const missing = turn.answer.commits.filter(note => note.progress && !prior.answer.commits.some(block => block.outputId === note.outputId && block.at === note.at))
+        const commits = [...missing, ...prior.answer.commits]
+        let answer = missing.length ? { ...prior.answer, commits, blocks: visibleCommits(commits) } : prior.answer
+        if (isTerminalTurn(turn.status)) answer = settledAnswer(answer, view.run, steers.at(-1))
+        return { ...turn, failure, answer, activity: prior.activity, ...(prior.lastReadSeq === undefined ? {} : { lastReadSeq: prior.lastReadSeq }), ...(steers.length ? { steers } : {}) }
       })
       return { notice: state.notice, turns: [...loaded, ...local] }
     }
     case "sending": return { ...state, notice: null, turns: [...state.turns, blank(action.key, action.input)] }
     case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null }, action.run))
+    case "continued": {
+      const closed = chatReducer(state, { type: "reconciled", run: action.previous })
+      if (closed.turns.some(turn => turn.runId === action.run.runId)) return { ...closed, notice: null }
+      const next = blank(`run:${action.run.runId}`, action.input)
+      return { notice: null, turns: [...closed.turns, applyView({ ...next, runId: action.run.runId }, action.run)] }
+    }
     case "send_failed": return { ...state, notice: action.error, turns: state.turns.filter((turn) => turn.key !== action.key) }
     case "event": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => applyEvent(turn, action.event))
     case "end": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {
+      if (turn.streamEnded && isTerminalTurn(turn.status)) return turn
       const base: Turn = { ...turn, streamEnded: true, streamError: action.error }
       return action.run === null ? base : applyView(base, action.run)
     })
     case "reconciled": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => {
       if (!isTerminalStatus(action.run.status) || (turn.streamEnded && isTerminalTurn(turn.status) && (action.run.status !== "cancelled" || action.run.resultText === null))) return turn
-      let answer: AnswerState = { ...turn.answer, pending: [] }
-      if ((action.run.status === "completed" || action.run.status === "cancelled") && action.run.resultText !== null) {
-        const progress = answer.blocks.filter(block => block.progress)
-        answer = applyCommit({ ...emptyAnswer, blocks: progress, commits: progress }, "result", action.run.resultText, false, action.run.completedAt)
-      }
-      return applyView({ ...turn, answer, phase: null, streamEnded: true, streamError: null }, action.run)
+      const final = applyView({ ...turn, phase: null, streamEnded: true, streamError: null }, action.run, true)
+      return { ...final, answer: { ...final.answer, pending: [] } }
     })
     case "run": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => applyView(turn, action.run))
     case "activity_page": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: applyActivityPage(turn.activity, action.target, action.page) }))

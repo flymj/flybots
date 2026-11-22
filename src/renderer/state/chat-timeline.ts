@@ -1,5 +1,6 @@
 import type { AgentExchangeView } from "../../shared/model.ts"
-import type { DisplayBlock } from "./answer-stream.ts"
+import { displayBlocks, visibleCommits, type CommittedBlock, type DisplayBlock, type PendingBody } from "./answer-stream.ts"
+import { afterSteer, type Turn } from "./chat.ts"
 
 export interface ExchangeNote {
   kind: "exchange"
@@ -27,9 +28,41 @@ export function exchangeNotes(exchanges: readonly AgentExchangeView[]): Exchange
   }).sort((a, b) => a.at - b.at)
 }
 
-type TimelineNotice = ExchangeNote | { kind: "steer"; key: string; at: number; text: string }
-
-export function timelineBlocks(blocks: readonly DisplayBlock[], notices: readonly TimelineNotice[], finalAt: number): Array<DisplayBlock | TimelineNotice> {
-  const at = (block: DisplayBlock | TimelineNotice) => "streaming" in block && block.streaming ? Number.MAX_SAFE_INTEGER : block.at ?? finalAt
+export function timelineBlocks(blocks: readonly DisplayBlock[], notices: readonly ExchangeNote[], finalAt: number): Array<DisplayBlock | ExchangeNote> {
+  const at = (block: DisplayBlock | ExchangeNote) => "streaming" in block && block.streaming ? Number.MAX_SAFE_INTEGER : block.at ?? finalAt
   return [...blocks, ...notices].sort((a, b) => at(a) - at(b))
+}
+
+/** A pending output can span several user messages. Each reply owns only the text added since its start. */
+function newText(body: PendingBody, prefixes: readonly PendingBody[]): string {
+  const prefix = prefixes.find(item => item.outputId === body.outputId && item.startSeq === body.startSeq)
+  return prefix && body.text.startsWith(prefix.text) ? body.text.slice(prefix.text.length) : body.text
+}
+
+export function chatReplies(turn: Turn): Array<{ key: string; input: string; at: number; blocks: DisplayBlock[] }> {
+  const first = { key: turn.key, input: turn.input, at: turn.run?.createdAt ?? Infinity }
+  const steers = turn.steers ?? []
+  if (steers.length === 0) return [{ ...first, blocks: displayBlocks(turn.answer) }]
+
+  const prompts = [first, ...steers.map(item => ({ key: item.id, input: item.input, at: item.at }))]
+  const commits = prompts.map((): CommittedBlock[] => [])
+  for (const block of turn.answer.commits) {
+    const index = steers.findLastIndex(steer => afterSteer(block, steer)) + 1
+    commits[index]!.push(block)
+  }
+  return prompts.map((prompt, index) => {
+    const prefixes = steers[index - 1]?.pending ?? []
+    const end = steers[index]
+    let lastAnswer: { raw: string; shown: string } | undefined
+    const parts = commits[index]!.map(block => {
+      const text = !block.progress && lastAnswer?.raw === block.text ? lastAnswer.shown : newText(block, prefixes)
+      if (!block.progress) lastAnswer = { raw: block.text, shown: text }
+      return { ...block, text }
+    })
+    const pending = (end ? end.pending ?? [] : turn.answer.pending).map(body => ({ ...body, text: newText(body, prefixes) }))
+    if (end) {
+      for (const body of pending) parts.push({ ...body, progress: false, at: end.at })
+    }
+    return { ...prompt, blocks: displayBlocks({ blocks: visibleCommits(parts), pending: end ? [] : pending }) }
+  })
 }

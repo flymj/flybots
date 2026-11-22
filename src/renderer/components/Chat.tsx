@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView } from "../../shared/model.ts"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
-import { displayBlocks } from "../state/answer-stream.ts"
+import type { DisplayBlock } from "../state/answer-stream.ts"
 import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
 import { useNow } from "../hooks/use-now.ts"
@@ -13,7 +13,7 @@ import { Markdown } from "./Markdown.tsx"
 import { QuestionCard } from "./QuestionCard.tsx"
 import { Steps } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
-import { exchangeNotes, timelineBlocks, type ExchangeNote } from "../state/chat-timeline.ts"
+import { chatReplies, exchangeNotes, timelineBlocks, type ExchangeNote } from "../state/chat-timeline.ts"
 import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
 
 export interface TurnActions {
@@ -72,31 +72,42 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
     <div className={compact ? "chat chat-compact" : "chat"} ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
       {chat.turns.length === 0 && notes.length === 0 && !compact && <p className="empty">{agentName === null ? "Pick an Agent." : `Ask ${agentName} anything.`}</p>}
       {notes.filter(note => note.at < firstAt).map(note => <ExchangeLine key={note.key} note={note} />)}
-      {chat.turns.map((turn, index) => (
-        <article className="turn" key={turn.key}>
-          <div className="bubble user">{turn.input}</div>
-          {pausedNote(turn.management) !== null && <p className="note warn" role="status">{pausedNote(turn.management)}</p>}
+      {chat.turns.flatMap((turn, index) => chatReplies(turn).map((reply, i, replies) => {
+        const next = replies[i + 1]
+        const until = next?.at ?? chat.turns[index + 1]?.run?.createdAt ?? Infinity
+        return <article className="turn" key={`${turn.key}/${reply.key}`}>
+          <div className="bubble user">{reply.input}</div>
+          {i === 0 && pausedNote(turn.management) !== null && <p className="note warn" role="status">{pausedNote(turn.management)}</p>}
           <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps}
-            notices={notes.filter(note => note.at >= (turn.run?.createdAt ?? Infinity) && note.at < (chat.turns[index + 1]?.run?.createdAt ?? Infinity))} />
-          {changes !== undefined && (turn.run?.changes ?? []).map((change) => {
+            blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} />
+          {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
             return needsAnswer(cardKind(entry.change, now))
               ? <ChangeCard key={change.changeId} entry={entry} now={now} actions={changes.actions} />
               : <ChangeTrace key={change.changeId} entry={entry} now={now} actions={changes.actions} />
           })}
         </article>
-      ))}
+      }))}
       <div ref={end} />
     </div>
   )
 }
 
-function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals, steps, notices }: { turn: Turn; agentName: string; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busy: boolean; actions: TurnActions; approvals: ApprovalMode; steps: StepsUi | undefined; notices: readonly ExchangeNote[] }) {
-  const all = displayBlocks(turn.answer)
-  const steers = (turn.steers ?? []).map(item => ({ kind: "steer" as const, key: item.id, at: item.at, text: item.input }))
-  const timeline = groupTimeline(timelineBlocks(all, [...notices, ...steers], turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status))
-  const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null)
-  const showPhase = (turn.status === "starting" || turn.status === "running") && !all.some(block => block.kind === "answer") && turn.streamError === null
+interface TurnControlsProps {
+  turn: Turn
+  agentName: string
+  agentIcon: BuiltinAgentIcon
+  status: AppStatus | null
+  busy: boolean
+  actions: TurnActions
+  approvals: ApprovalMode
+  steps: StepsUi | undefined
+}
+
+function TurnBody({ notices, blocks, interrupted, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean }) {
+  const { turn, agentName, agentIcon } = controls
+  const timeline = groupTimeline(timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status), interrupted)
+  const showPhase = !interrupted && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
   const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}</p> : null
   // The phase line joins the Agent's last message when that message ends the timeline, so a working run stays one message.
   const phaseJoins = phase !== null && timeline.at(-1)?.kind === "agent"
@@ -104,13 +115,20 @@ function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals
     <div className="reply-body">
       {timeline.map((item, index) => item.kind === "exchange"
         ? <ExchangeLine key={item.key} note={item} />
-        : item.kind === "steer"
-        ? <div className="bubble user" key={item.key}>{item.text}</div>
         : <AgentMessage key={item.key} icon={agentIcon} name={agentName}>
           {item.items.map((part) => <GroupPart key={part.kind === "fold" ? part.key : part.block.key} part={part} />)}
           {phaseJoins && index === timeline.length - 1 && phase}
         </AgentMessage>)}
       {phase !== null && !phaseJoins && <AgentMessage icon={agentIcon} name={agentName}>{phase}</AgentMessage>}
+      {!interrupted && <TurnControls {...controls} />}
+    </div>
+  )
+}
+
+function TurnControls({ turn, agentName, agentIcon, status, busy, actions, approvals, steps }: TurnControlsProps) {
+  const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null)
+  return (
+    <>
       {turn.status === "waiting_input" && turn.question !== null && (
         <AgentMessage icon={agentIcon} name={agentName}>
           <QuestionCard text={turn.question.text} choices={turn.question.choices} busy={busy} onReply={(message) => actions.reply(turn, message)} />
@@ -143,6 +161,6 @@ function TurnBody({ turn, agentName, agentIcon, status, busy, actions, approvals
           {turn.activity.wanted && <Steps turn={turn} notes={[]} onWant={steps.onWant} />}
         </details>
       )}
-    </div>
+    </>
   )
 }
