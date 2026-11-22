@@ -24,6 +24,8 @@ async function run(agent: typeof fly, input: string, conversation: string) {
   for (let i = 0; i < 180; i++) {
     const cur = await b.getRun(started.taskId)
     if (cur.status === "completed") return cur.result?.text ?? ""
+    // A lifecycle proposal pauses its run until the owner decides; the script decides through the Changes door.
+    if (cur.status === "waiting_for_approval") return cur.result?.text ?? ""
     if (!["queued", "running", "submitted", "working"].includes(cur.status)) throw new Error(`run ${cur.status}`)
     await Bun.sleep(2000)
   }
@@ -39,17 +41,19 @@ const writes = await run(fly, `仅做配置操作，不要聊天。用 voxloom_a
 console.log("== a/c/d mutual writes ==\n" + writes.slice(0, 900))
 
 // b: lifecycle proposals with owner approval through the app door.
-const created = await run(fly, `用 agent_self.propose_create_agent 提案创建名为 "Scratch Acceptance" 的 Agent（默认包即可），回执 state 与 expiresAt；不要做其他事。`, "accept-create-" + crypto.randomUUID())
-console.log("== b create proposal ==\n" + created.slice(0, 300))
-const list = await b.listChanges({ state: "pending" })
-const createChange = (list as Array<{ changeId: string; tool: string; state: string }>).find(c => c.tool.endsWith("create_agent") && c.state === "pending")
-if (!createChange) throw new Error("no pending create change: " + JSON.stringify(list).slice(0, 300))
-const card = await b.getChange(createChange.changeId)
-console.log("create change", createChange.changeId, "digest", (card as { digest?: string })?.digest)
-const approved = await b.decideChange(createChange.changeId, { decision: "approve", digest: (card as { digest: string }).digest })
-console.log("approve create:", JSON.stringify(approved).slice(0, 200))
-const after = await b.agents()
-const scratch = after.find(a => a.name === "Scratch Acceptance")
+let scratch = (await b.agents()).find(a => a.name === "Scratch Acceptance")
+if (!scratch) {
+  const created = await run(fly, `用 agent_self.propose_create_agent 提案创建名为 "Scratch Acceptance" 的 Agent（默认包即可），回执 state 与 expiresAt；不要做其他事。`, "accept-create-" + crypto.randomUUID())
+  console.log("== b create proposal ==\n" + created.slice(0, 300))
+  const list = await b.listChanges({ state: "pending" })
+  const createChange = (list as Array<{ changeId: string; tool: string; state: string }>).find(c => c.tool.endsWith("create_agent") && c.state === "pending")
+  if (!createChange) throw new Error("no pending create change: " + JSON.stringify(list).slice(0, 300))
+  const card = await b.getChange(createChange.changeId)
+  console.log("create change", createChange.changeId, "digest", (card as { digest?: string })?.digest)
+  const approved = await b.decideChange(createChange.changeId, { decision: "approve", digest: (card as { digest: string }).digest })
+  console.log("approve create:", JSON.stringify(approved).slice(0, 200))
+  scratch = (await b.agents()).find(a => a.name === "Scratch Acceptance")
+}
 if (!scratch) throw new Error("scratch agent not created")
 console.log("scratch created:", ref(scratch))
 const deleted = await run(fly, `用 agent_self.propose_delete_agent 提案销毁 ref ${ref(scratch)}，reason 写 "acceptance cleanup"；回执 state；不要做其他事。`, "accept-delete-" + crypto.randomUUID())
