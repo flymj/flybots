@@ -1,11 +1,10 @@
-import { useEffect } from "react"
-import { engineReady, statusFor, type AgentView, type AppStatus, type BotView, type Result } from "../../shared/model.ts"
+import { Fragment, useEffect } from "react"
+import { engineReady, type AgentView, type AppStatus, type BotView } from "../../shared/model.ts"
 import type { AppState } from "../state/app-state.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { AgentActions } from "./AgentActions.tsx"
 import { newAgentAvailability } from "../state/new-agent.ts"
-import { describeStatus } from "../state/status-text.ts"
 
 interface Props {
   bots: BotView[]
@@ -14,90 +13,82 @@ interface Props {
   selectedRef: string | null
   status: AppStatus | null
   onSelectBot(id: string): void
-  onCollapseBot(id: string): void
-  onGroupLoaded(id: string, result: Result<AgentView[]>): void
+  onReadGroup(id: string, reportFailure?: boolean): Promise<void>
   onSelect(id: string, ref: string): void
   /** Agent bundles (VoxLoom only): export an Agent you own, import a file as a new Agent. */
   onExport(agent: AgentView): void
   onPublish(agent: AgentView): void
   sharing: { message: string; error: boolean } | null
-  onImport(): void
+  onImport(bot: BotView): void
   /** New Agent (VoxLoom only, gated by the server's capabilities): the small + on the bot's row. */
-  onNewAgent(): void
+  onNewAgent(bot: BotView): void
   unreadAgents?: ReadonlySet<string>
 }
 
-function LoadGroup({ id, onLoaded }: { id: string; onLoaded: Props["onGroupLoaded"] }) {
+function LoadGroup({ id, read }: { id: string; read: Props["onReadGroup"] }) {
   useEffect(() => {
-    let live = true
-    void window.flybots.agents(id).then(result => { if (live) onLoaded(id, result) })
-    return () => { live = false }
-  }, [id, onLoaded])
+    void read(id, true)
+    const refresh = () => { if (!document.hidden) void read(id) }
+    const timer = setInterval(refresh, 15_000)
+    window.addEventListener("focus", refresh)
+    return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
+  }, [id, read])
   return null
 }
 
-export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onCollapseBot, onGroupLoaded, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadAgents }: Props) {
-  const shown = bots.length > 0 ? bots : [{ id: "voxloom", kind: "voxloom" as const, name: "VoxLoom", capabilities: null, removable: false, hasKey: false }]
-  return (
-    <section className="rail" aria-label="Bots and Agents">
-      <ul className="bots">
-        {shown.map((bot) => {
-          const selected = bot.id === (selectedBotId ?? shown[0]?.id)
-          const expanded = groups[bot.id]?.expanded ?? selected
-          const agents = groups[bot.id]?.agents ?? []
-          const agentsError = groups[bot.id]?.error ?? null
-          const availability = newAgentAvailability(bot)
-          return (
-            <li key={bot.id}>
-              {expanded && !selected && (bot.kind === "a2a" || engineReady(status, bot.id)) && <LoadGroup id={bot.id} onLoaded={onGroupLoaded} />}
-              <div className="bot-line">
-                <button className={`row bot ${selected ? "selected" : ""}`} aria-expanded={expanded} aria-current={selected ? "true" : undefined} onClick={() => expanded ? onCollapseBot(bot.id) : onSelectBot(bot.id)}>
-                  <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
-                  <span className={`dot ${bot.kind === "voxloom" ? `dot-${describeStatus(statusFor(status, bot.id)).tone}` : bot.problem === undefined ? "dot-ok" : "dot-warn"}`} aria-hidden="true" />
-                  <span className="title">{bot.name}</span>
-                  {bot.kind === "a2a" && <span className="chip">A2A</span>}
-                </button>
-                {selected && availability.kind !== "hidden" && (
-                  <button className="rail-add" aria-label="New Agent" title={availability.kind === "enabled" ? "New Agent" : `New Agent is unavailable: ${availability.reason}`} disabled={availability.kind !== "enabled"} onClick={onNewAgent}>+</button>
-                )}
-              </div>
-              {expanded && bot.problem !== undefined && <p className="note">{bot.problem}</p>}
-              {expanded && agentsError !== null && <p className="note warn">{agentsError.message}</p>}
-              {expanded && (
-                <ul className="agents">
-                  {agents.map((agent) => (
-                    <li key={agent.ref} className="agent-line">
-                      <button
-                        className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
-                        disabled={!agent.callable}
-                        title={!agent.callable ? (agent.callableReason ?? "You cannot run this Agent") : agent.kind === "a2a" ? `Remote A2A on ${agent.a2aSummary?.host ?? "provider"}` : undefined}
-                        onClick={() => onSelect(bot.id, agent.ref)}
-                      >
-                        <AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />
-                        <span className="agent-name" title={agent.name}>{agent.name}</span>
-                        {agent.kind === "a2a" && <span className="chip" title={agent.a2aSummary ? `Remote on ${agent.a2aSummary.host}` : "Remote A2A Agent"}>A2A</span>}
-                        {selected && unreadAgents?.has(agent.ref) === true && <span className="unread-dot" aria-label="New activity" title="New background or scheduled activity" />}
-                        {!agent.owned && agent.ownerLabel !== undefined && <span className="agent-owner muted" title={agent.ownerLabel}>{agent.ownerLabel}</span>}
-                      </button>
-                      {selected && bot.kind === "voxloom" && agent.owned && agent.kind !== "a2a" && (
-                        <AgentActions name={agent.name}
-                          onExport={bot.capabilities?.bundles === true ? () => onExport(agent) : undefined}
-                          onShare={agent.callable ? () => onPublish(agent) : undefined} />
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {selected && bot.kind === "voxloom" && sharing !== null && <p className={`note ${sharing.error ? "warn" : ""}`} role="status">{sharing.message}</p>}
-              {selected && availability.kind === "disabled" && <p className="note quiet" role="status">New Agent is unavailable: {availability.reason}</p>}
-              {expanded && selected && bot.kind === "voxloom" && (
-                <button className="quiet rail-action" title="Connect an A2A or Qoder Cloud Agent, or import a local .vxagent file" onClick={onImport}>Import Agent…</button>
-              )}
-              {expanded && agents.length === 0 && agentsError === null && <p className="note">{bot.kind === "voxloom" ? "No Agents yet." : "Reading the agent card…"}</p>}
-            </li>
-          )
-        })}
-      </ul>
-    </section>
-  )
+export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadAgents }: Props) {
+  const selectedBot = bots.find(bot => bot.id === selectedBotId)
+  const host = selectedBot?.kind === "voxloom" ? selectedBot : bots.find(bot => bot.id === "voxloom")
+  const availability = newAgentAvailability(host ?? null)
+  return <section className="rail" aria-label="Agents">
+    <div className="rail-heading">
+      <span>Agents</span>
+      {host && <div>
+        <button type="button" className="rail-import" onClick={() => onImport(host)}>Import Agent…</button>
+        <button type="button" className="rail-add" aria-label="New Agent" disabled={availability.kind !== "enabled"}
+          title={availability.kind === "disabled" ? availability.reason : "New Agent"} onClick={() => onNewAgent(host)}>+</button>
+      </div>}
+    </div>
+    <ul className="agents">
+      {bots.map(bot => {
+        const selected = bot.id === selectedBotId
+        const group = groups[bot.id]
+        if (bot.kind === "a2a") {
+          const agent = group?.agents[0]
+          return <li key={bot.id} className="agent-line">
+            <button className={`row agent ${selected ? "selected" : ""}`} aria-current={selected || undefined}
+              title={bot.problem ?? bot.host} onClick={() => agent ? onSelect(bot.id, agent.ref) : onSelectBot(bot.id)}>
+              <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
+              <span className="agent-name">{bot.name}</span>
+              <span className="chip">A2A</span>
+            </button>
+            {selected && (group?.error || bot.problem) && <span className="note warn">{group?.error?.message ?? bot.problem}</span>}
+          </li>
+        }
+        return <Fragment key={bot.id}>
+          {!selected && engineReady(status, bot.id) && <LoadGroup id={bot.id} read={onReadGroup} />}
+          {group?.agents.map(agent => <li key={agent.ref} className="agent-line">
+            <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
+              aria-current={selected && agent.ref === selectedRef || undefined} disabled={!agent.callable}
+              title={agent.callable ? (bot.server ?? agent.name) : agent.callableReason} onClick={() => onSelect(bot.id, agent.ref)}>
+              <AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />
+              <span className="agent-name">{agent.name}</span>
+              {bot.server && <span className="chip">{bot.name}</span>}
+              {agent.kind === "a2a" && <span className="chip">A2A</span>}
+              {selected && unreadAgents?.has(agent.ref) && <span className="unread-dot" aria-label="New activity" />}
+              {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
+            </button>
+            {selected && agent.owned && agent.kind !== "a2a" && <AgentActions name={agent.name}
+              onExport={bot.capabilities?.bundles ? () => onExport(agent) : undefined}
+              onShare={agent.callable ? () => onPublish(agent) : undefined} />}
+          </li>)}
+          {(bot.problem || group?.error) && <li className="note warn">{bot.problem ?? group?.error?.message}</li>}
+          {group && !group.agents.length && !group.error && !bot.problem && <li className="note">
+            {bot.server ? <button onClick={() => onSelectBot(bot.id)}>{bot.name} · No agents yet</button> : "No agents yet."}
+          </li>}
+        </Fragment>
+      })}
+    </ul>
+    {selectedBot?.kind === "voxloom" && sharing && <p className={`note ${sharing.error ? "warn" : ""}`} role="status">{sharing.message}</p>}
+  </section>
 }

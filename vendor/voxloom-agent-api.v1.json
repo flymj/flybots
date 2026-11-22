@@ -106,6 +106,7 @@
     "modelId",
     "modelSource",
     "ownerLabel",
+    "publicProfile",
     "skills",
     "thinkingEffort",
     "workspaceCount"
@@ -156,10 +157,12 @@
     "files": true,
     "hostApprovals": true,
     "librarySkills": true,
+    "managedCloudParents": true,
     "management": true,
     "mcpOAuth": true,
     "models": true,
     "providers": true,
+    "qcaOutbound": true,
     "runs": true,
     "schedules": true,
     "steer": true,
@@ -546,6 +549,31 @@
     },
     {
       "method": "POST",
+      "path": "/managed-cloud/accept",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/managed-cloud/admit",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/managed-cloud/finish",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/managed-cloud/invoke",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/managed-cloud/review",
+      "auth": true
+    },
+    {
+      "method": "POST",
       "path": "/mcp/:serverId/oauth/start",
       "auth": true
     },
@@ -572,6 +600,41 @@
     {
       "method": "POST",
       "path": "/providers/:providerId/discover",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/qca-outbound/approve",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/qca-outbound/claim",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/qca-outbound/deny",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/qca-outbound/register",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/qca-outbound/renew",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/qca-outbound/report",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/qca-outbound/review",
       "auth": true
     },
     {

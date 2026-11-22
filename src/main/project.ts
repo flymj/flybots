@@ -1,3 +1,4 @@
+import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
 import { AgentApiError, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
@@ -34,6 +35,15 @@ const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set([
   "import_a2a_agent_with_key",
   "refresh_a2a_agent",
   "restore_agent_revision",
+  "update_agent",
+  "update_config",
+  "add_mcp_server",
+  "add_mcp_server_with_headers",
+  "add_mcp_server_with_token",
+  "add_oauth_mcp_server",
+  "add_stdio_mcp_server",
+  "update_mcp_server",
+  "remove_mcp_server",
   "attach_agent_skills",
   "detach_agent_skills",
 ])
@@ -58,9 +68,8 @@ function affectsOf(raw: Record<string, unknown>, reading: ItemReading): ChangeVi
   // A model-proposed Change carries the name of the door it came through: `voxloom_admin.update_agent` (chat port), `update_config` (the Agent's own
   // config tool); a direct write and an app-origin Change carry the bare name. Found by tests/integration-real-model-plumbing.test.ts.
   const name = tool.startsWith("voxloom_admin.") ? tool.slice("voxloom_admin.".length) : tool
-  if (AGENT_LIST_TOOLS.has(name)) return "agents"
   if ((name === "update_agent" || name === "update_config") && Array.isArray(raw.items) && raw.items.some((item) => isInstructionsItem(item, reading))) return "instructions"
-  return null
+  return AGENT_LIST_TOOLS.has(name) ? "agents" : null
 }
 
 /** The Agent a Change targets, when the server says (machine field; absent for platform tools such as add_model_provider). */
@@ -250,6 +259,7 @@ export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null
   const workspaceCount = owned && kind === "local" && typeof agent.workspaceCount === "number" && Number.isSafeInteger(agent.workspaceCount) && agent.workspaceCount >= 0
     ? agent.workspaceCount
     : undefined
+  const profile = agent.publicProfile === undefined || agent.publicProfile === null ? undefined : publicAgentProfile(agent.publicProfile as unknown as Record<string, unknown>)
   const a2aSummary = kind === "a2a" ? toA2aSummaryView(agent.a2aSummary) : undefined
   return {
     ref: agent.ref, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: agent.name,
@@ -266,6 +276,7 @@ export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null
     ...(mcpServers === undefined ? {} : { mcpServers }),
     ...(workspaceCount === undefined ? {} : { workspaceCount }),
     ...(a2aSummary === undefined ? {} : { a2aSummary }),
+    ...(profile === undefined ? {} : { publicProfile: profile }),
   }
 }
 

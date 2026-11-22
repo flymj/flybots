@@ -26,16 +26,23 @@ async function connectBackend(factory: A2aBackendFactory, address: string, key: 
   const url = new URL(address)
   const options = { fetch: guarded as typeof fetch, ...(key === undefined ? {} : { token: key }) }
   if (!isQcaCard(url)) return factory({ ...options, agentUrl: address })
-  const response = await guarded(url, { headers: { "A2A-Version": "1.0", ...(key === undefined ? {} : { authorization: `Bearer ${key}` }) }, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) })
-  if (!response.ok) throw new AgentApiError(response.status === 401 ? "unauthorized" : "unavailable", `Qoder refused the Agent Card (HTTP ${response.status}). Check the token, template and identity.`, response.status)
-  const raw = await response.json()
-  const card = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
-  const endpoint = new URL(url)
-  endpoint.pathname = endpoint.pathname.replace(/\/agent-card\.json$/u, "")
-  const iface = Array.isArray(card?.supportedInterfaces) && card.supportedInterfaces.find((item: { protocolVersion?: string; protocolBinding?: string; url?: string } | null) =>
-    item?.protocolVersion === "1.0" && item.protocolBinding === "JSONRPC" && item.url === endpoint.href)
-  if (!iface) throw new AgentApiError("unsupported", "Qoder did not advertise the template's A2A 1.0 endpoint. Check its A2A settings.", 0)
-  return factory({ ...options, fetch: qcaContextFetch(guarded) as typeof fetch, agentUrl: url.origin + url.pathname.split("/a2a/")[0], card: { ...card, supportedInterfaces: [iface] } })
+  const loadCard = async () => {
+    const response = await guarded(url, { headers: { "A2A-Version": "1.0", ...(key === undefined ? {} : { authorization: `Bearer ${key}` }) }, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) })
+    if (!response.ok) throw new AgentApiError(response.status === 401 ? "unauthorized" : "unavailable", `Qoder refused the Agent Card (HTTP ${response.status}). Check the token, template and identity.`, response.status)
+    const raw = await response.json()
+    const card = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+    const endpoint = new URL(url)
+    endpoint.pathname = endpoint.pathname.replace(/\/agent-card\.json$/u, "")
+    const iface = Array.isArray(card?.supportedInterfaces) && card.supportedInterfaces.find((item: { protocolVersion?: string; protocolBinding?: string; url?: string } | null) =>
+      item?.protocolVersion === "1.0" && item.protocolBinding === "JSONRPC" && item.url === endpoint.href)
+    if (!iface) throw new AgentApiError("unsupported", "Qoder did not advertise the template's A2A 1.0 endpoint. Check its A2A settings.", 0)
+    return { ...card, supportedInterfaces: [iface] }
+  }
+  return factory({
+    ...options, fetch: qcaContextFetch(guarded) as typeof fetch,
+    agentUrl: url.origin + url.pathname.split("/a2a/")[0],
+    card: await loadCard(), refreshCard: loadCard,
+  })
 }
 
 /** Forward creates its own context on the first message and requires that id on subsequent messages. */
@@ -93,6 +100,7 @@ export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike 
 const isKeyStoreError = (error: unknown): error is KeyStoreError => error instanceof KeyStoreError
 
 export interface A2aBotDeps {
+  manageQca?: (record: BotRecord, backend: AgentBackend) => AgentBackend
   keys: BotKeyStore
   createBackend?: A2aBackendFactory
   fetch?: FetchLike
@@ -114,10 +122,11 @@ export class A2aBot implements Bot {
   readonly agentUrl: string
   readonly pin: string | undefined
   readonly #deps: A2aBotDeps
+  readonly #record: BotRecord
   #backend: Promise<AgentBackend> | null = null
   #described: { at: number; view: BotView } | null = null
 
-  constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.pin = record.pin; this.#deps = deps }
+  constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.pin = record.pin; this.#deps = deps; this.#record = record }
 
   get host(): string { return new URL(this.agentUrl).host }
 
@@ -129,7 +138,7 @@ export class A2aBot implements Bot {
       throw error
     }
     const fetchImpl = guardedFetch(this.pin === undefined ? (this.#deps.fetch ?? fetch) : pinnedFetch(this.pin), { origin: new URL(this.agentUrl).origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
-    this.#backend = connectBackend(this.#deps.createBackend ?? createA2aBackend, this.agentUrl, key, fetchImpl).catch(error => { this.#backend = null; throw error })
+    this.#backend = connectBackend(this.#deps.createBackend ?? createA2aBackend, this.agentUrl, key, fetchImpl).then(backend => this.#record.managedQca && this.#deps.manageQca ? this.#deps.manageQca(this.#record, backend) : backend).catch(error => { this.#backend = null; throw error })
     return this.#backend
   }
 
@@ -141,7 +150,8 @@ export class A2aBot implements Bot {
     return { id: this.id, kind: this.kind, name: this.name, capabilities: null, removable: true, hasKey: this.#deps.keys.has(this.id), host: this.host }
   }
 
-  async describe(): Promise<BotView> {
+  async describe(cachedOnly = false): Promise<BotView> {
+    if (cachedOnly) return this.#described?.view ?? this.summary()
     const ttl = this.#deps.describeTtlMs ?? 30_000
     if (this.#described !== null && Date.now() - this.#described.at < ttl) return { ...this.#described.view, hasKey: this.#deps.keys.has(this.id) }
     const base = this.summary()
@@ -240,14 +250,14 @@ export class BotsService {
 
   keyStorageAvailable(): boolean { return this.#deps.keys.available() }
 
-  add(input: { name: string; agentUrl: string; key?: string; pin?: string }): BotView {
+  add(input: { name: string; agentUrl: string; key?: string; pin?: string; managedQca?: true }): BotView {
     const { store, keys, registry } = this.#deps
     const settings = store.read()
     if (settings.bots.length >= MAX_BOTS) throw new AgentApiError("invalid_request", `At most ${MAX_BOTS} bots can be added. Remove one first.`, 0)
     const existing = settings.bots.find((bot) => bot.agentUrl === input.agentUrl)
     if (existing !== undefined) throw new AgentApiError("invalid_request", `This address is already added as "${existing.name}".`, 0)
     if (input.key !== undefined && !keys.available()) throw new AgentApiError("key_storage_unavailable", KEY_STORAGE_UNAVAILABLE, 0)
-    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.pin === undefined ? {} : { pin: input.pin }) }
+    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.managedQca ? { managedQca: true } : {}), ...(input.pin === undefined ? {} : { pin: input.pin }) }
     if (input.key !== undefined) {
       try { keys.set(record.id, input.key) } catch (error) {
         if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)

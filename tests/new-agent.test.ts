@@ -428,7 +428,7 @@ describe("setup mode in the main process (design D8)", () => {
     const instructions = backend.add(changeInfo({ changeId: "i1", runId: "run-1", agent: AGENT }))
     const other = backend.add(changeInfo({ changeId: "o1", runId: "run-1", tool: "update_agent", agent: AGENT, items: [{ key: "name", field: "name", label: "名称", action: "change", before: "a", after: "b" }], digest: "d2" }))
     expect(toChangeView(instructions).affects).toBe("instructions")
-    expect(toChangeView(other).affects).toBeNull()
+    expect(toChangeView(other).affects).toBe("agents")
     await s.call(CHANNELS.changesDecide, { botId: "voxloom", changeId: "o1", decision: "approve", digest: "d2" })
     expect(value<{ conversations: string[] }>(await s.call(CHANNELS.onboardingList)).conversations).toEqual(["c1"])
     backend.add(changeInfo({ changeId: "i2", runId: "run-1", agent: AGENT, digest: "d3" }))
@@ -483,10 +483,13 @@ describe("setup mode in the main process (design D8)", () => {
     // The server names a model-proposed Change after its door; the app reads all of them the same way.
     for (const tool of ["voxloom_admin.update_agent", "update_config"]) expect(toChangeView(changeInfo({ tool, items: row("instructions", "x") })).affects).toBe("instructions")
     expect(toChangeView(changeInfo({ tool: "voxloom_admin.delete_agent" })).affects).toBe("agents")
-    expect(toChangeView(changeInfo({ tool: "voxloom_admin.update_agent", items: row("name", "x") })).affects).toBeNull()
-    expect(toChangeView(changeInfo({ tool: "update_agent", items: row("name", "指令 instructions") })).affects).toBeNull() // the label is not read when the field is there
-    expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] as never })).affects).toBeNull()
+    expect(toChangeView(changeInfo({ tool: "voxloom_admin.update_agent", items: row("name", "x") })).affects).toBe("agents")
+    expect(toChangeView(changeInfo({ tool: "update_agent", items: row("name", "指令 instructions") })).affects).toBe("agents") // the label is not read when the field is there
+    expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] as never })).affects).toBe("agents")
     expect(toChangeView(changeInfo({ tool: "update_agent", items: [{ label: "指令", action: "change", before: "", after: "x" }] as never }), { legacyLabels: true }).affects).toBe("instructions")
+    for (const tool of ["update_config", "add_mcp_server_with_token", "voxloom_admin.add_oauth_mcp_server", "remove_mcp_server"]) {
+      expect(toChangeView(changeInfo({ tool, items: row("mcpServers", "MCP") })).affects).toBe("agents")
+    }
     expect(toChangeView(changeInfo({ tool: "remember", items: [] })).affects).toBeNull()
     expect(JSON.stringify(toChangeView(changeInfo({ tool: "create_agent" })))).not.toContain("create_agent")
   })

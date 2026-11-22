@@ -3,7 +3,7 @@ import { AgentApiError } from "./errors.ts";
 import { createProjector, errorFromRpc, errorFromStatus, isRecord, runStatusOf, stateName, textOfParts } from "./a2a-wire.ts";
 import type { A2aTask } from "./a2a-wire.ts";
 import { readSse } from "./sse.ts";
-import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, LoggedRunEvent, Meta, RunEvent, RunView, StartRunInput } from "./types.ts";
+import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, LoggedRunEvent, Meta, PublicAgentProfile, RunEvent, RunView, StartRunInput } from "./types.ts";
 import { abortError, sleep } from "./util.ts";
 
 // An A2A peer (JSON-RPC over HTTP + SSE, protocol 1.0) as an AgentBackend, at A2A's capability level: committed bodies
@@ -19,6 +19,8 @@ export interface A2aBackendOptions {
   fetch?: typeof fetch;
   /** An already fetched Agent Card (skips the card request). */
   card?: unknown;
+  /** Refreshes discovery metadata for an already connected peer without resetting conversation state. */
+  refreshCard?: () => Promise<Record<string, unknown>>;
   /** Interval between GetTask polls when the card does not advertise streaming, and while a task waits for input. Default 1000 ms. */
   pollIntervalMs?: number;
   /** Delay before reconnect/retry number `attempt` (1-based). Default: 200 ms doubling, at most 5 s. */
@@ -32,6 +34,24 @@ const unsupported = (what: string): AgentApiError => new AgentApiError("unsuppor
 
 interface TaskNote { contextId: string | undefined; conversation: string | null; input: string; createdAt: number; revision: number; key: string }
 
+export function publicAgentProfile(card: Record<string, unknown>): PublicAgentProfile {
+  const clean = (value: unknown, max: number) => typeof value === "string"
+    ? value.slice(0, max).replace(/[\u0000-\u001f\u007f]/gu, " ").trim() : "";
+  const list = (value: unknown, max: number) => Array.isArray(value)
+    ? value.slice(0, 8).map(item => clean(item, max)).filter(Boolean) : [];
+  const ids = new Set<string>();
+  const skills = (Array.isArray(card.skills) ? card.skills.slice(0, 32) : []).flatMap(raw => {
+    if (!isRecord(raw)) return [];
+    const id = clean(raw.id, 128);
+    const name = clean(raw.name, 128);
+    const description = clean(raw.description, 2048);
+    if (!id || !name || !description || ids.has(id)) return [];
+    ids.add(id);
+    return [{ id, name, description, tags: list(raw.tags, 64), examples: list(raw.examples, 512) }];
+  });
+  return { description: clean(card.description, 2048), skills };
+}
+
 export function createA2aBackend(options: A2aBackendOptions): AgentBackend {
   const agentUrl = options.agentUrl.replace(/\/+$/u, "");
   const doFetch = options.fetch ?? ((input: Request | string | URL, init?: RequestInit) => fetch(input, init));
@@ -41,6 +61,8 @@ export function createA2aBackend(options: A2aBackendOptions): AgentBackend {
   const bearer: Record<string, string> = options.token === undefined ? {} : { authorization: `Bearer ${options.token}` };
 
   let cardPromise: Promise<Record<string, unknown>> | null = options.card === undefined ? null : Promise.resolve(isRecord(options.card) ? options.card : {});
+  let cardReadAt = Date.now();
+  let cardRefresh: Promise<void> | null = null;
   const notes = new Map<string, TaskNote>();
   const direct = new Map<string, { view: RunView; events: RunEvent[] }>();
 
@@ -121,6 +143,13 @@ export function createA2aBackend(options: A2aBackendOptions): AgentBackend {
   const needTask = (result: unknown): A2aTask => taskIn(result) ?? (() => { throw new AgentApiError("internal_error", "The A2A peer did not answer with a task.", 0); })();
 
   async function agentInfo(): Promise<AgentInfo> {
+    if (options.refreshCard && Date.now() - cardReadAt >= 30_000) {
+      cardRefresh ??= options.refreshCard().then(card => {
+        cardPromise = Promise.resolve(card);
+        cardReadAt = Date.now();
+      }).finally(() => { cardRefresh = null; });
+      await cardRefresh;
+    }
     const card = await loadCard();
     const url = new URL(agentUrl);
     const agentId = url.pathname.split("/").filter(part => part !== "").pop() ?? "agent";
@@ -130,6 +159,7 @@ export function createA2aBackend(options: A2aBackendOptions): AgentBackend {
       name: typeof card.name === "string" && card.name !== "" ? card.name : agentId,
       access: "a2a", serviceProfile: "a2a", kind: "a2a", enabled: true,
       callable: { submitTask: true, getTask: true, update: true },
+      publicProfile: publicAgentProfile(card),
       ...(typeof card.description === "string" ? { description: card.description } : {}),
     };
   }

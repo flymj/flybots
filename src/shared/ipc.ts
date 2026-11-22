@@ -27,7 +27,7 @@ export const CONTEXT_ITEM_LIMIT = 32_000
 /** An Agent reference as the backends spell it (`owner/agent`, `host:port/agent`): printable, no spaces. */
 export const AGENT_REF = /^[^\s\u0000-\u001f\u007f]{1,256}$/u
 export interface QcaCatalog {
-  templates: { id: string; name: string }[]
+  templates: { id: string; name: string; description?: string }[]
   identities: { id: string; name: string }[]
   environments: { id: string; name: string }[]
 }
@@ -39,7 +39,7 @@ function qcaRegion(region: unknown): QcaRegionInput {
   throw new IpcValidationError("Choose the global or China Qoder region.")
 }
 export type QcaSetup = QcaRegionInput & { identity: string } & (
-  { template: string } | { name: string; environment: string; submission: string }
+  { template: string } | { name: string; environment: string; submission: string; purpose?: string; example?: string; managedQca?: true }
 )
 export const CONVERSATION_ID = /^[A-Za-z0-9._-]{1,64}$/u
 /** Bot, agent, run and approval ids: opaque server or registry strings, restricted to a safe alphabet. */
@@ -191,7 +191,7 @@ export interface BundleExportPayload { botId: string; agent: AgentTarget; memory
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
-  [CHANNELS.botsList]: undefined
+  [CHANNELS.botsList]: { botId?: string }
   [CHANNELS.agentsList]: { botId: string }
   [CHANNELS.conversationsList]: { botId: string }
   [CHANNELS.conversationsRuns]: { botId: string; conversationId: string }
@@ -589,7 +589,7 @@ function secretValues(raw: unknown): Record<string, string> {
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
   [CHANNELS.appStatus]: nothing,
-  [CHANNELS.botsList]: nothing,
+  [CHANNELS.botsList]: optionalBot("bots.list"),
   [CHANNELS.agentsList]: (raw) => ({ botId: opaque(record(raw, "agents.list", ["botId"]).botId, "botId") }),
   [CHANNELS.conversationsList]: (raw) => ({ botId: opaque(record(raw, "conversations.list", ["botId"]).botId, "botId") }),
   [CHANNELS.conversationsRuns]: (raw) => {
@@ -638,7 +638,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.qcaCredential]: raw => qcaRegion(record(raw, "qca.credential", ["region"]).region),
   [CHANNELS.qcaSetup]: (raw) => {
     const existing = typeof raw === "object" && raw !== null && "template" in raw
-    const r = record(raw, "qca.setup", existing ? ["identity", "template", "region"] : ["identity", "name", "environment", "submission", "region"])
+    const r = record(raw, "qca.setup", existing ? ["identity", "template", "region"] : ["identity", "name", "environment", "submission", "region", "purpose", "example", "managedQca"])
     const id = (field: string, prefix: string) => {
       const value = opaque(r[field], field)
       if (!value.startsWith(prefix) || !/^[A-Za-z0-9_-]+$/u.test(value)) throw new IpcValidationError(`Invalid Qoder ${field}.`)
@@ -646,8 +646,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
     const identity = id("identity", "idn_")
     const region = qcaRegion(r.region)
+    const purpose = r.purpose === undefined ? undefined : text(r.purpose, "purpose", 512).trim()
+    const example = r.example === undefined ? undefined : text(r.example, "example", 512).trim()
+    if (r.managedQca !== undefined && r.managedQca !== true) throw new IpcValidationError("Invalid Qoder collaboration setting.")
+    if (example && !purpose) throw new IpcValidationError("Enter the assistant's public purpose before adding an example.")
     return existing ? { ...region, identity, template: id("template", "tmpl_") }
-      : { ...region, identity, environment: id("environment", "env_"), name: botName(r.name), submission: opaque(r.submission, "submission") }
+      : { ...region, identity, environment: id("environment", "env_"), name: botName(r.name), submission: opaque(r.submission, "submission"), ...(purpose ? { purpose } : {}), ...(example ? { example } : {}), ...(r.managedQca === true ? { managedQca: true as const } : {}) }
   },
   [CHANNELS.serversAdd]: (raw) => {
     const r = record(raw, "servers.add", ["host", "name"])
@@ -932,7 +936,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
 export interface FlybotsApi {
   status(): Promise<Result<AppStatus>>
-  bots(): Promise<Result<BotView[]>>
+  bots(activeBotId?: string): Promise<Result<BotView[]>>
   agents(botId: string): Promise<Result<AgentView[]>>
   conversations(botId: string): Promise<Result<ConversationView[]>>
   conversationRuns(botId: string, conversationId: string): Promise<Result<TurnView[]>>

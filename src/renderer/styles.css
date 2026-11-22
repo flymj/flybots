@@ -325,3 +325,26 @@ span.header-icon { border: 1px solid transparent; }
 .qca-actions { margin-left: auto; }
 .qca-actions button { min-height: 34px; padding-inline: 14px; }
 .qca-refresh { background: transparent; border-color: transparent; color: var(--muted); padding-inline: 4px; font-size: 12px; }
+
+.rail-heading, .rail-heading > div { display: flex; align-items: center; gap: 8px; }
+.rail-heading { justify-content: space-between; margin: 0 6px 8px; font-size: 13px; font-weight: 600; }
+.rail-import { padding: 3px 5px; background: transparent; border-color: transparent; color: var(--muted); font-size: 12px; }
+
+.agent-public-profile { position: relative; font-size: 13px; }
+.agent-public-profile summary { cursor: pointer; }
+.agent-public-profile-body {
+  position: absolute;
+  z-index: 5;
+  inset-inline-end: 0;
+  width: min(340px, 65vw);
+  max-height: 55vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--agent);
+  box-shadow: 0 6px 20px #0002;
+}
+.agent-public-profile-body p { margin: 6px 0; }
+.agent-public-profile-body section + section { margin-top: 12px; }

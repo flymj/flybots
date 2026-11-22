@@ -1,8 +1,8 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { checkAgentUrl } from "../src/shared/agent-url.ts"
 import { A2aBot } from "../src/main/a2a-bots.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
-import { qoderSetupName } from "../src/renderer/state/qoder-setup.ts"
+import { qoderSetupRequest } from "../src/renderer/state/qoder-setup.ts"
 import { qcaProfile } from "../src/main/qca.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { secureDeps } from "./fakes.ts"
@@ -30,7 +30,7 @@ test("Qoder card and RPC use the selected identity, bearer and A2A 1.0", async (
     expect(headers.get("a2a-version")).toBe("1.0")
     expect(init?.redirect).toBe("error")
     if (String(input) === card) return Response.json({
-      name: "Flybots QCA", supportedInterfaces: ["0.3", "1.0"].map(protocolVersion => ({ url: rpc, protocolBinding: "JSONRPC", protocolVersion })),
+      name: "Flybots QCA", description: "Project work", skills: [{ id: "risks", name: "Risks", description: "Read the supplied report", tags: ["project", 123], examples: ["What changed?"] }, { id: "risks", name: "Duplicate", description: "Ignored" }], supportedInterfaces: ["0.3", "1.0"].map(protocolVersion => ({ url: rpc, protocolBinding: "JSONRPC", protocolVersion })),
     })
     const message = JSON.parse(String(init?.body)).params.message
     expect(message.contextId).toBe(turns === 0 ? undefined : "server-context")
@@ -39,15 +39,20 @@ test("Qoder card and RPC use the selected identity, bearer and A2A 1.0", async (
   } })
   const backend = await bot.backend()
   const [agent] = await backend.agents()
+  expect(agent?.publicProfile).toEqual({
+    description: "Project work",
+    skills: [{ id: "risks", name: "Risks", description: "Read the supplied report", tags: ["project"], examples: ["What changed?"] }],
+  })
   for (const input of ["first", "second"]) await backend.startRun({ agent: agent!, input, conversation: "local-thread" })
   expect(urls).toEqual([card, rpc, rpc])
 })
 
 test("chat setup extracts the requested name and leaves ordinary conversation alone", () => {
-  expect(qoderSetupName("帮我连 Qoder，建一个项目助手")).toBe("项目助手")
-  expect(qoderSetupName("请帮我再建一个 QCA 发布助手")).toBe("发布助手")
+  expect(qoderSetupRequest("帮我连 Qoder，建一个项目助手")).toEqual({ name: "项目助手" })
+  expect(qoderSetupRequest("帮我连 Qoder，建一个项目助手，帮我从周报里找风险")).toEqual({ name: "项目助手", purpose: "从周报里找风险" })
+  expect(qoderSetupRequest("请帮我再建一个 QCA 发布助手")).toEqual({ name: "发布助手" })
   for (const text of ["怎么连 Qoder？", "不要帮我连接 Qoder，建一个助手", "帮我建一个关于 Qoder 的报告", "帮我建一个助手"]) {
-    expect(qoderSetupName(text)).toBeNull()
+    expect(qoderSetupRequest(text)).toBeNull()
   }
 })
 
@@ -81,4 +86,38 @@ test("the secure window validates once, saves for the selected region, and cance
   pending.resolve()
   await expect(submission).rejects.toThrow()
   expect(saved.has(china.slot)).toBe(false)
+})
+
+test("new Qoder assistants publish the confirmed purpose and example on their A2A card", async () => {
+  const inputs: unknown[] = []
+  const remote = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (...[url, init]: Parameters<typeof fetch>) => {
+    const route = new URL(String(url)).pathname.split("/").at(-1)
+    if (init?.method === "POST") {
+      inputs.push(JSON.parse(String(init.body)))
+      return Response.json({ id: "tmpl_created", name: "项目助手" })
+    }
+    const row = route === "identities" ? { id: "idn_selected", name: "Test identity" }
+      : route === "environments" ? { id: "env_selected", name: "Test environment" } : null
+    return Response.json({ data: row ? [row] : [] })
+  }, { preconnect: () => undefined }))
+  try {
+    const value = await qcaProfile({ VOXLOOM_QCA_PAT: "test" }, undefined, []).current().setup({
+      name: "项目助手", identity: "idn_selected", environment: "env_selected", submission: "setup-test",
+      purpose: "从提交的周报中识别风险", example: "这份周报里有哪些风险？",
+    }, {
+      keyStorageAvailable: () => true,
+      test: async () => ({ ok: true, name: "项目助手", description: "", streaming: false, keyVerified: true }),
+      add: input => ({ id: "created", kind: "a2a", name: input.name, capabilities: null, removable: true, hasKey: true }),
+    })
+    expect(value.name).toBe("项目助手")
+    expect(inputs).toEqual([{
+      name: "项目助手", environment_id: "env_selected", model: "auto",
+      a2a: {
+        enabled: true, description: "从提交的周报中识别风险",
+        skills: [{ id: "primary", name: "项目助手", description: "从提交的周报中识别风险", examples: ["这份周报里有哪些风险？"] }],
+      },
+    }])
+  } finally {
+    remote.mockRestore()
+  }
 })

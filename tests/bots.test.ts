@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import { readFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
 import { AgentApiError, type AgentBackend } from "../vendor/voxloom-agent-client/src/index.ts"
@@ -61,6 +61,21 @@ describe("adding and removing bots", () => {
     expect(s.built[0]!.token).toBe(KEY)
     const described = await s.registry.describeAll()
     expect(JSON.stringify(described)).not.toContain(KEY)
+  })
+
+  test("listing saved peers for the sidebar never decrypts a key until its bot is selected", async () => {
+    const s = setup()
+    const peer = s.service.add({ name: "Peer", agentUrl: URL1, key: KEY })
+    const get = spyOn(s.keys, "get")
+    const [summary] = await s.registry.describeAll("voxloom")
+    expect(get).not.toHaveBeenCalled()
+    expect(s.built).toHaveLength(0)
+    expect(summary).toMatchObject({ name: "Peer", hasKey: true, capabilities: null })
+    const [connected] = await s.registry.describeAll(peer.id)
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(connected?.capabilities).not.toBeNull()
+    await s.registry.call(peer.id, backend => backend.agents())
+    expect(get).toHaveBeenCalledTimes(1)
   })
 
   test("with no secure storage a key is refused with the reason, nothing is saved; the same bot without a key is fine", () => {

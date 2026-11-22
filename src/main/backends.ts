@@ -14,7 +14,7 @@ export interface Bot {
   backend(): Promise<AgentBackend>
   /** After `unauthorized`: fetch a fresh credential. True when one was obtained and the call is worth retrying. */
   refreshCredential(): Promise<boolean>
-  describe(): Promise<BotView>
+  describe(cachedOnly?: boolean): Promise<BotView>
 }
 
 /** The Agent API revision 4 capabilities the app's gates follow (design D11). */
@@ -36,7 +36,9 @@ export class BackendRegistry {
   get(id: string): Bot | undefined { return this.#bots.get(id) }
   has(id: string): boolean { return this.#bots.has(id) }
   /** Every bot, described in parallel: a bot that cannot be reached shows a `problem`, it does not hold the others up. */
-  describeAll(): Promise<BotView[]> { return Promise.all(this.list().map((bot) => bot.describe())) }
+  describeAll(activeBotId?: string): Promise<BotView[]> {
+    return Promise.all(this.list().map(bot => bot.describe(bot.kind === "a2a" && activeBotId !== undefined && bot.id !== activeBotId)))
+  }
 
   /**
    * What the bot's server can do (from `meta()`), as the app's own gates. A VoxLoom answer is reused for `FEATURE_TTL_MS`

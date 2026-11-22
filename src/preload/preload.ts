@@ -10,7 +10,7 @@ const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> 
 
 const api: FlybotsApi = {
   status: () => call(CHANNELS.appStatus),
-  bots: () => call(CHANNELS.botsList),
+  bots: (botId) => call(CHANNELS.botsList, botId === undefined ? {} : { botId }),
   agents: (botId) => call(CHANNELS.agentsList, { botId }),
   conversations: (botId) => call(CHANNELS.conversationsList, { botId }),
   conversationRuns: (botId, conversationId) => call(CHANNELS.conversationsRuns, { botId, conversationId }),

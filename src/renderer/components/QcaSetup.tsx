@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import type { QcaCatalog, QcaRegion } from "../../shared/ipc.ts"
 import type { BotView } from "../../shared/model.ts"
 
-export function QcaSetupForm({ onConnected, busy, setBusy, suggestedName, onClose }: { onConnected(bot: BotView): void | Promise<void>; busy: boolean; setBusy(value: boolean): void; suggestedName?: string; onClose(): void }) {
+export function QcaSetupForm({ onConnected, busy, setBusy, suggestedName, suggestedPurpose, onClose }: { onConnected(bot: BotView): void | Promise<void>; busy: boolean; setBusy(value: boolean): void; suggestedName?: string; suggestedPurpose?: string | undefined; onClose(): void }) {
   const [catalog, setCatalog] = useState<(QcaCatalog & { region: QcaRegion }) | null>(null)
   const [reload, setReload] = useState(0)
   const [error, setError] = useState("")
@@ -10,6 +10,9 @@ export function QcaSetupForm({ onConnected, busy, setBusy, suggestedName, onClos
   const [identity, setIdentity] = useState("")
   const [environment, setEnvironment] = useState("")
   const [name, setName] = useState(suggestedName ?? "")
+  const [purpose, setPurpose] = useState(suggestedPurpose ?? "")
+  const [manageCloud, setManageCloud] = useState(false)
+  const [example, setExample] = useState("")
   const [region, setRegion] = useState<QcaRegion | "">("")
   const [needsPat, setNeedsPat] = useState(false)
   const [openingChat, setOpeningChat] = useState(false)
@@ -39,6 +42,7 @@ export function QcaSetupForm({ onConnected, busy, setBusy, suggestedName, onClos
   const refresh = () => setReload(value => value + 1)
   const options = (rows: QcaCatalog["templates"]) => rows.map(row => <option key={row.id} value={row.id}>{row.name}</option>)
   const ready = catalog !== null && !needsPat
+  const selectedDescription = catalog?.templates.find(row => row.id === template)?.description
   return <form className="qca-form" onSubmit={async event => {
     event.preventDefault()
     if (!ready || busy) return
@@ -47,7 +51,7 @@ export function QcaSetupForm({ onConnected, busy, setBusy, suggestedName, onClos
     try {
       if (!catalog) return
       const choice = { region: catalog.region }
-      const result = await window.flybots.setupQca(template ? { ...choice, template, identity } : { ...choice, identity, name: name.trim(), environment, submission })
+      const result = await window.flybots.setupQca(template ? { ...choice, template, identity } : { ...choice, identity, name: name.trim(), environment, submission, ...(manageCloud ? { managedQca: true as const } : {}), ...(purpose.trim() ? { purpose: purpose.trim(), ...(example.trim() ? { example: example.trim() } : {}) } : {}) })
       if (result.ok) { setOpeningChat(true); await onConnected(result.value) }
       else { setNeedsPat(result.error.code === "qca_credential_required"); setError(result.error.message) }
     } finally { setOpeningChat(false); setBusy(false) }
@@ -71,10 +75,16 @@ export function QcaSetupForm({ onConnected, busy, setBusy, suggestedName, onClos
       {template
         ? <label className="qca-field">Qoder 模板<select disabled={busy} value={template} onChange={event => setTemplate(event.target.value)}>{options(catalog.templates)}</select></label>
         : <label className="qca-field">助手名称<input type="text" disabled={busy} required maxLength={80} placeholder="为助手取个名字" value={name} onChange={event => { setName(event.target.value); setSubmission(crypto.randomUUID()) }} /></label>}
+      {template && selectedDescription && <p className="qca-hint">{selectedDescription}</p>}
+      {!template && <>
+        <label className="qca-field">公开用途<input type="text" disabled={busy} maxLength={512} placeholder="例如从周报中识别风险和待办" value={purpose} onChange={event => { setPurpose(event.target.value); setSubmission(crypto.randomUUID()) }} /></label>
+        {purpose.trim() && <label className="qca-field">示例问法<input type="text" disabled={busy} maxLength={512} placeholder="例如这份周报里有哪些风险？" value={example} onChange={event => { setExample(event.target.value); setSubmission(crypto.randomUUID()) }} /></label>}
+      </>}
       <div className="qca-runtime">
         <label className="qca-field">运行身份<select disabled={busy} value={identity} onChange={event => setIdentity(event.target.value)}>{options(catalog.identities)}</select></label>
         {!template && <label className="qca-field">云环境<select disabled={busy} value={environment} onChange={event => { setEnvironment(event.target.value); setSubmission(crypto.randomUUID()) }}>{options(catalog.environments)}</select></label>}
       </div>
+      {!template && <label className="qca-field"><span><input type="checkbox" checked={manageCloud} disabled={busy} onChange={event => { setManageCloud(event.target.checked); setSubmission(crypto.randomUUID()) }} /> 允许在 Flybots 中与本机助手协作</span></label>}
       {!identity && <p className="qca-warning" role="alert">请先在 Qoder 启用运行身份，然后刷新列表。</p>}
       {!template && !environment && <p className="qca-warning" role="alert">请先在 Qoder 创建云环境，然后刷新列表。</p>}
       <p className="qca-hint">{suggestedName !== undefined ? "连接后，助手会加入左侧列表，并自动收到一条验证消息。" : "连接后，可以在左侧列表打开助手对话。"}</p>

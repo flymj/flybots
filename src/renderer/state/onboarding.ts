@@ -28,7 +28,11 @@ export function canAskAgain(change: ChangeView, now: number): boolean {
   return state === "rejected" || state === "expired" || state === "stale" || state === "failed"
 }
 
-/** Agent-creating or -deleting Changes that are applied and not yet accounted for: each one means the rail's list is out of date. */
+/** Applied configuration changes invalidate the displayed Agent, as does undoing an earlier change. */
 export function newAgentListChanges(entries: Readonly<Record<string, ChangeEntry>>, seen: ReadonlySet<string>): string[] {
-  return Object.values(entries).filter((entry) => entry.change.affects === "agents" && entry.change.state === "applied" && !seen.has(entry.change.changeId)).map((entry) => entry.change.changeId)
+  return Object.values(entries)
+    .map(entry => entry.change)
+    .filter(change => change.affects !== null && change.state === "applied")
+    .map(change => change.undoneAt === null ? change.changeId : `${change.changeId}:undo:${change.undoneAt}`)
+    .filter(key => !seen.has(key))
 }

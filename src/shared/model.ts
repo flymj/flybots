@@ -233,6 +233,7 @@ export interface AgentView {
   /** Agent revision for optimistic concurrency on updates/refresh/delete. */
   revision?: number
   /** Sanitized remote provider summary when `kind === "a2a"` (never contains tokens). */
+  publicProfile?: { description: string; skills: Array<{ id: string; name: string; description: string; tags: string[]; examples: string[] }> }
   a2aSummary?: AgentA2aSummaryView
 }
 
@@ -278,7 +279,7 @@ export interface ChangeView {
   changeId: string
   /**
    * What the Change is about, as far as the app acts on it (decided in the main process from the tool; the page never sees the tool):
-   * `instructions` is a change of an Agent's instructions (it ends setup mode), `agents` creates or deletes an Agent (the rail is refreshed).
+   * `instructions` is a change of an Agent's instructions (it ends setup mode), `agents` changes the Agent list or its displayed configuration.
    */
   affects: "instructions" | "agents" | null
   origin: "model" | "app"

@@ -126,8 +126,8 @@ async function caseReal(): Promise<void> {
     const trayCreated: boolean = await hook(app, "hasTray")
     console.log(`info: tray created under this display: ${trayCreated}; safeStorage usable: ${await hook(app, "keyStorage")}`)
 
-    const quick = await pageWith(app, "quick.html")
     check(!(await hook(app, "quickVisible")), "the quick-ask window is hidden at start")
+    check(!app.windows().some(win => win.url().endsWith("quick.html")), "startup leaves quick ask and its authenticated bot discovery unopened")
     // The real shortcut: a synthetic key press through the X server (XTEST), which the X11 grab behind globalShortcut receives.
     const xdotool = spawnSync("xdotool", ["key", "--clearmodifiers", "ctrl+shift+space"], { env: process.env })
     let viaShortcut = false
@@ -135,6 +135,7 @@ async function caseReal(): Promise<void> {
     if (!viaShortcut) await hook(app, "toggleQuick")
     await until("quick ask visible", () => hook(app, "quickVisible"))
     console.log(`info: quick ask was opened by ${viaShortcut ? "the REAL global shortcut (xdotool key press)" : "the test hook calling the shortcut's own toggle (the key press did not reach the grab)"}`)
+    const quick = await pageWith(app, "quick.html")
     const placed = await hook(app, "quickBounds")
     check(placed.width === 640 && placed.y < 200, `the quick-ask window has its fixed width and sits near the top (${JSON.stringify(placed)})`)
 
@@ -248,8 +249,8 @@ async function caseReal(): Promise<void> {
     // Chat with it from the chat window.
     await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Chat')")
-    await page.click(".bots button.bot:has-text('Fake')")
-    await page.waitForSelector(".agents button:has-text('Fake Agent')", { timeout: 15_000 })
+    await page.click(".agents button.agent:has-text('Fake')")
+    await page.waitForSelector(".conversation-header:has-text('Fake Agent')", { timeout: 15_000 })
     check((await page.locator("button[aria-label='New Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot shows no New Agent, no management switch and no setup hint")
     check((await page.locator("button.primary.new").count()) === 0, "an A2A bot's Agent is one conversation too: no New chat, no conversation list")
     check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
@@ -349,9 +350,9 @@ async function caseReal(): Promise<void> {
     // ---------------------------------------------------------------- F4b: New Agent without a model (real VoxLoom; no model is configured)
     await page.getByLabel("Navigation", { exact: true }).click()
     await page.click("nav.views button:has-text('Chat')")
-    await page.click(".bots button.bot:has-text('VoxLoom')")
+    await page.click(".agents button.agent:has-text('Assistant')")
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 15_000 })
-    check((await page.locator(".rail button.rail-add").innerText()).trim() === "+", "New Agent is a small + next to VoxLoom in the left panel")
+    check((await page.locator(".rail button.rail-add").innerText()).trim() === "+", "New Agent is a small + above the agent list in the left panel")
     await page.click("button[aria-label='New Agent']")
     await page.waitForSelector("[role=dialog] h2:has-text('New Agent')", { timeout: 10_000 })
     check((await page.locator("[role=dialog] input").count()) === 1 && (await page.locator("[role=dialog] [role=radiogroup][aria-label='Icon'] [role=radio]").count()) >= 8, "the dialog asks for a name and an icon, nothing else")

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
-import type { AgentA2aSummaryView, ScheduleView } from "../../shared/model.ts"
+import type { AgentA2aSummaryView, AgentView, ScheduleView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import type { ManagementHeader } from "../state/management.ts"
@@ -44,7 +44,7 @@ function capabilitiesSummary(cap: HeaderCapabilitiesProps): string {
   return parts.length > 0 ? parts.join(" · ") : "Capabilities"
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort, capabilities, remoteA2a }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort, capabilities, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
   const [picking, setPicking] = useState(false)
   const [openCaps, setOpenCaps] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
@@ -80,6 +80,19 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
           {capabilitiesSummary(capabilities)}
         </button>
       )}
+      {publicProfile && <details className="agent-public-profile" key={agentRef}>
+        <summary>助手名片</summary>
+        <div className="agent-public-profile-body">
+          {publicProfile.description && <p>{publicProfile.description}</p>}
+          {publicProfile.skills.length === 0 && <p className="muted">暂无公开能力</p>}
+          {publicProfile.skills.map(skill => <section key={skill.id}>
+            <strong>{skill.name}</strong>
+            <p>{skill.description}</p>
+            {skill.tags.length > 0 && <p className="muted">{skill.tags.join(" · ")}</p>}
+            {skill.examples.length > 0 && <ul>{skill.examples.map((example, index) => <li key={index}>{example}</li>)}</ul>}
+          </section>)}
+        </div>
+      </details>}
       {remoteA2a !== undefined && (
         <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenCaps(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
           Remote A2A · {remoteA2a.summary.host}

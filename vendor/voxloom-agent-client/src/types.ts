@@ -3,6 +3,11 @@
 
 export interface AgentRef { ownerAccountId: string; agentId: string }
 
+export interface PublicAgentProfile {
+  description: string;
+  skills: Array<{ id: string; name: string; description: string; tags: string[]; examples: string[] }>;
+}
+
 export interface A2aSummary {
   host: string;
   auth: "none" | "bearer";
@@ -26,6 +31,7 @@ export interface AgentInfo {
   enabled: boolean;
   callable: { submitTask: boolean; getTask: boolean; update: boolean; reason?: string };
   a2aSummary?: A2aSummary;
+  publicProfile?: PublicAgentProfile;
   entry?: unknown;
   modelSource?: unknown;
   /** The pinned model's id (one `listModels()` lists), on the owner's own Agents only; absent when the Agent follows the default model. */
@@ -370,7 +376,71 @@ export interface BundleImportOptions { model?: string; knowledge?: Record<number
 
 export type SteerReceipt = { status: "accepted" | "deferred" | "unsupported" } | { status: "continued"; previous: RunView; run: RunView };
 
+/** Identifies the original, admitted desktop cloud turn on every callback. */
+export interface ManagedCloudBinding {
+  taskId: string;
+  workspaceId: string;
+  connectionId: string;
+  sessionId: string;
+}
+export interface ManagedCloudAdmission extends Omit<ManagedCloudBinding, "taskId"> {
+  conversationId: string;
+  idempotencyKey: string;
+  allowedAgentRefs: readonly AgentRef[];
+}
+export type ManagedCloudOperation = "list" | "find" | "describe" | "call" | "submit" | "wait" | "get" | "send_input" | "cancel";
+export interface ManagedCloudToolRef extends ManagedCloudBinding { toolUseId: string }
+
+export interface QcaOutboundTarget {
+  agentId: string;
+  region: "global" | "cn";
+  templateId: string;
+  identityId: string;
+  cardUrl: string;
+  name: string;
+  description?: string;
+}
+export interface QcaOutboundReview {
+  deliveryId: string;
+  callId: string;
+  target: QcaOutboundTarget;
+  operation: "start" | "reply";
+  message: string;
+  digest: string;
+}
+export interface QcaOutboundDelivery {
+  deliveryId: string;
+  leaseId: string;
+  leaseExpiresAt: number;
+  callId: string;
+  target: QcaOutboundTarget;
+  operation: "start" | "reply" | "cancel";
+  message: string | null;
+  sessionId: string | null;
+  lastEventId: string | null;
+  questionEventId: string | null;
+}
+export interface QcaOutboundReport {
+  deliveryId: string;
+  leaseId: string;
+  eventId: string;
+  sessionId?: string;
+  state: "session_opened" | "running" | "input_required" | "completed" | "failed" | "cancelled" | "unknown";
+  text?: string;
+}
+
 export interface AgentBackend {
+  registerQcaOutbound?(target: QcaOutboundTarget): Promise<void>;
+  reviewQcaOutbound?(): Promise<QcaOutboundReview[]>;
+  decideQcaOutbound?(input: { deliveryId: string; digest: string; approve: boolean }): Promise<void>;
+  claimQcaOutbound?(): Promise<QcaOutboundDelivery | null>;
+  renewQcaOutbound?(input: { deliveryId: string; leaseId: string }): Promise<{ expiresAt: number }>;
+  reportQcaOutbound?(input: QcaOutboundReport): Promise<void>;
+  admitManagedCloudParent?(input: ManagedCloudAdmission): Promise<{ taskId: string; expiresAt: number }>;
+  invokeManagedCloudParent?(input: ManagedCloudToolRef & { operation: ManagedCloudOperation; args: Record<string, unknown> }): Promise<Record<string, unknown>>;
+  reviewManagedCloudResult?(input: ManagedCloudToolRef): Promise<Record<string, unknown>>;
+  acceptManagedCloudResult?(input: ManagedCloudToolRef): Promise<Record<string, unknown>>;
+  finishManagedCloudParent?(input: ManagedCloudBinding & { state: "completed" | "cancelled" | "failed" }): Promise<void>;
   meta(): Promise<Meta>;
   agents(): Promise<AgentInfo[]>;
   startRun(input: StartRunInput): Promise<RunView>;

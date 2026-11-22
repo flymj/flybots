@@ -1,0 +1,191 @@
+import { setTimeout as delay } from "node:timers/promises"
+import { AgentApiError, type AgentBackend, type AgentRef, type LoggedRunEvent, type ManagedCloudBinding, type ManagedCloudOperation, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { BackendRegistry } from "./backends.ts"
+import type { BotKeyStore } from "./key-store.ts"
+import { qcaApi } from "./qca.ts"
+import { runQcaForwardTurn } from "./qca-forward-turn.ts"
+import type { BotRecord, SettingsIo } from "./settings.ts"
+
+interface SavedTurn { input: string; run: RunView; sessionId?: string; checkpoint?: string; failure?: { reasonCode: string; modelFailureLine: string } }
+interface LiveTurn { row: SavedTurn; events: LoggedRunEvent[]; abort: AbortController }
+type Confirm = (title: string, detail: string, button: string) => Promise<boolean>
+const operations = new Set<string>(["list", "find", "describe", "call", "submit", "wait", "get", "send_input", "cancel"])
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
+const unavailable = (message: string) => new AgentApiError("unavailable", message, 0)
+
+/** Only explicitly connected managed Qoder bots use this backend. */
+export function managedQcaBackend(record: BotRecord, ordinary: AgentBackend, deps: {
+  registry: BackendRegistry
+  keys: BotKeyStore
+  owner: () => string | undefined
+  confirm: Confirm
+  history: SettingsIo
+}): AgentBackend {
+  const { registry, keys, owner, confirm, history } = deps
+  const live = new Map<string, LiveTurn>()
+  const address = new URL(record.agentUrl)
+  function saved(): SavedTurn[] {
+    try {
+      const all: unknown = JSON.parse(history.read() ?? "{}")
+      return object(all) && Array.isArray(all[record.id]) ? all[record.id] as SavedTurn[] : []
+    } catch { return [] }
+  }
+
+  function persist(row: SavedTurn): void {
+    const all: unknown = JSON.parse(history.read() ?? "{}")
+    const turns = saved().filter(entry => entry.run.taskId !== row.run.taskId)
+    history.write(JSON.stringify({ ...(object(all) ? all : {}), [record.id]: [...turns, row].slice(-200) }))
+  }
+
+  function known(id: string): RunView {
+    const active = live.get(id)?.row.run
+    if (active) return active
+    const previous = saved().find(entry => entry.run.taskId === id)?.run
+    if (!previous) throw new AgentApiError("not_found", "No such Qoder turn.", 404)
+    return previous.status === "running" ? { ...previous, status: "failed", outcomeKind: "failed" } : previous
+  }
+
+  async function execute(turn: LiveTurn, local: AgentBackend, peers: AgentRef[], workspaceId: string): Promise<void> {
+    const run = turn.row.run
+    const id = run.taskId
+    const signal = AbortSignal.any([turn.abort.signal, AbortSignal.timeout(600_000)])
+    let binding: ManagedCloudBinding | undefined
+    let session: Awaited<ReturnType<ReturnType<typeof qcaApi>["openSession"]>> | undefined
+    let state: "completed" | "failed" | "cancelled" = "failed"
+    const emit = (event: LoggedRunEvent["event"]) => turn.events.push({ readSeq: turn.events.length + 1, at: Date.now(), event })
+    try {
+      const credential = keys.get(record.id)
+      if (!credential) throw unavailable("Reconnect the Qoder assistant to restore its access token.")
+      const cloud = qcaApi(address.origin, credential)
+      const last = run.conversation === null ? undefined : saved().filter(entry =>
+        entry.run.conversation === run.conversation && entry.run.taskId !== id).at(-1)
+      session = last?.run.status === "completed" && last.sessionId && last.checkpoint
+        ? await cloud.resumeSession(record.agentUrl, last.sessionId, last.checkpoint)
+        : await cloud.openSession(record.agentUrl, id)
+      turn.row.sessionId = session.id
+      persist(turn.row)
+      signal.throwIfAborted()
+      const connection = { workspaceId, connectionId: record.id, sessionId: session.id }
+      const admission = await local.admitManagedCloudParent!({
+        ...connection, conversationId: run.conversation ?? id, idempotencyKey: id, allowedAgentRefs: peers,
+      })
+      binding = { ...connection, taskId: admission.taskId }
+      const parent = binding
+      const answer = await runQcaForwardTurn({
+        session, text: turn.row.input, submission: id, signal,
+        checkpoint: (eventId) => {
+          turn.row.checkpoint = eventId
+          persist(turn.row)
+        },
+        tools: {
+          flybots_agent_call: async ({ eventId, arguments: invocation }) => {
+            const { operation, args } = invocation
+            if (typeof operation !== "string" || !operations.has(operation) || !object(args)) return { text: "Invalid assistant operation.", isError: true }
+            signal.throwIfAborted()
+            const tool = { ...parent, toolUseId: eventId }
+            let reply = await local.invokeManagedCloudParent!({ ...tool, operation: operation as ManagedCloudOperation, args })
+            if (reply.reason === "egress_approval_required") {
+              const pending = await local.reviewManagedCloudResult!(tool)
+              const excerpt = typeof pending.result_text === "string" ? pending.result_text : pending.question
+              if (typeof excerpt !== "string" || excerpt.length > 16_000 ||
+                  !await confirm("将助手答复发送给 Qoder？", excerpt, "发送给 Qoder")) {
+                return { text: "The user did not authorize sharing this result.", isError: true }
+              }
+              signal.throwIfAborted()
+              reply = await local.acceptManagedCloudResult!(tool)
+            }
+            return { text: JSON.stringify(reply), ...(typeof reply.error === "string" ? { isError: true } : {}) }
+          },
+        },
+      })
+      signal.throwIfAborted()
+      run.result = { text: answer, completedAt: Date.now() }
+      state = "completed"
+      emit({ kind: "body.commit", outputId: id, text: answer })
+    } catch (error) {
+      state = turn.abort.signal.aborted ? "cancelled" : "failed"
+      if (state === "failed") {
+        turn.row.failure = {
+          reasonCode: error instanceof AgentApiError ? error.code : "internal_error",
+          modelFailureLine: error instanceof Error ? error.message.slice(0, 2_000) : "The collaboration failed. Retry or check the Qoder session.",
+        }
+      }
+      if (state === "failed") emit({ kind: "status", code: "failed" })
+    } finally {
+      if (state !== "completed" && session) await session.cancel("cancel-" + id).catch(() => undefined)
+      if (binding) await local.finishManagedCloudParent!({ ...binding, state }).catch(() => undefined)
+      run.status = state
+      run.revision++
+      run.outcomeKind = state === "failed" ? "failed" : "notify"
+      try { persist(turn.row) } catch { /* The current window still has the result. */ }
+      emit({ kind: "terminal", code: state, ...(state === "completed" ? { resultOutputId: id } : {}),
+        ...(state === "failed" && turn.row.failure ? { reasonCode: turn.row.failure.reasonCode, modelFailureLine: turn.row.failure.modelFailureLine } : {}) })
+    }
+  }
+
+  return {
+    ...ordinary,
+    async startRun(input) {
+      if (input.context?.length || input.files?.length) throw unavailable("Send a text-only message to this Qoder collaboration.")
+      const local = await registry.call("voxloom", async backend => backend)
+      if (!local.admitManagedCloudParent || (await local.meta()).capabilities.managedCloudParents !== true) {
+        throw unavailable("This Qoder assistant needs a VoxLoom build that supports managed cloud calls.")
+      }
+      const directory = await local.agents()
+      const workspaceId = owner()
+      const peers = directory.filter(agent => workspaceId && agent.ownerAccountId === workspaceId && agent.kind === "local" && agent.enabled && agent.callable.submitTask).slice(0, 32)
+      if (!workspaceId || !peers.length) throw unavailable("Enable an owned VoxLoom assistant before starting collaboration.")
+      if (!await confirm("允许这轮 Qoder 对话联系本机助手？", peers.map(agent => agent.name).join("\n"), "开始协作")) {
+        throw new AgentApiError("invalid_request", "Qoder collaboration was cancelled.", 0)
+      }
+      if (input.conversation && [...live.values()].some(turn => turn.row.run.conversation === input.conversation && turn.row.run.status === "running")) {
+        throw new AgentApiError("conversation_busy", "Wait for the current Qoder turn to finish.", 409)
+      }
+      const id = crypto.randomUUID()
+      const run: RunView = {
+        taskId: id, status: "running", revision: 1, title: record.name, input: input.input,
+        agent: { ...input.agent, ref: input.agent.ownerAccountId + "/" + input.agent.agentId, revision: 0 },
+        createdAt: Date.now(), result: null, revokedAt: null, question: null, attention: null, attentionSource: null,
+        team: null, collaboration: null, approvals: [], selfApprovals: [], mcpApprovals: [],
+        cancellationRequested: false, conversation: input.conversation ?? null,
+      }
+      const turn: LiveTurn = { row: { input: input.input, run }, events: [], abort: new AbortController() }
+      persist(turn.row)
+      live.set(id, turn)
+      void execute(turn, local, peers.map(({ ownerAccountId, agentId }) => ({ ownerAccountId, agentId })), workspaceId).finally(() => {
+        setTimeout(() => live.delete(id), 60_000).unref()
+      })
+      return { ...run }
+    },
+    getRun: async id => known(id),
+    async *events(id, options) {
+      const turn = live.get(id)
+      if (!turn) { known(id); return }
+      let index = options?.after ?? 0
+      while (!options?.signal?.aborted) {
+        while (index < turn.events.length) {
+          const event = turn.events[index++]!
+          yield event
+          if (event.event.kind === "terminal") return
+        }
+        await delay(200, undefined, { signal: options?.signal })
+      }
+    },
+    async cancel(id) {
+      const run = known(id)
+      const turn = live.get(id)
+      if (turn && run.status === "running") {
+        run.cancellationRequested = true
+        turn.abort.abort()
+      }
+      return run
+    },
+    async conversationRuns(id, options) {
+      const runs = saved().filter(entry => entry.run.conversation === id).slice(-(options?.limit ?? 100))
+        .map(entry => ({ ...entry, run: known(entry.run.taskId) }))
+      const agent = runs.at(-1)?.run.agent
+      if (!agent) throw new AgentApiError("not_found", "No such Qoder conversation.", 404)
+      return { conversation: { id, agent }, runs }
+    },
+  }
+}

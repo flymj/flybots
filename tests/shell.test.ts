@@ -324,19 +324,16 @@ describe("chat window state with several bots", () => {
     expect(other.chats["agent.x"]).toBeUndefined()
   })
 
-  test("VoxLoom and a remote bot stay expanded and select the right conversation across groups", () => {
+  test("flat agent rows retain their source and select the right conversation", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     s = appReducer(s, { type: "agents", agents: [agentA] })
     s = appReducer(s, { type: "select_bot", id: "a2a-1" })
     s = appReducer(s, { type: "agents", agents: [agentA] })
-    expect(s.railGroups.voxloom).toMatchObject({ expanded: true, agents: [agentA] })
-    expect(s.railGroups["a2a-1"]).toMatchObject({ expanded: true, agents: [agentA] })
+    expect(s.railGroups.voxloom).toMatchObject({ agents: [agentA] })
+    expect(s.railGroups["a2a-1"]).toMatchObject({ agents: [agentA] })
     s = appReducer(s, { type: "select_bot", id: "voxloom" })
     s = appReducer(s, { type: "select_agent", ref: agentA.ref })
     expect(s.selectedConversation).toBe(agentThreadId(agentA, "voxloom"))
-    s = appReducer(s, { type: "collapse_bot", id: "a2a-1" })
-    expect(s.railGroups["a2a-1"]?.expanded).toBe(false)
-    expect(s.railGroups.voxloom?.expanded).toBe(true)
     expect(s.selectedBotId).toBe("voxloom")
   })
 

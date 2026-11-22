@@ -17,7 +17,7 @@ export interface AppState {
   /** The selected bot's Agents. */
   agents: AgentView[]
   agentsError: IpcError | null
-  railGroups: Record<string, { expanded: boolean; agents: AgentView[]; error: IpcError | null }>
+  railGroups: Record<string, { agents: AgentView[]; error: IpcError | null }>
   selectedAgentRef: string | null
   /** Conversations the selected bot lists (none for a bot with no shared session). */
   conversations: ConversationView[]
@@ -52,7 +52,6 @@ export type AppAction =
   | { type: "bots"; bots: BotView[] }
   | { type: "show_view"; view: View }
   | { type: "select_bot"; id: string }
-  | { type: "collapse_bot"; id: string }
   | { type: "rail_agents"; id: string; agents: AgentView[]; error: IpcError | null }
   | { type: "agents"; agents: AgentView[] }
   | { type: "agents_failed"; error: IpcError }
@@ -68,11 +67,10 @@ export type AppAction =
   | { type: "onboarding"; conversations: string[] }
 
 function switchBot(state: AppState, id: string): AppState {
-  const group = state.railGroups[id] ?? { agents: [], error: null, expanded: false }
-  const railGroups = { ...state.railGroups, [id]: { ...group, expanded: true } }
-  if (state.selectedBotId === id) return group.expanded ? state : { ...state, railGroups }
+  if (state.selectedBotId === id) return state
+  const group = state.railGroups[id] ?? { agents: [], error: null }
   return {
-    ...state, railGroups, selectedBotId: id, agents: group.agents, agentsError: group.error,
+    ...state, selectedBotId: id, agents: group.agents, agentsError: group.error,
     changes: { ...state.changes, inbox: [], inboxStatus: "idle", inboxError: null },
     selectedAgentRef: null, conversations: [], selectedConversation: null,
   }
@@ -124,26 +122,21 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return action.view === "chat" && !viewingEarlier(next) ? clearUnreadFor(next, next.selectedAgentRef) : next
     }
     case "select_bot": return { ...switchBot(state, action.id), view: "chat" }
-    case "collapse_bot": {
-      const group = state.railGroups[action.id]
-      return group ? { ...state, railGroups: { ...state.railGroups, [action.id]: { ...group, expanded: false } } } : state
-    }
     case "rail_agents": {
-      const group = state.railGroups[action.id]
-      if (!group?.expanded || state.selectedBotId === action.id) return state
-      return { ...state, railGroups: { ...state.railGroups, [action.id]: { ...group, agents: action.agents, error: action.error } } }
+      if (state.selectedBotId === action.id || !state.bots.some(bot => bot.id === action.id)) return state
+      return { ...state, railGroups: { ...state.railGroups, [action.id]: { agents: action.agents, error: action.error } } }
     }
     case "agents": {
       const callable = action.agents.filter((agent) => agent.callable)
       const keep = state.selectedAgentRef !== null && action.agents.some((agent) => agent.ref === state.selectedAgentRef)
       const id = state.selectedBotId
-      const railGroups = id === null ? state.railGroups : { ...state.railGroups, [id]: { expanded: state.railGroups[id]?.expanded ?? true, agents: action.agents, error: null } }
+      const railGroups = id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: action.agents, error: null } }
       const next = { ...state, railGroups, agents: action.agents, agentsError: null, selectedAgentRef: keep ? state.selectedAgentRef : (callable[0] ?? action.agents[0])?.ref ?? null }
       return withThread(resolveOpen(next, Date.now()), Date.now())
     }
     case "agents_failed": {
       const id = state.selectedBotId
-      return { ...state, agentsError: action.error, agents: [], railGroups: id === null ? state.railGroups : { ...state.railGroups, [id]: { expanded: state.railGroups[id]?.expanded ?? true, agents: [], error: action.error } } }
+      return { ...state, agentsError: action.error, agents: [], railGroups: id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: [], error: action.error } } }
     }
     // Choosing an Agent, even the selected one, is choosing its long-term conversation.
     case "select_agent": return clearUnreadFor(withThread({ ...state, selectedAgentRef: action.ref, selectedConversation: null }, Date.now()), action.ref)

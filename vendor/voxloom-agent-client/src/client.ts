@@ -2,7 +2,7 @@ import { API_BASE_PATH, BUNDLE_MEDIA_TYPE, SSE_EVENT_NAMES } from "./constants.t
 import { AgentApiError, errorFromResponse } from "./errors.ts";
 import { readSse } from "./sse.ts";
 import { abortError, sleep } from "./util.ts";
-import type { A2aInvite, A2aInviteInfo, A2aPreviewResult, AgentBackend, AgentExchange, AgentInfo, ChangeInfo, ChangeTool, LibrarySkill, ChangeState, McpOAuthStartResult, McpOAuthStatus, ModelChoice, ProviderDiscoverResult, ProviderListResult, ScheduleInfo, BundleImportOptions, BundleImportResult, BundlePlan, ConversationHistory, ConversationInfo, EventsOptions, LoggedRunEvent, Meta, RunActivity, RunView, StartRunInput } from "./types.ts";
+import type { A2aInvite, A2aInviteInfo, A2aPreviewResult, AgentBackend, AgentExchange, AgentInfo, ChangeInfo, ChangeTool, LibrarySkill, ChangeState, McpOAuthStartResult, McpOAuthStatus, ModelChoice, ProviderDiscoverResult, ProviderListResult, QcaOutboundDelivery, QcaOutboundReview, ScheduleInfo, BundleImportOptions, BundleImportResult, BundlePlan, ConversationHistory, ConversationInfo, EventsOptions, LoggedRunEvent, Meta, RunActivity, RunView, StartRunInput } from "./types.ts";
 
 export interface AgentClientOptions {
   /** Server origin such as `http://127.0.0.1:47821`. */
@@ -110,6 +110,17 @@ export function createAgentClient(options: AgentClientOptions): AgentBackend {
 
   return {
     meta: async () => ({ backend: "agent-api", ...await json<Meta>("/meta", { auth: false }) }),
+    registerQcaOutbound: async target => { await json("/qca-outbound/register", { method: "POST", body: target }); },
+    reviewQcaOutbound: async () => (await json<{ reviews: QcaOutboundReview[] }>("/qca-outbound/review", { method: "POST", body: {} })).reviews,
+    decideQcaOutbound: async ({ approve, ...body }) => { await json(approve ? "/qca-outbound/approve" : "/qca-outbound/deny", { method: "POST", body }); },
+    claimQcaOutbound: async () => (await json<{ delivery: QcaOutboundDelivery | null }>("/qca-outbound/claim", { method: "POST", body: {} })).delivery,
+    renewQcaOutbound: input => json("/qca-outbound/renew", { method: "POST", body: input }),
+    reportQcaOutbound: async input => { await json("/qca-outbound/report", { method: "POST", body: input }); },
+    admitManagedCloudParent: (input) => json("/managed-cloud/admit", { method: "POST", body: input }),
+    invokeManagedCloudParent: (input) => json("/managed-cloud/invoke", { method: "POST", body: input }),
+    reviewManagedCloudResult: (input) => json("/managed-cloud/review", { method: "POST", body: input }),
+    acceptManagedCloudResult: (input) => json("/managed-cloud/accept", { method: "POST", body: input }),
+    finishManagedCloudParent: async (input) => { await json("/managed-cloud/finish", { method: "POST", body: input }); },
     agents: async () => (await json<{ agents: AgentInfo[] }>("/agents")).agents,
     agentExchanges: async (agent) => (await json<{ exchanges: AgentExchange[] }>(`/agents/${encodeURIComponent(agent.ownerAccountId)}/${encodeURIComponent(agent.agentId)}/exchanges`)).exchanges,
     startRun: async (input: StartRunInput) => (await json<{ run: RunView }>("/runs", {

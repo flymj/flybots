@@ -1,3 +1,5 @@
+import { QcaOutboundWorker } from "./qca-outbound.ts"
+import { managedQcaBackend } from "./qca-collaboration.ts"
 // Assembles the Electron-free part of the main process: sidecar manager, key holder, backend registry, run streams and
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
 import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts"
@@ -26,6 +28,7 @@ export interface CoreOptions {
   appVersion: string
   /** Where settings.json lives; in memory when absent (tests). */
   settingsIo?: SettingsIo
+  qcaHistory?: SettingsIo
   /** Encrypted bot keys; a store that refuses keys when absent (tests, sessions without one). */
   keyStore?: BotKeyStore
   clipboard?: ClipboardLike
@@ -87,7 +90,11 @@ export function createCore(options: CoreOptions): Core {
   const a2a = options.a2a ?? {}
   const bots = new BotsService({
     store, keys: keyStore, registry, runs,
-    bot: { keys: keyStore, ...(a2a.createBackend === undefined ? {} : { createBackend: a2a.createBackend }), ...(a2a.fetch === undefined ? {} : { fetch: a2a.fetch }), ...(a2a.headersMs === undefined ? {} : { headersMs: a2a.headersMs }), ...(a2a.describeTimeoutMs === undefined ? {} : { describeTimeoutMs: a2a.describeTimeoutMs }), ...(a2a.describeTtlMs === undefined ? {} : { describeTtlMs: a2a.describeTtlMs }) },
+    bot: { keys: keyStore,
+      ...(options.qcaHistory && desktop.confirmCloud ? { manageQca: (record, backend) => managedQcaBackend(record, backend, {
+        registry, keys: keyStore, owner: () => keys.current()?.account.accountId,
+        confirm: desktop.confirmCloud!, history: options.qcaHistory!,
+      }) } : {}), ...(a2a.createBackend === undefined ? {} : { createBackend: a2a.createBackend }), ...(a2a.fetch === undefined ? {} : { fetch: a2a.fetch }), ...(a2a.headersMs === undefined ? {} : { headersMs: a2a.headersMs }), ...(a2a.describeTimeoutMs === undefined ? {} : { describeTimeoutMs: a2a.describeTimeoutMs }), ...(a2a.describeTtlMs === undefined ? {} : { describeTtlMs: a2a.describeTtlMs }) },
     ...(a2a.timeoutMs === undefined ? {} : { test: { timeoutMs: a2a.timeoutMs } }),
   })
   // eslint-disable-next-line prefer-const
@@ -122,6 +129,11 @@ export function createCore(options: CoreOptions): Core {
     ...(options.bundles?.ttlMs === undefined ? {} : { ttlMs: options.bundles.ttlMs }),
     ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
+  const cloudOutbound = desktop.confirmCloud ? new QcaOutboundWorker({
+    registry, store, keys: keyStore, confirm: desktop.confirmCloud,
+    ready: () => sidecar.view.state === "running" || sidecar.view.state === "attached",
+  }) : undefined
+  cloudOutbound?.start()
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
@@ -149,6 +161,6 @@ export function createCore(options: CoreOptions): Core {
     refreshStatus: emit,
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { servers.startAll(); await sidecar.start() },
-    async stop() { runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }

@@ -190,6 +190,7 @@ describe("the rail refreshes when an Agent is created or deleted by conversation
     const seen = new Set<string>()
     expect(newAgentListChanges(entries(created), seen)).toEqual(["c1"])
     expect(newAgentListChanges(entries(created), new Set(["c1"]))).toEqual([])
+    expect(newAgentListChanges(entries({ ...created, undoneAt: 42 }), new Set(["c1"]))).toEqual(["c1:undo:42"])
     // A pending deletion does nothing until it is applied; the card's decision then moves it.
     const pending = change({ changeId: "d1", affects: "agents", state: "pending" })
     expect(newAgentListChanges(entries(pending), seen)).toEqual([])
@@ -200,8 +201,8 @@ describe("the rail refreshes when an Agent is created or deleted by conversation
     // Via the inbox list too.
     expect(newAgentListChanges(changesReducer(initialChanges, { type: "inbox_loaded", changes: [{ ...pending, state: "applied" }] }).entries, seen)).toEqual(["d1"])
   })
-  test("other Changes, failed or rejected ones never trigger it", () => {
+  test("instructions can change with a name in one receipt; unrelated and unapplied changes do not refresh", () => {
     const e = entries(change({ changeId: "a", affects: "instructions", state: "applied" }), change({ changeId: "b", affects: null, state: "applied" }), change({ changeId: "c", affects: "agents", state: "rejected" }), change({ changeId: "d", affects: "agents", state: "failed" }))
-    expect(newAgentListChanges(e, new Set())).toEqual([])
+    expect(newAgentListChanges(e, new Set())).toEqual(["a"])
   })
 })

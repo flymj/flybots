@@ -216,7 +216,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
-    [CHANNELS.botsList]: handler(CHANNELS.botsList, () => registry.describeAll()),
+    [CHANNELS.botsList]: handler(CHANNELS.botsList, ({ botId }) => registry.describeAll(botId)),
     [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, async input => {
       const profile = qcaProfile(deps.hostEnv ?? {}, deps.botKeys, deps.store.read().bots, input?.region)
       return { ...await profile.current().catalog(), region: profile.region }

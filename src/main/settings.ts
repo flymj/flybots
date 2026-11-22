@@ -5,14 +5,14 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { dirname, isAbsolute } from "node:path"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import { isAgentIcon } from "../shared/agent-icons.ts"
-import { checkAgentUrl } from "../shared/agent-url.ts"
+import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
 import { parseRemoteHost } from "../shared/remote-host.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/network-settings.ts"
 import type { A2aSharingSettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
 
 /** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
-export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string }
+export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string; managedQca?: true }
 
 /** A server the user added: bots created there run there (src/main/servers.ts). `host` is an ssh destination. */
 export interface ServerRecord { id: string; name: string; host: string }
@@ -57,7 +57,7 @@ function parseBots(value: unknown): BotRecord[] {
     const checked = checkAgentUrl(item.agentUrl)
     if (!checked.ok || out.some((bot) => bot.id === item.id || bot.agentUrl === checked.url)) continue // a doctored entry is dropped, not repaired
     if (item.pin !== undefined && (typeof item.pin !== "string" || !/^[a-f0-9]{64}$/u.test(item.pin) || !checked.url.startsWith("https:"))) continue
-    out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url, ...(item.pin === undefined ? {} : { pin: item.pin }) })
+    out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url, ...(item.managedQca === true && isQcaCard(new URL(checked.url)) ? { managedQca: true } : {}), ...(item.pin === undefined ? {} : { pin: item.pin }) })
     if (out.length >= MAX_BOTS) break
   }
   return out

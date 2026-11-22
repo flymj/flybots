@@ -22,6 +22,7 @@ export interface DesktopHooks {
   } | undefined
   /** The same kind of confirmation before the app signs in to a server over ssh and runs its engine there. */
   confirmServer(host: string): Promise<boolean>
+  confirmCloud?(title: string, detail: string, button: string): Promise<boolean>
   /** The secure-input window (design D4): show it (creating it) and have it read its request; close it; tell the chat window how it ended. */
   showSecureInput(): void
   closeSecureInput(): void

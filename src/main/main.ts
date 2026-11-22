@@ -179,6 +179,12 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmCloud(title, detail, button) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : undefined
+    const options = { type: "question" as const, buttons: [button, "取消"], defaultId: 1, cancelId: 1, title, message: title, detail }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmServer(host) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "question" as const, buttons: ["Add this server", "Cancel"], defaultId: 1, cancelId: 1, title: "Add a server", message: "Flybots will sign in to this machine with your ssh login and run your bots there:", detail: `${host}\n\nBots on a server can read and change files there with your rights on that machine. Flybots copies its engine into ~/.flybots there the first time.` }
@@ -213,6 +219,7 @@ const core: Core = createCore({
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
+  qcaHistory: fileSettingsIo(join(userData, "managed-qca-history.json")),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
   clipboard: { readText: () => clipboard.readText() },
   desktop,
@@ -434,7 +441,6 @@ if (singleInstance) {
     // Started by the login item: stay in the tray. Without a tray the flag is ignored, so the app is never invisible and unreachable.
     const hidden = shouldStartHidden({ argv: process.argv, wasOpenedAtLogin: process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin, trayAvailable: tray !== null })
     mainWindow = createMainWindow({ show: !hidden })
-    quickWindow = createQuickWindow()
     refreshTray()
     shortcuts.apply(effectiveShortcut(settings))
     if (process.env.FLYBOTS_E2E === "1") {

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
-import { enginesKey, statusFor, type AgentView, type IpcError, type Result } from "../shared/model.ts"
+import { enginesKey, statusFor, type IpcError, type Result } from "../shared/model.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
-import { qoderSetupName } from "./state/qoder-setup.ts"
+import { qoderSetupRequest } from "./state/qoder-setup.ts"
 import { QcaSetupForm } from "./components/QcaSetup.tsx"
 import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
@@ -51,16 +51,13 @@ export function App() {
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
   const [importOpen, setImportOpen] = useState(false)
-  const [qoderName, setQoderName] = useState<string | null>(null)
+  const [qoderRequest, setQoderRequest] = useState<ReturnType<typeof qoderSetupRequest>>(null)
   const [qoderError, setQoderError] = useState<string | null>(null)
   const [qoderBusy, setQoderBusy] = useState(false)
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
   const sharingInProgress = useRef(false)
   const [state, dispatch] = useReducer(appReducer, initialState)
-  const onGroupLoaded = useCallback((id: string, result: Result<AgentView[]>) => {
-    dispatch({ type: "rail_agents", id, agents: result.ok ? result.value : [], error: result.ok ? null : result.error })
-  }, [])
   const bot = selectedBot(state)
   const botId = state.selectedBotId
   // What every part below reads is the selected bot's engine: the one on this machine, or the server the bot runs on.
@@ -94,9 +91,9 @@ export function App() {
 
   // ---- bots (the list also carries each bot's capabilities, which is what the UI offers)
   const refreshBots = useCallback(async () => {
-    const r = await unwrap(window.flybots.bots())
-    if (r.ok) dispatch({ type: "bots", bots: r.value })
-  }, [])
+    const r = await unwrap(window.flybots.bots(botId ?? "voxloom"))
+    if (r.ok && botId === latest.current.selectedBotId) dispatch({ type: "bots", bots: r.value })
+  }, [botId])
   const engines = enginesKey(state.status)
   useEffect(() => { void refreshBots() }, [refreshBots, engines])
 
@@ -126,18 +123,36 @@ export function App() {
     }
     dispatch({ type: "conversations", conversations: r.value })
   }, [botId, hasList])
+  const agentReads = useRef(new Map<string, number>())
+  const readAgents = useCallback(async (id: string, reportFailure = false) => {
+    const generation = (agentReads.current.get(id) ?? 0) + 1
+    agentReads.current.set(id, generation)
+    const result = await window.flybots.agents(id)
+    if (agentReads.current.get(id) !== generation) return
+    if (latest.current.selectedBotId !== id) {
+      if (result.ok || reportFailure) dispatch({ type: "rail_agents", id, agents: result.ok ? result.value : [], error: result.ok ? null : result.error })
+      return
+    }
+    if (result.ok) dispatch({ type: "agents", agents: result.value })
+    else if (reportFailure) dispatch({ type: "agents_failed", error: result.error })
+  }, [])
+  const refreshAgents = useCallback(async () => {
+    if (botId !== null) await readAgents(botId)
+  }, [botId, readAgents])
   useEffect(() => {
     if (!ready || botId === null) return
-    let live = true
-    void (async () => {
-      const agents = await unwrap(window.flybots.agents(botId))
-      if (!live) return
-      if (agents.ok) dispatch({ type: "agents", agents: agents.value }); else dispatch({ type: "agents_failed", error: agents.error })
-      await refreshConversations()
-    })()
-    const timer = hasList ? setInterval(() => { void refreshConversations() }, 15_000) : null
-    return () => { live = false; if (timer !== null) clearInterval(timer) }
-  }, [ready, botId, hasList, refreshConversations, status?.sidecar.state])
+    void readAgents(botId, true)
+    void refreshConversations()
+    if (bot?.kind !== "voxloom") return
+    const refresh = () => {
+      if (document.hidden) return
+      void refreshAgents()
+      if (hasList) void refreshConversations()
+    }
+    const timer = setInterval(refresh, 15_000)
+    window.addEventListener("focus", refresh)
+    return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
+  }, [ready, botId, bot?.kind, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state])
 
   // ---- Agent bundles: an imported Agent shows up in the rail and is selected
   const bundles = useBundles({
@@ -170,11 +185,6 @@ export function App() {
 
   const agent = selectedAgent(state)
   // ---- the Agent's model in the conversation header: the owner's own VoxLoom Agents, on a server that lists models
-  const refreshAgents = useCallback(async () => {
-    if (botId === null) return
-    const agents = await unwrap(window.flybots.agents(botId))
-    if (agents.ok) dispatch({ type: "agents", agents: agents.value })
-  }, [botId])
   useEffect(() => {
     setRemoteBusy(false)
     setRemoteError(null)
@@ -330,15 +340,15 @@ export function App() {
     const fresh = newAgentListChanges(state.changes.entries, accounted.current)
     if (fresh.length === 0 || botId === null) return
     for (const id of fresh) accounted.current.add(id)
-    void unwrap(window.flybots.agents(botId)).then((r) => { if (r.ok) dispatch({ type: "agents", agents: r.value }) })
-  }, [state.changes.entries, botId])
+    void refreshAgents()
+  }, [state.changes.entries, botId, refreshAgents])
 
   // ---- live runs
   useRunFollower({
     chats: state.chats,
     botIdFor: (id) => state.botOf[id] ?? botId,
     dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
-    onEnd: (_id, run) => { void refreshConversations(); void refreshSchedules(); void refreshAgents(); if (run !== null && run.changes.length > 0) void changes.refresh() },
+    onEnd: (id, run) => { const target = latest.current.botOf[id] ?? botId; if (target !== null) void readAgents(target); void refreshConversations(); void refreshSchedules(); if (run !== null && run.changes.length > 0) void changes.refresh() },
     // A managing run reports what its model proposed on the run view: look when a batch of tools finished, not on a timer.
     onEvent: (id, runId, logged) => {
       const event = logged.event as { kind: string; code?: unknown }
@@ -346,7 +356,11 @@ export function App() {
       const turn = latest.current.chats[id]?.turns.find((candidate) => candidate.runId === runId)
       const target = latest.current.botOf[id]
       if (turn?.management?.asked !== true || target === undefined) return
-      void window.flybots.getRun(target, runId).then((r) => { if (r.ok) dispatch({ type: "chat", conversationId: id, action: { type: "run", run: r.value } }) })
+      void window.flybots.getRun(target, runId).then((r) => {
+        if (!r.ok) return
+        dispatch({ type: "chat", conversationId: id, action: { type: "run", run: r.value } })
+        if (target !== latest.current.selectedBotId && r.value.changes.some(change => change.affects !== null && change.state === "applied")) void readAgents(target)
+      })
     },
   })
 
@@ -385,7 +399,7 @@ export function App() {
     await refreshBots()
     dispatch({ type: "select_bot", id: connected.id })
     const agents = await window.flybots.agents(connected.id)
-    setQoderName(null)
+    setQoderRequest(null)
     const peer = agents.ok && agents.value.find(row => row.callable)
     if (!peer) {
       setQoderError(agents.ok ? "The Qoder bot was added but has no callable agent. Check its runtime identity before testing." : "The Qoder bot was added. Verification could not start: " + agents.error.message)
@@ -402,8 +416,8 @@ export function App() {
     const active = activeTurn(latest.current.chats[conversationId] ?? emptyChat)
     if (active === null) {
       const manage = bot?.kind === "voxloom" && !state.managementOff.includes(conversationId)
-      const name = manage && botId === "voxloom" && agent.kind !== "a2a" ? qoderSetupName(text) : null
-      if (name !== null) { setQoderError(null); setQoderName(name); return true }
+      const request = manage && botId === "voxloom" && agent.kind !== "a2a" ? qoderSetupRequest(text) : null
+      if (request !== null) { setQoderError(null); setQoderRequest(request); return true }
       return startMessage(text, { botId, conversationId, agent }, bot?.kind === "voxloom" ? { management: manage } : {})
     }
     if (active.status === "waiting_input") return actions.reply(active, text)
@@ -460,9 +474,10 @@ export function App() {
     <div className="app">
       <aside className="sidebar">
         <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.selectedAgentRef} status={state.status} unreadAgents={unreadAgentsOf(state)}
-          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onCollapseBot={(id) => dispatch({ type: "collapse_bot", id })} onGroupLoaded={onGroupLoaded}
+          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgents}
           onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={() => { if (botId !== null) setImportOpen(true) }} onNewAgent={() => { if (botId !== null) newAgent.open(botId, false, canEnterSecrets) }}
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={host => { dispatch({ type: "select_bot", id: host.id }); setImportOpen(true) }}
+          onNewAgent={host => { dispatch({ type: "select_bot", id: host.id }); newAgent.open(host.id, false, host.capabilities?.changeFields === true) }}
           sharing={sharing} onPublish={(target) => {
             if (sharingInProgress.current) return
             sharingInProgress.current = true
@@ -502,7 +517,7 @@ export function App() {
           : conversationId === null
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>
-              <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={bot?.kind === "voxloom" && agent?.kind === "a2a" ? { kind: "none" } : managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
+              <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={bot?.kind === "voxloom" && agent?.kind === "a2a" ? { kind: "none" } : managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
                 effort={headerEffort}
                 capabilities={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? {
@@ -544,8 +559,8 @@ export function App() {
       </main>
       <BundleDialogs bundles={bundles} />
       <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />
-      {qoderName !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderName(null)}>
-        <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderName} onClose={() => setQoderName(null)} onConnected={openQoder} />
+      {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
+        <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderRequest.name} suggestedPurpose={qoderRequest.purpose} onClose={() => setQoderRequest(null)} onConnected={openQoder} />
       </Modal>}
       <ImportAgentDialog open={importOpen} bot={bot} onClose={() => setImportOpen(false)}
         onChooseLocalBundle={(targetBotId) => { void bundles.startImport(targetBotId) }}
