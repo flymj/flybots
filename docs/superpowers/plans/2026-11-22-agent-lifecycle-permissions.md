@@ -351,7 +351,7 @@ Expected: endpoint.json 恢复、sidecar 新 pid。
 a) flyclaw 直改 CFO limits（update_agent cross-agent）→ registry revision +1 且 limits 生效，无审批弹窗；
 b) flyclaw `propose_create_agent` scratch → Changes 卡片出现 → approve API（expectedRevision=提案 revision）→ 新 Agent 存在且带默认包；再 `propose_delete_agent` → approve → 删除且调度清理；
 c) 消息让 SLA大屎 自改 workspace 根（update_config 或 update_agent self）→ 生效；
-d) 互写直写补齐：四个 Agent 独立默认根 `~/agent-workspaces/<slug>/`（home 保留 read_write 非默认）+ SLA/CFO/swe05 a2aPublished=true；
+d) 互写直写补齐：SLA/CFO/swe05 a2aPublished=true（workspace 无需改动：kind home 已 per-Agent 隔离于 agent-homes/<id>；审计误读已纠正）；
 e) delegated 运行（agent_call 子任务）尝试 update_agent → 拒绝码回归。
 
 - [ ] **Step 4: 双远程提交**

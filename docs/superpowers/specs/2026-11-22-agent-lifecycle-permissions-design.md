@@ -36,13 +36,17 @@ origin 判定：`source.provider === "mcp"` 且 `principalAccountId === 运行�
   （kinds 新增 `agent_create` / `agent_delete`；10 分钟有效；apply 时 revision CAS；失败写
   failureCode 与 outcome；undo 记录沿用）。
 - 创建提案自带默认包：limits = 2/2/1800/600/200（maxConcurrentTasks/maxChildAgentsPerTask/
-  maxTaskRuntimeSeconds/maxChildRuntimeSeconds/maxToolCallsPerTask），独立默认根
-  `~/agent-workspaces/<slug>/`（read_write、isDefault=true，home 保留 read_write 非默认）。
+  maxTaskRuntimeSeconds/maxChildRuntimeSeconds/maxToolCallsPerTask）。工作目录**不需要新默认根**：
+  `kind:"home"` 的有效路径本就是 per-Agent 的 `agent-homes/<agentId>`（审计把投影里空的 path 字段
+  误读为共享根）；worker 模式下 `path` 条目只允许账号 `projects/` 或 `agent-homes/` 子树
+  （`assertAgentWorkspacePathAllowed`），故提案的可选 workspaceRoot 必须落在该子树内。
   提案可覆盖默认包；批准即整包生效。
 - 销毁提案含 target ref 与 reason；批准执行现有 delete 清理（调度、授权、密钥、会话引用）。
 - delegated / scheduled 运行维持现有限制：不能改配置（self_delegated_run / self_scheduled_run /
   admin_delegated_run / admin_scheduled_run 语义不变），也不能提生命周期提案。
-- 移除 `assertNoSelfWorkspaceChange`：workspace 自改与互改合法。
+- 移除 `assertNoSelfWorkspaceChange`：workspace 自改与互改合法（owner ack 或 owner-interactive 直写）。
+  实施口径：owner-interactive 运行经 `ownerConfirmed` principal 直写（confirm-tier 不再提案）；
+  console self-apply 的 SELF_APPLY_FIELDS 增 workspaceDirectories（仍需 ack 键）。
 - owner-apply（Console/CLI）的 ack 键规则保留，仅服务 owner 面；Agent 互写不经过 owner-apply。
 - 记忆：`#agentMemory` scope 仍为 {accountId, 运行 Agent}，参数不可选 store；person 层只读共享；
   delegated 运行禁 memory_note。不变。
@@ -80,7 +84,8 @@ origin 判定：`source.provider === "mcp"` 且 `principalAccountId === 运行�
 
 ## 迁移与部署
 
-- 旧 failed 的 workspace 提案保留历史不作废；部署后以互写直写重做。
+- 旧 failed 的 workspace 提案保留历史不作废；**workspace 无需重做**（per-Agent home 已隔离）；
+  部署后以互写直写补齐 SLA/CFO/swe05 的 a2aPublished=true（此前被 owner-only 面阻塞的唯一配置项）。
 - 部署链：voxloom 改+测试+重编 bundle 二进制 → flybots 改+测试+重打包 → 安装重启 → 活体验收。
 - 双远程提交沿用各仓 AGENTS.md（flybots 同 SHA 双推；voxloom master + origin-publish cherry-pick）。
 
