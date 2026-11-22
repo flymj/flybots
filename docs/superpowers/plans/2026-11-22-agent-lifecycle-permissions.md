@@ -1,5 +1,10 @@
 # Agent 生命周期提案与互写权限模型 Implementation Plan
 
+> **Status: implemented.** voxloom bdb99fad→5a088ffd（origin/main 3bb3c63e 内容对齐），flybots c2f109f（双远程）。
+> 实施偏差：T1 的 ownerInteractive 闸最终收回——management 标记改为服务端按凭据 preset 写入（51dd444a），
+> 请求字段退役；T2 保留 D3（instructions 仍须所有者批准）；chat 门 create/delete 改为记录 lifecycle 提案并
+> 回 awaiting（13848007）。活体验收脚本：`scripts/accept-permissions.ts`。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 把 Agent 会话的权限面从 management/owner 门改为「所有者交互运行」origin 判定：跨 Agent 配置直写（OpenClaw 式互写），创建/销毁改为所有者逐次批准的提案，删除 Flybots 管理开关。
