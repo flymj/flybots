@@ -6,7 +6,6 @@ import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
 import { useNow } from "../hooks/use-now.ts"
 import { entryFor, cardKind, needsAnswer, type ChangesState } from "../state/changes.ts"
-import { pausedNote } from "../state/management.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, ChangeTrace, type ChangeCardActions } from "./ChangeCard.tsx"
 import { Markdown } from "./Markdown.tsx"
@@ -77,7 +76,6 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
         const until = next?.at ?? chat.turns[index + 1]?.run?.createdAt ?? Infinity
         return <article className="turn" key={`${turn.key}/${reply.key}`}>
           <div className="bubble user">{reply.input}</div>
-          {i === 0 && pausedNote(turn.management) !== null && <p className="note warn" role="status">{pausedNote(turn.management)}</p>}
           <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps}
             blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {

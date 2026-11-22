@@ -125,10 +125,10 @@ suite(`Agent memory through the app's run path (${voxloomUnderTest(OPTIONS)})`, 
       const pilot = await create(1, "Pilot")
       const other = await create(2, "Orbit")
 
-      const talk = (call: ReturnType<typeof on>, agent: typeof pilot, conversation: string, management: boolean) => converse(call, { botId: "voxloom", agent, conversation, management, turnMs: 90_000, scrub })
+      const talk = (call: ReturnType<typeof on>, agent: typeof pilot, conversation: string) => converse(call, { botId: "voxloom", agent, conversation, turnMs: 90_000, scrub })
 
       // ---- 2. Run A: the quick-ask surface. The page asks for management; the main process refuses it for this surface (management.ts: quick_ask).
-      const a = await talk(quick, pilot, "memory-a", true).say("Please keep in mind for later: my release train leaves every Thursday.")
+      const a = await talk(quick, pilot, "memory-a").say("Please keep in mind for later: my release train leaves every Thursday.")
       expect(a.run.status).toBe("completed")
       const aRequests = requestsAsking(model.captured, /keep in mind for later/u)
       expect(aRequests.length).toBeGreaterThanOrEqual(2)
@@ -145,7 +145,7 @@ suite(`Agent memory through the app's run path (${voxloomUnderTest(OPTIONS)})`, 
       await core.sidecar.restart()
       await waitFor(() => core.keys.login === "ok" && core.sidecar.view.ready?.model === "ready", 60_000, `login and model ready after the restart (${JSON.stringify(core.sidecar.view)})`)
       const bStart = model.captured.length
-      const b = await talk(main, pilot, "memory-b", false).say("What do you remember about the release train?")
+      const b = await talk(main, pilot, "memory-b").say("What do you remember about the release train?")
       expect(b.run.status).toBe("completed")
       const bRequests = requestsAsking(model.captured.slice(bStart), /what do you remember about the release train/iu)
       expect(bRequests.length).toBeGreaterThanOrEqual(2)
@@ -163,7 +163,7 @@ suite(`Agent memory through the app's run path (${voxloomUnderTest(OPTIONS)})`, 
 
       // ---- 4. Isolation: another Agent of the same owner searches the same words and gets nothing.
       const cStart = model.captured.length
-      const c = await talk(quick, other, "memory-c", false).say("What do you remember about the release train?")
+      const c = await talk(quick, other, "memory-c").say("What do you remember about the release train?")
       expect(c.run.status).toBe("completed")
       const cRequests = requestsAsking(model.captured.slice(cStart), /what do you remember about the release train/iu)
       expect(cRequests.length).toBeGreaterThanOrEqual(2)

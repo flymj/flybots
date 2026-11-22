@@ -37,7 +37,6 @@ import { appReducer, conversationRows, initialState, listsConversations, selecte
 import { agentThreadId, isAgentThread } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, emptyChat, type ChatAction } from "./state/chat.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
-import { managementHeader } from "./state/management.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
 import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
@@ -74,9 +73,6 @@ export function App() {
     const off = window.flybots.onStatus((next) => dispatch({ type: "status", status: next }))
     return () => { live = false; off() }
   }, [])
-
-  // ---- the management switches (a per-viewer convenience kept by the main process; losing them turns the switch back on)
-  useEffect(() => { void unwrap(window.flybots.managementSwitches()).then((r) => { if (r.ok) dispatch({ type: "management_off", off: r.value.off }) }) }, [])
 
   // ---- setup mode: the conversations the main process holds as in setup (it attaches the interview note to their runs)
   const refreshOnboarding = useCallback(async () => { const r = await unwrap(window.flybots.onboarding()); if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) }, [])
@@ -355,7 +351,7 @@ export function App() {
       if (event.kind !== "stage" || event.code !== "tool_batch_done") return
       const turn = latest.current.chats[id]?.turns.find((candidate) => candidate.runId === runId)
       const target = latest.current.botOf[id]
-      if (turn?.management?.asked !== true || target === undefined) return
+      if (turn === undefined || target === undefined) return
       void window.flybots.getRun(target, runId).then((r) => {
         if (!r.ok) return
         dispatch({ type: "chat", conversationId: id, action: { type: "run", run: r.value } })
@@ -383,14 +379,13 @@ export function App() {
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
-  const startMessage = async (text: string, target: OpenTarget, management: { management?: boolean } = {}): Promise<boolean> => {
+  const startMessage = async (text: string, target: OpenTarget): Promise<boolean> => {
     const { botId, conversationId, agent } = target
     const key = `local:${counter.current += 1}`
     dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text } })
-    // Only the switch's state goes along; whether the run really asks for the control plane is decided by the main process, which answers with it.
-    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId, ...management }))
+    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId }))
     if (!r.ok) { dispatch({ type: "chat", conversationId, action: { type: "send_failed", key, error: r.error } }); return false }
-    dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value, management: r.value.management } })
+    dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value } })
     if (botId === state.selectedBotId) void refreshConversations()
     return true
   }
@@ -415,10 +410,9 @@ export function App() {
     if (agent === null || conversationId === null || botId === null) return false
     const active = activeTurn(latest.current.chats[conversationId] ?? emptyChat)
     if (active === null) {
-      const manage = bot?.kind === "voxloom" && !state.managementOff.includes(conversationId)
-      const request = manage && botId === "voxloom" && agent.kind !== "a2a" ? qoderSetupRequest(text) : null
+      const request = bot?.kind === "voxloom" && botId === "voxloom" && agent.kind !== "a2a" ? qoderSetupRequest(text) : null
       if (request !== null) { setQoderError(null); setQoderRequest(request); return true }
-      return startMessage(text, { botId, conversationId, agent }, bot?.kind === "voxloom" ? { management: manage } : {})
+      return startMessage(text, { botId, conversationId, agent })
     }
     if (active.status === "waiting_input") return actions.reply(active, text)
     if (active.status === "waiting_approval" || active.runId === null) {
@@ -443,16 +437,10 @@ export function App() {
     return true
   }
 
-  const toggleManagement = (on: boolean): void => {
-    if (conversationId === null) return
-    dispatch({ type: "management_off", off: on ? state.managementOff.filter((id) => id !== conversationId) : [...state.managementOff.filter((id) => id !== conversationId), conversationId] })
-    void unwrap(window.flybots.setManagement(conversationId, on)).then((r) => { if (r.ok) dispatch({ type: "management_off", off: r.value.off }) })
-  }
-
   // An earlier conversation is read-only: the Agent is talked to in its one long-term conversation.
   const earlier = viewingEarlier(state)
   const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)
-  const hint = setupHint(bot, state.onboarding, state.managementOff, conversationId, agent?.name ?? null)
+  const hint = setupHint(bot, state.onboarding, conversationId, agent?.name ?? null)
   const endSetup = (): void => {
     if (conversationId === null) return
     dispatch({ type: "onboarding", conversations: state.onboarding.filter((id) => id !== conversationId) })
@@ -514,7 +502,7 @@ export function App() {
           : conversationId === null
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <>
-              <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }} management={bot?.kind === "voxloom" && agent?.kind === "a2a" ? { kind: "none" } : managementHeader(bot, state.managementOff, conversationId)} onToggle={toggleManagement}
+              <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
                 effort={headerEffort}
                 capabilities={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? {

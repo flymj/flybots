@@ -358,7 +358,7 @@ describe("creating an Agent (fakes at the SDK boundary)", () => {
 
 describe("setup mode in the main process (design D8)", () => {
   const start = (s: ReturnType<typeof setup>, conversation: string, extra: Record<string, unknown> = {}, surface: "main" | "quick" = "main") =>
-    s.call(CHANNELS.runsStart, { botId: "voxloom", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation, management: true, ...extra }, surface)
+    s.call(CHANNELS.runsStart, { botId: "voxloom", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation, ...extra }, surface)
 
   test("the conversation list is set, listed, turned off, bounded and de-duplicated", async () => {
     const s = setup(new FakeCreationBackend())
@@ -373,14 +373,13 @@ describe("setup mode in the main process (design D8)", () => {
     expect(list.at(-1)).toBe(`c${MAX_ONBOARDING + 4}`)
   })
 
-  test("a run of a setup conversation carries the note as a `note` item and still asks for management; the page is told", async () => {
+  test("a run of a setup conversation carries the note as a `note` item; the page is told", async () => {
     const backend = new FakeCreationBackend()
     const s = setup(backend)
     await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
     const started = value<RunStartView>(await start(s, "c1"))
-    expect(started.management).toEqual({ asked: true })
     expect(started.onboarding).toBe(true)
-    expect(backend.starts[0]!.management).toBe(true)
+    expect("management" in backend.starts[0]!).toBe(false)
     expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, STYLE])
   })
 
@@ -401,23 +400,22 @@ describe("setup mode in the main process (design D8)", () => {
     expect(run.onboarding).toBe(false)
   })
 
-  test("the note does not pause management, but a selection from the quick window's clipboard still would (the policy sees both)", async () => {
+  test("a clipboard attachment is refused in the chat window; nothing about setup mode changes that", async () => {
     const backend = new FakeCreationBackend()
     const s = setup(backend)
     await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
-    expect(value<RunStartView>(await start(s, "c1")).management).toEqual({ asked: true })
-    // A clipboard attachment is refused in the chat window; nothing about setup mode changes that.
+    expect(value<RunStartView>(await start(s, "c1")).onboarding).toBe(true)
     expect(failure(await start(s, "c1", { attachClipboard: true })).code).toBe("not_granted")
   })
 
-  test("with the management switch off the run goes without management and without the note; the page is told", async () => {
+  test("a page's management claim is ignored: the note follows setup mode and the server capability only", async () => {
     const backend = new FakeCreationBackend()
     const s = setup(backend)
     await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
-    const started = value<RunStartView>(await start(s, "c1", { management: false }))
-    expect(started.management).toEqual({ asked: false, reason: "switch_off" })
-    expect(started.onboarding).toBe(false)
-    expect(backend.starts[0]!.context).toEqual([STYLE])
+    expect(failure(await start(s, "c1", { management: false })).code).toBe("invalid_request")
+    const started = value<RunStartView>(await start(s, "c1"))
+    expect(started.onboarding).toBe(true)
+    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, STYLE])
   })
 
   test("approving an instructions Change that a run of the conversation proposed ends setup mode; other Changes and rejections do not", async () => {

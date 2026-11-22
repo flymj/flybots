@@ -147,13 +147,12 @@ describe("the New Agent dialog", () => {
 
 describe("setup mode on the page", () => {
   test("the hint shows only for a VoxLoom conversation in setup mode, and says why when the Agent cannot propose", () => {
-    expect(setupHint(caps(), [], [], "c1", "Scout")).toBeNull()
-    expect(setupHint(caps(), ["c2"], [], "c1", "Scout")).toBeNull()
-    expect(setupHint(a2a, ["c1"], [], "c1", "Scout")).toBeNull()
-    expect(setupHint(caps(), ["c1"], [], null, "Scout")).toBeNull()
-    expect(setupHint(caps(), ["c1"], [], "c1", "Scout")).toEqual({ text: expect.stringContaining("Scout is getting to know you"), warning: null })
-    expect(setupHint(caps(), ["c1"], ["c1"], "c1", "Scout")?.warning).toContain("“Can manage VoxLoom” is off")
-    expect(setupHint(caps({ management: false }), ["c1"], [], "c1", "Scout")?.warning).toContain("voxloom update")
+    expect(setupHint(caps(), [], "c1", "Scout")).toBeNull()
+    expect(setupHint(caps(), ["c2"], "c1", "Scout")).toBeNull()
+    expect(setupHint(a2a, ["c1"], "c1", "Scout")).toBeNull()
+    expect(setupHint(caps(), ["c1"], null, "Scout")).toBeNull()
+    expect(setupHint(caps(), ["c1"], "c1", "Scout")).toEqual({ text: expect.stringContaining("Scout is getting to know you"), warning: null })
+    expect(setupHint(caps({ management: false }), ["c1"], "c1", "Scout")?.warning).toContain("voxloom update")
   })
 
   test("the one-click start is offered for an empty setup conversation only", () => {

@@ -3,7 +3,6 @@ import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { AgentA2aSummaryView, AgentView, ScheduleView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import type { ModelOption } from "../state/agent-model.ts"
-import type { ManagementHeader } from "../state/management.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 
@@ -44,7 +43,7 @@ function capabilitiesSummary(cap: HeaderCapabilitiesProps): string {
   return parts.length > 0 ? parts.join(" · ") : "Capabilities"
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, management, onToggle, model, effort, capabilities, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; management: ManagementHeader; onToggle(on: boolean): void; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, capabilities, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
   const [picking, setPicking] = useState(false)
   const [openCaps, setOpenCaps] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
@@ -98,13 +97,6 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, manageme
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
-      {management.kind === "switch" && (
-        <label className="management-switch" title="When on, this Agent can change VoxLoom for you in this conversation. Anything big waits for your approval; small changes show a receipt with Undo.">
-          <input type="checkbox" role="switch" aria-checked={management.on} checked={management.on} onChange={(event) => onToggle(event.target.checked)} />
-          <span>Can manage VoxLoom: {management.on ? "on" : "off"}</span>
-        </label>
-      )}
-      {management.kind === "unavailable" && <span className="muted management-reason" role="status">Cannot manage VoxLoom: {management.reason}</span>}
       {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
       {effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}

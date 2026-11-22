@@ -51,17 +51,16 @@ suite(`management runs and Changes against the real VoxLoom at the vendored comm
       // 2. A management run is admitted (the server did not refuse `management` with scope_required/unsupported) and ends at the missing model.
       const messages: RunStreamMessage[] = []
       const sink: RunSink = { send: (_channel, message) => { messages.push(message); return true } }
-      const started = ok<RunStartView>(await core.handlers[CHANNELS.runsStart]({ botId: "voxloom", agent: target, input: "which models do I have?", conversation: "f4a-1", management: true }, { sink, surface: "main" }))
-      expect(started.management).toEqual({ asked: true })
+      const started = ok<RunStartView>(await core.handlers[CHANNELS.runsStart]({ botId: "voxloom", agent: target, input: "which models do I have?", conversation: "f4a-1" }, { sink, surface: "main" }))
       await core.handlers[CHANNELS.runsAttach]({ botId: "voxloom", runId: started.runId }, { sink, surface: "main" })
       await waitFor(() => messages.some((message) => message.type === "end"), 40_000, "management run end")
       const terminal = messages.flatMap((message) => (message.type === "event" && message.event.event.kind === "terminal" ? [message.event.event as { code: string; reasonCode?: string }] : []))[0]
       expect(terminal).toMatchObject({ code: "failed", reasonCode: "personal_model_unavailable" })
       const ended = messages.find((message) => message.type === "end") as Extract<RunStreamMessage, { type: "end" }>
       expect(ended.run?.changes).toEqual([])
-      // The same message from quick ask never asks, whatever its page claims.
-      const quick = ok<RunStartView>(await core.handlers[CHANNELS.runsStart]({ botId: "voxloom", agent: target, input: "hi", conversation: "f4a-2", management: true }, { sink: { send: () => true }, surface: "quick" }))
-      expect(quick.management).toEqual({ asked: false, reason: "quick_ask" })
+      // The same message from quick ask still runs; the Change channels stay main-only.
+      const quick = ok<RunStartView>(await core.handlers[CHANNELS.runsStart]({ botId: "voxloom", agent: target, input: "hi", conversation: "f4a-2" }, { sink: { send: () => true }, surface: "quick" }))
+      expect(quick.onboarding).toBe(false)
       expect(await call(CHANNELS.changesList, { botId: "voxloom" }, "quick")).toMatchObject({ ok: false, error: { code: "not_granted" } })
 
       // 3. A pending Change: an Agent the owner deletes needs their approval (irreversible). Set it up the way another door would.

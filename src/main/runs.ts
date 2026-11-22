@@ -59,7 +59,7 @@ export class Runs {
   get open(): number { return this.#all.size }
 
   /** Starts a run and begins streaming it. Nothing is sent until a subscriber attaches. */
-  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[]; management?: true }): Promise<RunViewModel> {
+  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[] }): Promise<RunViewModel> {
     const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
     const stream = this.#open(botId, run.taskId, true)
     stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)

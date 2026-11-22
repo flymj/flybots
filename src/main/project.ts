@@ -146,7 +146,7 @@ function detailOf(item: ApprovalInfo): ApprovalDetail | undefined {
     const reason = raw.reason === "destructive" || raw.reason === "external_send" ? raw.reason : undefined
     return { kind: "mcp_tool", agentName: text(raw.agentName, 200), server, tool, args: text(raw.argsSummary, 2_000), level: raw.level === "high" ? "high" : "write", ...(reason === undefined ? {} : { reason }), expiresAt: num(raw.expiresAt) }
   }
-  if (raw.kind === "agent_config" || raw.kind === "agent_skills" || raw.kind === "control_tool") return { kind: raw.kind, items: toItems(raw.items), expiresAt: num(raw.expiresAt) }
+  if (raw.kind === "agent_config" || raw.kind === "agent_skills" || raw.kind === "control_tool" || raw.kind === "agent_create" || raw.kind === "agent_delete") return { kind: raw.kind, items: toItems(raw.items), expiresAt: num(raw.expiresAt) }
   return undefined
 }
 

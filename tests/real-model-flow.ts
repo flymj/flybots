@@ -108,7 +108,7 @@ export async function runRealModelFlow(cfg: RealModelConfig, options: { allowWor
     step("3", "setup interview")
     const setupId = "real-model-setup"
     ok(await call(CHANNELS.onboardingSet, { conversationId: setupId, on: true }))
-    const setup = converse(call, { botId: "voxloom", agent: target, conversation: setupId, management: true, turnMs: cfg.budgets.turnMs, scrub: secret, onTurn: (turn, index) => turnLine("setup", turn, index) })
+    const setup = converse(call, { botId: "voxloom", agent: target, conversation: setupId, turnMs: cfg.budgets.turnMs, scrub: secret, onTurn: (turn, index) => turnLine("setup", turn, index) })
     current = setup
     const first = await setup.say(ONBOARDING_FIRST_INPUT)
     // Deterministic: the app attached the note and asked for the control plane (the run view says so on `start`; here the stream settled).
@@ -146,7 +146,7 @@ export async function runRealModelFlow(cfg: RealModelConfig, options: { allowWor
     step("4a", "rename by conversation")
     const originalName = (await agentsNow()).find((a) => a.ref === pilot.ref)!.name
     const newName = "Compass"
-    const manage = converse(call, { botId: "voxloom", agent: target, conversation: "real-model-manage", management: true, turnMs: cfg.budgets.turnMs, scrub: secret, onTurn: (turn, index) => turnLine("manage", turn, index) })
+    const manage = converse(call, { botId: "voxloom", agent: target, conversation: "real-model-manage", turnMs: cfg.budgets.turnMs, scrub: secret, onTurn: (turn, index) => turnLine("manage", turn, index) })
     current = manage
     const renamed = await until(manage, [`Please rename yourself to "${newName}". Do it now with your tools.`, `Yes, go ahead and rename yourself to "${newName}" now.`], cfg.budgets.stepTurns,
       (change) => isTool(change, "update_agent") && change.agent?.agentId === pilot.agentId && change.items.some((i) => i.field === "name"), ["applied", "pending"])
@@ -194,7 +194,7 @@ export async function runRealModelFlow(cfg: RealModelConfig, options: { allowWor
 
     // ---- 5. search + invoke: add_model_provider is reachable only that way in chat; it must end as a pending Change with a secret field. ([model])
     step("5", "add_model_provider through search/invoke")
-    const search = converse(call, { botId: "voxloom", agent: target, conversation: "real-model-search", management: true, turnMs: cfg.budgets.turnMs, scrub: secret, onTurn: (turn, index) => turnLine("search", turn, index) })
+    const search = converse(call, { botId: "voxloom", agent: target, conversation: "real-model-search", turnMs: cfg.budgets.turnMs, scrub: secret, onTurn: (turn, index) => turnLine("search", turn, index) })
     current = search
     const second = "backup-provider"
     const asks = [

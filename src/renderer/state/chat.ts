@@ -1,5 +1,5 @@
 // State of one conversation's chat and its transitions, as pure functions (tested without a DOM).
-import type { IpcError, LoggedRunEvent, ManagementDecision, RunActivityView, RunViewModel, TurnView } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, RunActivityView, RunViewModel, TurnView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
 import { applyActivityPage, markUnreadable, noActivity, type TurnActivity } from "./activity.ts"
 import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, visibleCommits, type AnswerState, type CommittedBlock, type PendingBody } from "./answer-stream.ts"
@@ -40,7 +40,6 @@ export interface Turn {
   streamEnded: boolean
   run: RunViewModel | null
   /** What main decided about the control plane for this message (known for messages sent here; null for history). */
-  management: ManagementDecision | null
   /** What the run did (thinking, tools, calls to other Agents), as far as it was read. Only a bot that reports it fills this. */
   activity: TurnActivity
   /** Messages the active Runtime accepted during this turn. */
@@ -59,7 +58,7 @@ export const emptyChat: ChatState = { turns: [], notice: null }
 export type ChatAction =
   | { type: "history"; turns: readonly TurnView[] }
   | { type: "sending"; key: string; input: string }
-  | { type: "started"; key: string; run: RunViewModel; management?: ManagementDecision }
+  | { type: "started"; key: string; run: RunViewModel }
   | { type: "send_failed"; key: string; error: IpcError }
   | { type: "event"; runId: string; event: LoggedRunEvent }
   | { type: "end"; runId: string; run: RunViewModel | null; error: IpcError | null }
@@ -91,7 +90,7 @@ export function statusOfView(status: string): TurnStatus {
   return "running"
 }
 
-const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null, management: null, activity: noActivity })
+const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null, activity: noActivity })
 
 function fromView(turn: TurnView): Turn {
   const status = statusOfView(turn.run.status)
@@ -221,7 +220,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { notice: state.notice, turns: [...loaded, ...local] }
     }
     case "sending": return { ...state, notice: null, turns: [...state.turns, blank(action.key, action.input)] }
-    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId, management: action.management ?? null }, action.run))
+    case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId }, action.run))
     case "continued": {
       const closed = chatReducer(state, { type: "reconciled", run: action.previous })
       if (closed.turns.some(turn => turn.runId === action.run.runId)) return { ...closed, notice: null }

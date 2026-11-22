@@ -8,12 +8,11 @@ import { cardKind, settledState, type ChangeEntry } from "./changes.ts"
 export interface SetupHint { text: string; /** Why the Agent cannot propose its instructions right now (management is off or unavailable), or null. */ warning: string | null }
 
 /** The hint of a conversation in setup mode, or null. Visible while the mode lasts; "End setup" is its dismissal. */
-export function setupHint(bot: BotView | null, onboarding: readonly string[], managementOff: readonly string[], conversationId: string | null, agentName: string | null): SetupHint | null {
+export function setupHint(bot: BotView | null, onboarding: readonly string[], conversationId: string | null, agentName: string | null): SetupHint | null {
   if (bot === null || bot.kind !== "voxloom" || conversationId === null || !onboarding.includes(conversationId)) return null
   const name = agentName ?? "The Agent"
   const text = `Setup: ${name} is getting to know you. It will propose its own instructions for you to approve.`
   if (bot.capabilities?.management !== true) return { text, warning: "This VoxLoom cannot let an Agent manage itself from a conversation (it needs a newer version: voxloom update), so the Agent cannot propose its instructions. You can end setup." }
-  if (managementOff.includes(conversationId)) return { text, warning: "“Can manage VoxLoom” is off for this conversation, so the Agent cannot propose its instructions. Turn it on, or end setup." }
   return { text, warning: null }
 }
 

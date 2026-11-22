@@ -195,7 +195,6 @@ export type LaunchAtLoginView = { supported: true; enabled: boolean; note?: stri
 
 /** Where the quick-ask window's last selection and its conversations are remembered (settings.json). */
 /** The conversations whose management switch is off (default on); a per-viewer convenience kept in settings.json, safe to lose. */
-export interface ManagementSwitches { off: string[] }
 
 export interface QuickPrefs {
   selection: { botId: string; agentRef: string } | null
@@ -252,7 +251,7 @@ export interface ConversationView {
 /** What a host approval is about, from the server's typed fields (revision 4). Shown as text, never as markup. */
 export type ApprovalDetail =
   | { kind: "mcp_tool"; agentName: string; server: string; tool: string; args: string; level: "write" | "high"; reason?: "destructive" | "external_send"; expiresAt: number }
-  | { kind: "agent_config" | "agent_skills" | "control_tool"; items: ChangeItemView[]; expiresAt: number }
+  | { kind: "agent_config" | "agent_skills" | "control_tool" | "agent_create" | "agent_delete"; items: ChangeItemView[]; expiresAt: number }
 
 export interface ApprovalView {
   approvalId: string
@@ -312,8 +311,6 @@ export type ChangeActionOutcome =
 // ---------------------------------------------------------------- management
 
 /** Why a message went without the control plane. `scope_required` is not here: that run is refused, with the reason in the error. */
-export type ManagementPause = "switch_off" | "quick_ask" | "context" | "upload" | "old_server" | "not_voxloom"
-export type ManagementDecision = { asked: true } | { asked: false; reason: ManagementPause }
 
 /** A run as the UI needs it. `status` is the server's, unknown values included. */
 export interface RunViewModel {
@@ -336,7 +333,6 @@ export interface RunViewModel {
 
 /** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */
 export type RunStartView = RunViewModel & {
-  management: ManagementDecision
   /** Main attached the setup-interview note to this run (the conversation is in setup mode and the run asks for management). */
   onboarding: boolean
 }

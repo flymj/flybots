@@ -10,7 +10,7 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settin
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice, ManagementSwitches, McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -128,8 +128,6 @@ export const CHANNELS = {
   changesGet: "flybots:changes.get",
   changesDecide: "flybots:changes.decide",
   changesUndo: "flybots:changes.undo",
-  managementSwitches: "flybots:management.switches",
-  managementSet: "flybots:management.set",
   agentsCreate: "flybots:agents.create",
   agentsAttachSkills: "flybots:agents.attachSkills",
   agentsSetIcon: "flybots:agents.setIcon",
@@ -196,8 +194,7 @@ export interface Payloads {
   [CHANNELS.agentsList]: { botId: string }
   [CHANNELS.conversationsList]: { botId: string }
   [CHANNELS.conversationsRuns]: { botId: string; conversationId: string }
-  /** `management`: the conversation's switch. Only a request: the main process decides (window, bot, server, message). */
-  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true; management?: boolean }
+  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true }
   [CHANNELS.runsAttach]: { botId: string; runId: string }
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
@@ -249,8 +246,6 @@ export interface Payloads {
   [CHANNELS.changesGet]: { botId: string; changeId: string }
   [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: "approve" | "reject"; digest: string }
   [CHANNELS.changesUndo]: { botId: string; changeId: string }
-  [CHANNELS.managementSwitches]: undefined
-  [CHANNELS.managementSet]: { conversationId: string; on: boolean }
   /** `skills`: the names the dialog showed and the user left ticked. `submission`: the dialog's id for this Create; a retry of the same submission reuses the creation (no second Agent). */
   [CHANNELS.agentsCreate]: NewAgentPayload
   /** The second step again for an Agent that exists without its skills. */
@@ -349,8 +344,6 @@ export interface Responses {
   [CHANNELS.changesGet]: ChangeView
   [CHANNELS.changesDecide]: ChangeActionOutcome
   [CHANNELS.changesUndo]: ChangeActionOutcome
-  [CHANNELS.managementSwitches]: ManagementSwitches
-  [CHANNELS.managementSet]: ManagementSwitches
   [CHANNELS.agentsCreate]: NewAgentOutcome
   [CHANNELS.agentsAttachSkills]: NewAgentOutcome
   [CHANNELS.agentsSetIcon]: null
@@ -408,7 +401,6 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
   // Configuration Changes are listed, decided and undone in the chat window only: the quick-ask window never asks for management, so it has none to show and no way to decide one.
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
-  [CHANNELS.managementSwitches]: MAIN, [CHANNELS.managementSet]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
   [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
@@ -600,10 +592,9 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }
   },
   [CHANNELS.runsStart]: (raw) => {
-    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation", "attachClipboard", "management"])
+    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation", "attachClipboard"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
     if (r.attachClipboard !== undefined && r.attachClipboard !== true) throw new IpcValidationError("attachClipboard must be true when present")
-    if (r.management !== undefined && typeof r.management !== "boolean") throw new IpcValidationError("management must be true or false when present")
     return {
       ...(r.attachClipboard === true ? { attachClipboard: true as const } : {}),
       ...(r.management === undefined ? {} : { management: r.management }),
@@ -804,12 +795,6 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId"), decision: r.decision, digest: pattern(r.digest, "digest", CHANGE_DIGEST) }
   },
   [CHANNELS.changesUndo]: (raw) => { const r = record(raw, "changes.undo", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
-  [CHANNELS.managementSwitches]: nothing,
-  [CHANNELS.managementSet]: (raw) => {
-    const r = record(raw, "management.set", ["conversationId", "on"])
-    if (typeof r.on !== "boolean") throw new IpcValidationError("on must be true or false")
-    return { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), on: r.on }
-  },
   [CHANNELS.agentsCreate]: (raw) => {
     const r = record(raw, "agents.create", ["botId", "submission", "name", "purpose", "skills", "model", "thinkingEffort"])
     const name = text(r.name, "name", 120).replace(/\s+/gu, " ").trim()
@@ -1005,8 +990,6 @@ export interface FlybotsApi {
   decideChange(botId: string, changeId: string, input: { decision: "approve" | "reject"; digest: string }): Promise<Result<ChangeActionOutcome>>
   undoChange(botId: string, changeId: string): Promise<Result<ChangeActionOutcome>>
   /** Which conversations have their management switch off (a per-viewer convenience; default on). */
-  managementSwitches(): Promise<Result<ManagementSwitches>>
-  setManagement(conversationId: string, on: boolean): Promise<Result<ManagementSwitches>>
   /** Creates an Agent (a starter persona is built in the main process) and, when skills are named, attaches them. A failure before the Agent exists is an error and nothing was created. */
   createAgent(input: NewAgentPayload): Promise<Result<NewAgentOutcome>>
   attachSkills(botId: string, ref: string, skills: string[]): Promise<Result<NewAgentOutcome>>

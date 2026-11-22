@@ -164,7 +164,7 @@ describe("changes handlers", () => {
 
   test("the quick-ask window cannot reach any of them", async () => {
     const s = setup()
-    for (const [channel, payload] of [[CHANNELS.changesList, { botId: "voxloom" }], [CHANNELS.changesGet, { botId: "voxloom", changeId: "c" }], [CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "approve", digest: "d" }], [CHANNELS.changesUndo, { botId: "voxloom", changeId: "c" }], [CHANNELS.managementSwitches, undefined], [CHANNELS.managementSet, { conversationId: "c", on: false }]] as const) {
+    for (const [channel, payload] of [[CHANNELS.changesList, { botId: "voxloom" }], [CHANNELS.changesGet, { botId: "voxloom", changeId: "c" }], [CHANNELS.changesDecide, { botId: "voxloom", changeId: "c", decision: "approve", digest: "d" }], [CHANNELS.changesUndo, { botId: "voxloom", changeId: "c" }]] as const) {
       expect(await s.call(channel, payload, "quick")).toMatchObject({ ok: false, error: { code: "not_granted" } })
     }
     expect((s.backend as FakeChangesBackend).calls).toEqual([])

@@ -32,7 +32,6 @@ export interface AppState {
   /** Configuration Changes the server reported (on run views and in the inbox), by id. */
   changes: ChangesState
   /** Conversations whose management switch is off (default on). */
-  managementOff: string[]
   /** Conversations in setup mode, as the main process holds them (it attaches the interview note; the page only mirrors the list). */
   onboarding: string[]
   /** Latest seen long-term thread activity per bot -> agentRef, used to spot background/scheduled runs on unselected threads. */
@@ -43,7 +42,7 @@ export interface AppState {
 
 export const initialState: AppState = {
   status: null, bots: [], selectedBotId: null, view: "chat", agents: [], agentsError: null, selectedAgentRef: null,
-  conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, managementOff: [], onboarding: [],
+  conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, onboarding: [],
   threadActivityByBot: {}, unreadByBot: {}, railGroups: {},
 }
 
@@ -63,7 +62,6 @@ export type AppAction =
   | { type: "open_target"; target: OpenTarget; now: number }
   | { type: "chat"; conversationId: string; action: ChatAction }
   | { type: "change"; action: ChangesAction }
-  | { type: "management_off"; off: string[] }
   | { type: "onboarding"; conversations: string[] }
 
 function switchBot(state: AppState, id: string): AppState {
@@ -191,7 +189,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, chats: { ...state.chats, [action.conversationId]: chat }, changes: seen.length === 0 ? state.changes : changesReducer(state.changes, { type: "seen", changes: seen }) }
     }
     case "change": return { ...state, changes: changesReducer(state.changes, action.action) }
-    case "management_off": return { ...state, managementOff: action.off }
     case "onboarding": return { ...state, onboarding: action.conversations }
   }
 }

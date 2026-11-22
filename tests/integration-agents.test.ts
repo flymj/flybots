@@ -120,8 +120,7 @@ suite("New Agent, skills and setup mode against the real VoxLoom at the vendored
       ok(await call(CHANNELS.onboardingSet, { conversationId: "f4b-setup", on: true }))
       const messages: RunStreamMessage[] = []
       const sink: RunSink = { send: (_channel, message) => { messages.push(message); return true } }
-      const started = ok<RunStartView>(await core.handlers[CHANNELS.runsStart]({ botId: "voxloom", agent: { ownerAccountId: assistant.ownerAccountId, agentId: assistant.agentId }, input: "hello", conversation: "f4b-setup", management: true }, { sink, surface: "main" }))
-      expect(started.management).toEqual({ asked: true })
+      const started = ok<RunStartView>(await core.handlers[CHANNELS.runsStart]({ botId: "voxloom", agent: { ownerAccountId: assistant.ownerAccountId, agentId: assistant.agentId }, input: "hello", conversation: "f4b-setup" }, { sink, surface: "main" }))
       expect(started.onboarding).toBe(true)
       await core.handlers[CHANNELS.runsAttach]({ botId: "voxloom", runId: started.runId }, { sink, surface: "main" })
       await waitFor(() => messages.some((message) => message.type === "end"), 40_000, "setup run end")

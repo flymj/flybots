@@ -3,7 +3,6 @@ import type { BotView, ChangeView, RunViewModel } from "../src/shared/model.ts"
 import { appReducer, initialState } from "../src/renderer/state/app-state.ts"
 import { cardKind, changesReducer, entryFor, formatExpiry, initialChanges, isExpired, needsAnswer, pendingCount, settledState, settledText, type ChangesState } from "../src/renderer/state/changes.ts"
 import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
-import { managementHeader, pausedNote } from "../src/renderer/state/management.ts"
 
 const change = (partial: Partial<ChangeView> = {}): ChangeView => ({
   changeId: "chg-1", affects: null, origin: "model", summary: "Change the instructions", items: [{ label: "Instructions", action: "change", before: "a", after: "b" }], fields: [], tier: "confirm",
@@ -151,9 +150,8 @@ describe("the card reducer", () => {
 describe("the app state", () => {
   test("a run view with Changes feeds the store; the chat keeps its turn", () => {
     let s = appReducer(initialState, { type: "chat", conversationId: "c1", action: { type: "sending", key: "k", input: "hi" } })
-    s = appReducer(s, { type: "chat", conversationId: "c1", action: { type: "started", key: "k", run: run([change()]), management: { asked: true } } })
+    s = appReducer(s, { type: "chat", conversationId: "c1", action: { type: "started", key: "k", run: run([change()]) } })
     expect(s.changes.inbox).toEqual(["chg-1"])
-    expect(s.chats["c1"]!.turns[0]!.management).toEqual({ asked: true })
     s = appReducer(s, { type: "chat", conversationId: "c1", action: { type: "end", runId: "r1", run: run([change({ state: "applied" })]), error: null } })
     expect(s.changes.entries["chg-1"]!.change.state).toBe("applied") // a run view that says it moved on (decided elsewhere) wins; the reverse is covered above
   })
@@ -166,45 +164,14 @@ describe("the app state", () => {
     expect(s.changes.entries["chg-1"]).toBeDefined()
   })
 
-  test("the management switches are plain state", () => {
-    expect(appReducer(initialState, { type: "management_off", off: ["c1"] }).managementOff).toEqual(["c1"])
-  })
 })
 
-describe("management in the header and on a turn", () => {
-  const voxloom = (management: boolean): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management, changes: management, hostApprovals: management, librarySkills: management, changeFields: management, activity: false, models: false }, removable: false, hasKey: false })
-  const a2a: BotView = { id: "p", kind: "a2a", name: "Peer", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, models: false }, removable: true, hasKey: false }
-
-  test("default on; off when the conversation is in the list", () => {
-    expect(managementHeader(voxloom(true), [], "c1")).toEqual({ kind: "switch", on: true })
-    expect(managementHeader(voxloom(true), ["c1"], "c1")).toEqual({ kind: "switch", on: false })
-    expect(managementHeader(voxloom(true), ["c2"], "c1")).toEqual({ kind: "switch", on: true })
-  })
-
-  test("an old server shows the reason, an A2A bot shows nothing, an unknown capability says nothing wrong", () => {
-    expect(managementHeader(voxloom(false), [], "c1")).toMatchObject({ kind: "unavailable" })
-    expect((managementHeader(voxloom(false), [], "c1") as { reason: string }).reason).toContain("newer VoxLoom")
-    expect(managementHeader(a2a, [], "c1")).toEqual({ kind: "none" })
-    expect(managementHeader({ ...voxloom(true), capabilities: null }, [], "c1")).toEqual({ kind: "none" })
-    expect(managementHeader(null, [], "c1")).toEqual({ kind: "none" })
-    expect(managementHeader(voxloom(true), [], null)).toEqual({ kind: "none" })
-  })
-
-  test("paused notes: context, upload and old server say why; a switch the user turned off needs no note", () => {
-    expect(pausedNote({ asked: false, reason: "context" })).toContain("Management paused for this message")
-    expect(pausedNote({ asked: false, reason: "upload" })).toContain("paused")
-    expect(pausedNote({ asked: false, reason: "old_server" })).toContain("newer VoxLoom")
-    expect(pausedNote({ asked: false, reason: "switch_off" })).toBeNull()
-    expect(pausedNote({ asked: false, reason: "quick_ask" })).toBeNull()
-    expect(pausedNote({ asked: true })).toBeNull()
-    expect(pausedNote(null)).toBeNull()
-  })
-
-  test("a started turn remembers what main decided; history turns do not know", () => {
+describe("the management switch is gone (2026-11-22 permission model)", () => {
+  test("app state carries no managementOff and turns carry no management decision", () => {
+    expect("managementOff" in initialState).toBe(false)
     let chat = chatReducer(emptyChat, { type: "sending", key: "k", input: "hi" })
-    chat = chatReducer(chat, { type: "started", key: "k", run: run(), management: { asked: false, reason: "context" } })
-    expect(chat.turns[0]!.management).toEqual({ asked: false, reason: "context" })
-    const history = chatReducer(emptyChat, { type: "history", turns: [{ input: "x", run: run() }] })
-    expect(history.turns[0]!.management).toBeNull()
+    chat = chatReducer(chat, { type: "started", key: "k", run: run() })
+    expect("management" in chat.turns[0]!).toBe(false)
   })
 })
+

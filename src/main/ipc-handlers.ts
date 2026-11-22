@@ -20,8 +20,7 @@ import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
-import { decideManagement } from "./management.ts"
-import { MAX_AGENT_ICONS, MAX_MANAGEMENT_OFF, MAX_ONBOARDING } from "./settings.ts"
+import { MAX_AGENT_ICONS, MAX_ONBOARDING } from "./settings.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
 import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
@@ -249,7 +248,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         throw honest(error, "This bot cannot list the earlier runs of a conversation.")
       }
     }),
-    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, async ({ botId, attachClipboard, management: switchOn, ...input }, { surface }): Promise<RunStartView> => {
+    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, async ({ botId, attachClipboard, ...input }, { surface }): Promise<RunStartView> => {
       let context: RunContextItem[] = []
       if (attachClipboard === true) {
         // The clipboard is read here, at send time, and goes to the bot as a context item: the page never sees its text.
@@ -260,29 +259,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         context = [{ kind: "selection", label: "clipboard", text }]
       }
       // Setup mode (design D8): the interview note is the main process's own text, attached to the runs of a conversation it holds as in setup.
-      // It only makes sense when the Agent can really propose its instructions, so it goes along only when the run asks for management.
+      // It only makes sense when the Agent can really propose its own instructions (Agent API revision 4).
       const botKind = registry.get(botId)?.kind ?? "a2a"
       const setup = botKind === "voxloom" && surface === "main" && deps.store.read().onboarding.includes(input.conversation)
       const note: RunContextItem[] = setup ? [{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }] : []
-      // The page only says what the conversation's switch shows; whether the run asks for the control plane is decided here.
-      const management = await decideManagement({
-        surface, botKind, switchOn: switchOn === true, context: [...context, ...note], uploads: 0,
-        features: () => registry.features(botId, { fresh: true }),
-      })
-      const attached = management.asked && setup
-      // The base conversation style goes with every VoxLoom run, in either window; it is not context from outside, so it pauses nothing.
+      const features = botKind === "voxloom" ? await registry.features(botId, { fresh: true }) : null
+      const attached = setup && features?.management === true
+      // The base conversation style goes with every VoxLoom run, in either window.
       const style: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }] : []
       const sent = [...context, ...(attached ? note : []), ...style]
-      try {
-        const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }), ...(management.asked ? { management: true as const } : {}) })
-        return { ...run, management, onboarding: attached }
-      } catch (error) {
-        // A usage key cannot manage VoxLoom. The run was not started, and it is not retried without management behind the user's back.
-        if (management.asked && error instanceof AgentApiError && error.code === "scope_required") {
-          throw new AgentApiError("scope_required", "This VoxLoom login cannot manage VoxLoom from a conversation (it is a usage key, not the owner's login). Sign in as the owner (voxloom login), or turn management off for this conversation and send again.", error.status)
-        }
-        throw error
-      }
+      const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }) })
+      return { ...run, onboarding: attached }
     }),
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),
     [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => toRunView(await registry.call(botId, (backend) => backend.getRun(runId)), await registry.features(botId))),
@@ -410,15 +397,6 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         throw goneIfMissing(error)
       }
     })),
-    [CHANNELS.managementSwitches]: handler(CHANNELS.managementSwitches, async () => ({ off: deps.store.read().managementOff })),
-    [CHANNELS.managementSet]: handler(CHANNELS.managementSet, async ({ conversationId, on }) => {
-      const settings = deps.store.update((raw) => {
-        const current = Array.isArray(raw.managementOff) ? raw.managementOff.filter((id): id is string => typeof id === "string") : []
-        const without = current.filter((id) => id !== conversationId)
-        raw.managementOff = on ? without : [...without, conversationId].slice(-MAX_MANAGEMENT_OFF)
-      })
-      return { off: settings.managementOff }
-    }),
     [CHANNELS.agentsCreate]: handler(CHANNELS.agentsCreate, async ({ botId, ...input }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
       // A chosen model must be one the server lists right now: a stale or made-up id is refused before anything is created.

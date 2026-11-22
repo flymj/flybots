@@ -131,7 +131,7 @@ const SETTLED = (status: string): boolean => status === "completed" || status ==
  * switch), `runs.attach` for the stream, `runs.reply` when the server is waiting for input. The page's setup-mode switch is set by the test
  * through `onboardingSet` before the first turn; the main process attaches the note, not this driver.
  */
-export function converse(call: Call, options: { botId: string; agent: { ownerAccountId: string; agentId: string }; conversation: string; management: boolean; turnMs: number; scrub: (text: string) => string; onTurn?: (turn: Turn, index: number) => void }): Conversation {
+export function converse(call: Call, options: { botId: string; agent: { ownerAccountId: string; agentId: string }; conversation: string; turnMs: number; scrub: (text: string) => string; onTurn?: (turn: Turn, index: number) => void }): Conversation {
   const turns: Turn[] = []
   const runIds = new Set<string>()
   const value = <T>(result: unknown): T => { const r = result as Result<T>; if (!r.ok) throw new Error(`call failed: ${JSON.stringify(r.error)}`); return r.value }
@@ -145,7 +145,7 @@ export function converse(call: Call, options: { botId: string; agent: { ownerAcc
       after = last.run.revision
       value(await call(CHANNELS.runsReply, { botId: options.botId, runId, expectedRevision: last.run.revision, message: input }))
     } else {
-      const started = value<RunStartView>(await call(CHANNELS.runsStart, { botId: options.botId, agent: options.agent, input, conversation: options.conversation, management: options.management }))
+      const started = value<RunStartView>(await call(CHANNELS.runsStart, { botId: options.botId, agent: options.agent, input, conversation: options.conversation }))
       runId = started.runId
       runIds.add(runId)
       const messages: RunStreamMessage[] = []
