@@ -56,6 +56,9 @@ if (!scratch) {
 }
 if (!scratch) throw new Error("scratch agent not created")
 console.log("scratch created:", ref(scratch))
+// Product rule: an enabled Agent must be disabled before deletion (owner door, direct).
+const liveScratch = (await b.agents()).find(a => a.agentId === scratch.agentId)!
+await b.createChange({ tool: "update_agent", args: { ref: ref(scratch), expectedRevision: liveScratch.revision, enabled: false } })
 const deleted = await run(fly, `用 agent_self.propose_delete_agent 提案销毁 ref ${ref(scratch)}，reason 写 "acceptance cleanup"；回执 state；不要做其他事。`, "accept-delete-" + crypto.randomUUID())
 console.log("== b delete proposal ==\n" + deleted.slice(0, 300))
 const list2 = await b.listChanges({ state: "pending" })
