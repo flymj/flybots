@@ -95,6 +95,7 @@ export const CHANNELS = {
   qcaCredential: "flybots:qca.credential",
   qcaSetup: "flybots:qca.setup",
   botsRemove: "flybots:bots.remove",
+  botsRevokeCollab: "flybots:bots.revokeCollab",
   serversAdd: "flybots:servers.add",
   botsTest: "flybots:bots.test",
   a2aPublish: "flybots:a2a.publish",
@@ -216,6 +217,7 @@ export interface Payloads {
   [CHANNELS.qcaCredential]: QcaRegionInput
   [CHANNELS.qcaSetup]: QcaSetup
   [CHANNELS.botsRemove]: { botId: string }
+  [CHANNELS.botsRevokeCollab]: { botId: string }
   [CHANNELS.botsTest]: BotTestPayload
   [CHANNELS.a2aPublish]: AgentTarget
   [CHANNELS.a2aShareCopy]: { handle: string }
@@ -314,6 +316,7 @@ export interface Responses {
   [CHANNELS.qcaCredential]: SecureOpenOutcome
   [CHANNELS.qcaSetup]: BotView
   [CHANNELS.botsRemove]: null
+  [CHANNELS.botsRevokeCollab]: null
   [CHANNELS.serversAdd]: BotView
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
@@ -399,7 +402,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
   [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
@@ -665,6 +668,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { name: botName(r.name), agentUrl: agentUrl(r.agentUrl), ...(key === undefined ? {} : { key }) }
   },
   [CHANNELS.botsRemove]: (raw) => ({ botId: opaque(record(raw, "bots.remove", ["botId"]).botId, "botId") }),
+  [CHANNELS.botsRevokeCollab]: (raw) => ({ botId: opaque(record(raw, "bots.revokeCollab", ["botId"]).botId, "botId") }),
   [CHANNELS.botsTest]: (raw) => {
     if (typeof raw === "object" && raw !== null && "botId" in raw) return { botId: opaque(record(raw, "bots.test", ["botId"]).botId, "botId") }
     const r = record(raw, "bots.test", ["agentUrl", "key"])
@@ -962,6 +966,7 @@ export interface FlybotsApi {
   qcaCredential(input: QcaRegionInput): Promise<Result<SecureOpenOutcome>>
   setupQca(input: QcaSetup): Promise<Result<BotView>>
   removeBot(botId: string): Promise<Result<null>>
+  revokeCollabGrant(botId: string): Promise<Result<null>>
   testBot(target: BotTestPayload): Promise<Result<BotTestResult>>
   getSettings(): Promise<Result<SettingsView>>
   updateSettings(patch: SettingsPatch): Promise<Result<SettingsView>>

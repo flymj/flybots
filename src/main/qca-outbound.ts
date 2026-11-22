@@ -1,6 +1,7 @@
 import type { AgentBackend, QcaOutboundDelivery, QcaOutboundReport } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { isQcaCard } from "../shared/agent-url.ts"
 import type { BackendRegistry } from "./backends.ts"
+import type { CollabGrants } from "./collab-grants.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import { qcaApi } from "./qca.ts"
 import { runQcaForwardTurn } from "./qca-forward-turn.ts"
@@ -27,6 +28,7 @@ export class QcaOutboundWorker {
     registry: BackendRegistry; store: SettingsStore; keys: BotKeyStore
     ready: () => boolean
     confirm: (title: string, detail: string, button: string) => Promise<boolean>
+    grants: CollabGrants
   }) {}
 
   start(): void {
@@ -70,8 +72,20 @@ export class QcaOutboundWorker {
         const pending = (await backend.reviewQcaOutbound!())[0]
         if (pending) {
           this.#reviewing = true
-          const registered = rows.some(bot => bot.id === pending.target.agentId && bot.agentUrl === pending.target.cardUrl)
-          void (registered ? this.deps.confirm(`将协作消息发送给 ${pending.target.name || "Qoder"}？`, pending.message, "发送给 Qoder") : Promise.resolve(false))
+          const bot = rows.find(row => row.id === pending.target.agentId && row.agentUrl === pending.target.cardUrl)
+          const decide = async (): Promise<boolean> => {
+            if (bot === undefined) return false
+            if (this.deps.grants.has()) return true
+            const ok = await this.deps.confirm("授权 QCA ↔ VoxLoom 双向协作？",
+              `一次授权，长期有效（重启后不再询问），覆盖所有 QCA 连接与本机所有助手，不再逐条或逐助手询问：\n` +
+              `· 本机助手可向 QCA 连接发消息并接收其回复，QCA 也可调用本机助手。\n` +
+              `· 消息内容即助手能读到的内容，可能外发。可在 bot 管理页随时撤销。\n\n` +
+              `本次待发消息：\n${pending.message}`,
+              "授权协作")
+            if (ok) this.deps.grants.remember()
+            return ok
+          }
+          void decide()
             .then(approve => backend.decideQcaOutbound!({ deliveryId: pending.deliveryId, digest: pending.digest, approve }))
             .catch(() => undefined).finally(() => { this.#reviewing = false })
         }

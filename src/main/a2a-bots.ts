@@ -13,6 +13,7 @@ import type { AgentBackend, Meta } from "../../vendor/voxloom-agent-client/src/i
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import type { BotTestResult, BotView } from "../shared/model.ts"
 import type { Bot, BackendRegistry } from "./backends.ts"
+import type { CollabGrants } from "./collab-grants.ts"
 import { BotKeyStore, KEY_STORAGE_UNAVAILABLE, KeyStoreError } from "./key-store.ts"
 import { redact } from "./origin.ts"
 import type { Runs } from "./runs.ts"
@@ -102,6 +103,7 @@ const isKeyStoreError = (error: unknown): error is KeyStoreError => error instan
 export interface A2aBotDeps {
   manageQca?: (record: BotRecord, backend: AgentBackend) => AgentBackend
   keys: BotKeyStore
+  grants?: CollabGrants
   createBackend?: A2aBackendFactory
   fetch?: FetchLike
   headersMs?: number
@@ -147,7 +149,8 @@ export class A2aBot implements Bot {
 
   /** What is known without asking the bot: capabilities stay null until `describe()` has read its card. */
   summary(): BotView {
-    return { id: this.id, kind: this.kind, name: this.name, capabilities: null, removable: true, hasKey: this.#deps.keys.has(this.id), host: this.host }
+    return { id: this.id, kind: this.kind, name: this.name, capabilities: null, removable: true, hasKey: this.#deps.keys.has(this.id), host: this.host,
+      ...(this.#record.managedQca && this.#deps.grants?.has() === true ? { collabGrant: true } : {}) }
   }
 
   async describe(cachedOnly = false): Promise<BotView> {
@@ -249,6 +252,14 @@ export class BotsService {
   }
 
   keyStorageAvailable(): boolean { return this.#deps.keys.available() }
+
+  /** Whether the standing QCA <-> VoxLoom collaboration authorization is held (both directions, all assistants, until revoked). */
+  collabGrant(): boolean { return this.#deps.bot.grants?.has() === true }
+
+  revokeCollab(botId: string): void {
+    if (this.#deps.registry.get(botId) === undefined) throw new AgentApiError("not_found", "No such bot.", 404)
+    this.#deps.bot.grants?.revoke()
+  }
 
   add(input: { name: string; agentUrl: string; key?: string; pin?: string; managedQca?: true }): BotView {
     const { store, keys, registry } = this.#deps

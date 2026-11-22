@@ -331,6 +331,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }),
     [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => deps.bots.add(input)),
     [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { if (deps.servers?.has(botId) === true) await deps.servers.remove(botId); else deps.bots.remove(botId); return null }),
+    [CHANNELS.botsRevokeCollab]: handler(CHANNELS.botsRevokeCollab, async ({ botId }) => { deps.bots.revokeCollab(botId); return null }),
     [CHANNELS.botsTest]: handler(CHANNELS.botsTest, (target) => deps.bots.test(target)),
     [CHANNELS.agentExchanges]: handler(CHANNELS.agentExchanges, (ref) => registry.call("voxloom", async (backend) => {
       if (backend.agentExchanges === undefined || deps.keys.current()?.account.accountId !== ref.ownerAccountId) return []

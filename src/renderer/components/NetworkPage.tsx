@@ -231,6 +231,12 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
     await refreshBots()
   }
 
+  const revokeCollab = async (id: string): Promise<void> => {
+    const r = await window.flybots.revokeCollabGrant(id)
+    if (!r.ok) setListError(r.error)
+    await refreshBots()
+  }
+
   const revokeInvite = async (tokenId: string): Promise<void> => {
     setRevokingId(tokenId); setInvitesError(null)
     const r = await window.flybots.revokeA2aInvite("voxloom", tokenId)
@@ -436,6 +442,9 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
                 {describeCapabilities(bot) !== "" && <p className="muted">{describeCapabilities(bot)}</p>}
                 {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
                 {shown !== null && <p className={`note ${shown.tone === "bad" ? "warn" : ""}`} role="status">{shown.text}</p>}
+                {bot.collabGrant === true && (
+                  <p className="note" role="status">Collaboration authorized: QCA ↔ VoxLoom, all connections and local assistants, both directions, across restarts, without per-message confirmation. <button onClick={() => void revokeCollab(bot.id)}>Revoke authorization</button></p>
+                )}
                 {bot.removable && (
                   <div className="choices">
                     <button disabled={test === "running"} onClick={() => void testBot(bot.id)}>{test === "running" ? "Testing…" : "Test"}</button>

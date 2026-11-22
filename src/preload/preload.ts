@@ -32,6 +32,7 @@ const api: FlybotsApi = {
   qcaCredential: (input) => call(CHANNELS.qcaCredential, input),
   setupQca: (input) => call(CHANNELS.qcaSetup, input),
   removeBot: (botId) => call(CHANNELS.botsRemove, { botId }),
+  revokeCollabGrant: (botId) => call(CHANNELS.botsRevokeCollab, { botId }),
   testBot: (target) => call(CHANNELS.botsTest, target),
   getSettings: () => call(CHANNELS.settingsGet),
   updateSettings: (patch) => call(CHANNELS.settingsUpdate, patch),

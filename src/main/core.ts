@@ -1,4 +1,5 @@
 import { QcaOutboundWorker } from "./qca-outbound.ts"
+import { collabGrants } from "./collab-grants.ts"
 import { managedQcaBackend } from "./qca-collaboration.ts"
 // Assembles the Electron-free part of the main process: sidecar manager, key holder, backend registry, run streams and
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
@@ -85,15 +86,16 @@ export function createCore(options: CoreOptions): Core {
   const registry = new BackendRegistry([new LocalVoxloomBot({ sidecar, keys })])
   const runs = new Runs(registry, options.runs)
   const store = new SettingsStore(options.settingsIo ?? memorySettingsIo())
+  const grants = collabGrants(store)
   const keyStore = options.keyStore ?? new BotKeyStore("/nonexistent/bot-keys.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("unavailable") }, decryptString: () => { throw new Error("unavailable") } })
   const desktop = options.desktop ?? noDesktop
   const a2a = options.a2a ?? {}
   const bots = new BotsService({
     store, keys: keyStore, registry, runs,
-    bot: { keys: keyStore,
+    bot: { keys: keyStore, grants,
       ...(options.qcaHistory && desktop.confirmCloud ? { manageQca: (record, backend) => managedQcaBackend(record, backend, {
         registry, keys: keyStore, owner: () => keys.current()?.account.accountId,
-        confirm: desktop.confirmCloud!, history: options.qcaHistory!,
+        confirm: desktop.confirmCloud!, history: options.qcaHistory!, grants,
       }) } : {}), ...(a2a.createBackend === undefined ? {} : { createBackend: a2a.createBackend }), ...(a2a.fetch === undefined ? {} : { fetch: a2a.fetch }), ...(a2a.headersMs === undefined ? {} : { headersMs: a2a.headersMs }), ...(a2a.describeTimeoutMs === undefined ? {} : { describeTimeoutMs: a2a.describeTimeoutMs }), ...(a2a.describeTtlMs === undefined ? {} : { describeTtlMs: a2a.describeTtlMs }) },
     ...(a2a.timeoutMs === undefined ? {} : { test: { timeoutMs: a2a.timeoutMs } }),
   })
@@ -130,7 +132,7 @@ export function createCore(options: CoreOptions): Core {
     ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
   const cloudOutbound = desktop.confirmCloud ? new QcaOutboundWorker({
-    registry, store, keys: keyStore, confirm: desktop.confirmCloud,
+    registry, store, keys: keyStore, confirm: desktop.confirmCloud, grants,
     ready: () => sidecar.view.state === "running" || sidecar.view.state === "attached",
   }) : undefined
   cloudOutbound?.start()

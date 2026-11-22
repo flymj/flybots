@@ -133,6 +133,8 @@ export interface BotView {
   removable: boolean
   /** A key is stored for this bot (the key itself never leaves the main process). */
   hasKey: boolean
+  /** A standing collaboration authorization is held for this managed Qoder connection: both directions, until revoked. */
+  collabGrant?: boolean
   /** The host of a user-added bot's address (never the address itself). */
   host?: string
   /** Set for bots that run on a server the user added: the ssh destination. Their state is in `AppStatus.servers`. */

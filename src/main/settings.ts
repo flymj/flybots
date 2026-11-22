@@ -33,6 +33,8 @@ export interface Settings {
   onboarding: string[]
   /** The icon picked for an Agent, by `botId|agentRef`. This app's own decoration: safe to lose (the default icon shows). */
   agentIcons: Record<string, string>
+  /** Standing QCA <-> VoxLoom collaboration authorization (granted-at ms): one confirmation covers every managed Qoder connection and every local assistant, both directions, across restarts, until revoked. */
+  collabGrantAt?: number
   /** Proxy preference for VoxLoom (`system` inherits launch/shell env, `direct` strips proxy vars, `manual` sets them). */
   proxy?: ProxySettings
   /** Local A2A TLS listener preference (`enabled`, optional LAN/custom host, optional port). */
@@ -105,6 +107,10 @@ function parseAgentIcons(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(value).filter(([key, icon]) => key.length <= 400 && isAgentIcon(icon)).slice(-MAX_AGENT_ICONS)) as Record<string, string>
 }
 
+function parseCollabGrant(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
 function parseProxy(value: unknown): ProxySettings | undefined {
   const checked = checkProxySettings(value)
   return checked.ok ? checked.value : undefined
@@ -126,6 +132,8 @@ export function parseSettings(text: string | null): Settings {
   try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
   const record = isRecord(raw) ? raw : {}
   const out: Settings = { servers: parseServers(record.servers), bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons) }
+  const collabGrantAt = parseCollabGrant(record.collabGrantAt)
+  if (collabGrantAt !== undefined) out.collabGrantAt = collabGrantAt
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
   if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
   if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut

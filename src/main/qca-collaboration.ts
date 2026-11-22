@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { AgentApiError, type AgentBackend, type AgentRef, type LoggedRunEvent, type ManagedCloudBinding, type ManagedCloudOperation, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BackendRegistry } from "./backends.ts"
+import type { CollabGrants } from "./collab-grants.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import { qcaApi } from "./qca.ts"
 import { runQcaForwardTurn } from "./qca-forward-turn.ts"
@@ -20,8 +21,9 @@ export function managedQcaBackend(record: BotRecord, ordinary: AgentBackend, dep
   owner: () => string | undefined
   confirm: Confirm
   history: SettingsIo
+  grants: CollabGrants
 }): AgentBackend {
-  const { registry, keys, owner, confirm, history } = deps
+  const { registry, keys, owner, confirm, history, grants } = deps
   const live = new Map<string, LiveTurn>()
   const address = new URL(record.agentUrl)
   function saved(): SavedTurn[] {
@@ -85,11 +87,14 @@ export function managedQcaBackend(record: BotRecord, ordinary: AgentBackend, dep
             const tool = { ...parent, toolUseId: eventId }
             let reply = await local.invokeManagedCloudParent!({ ...tool, operation: operation as ManagedCloudOperation, args })
             if (reply.reason === "egress_approval_required") {
-              const pending = await local.reviewManagedCloudResult!(tool)
-              const excerpt = typeof pending.result_text === "string" ? pending.result_text : pending.question
-              if (typeof excerpt !== "string" || excerpt.length > 16_000 ||
-                  !await confirm("将助手答复发送给 Qoder？", excerpt, "发送给 Qoder")) {
-                return { text: "The user did not authorize sharing this result.", isError: true }
+              // A standing grant covers this destination; without one (revoked mid-turn) each result is approved separately.
+              if (!grants.has()) {
+                const pending = await local.reviewManagedCloudResult!(tool)
+                const excerpt = typeof pending.result_text === "string" ? pending.result_text : pending.question
+                if (typeof excerpt !== "string" || excerpt.length > 16_000 ||
+                    !await confirm("将助手答复发送给 Qoder？", excerpt, "发送给 Qoder")) {
+                  return { text: "The user did not authorize sharing this result.", isError: true }
+                }
               }
               signal.throwIfAborted()
               reply = await local.acceptManagedCloudResult!(tool)
@@ -135,8 +140,15 @@ export function managedQcaBackend(record: BotRecord, ordinary: AgentBackend, dep
       const workspaceId = owner()
       const peers = directory.filter(agent => workspaceId && agent.ownerAccountId === workspaceId && agent.kind === "local" && agent.enabled && agent.callable.submitTask).slice(0, 32)
       if (!workspaceId || !peers.length) throw unavailable("Enable an owned VoxLoom assistant before starting collaboration.")
-      if (!await confirm("允许这轮 Qoder 对话联系本机助手？", peers.map(agent => agent.name).join("\n"), "开始协作")) {
-        throw new AgentApiError("invalid_request", "Qoder collaboration was cancelled.", 0)
+      if (!grants.has()) {
+        const authorized = await confirm("授权 QCA ↔ VoxLoom 双向协作？",
+          `一次授权，长期有效（重启后不再询问），覆盖所有 QCA 连接与本机所有助手，不再逐条或逐助手询问：\n` +
+          `· 已连接的 QCA 助手与本机助手可互相调用、互发消息。\n` +
+          `· 助手答复与消息内容（即助手能读到的内容）可能外发到对应 Qoder 连接。\n` +
+          `· 可在 bot 管理页随时撤销。\n本次可调用的本机助手：\n${peers.map(agent => agent.name).join("\n")}`,
+          "授权协作")
+        if (!authorized) throw new AgentApiError("invalid_request", "Qoder collaboration was cancelled.", 0)
+        grants.remember()
       }
       if (input.conversation && [...live.values()].some(turn => turn.row.run.conversation === input.conversation && turn.row.run.status === "running")) {
         throw new AgentApiError("conversation_busy", "Wait for the current Qoder turn to finish.", 409)
