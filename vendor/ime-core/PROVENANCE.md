@@ -2,9 +2,9 @@
 
 Source: Aerie (`../aerie`), `packages/ime-core` and `packaging/{pinyin,wubi}`.
 
-Source commit: 8c5b1441500d0c4c6787b5599f6261c9420988da
+Source commit: 0d3caaa9e6a9ebbe29ed31b5a9c586116cd19f1a
 
-Vendored on: 2026-11-18
+Vendored on: 2026-11-23
 
 The engine in `src/` is byte-identical to the source except for one added first line, `// @ts-nocheck`, because
 Flybots' renderer enables `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes`, which Aerie's package does not.
