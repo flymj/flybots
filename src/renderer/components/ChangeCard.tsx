@@ -1,7 +1,7 @@
-import type { ChangeItemView } from "../../shared/model.ts"
+import type { ApprovalDecision, ChangeItemView, StandingScopeView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import { canAskAgain } from "../state/onboarding.ts"
-import { cardKind, formatExpiry, NEEDS_INPUT_SECURE_TEXT, NEEDS_INPUT_TEXT, settledState, settledText, type ChangeEntry } from "../state/changes.ts"
+import { cardKind, formatExpiry, NEEDS_INPUT_SECURE_TEXT, NEEDS_INPUT_TEXT, settledState, settledText, standingOffer, type ChangeEntry } from "../state/changes.ts"
 
 export interface ChangeCardOAuthUi {
   byServer: Readonly<Record<string, McpOAuthEntry>>
@@ -10,7 +10,7 @@ export interface ChangeCardOAuthUi {
 }
 
 export interface ChangeCardActions {
-  decide(entry: ChangeEntry, decision: "approve" | "reject"): void
+  decide(entry: ChangeEntry, decision: ApprovalDecision): void
   undo(entry: ChangeEntry): void
   dismissNotice(entry: ChangeEntry): void
   /** Opens the secure-input window for a Change that needs a value. Absent where the server cannot take one in Flybots (then the card only explains). */
@@ -62,6 +62,15 @@ function OAuthActionBar({ serverId, oauth }: { serverId: string; oauth: ChangeCa
 
 const ACTION_WORD: Record<ChangeItemView["action"], string> = { set: "Set", add: "Add", change: "Change", remove: "Remove" }
 
+/** Exactly what "always" would cover, and where it is undone (design D5). Shown before the owner chooses the third action. */
+export function StandingScopeLine({ scope }: { scope: StandingScopeView }) {
+  return (
+    <p className="muted standing-scope">
+      Always allow <code>{scope.toolClass}</code> ({scope.label}) for {scope.agentName ?? scope.agentId} only. Revoke any time in Settings → Standing approvals.
+    </p>
+  )
+}
+
 /** One item: what it is, and its before and after. Everything is text (React escapes it); the full value is shown where the server sent one. */
 function Item({ item }: { item: ChangeItemView }) {
   const full = item.text !== undefined && item.text !== item.after
@@ -90,20 +99,25 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
   const from = change.origin === "model" ? "Proposed by the Agent" : "Started from Flybots"
   const title = kind === "receipt" ? "Applied" : kind === "confirm" ? "Needs your approval" : kind === "needs_input" ? "Needs input" : null
   const settled = kind === "settled" ? settledText(settledState(change, now)) : null
+  const standing = kind === "confirm" ? standingOffer(change) : null
   return (
     <div className={`card change change-${kind}`} role="group" aria-label={`Change: ${change.summary}`} data-change-id={change.changeId} data-change-kind={kind}>
       <p className="card-title">{settled !== null ? settled.title : title}<span className="chip">{from}</span></p>
       <p className="card-text">{change.summary}</p>
       <ChangeItems items={change.items} />
       {notice !== null && (
-        <p className={`note warn`} role="alert">{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></p>
+        <p className={notice.kind === "standing" ? "note" : "note warn"} role={notice.kind === "standing" ? "status" : "alert"}>{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></p>
       )}
       {kind === "confirm" && (
         <>
           <p className="muted">{formatExpiry(change.expiresAt, now)}</p>
+          {standing !== null && <StandingScopeLine scope={standing} />}
           <div className="choices">
             <button className="primary" disabled={busy !== null} onClick={() => actions.decide(entry, "approve")}>{busy === "approve" ? "Approving…" : "Approve"}</button>
             <button disabled={busy !== null} onClick={() => actions.decide(entry, "reject")}>{busy === "reject" ? "Rejecting…" : "Reject"}</button>
+            {standing !== null && (
+              <button disabled={busy !== null} title="批准并以后同类自动批准" onClick={() => actions.decide(entry, "approve_always")}>{busy === "approve_always" ? "Approving…" : "Approve & always allow this kind"}</button>
+            )}
           </div>
         </>
       )}
@@ -169,7 +183,7 @@ export function ChangeTrace({ entry, now, actions }: { entry: ChangeEntry; now: 
       )}
       {askable && <button className="quiet" disabled={actions.canAskAgain === false} title={actions.canAskAgain === false ? "Wait for the current answer to finish." : undefined} onClick={() => actions.askAgain!(entry)}>Ask again</button>}
       {details.map((line, index) => <span className="change-trace-detail" key={index}>{line}</span>)}
-      {notice !== null && <span className="change-trace-detail warn" role="alert">{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></span>}
+      {notice !== null && <span className={notice.kind === "standing" ? "change-trace-detail" : "change-trace-detail warn"} role={notice.kind === "standing" ? "status" : "alert"}>{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></span>}
     </div>
   )
 }

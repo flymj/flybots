@@ -10,7 +10,7 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settin
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -128,6 +128,9 @@ export const CHANNELS = {
   changesGet: "flybots:changes.get",
   changesDecide: "flybots:changes.decide",
   changesUndo: "flybots:changes.undo",
+  standingList: "flybots:standing.list",
+  standingRevoke: "flybots:standing.revoke",
+  standingSetTtl: "flybots:standing.setTtl",
   agentsCreate: "flybots:agents.create",
   agentsAttachSkills: "flybots:agents.attachSkills",
   agentsSetIcon: "flybots:agents.setIcon",
@@ -199,7 +202,7 @@ export interface Payloads {
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
   [CHANNELS.runsSteer]: { botId: string; runId: string; inputId: string; message: string }
-  [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: "approve" | "reject" }
+  [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: ApprovalDecision }
   [CHANNELS.runsCancel]: { botId: string; runId: string }
   /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
@@ -244,8 +247,13 @@ export interface Payloads {
   [CHANNELS.bundlesImportCancel]: { handle: string }
   [CHANNELS.changesList]: { botId: string; state?: ChangeStateName }
   [CHANNELS.changesGet]: { botId: string; changeId: string }
-  [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: "approve" | "reject"; digest: string }
+  [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: ApprovalDecision; digest: string }
   [CHANNELS.changesUndo]: { botId: string; changeId: string }
+  /** Standing approvals (design D5). The page names a bot and an approval id, never a control tool; main forwards to VoxLoom. */
+  [CHANNELS.standingList]: { botId: string }
+  [CHANNELS.standingRevoke]: { botId: string; approvalId: string }
+  /** `ttlSeconds`: how long the standing approval lasts from now; null removes the expiry (until revoked). */
+  [CHANNELS.standingSetTtl]: { botId: string; approvalId: string; ttlSeconds: number | null }
   /** `skills`: the names the dialog showed and the user left ticked. `submission`: the dialog's id for this Create; a retry of the same submission reuses the creation (no second Agent). */
   [CHANNELS.agentsCreate]: NewAgentPayload
   /** The second step again for an Agent that exists without its skills. */
@@ -344,6 +352,9 @@ export interface Responses {
   [CHANNELS.changesGet]: ChangeView
   [CHANNELS.changesDecide]: ChangeActionOutcome
   [CHANNELS.changesUndo]: ChangeActionOutcome
+  [CHANNELS.standingList]: StandingListOutcome
+  [CHANNELS.standingRevoke]: StandingListOutcome
+  [CHANNELS.standingSetTtl]: StandingListOutcome
   [CHANNELS.agentsCreate]: NewAgentOutcome
   [CHANNELS.agentsAttachSkills]: NewAgentOutcome
   [CHANNELS.agentsSetIcon]: null
@@ -401,6 +412,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
   // Configuration Changes are listed, decided and undone in the chat window only: the quick-ask window never asks for management, so it has none to show and no way to decide one.
   [CHANNELS.changesList]: MAIN, [CHANNELS.changesGet]: MAIN, [CHANNELS.changesDecide]: MAIN, [CHANNELS.changesUndo]: MAIN,
+  // Standing approvals are managed in the chat window's Settings only.
+  [CHANNELS.standingList]: MAIN, [CHANNELS.standingRevoke]: MAIN, [CHANNELS.standingSetTtl]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
   [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
@@ -616,7 +629,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.runsApprove]: (raw) => {
     const r = record(raw, "runs.approve", ["botId", "runId", "approvalId", "expectedRevision", "decision"])
-    if (r.decision !== "approve" && r.decision !== "reject") throw new IpcValidationError("decision must be approve or reject")
+    if (r.decision !== "approve" && r.decision !== "reject" && r.decision !== "approve_always") throw new IpcValidationError("decision must be approve, reject or approve_always")
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), approvalId: opaque(r.approvalId, "approvalId"), expectedRevision: revision(r.expectedRevision), decision: r.decision }
   },
   [CHANNELS.runsCancel]: (raw) => { const r = record(raw, "runs.cancel", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
@@ -791,10 +804,18 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.changesGet]: (raw) => { const r = record(raw, "changes.get", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.changesDecide]: (raw) => {
     const r = record(raw, "changes.decide", ["botId", "changeId", "decision", "digest"])
-    if (r.decision !== "approve" && r.decision !== "reject") throw new IpcValidationError("decision must be approve or reject")
+    if (r.decision !== "approve" && r.decision !== "reject" && r.decision !== "approve_always") throw new IpcValidationError("decision must be approve, reject or approve_always")
     return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId"), decision: r.decision, digest: pattern(r.digest, "digest", CHANGE_DIGEST) }
   },
   [CHANNELS.changesUndo]: (raw) => { const r = record(raw, "changes.undo", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
+  [CHANNELS.standingList]: (raw) => { const r = record(raw, "standing.list", ["botId"]); return { botId: opaque(r.botId, "botId") } },
+  [CHANNELS.standingRevoke]: (raw) => { const r = record(raw, "standing.revoke", ["botId", "approvalId"]); return { botId: opaque(r.botId, "botId"), approvalId: opaque(r.approvalId, "approvalId") } },
+  [CHANNELS.standingSetTtl]: (raw) => {
+    const r = record(raw, "standing.setTtl", ["botId", "approvalId", "ttlSeconds"])
+    // A minute to a year: bounded, whole seconds, or null for "until revoked".
+    if (r.ttlSeconds !== null && (typeof r.ttlSeconds !== "number" || !Number.isSafeInteger(r.ttlSeconds) || r.ttlSeconds < 60 || r.ttlSeconds > 31_622_400)) throw new IpcValidationError("ttlSeconds must be null or whole seconds between 60 and 31622400")
+    return { botId: opaque(r.botId, "botId"), approvalId: opaque(r.approvalId, "approvalId"), ttlSeconds: r.ttlSeconds }
+  },
   [CHANNELS.agentsCreate]: (raw) => {
     const r = record(raw, "agents.create", ["botId", "submission", "name", "purpose", "skills", "model", "thinkingEffort"])
     const name = text(r.name, "name", 120).replace(/\s+/gu, " ").trim()
@@ -936,7 +957,7 @@ export interface FlybotsApi {
   attachRun(botId: string, runId: string): Promise<Result<null>>
   reply(botId: string, runId: string, input: { expectedRevision: number; message: string }): Promise<Result<RunViewModel>>
   steer(botId: string, runId: string, input: { inputId: string; message: string }): Promise<Result<Responses[typeof CHANNELS.runsSteer]>>
-  approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: "approve" | "reject" }): Promise<Result<RunViewModel>>
+  approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: ApprovalDecision }): Promise<Result<RunViewModel>>
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
@@ -986,9 +1007,14 @@ export interface FlybotsApi {
   /** Configuration Changes of a VoxLoom bot (revision 4). `state` defaults to what is waiting. The page never names a tool or passes arguments. */
   changes(botId: string, state?: ChangeStateName): Promise<Result<ChangeView[]>>
   change(botId: string, changeId: string): Promise<Result<ChangeView>>
-  /** `digest` is the one the card showed; the server refuses a decision on anything else (the outcome then carries the current Change). */
-  decideChange(botId: string, changeId: string, input: { decision: "approve" | "reject"; digest: string }): Promise<Result<ChangeActionOutcome>>
+  /** `digest` is the one the card showed; the server refuses a decision on anything else (the outcome then carries the current Change). `approve_always` also asks for a standing approval of the shown scope (design D5). */
+  decideChange(botId: string, changeId: string, input: { decision: ApprovalDecision; digest: string }): Promise<Result<ChangeActionOutcome>>
   undoChange(botId: string, changeId: string): Promise<Result<ChangeActionOutcome>>
+  /** Standing approvals of a VoxLoom bot (design D5): listed, revoked and given an expiry in Settings. The page never names a control tool. */
+  listStandingApprovals(botId: string): Promise<Result<StandingListOutcome>>
+  revokeStandingApproval(botId: string, approvalId: string): Promise<Result<StandingListOutcome>>
+  /** `ttlSeconds`: whole seconds from now (60 to a year), or null for "until revoked". The answer is the list as it stands after. */
+  setStandingApprovalTtl(botId: string, approvalId: string, ttlSeconds: number | null): Promise<Result<StandingListOutcome>>
   /** Which conversations have their management switch off (a per-viewer convenience; default on). */
   /** Creates an Agent (a starter persona is built in the main process) and, when skills are named, attaches them. A failure before the Agent exists is an error and nothing was created. */
   createAgent(input: NewAgentPayload): Promise<Result<NewAgentOutcome>>

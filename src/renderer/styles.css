@@ -303,6 +303,19 @@ span.header-icon { border: 1px solid transparent; }
 .cap-schedules { margin: 4px 0 0; padding-left: 18px; width: 100%; }
 .cap-schedules li + li { margin-top: 4px; }
 
+/* Standing approvals (design D5): the scope line on a card, and the dense list in Settings. */
+.standing-scope { font-size: 12.5px; }
+.standing-scope code { font: 12px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }
+.standing-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.standing-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 0; font-size: 13px; }
+.standing-list li + li { border-top: 1px solid var(--line); }
+.standing-list li.standing-revoked { opacity: .55; }
+.standing-list li.standing-revoked code, .standing-list li.standing-revoked .standing-agent { text-decoration: line-through; }
+.standing-list .standing-agent { font-weight: 600; }
+.standing-list code { font: 12px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }
+.standing-list .standing-meta { color: var(--muted); font-size: 12.5px; }
+.standing-list select { width: auto; max-width: 190px; padding: 2px 6px; font-size: 12.5px; margin-left: auto; }
+
 /* Qoder setup, shared by chat and the import dialog. */
 .modal:has(.qca-form) { width: min(490px, 100%); padding: 22px 24px 18px; border-radius: 16px; }
 .modal:has(.qca-form) h2 { font-size: 20px; margin-bottom: 16px; }

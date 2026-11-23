@@ -12,8 +12,25 @@
 import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem, RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { runChannel } from "../shared/ipc.ts"
 import type { IpcError, RunStreamMessage, RunViewModel } from "../shared/model.ts"
+import { standingViewOf } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
-import { toIpcError, toRunView } from "./project.ts"
+import { changeAgentOf, toIpcError, toRunView } from "./project.ts"
+
+/**
+ * Adds the standing-approval scope (design D5) to a projected run view, from the server's own records: only where the
+ * server wrote `standingEligible`/`standingScope` and the class is not destructive. The projection whitelist stays as it is.
+ */
+export function withStanding(view: RunViewModel, run: RunView): RunViewModel {
+  const agent = typeof run.agent?.ownerAccountId === "string" && typeof run.agent?.agentId === "string" ? { ownerAccountId: run.agent.ownerAccountId, agentId: run.agent.agentId } : null
+  const rawApprovals = new Map<string, Record<string, unknown>>()
+  for (const list of [run.approvals, run.selfApprovals, run.mcpApprovals]) for (const item of list ?? []) rawApprovals.set(item.approvalId, item)
+  const rawChanges = new Map((run.changes ?? []).map((change) => [change.changeId, change]))
+  return {
+    ...view,
+    approvals: view.approvals.map((item) => { const raw = rawApprovals.get(item.approvalId); return raw === undefined ? item : { ...item, ...standingViewOf(raw, agent) } }),
+    changes: view.changes.map((item) => { const raw = rawChanges.get(item.changeId); return raw === undefined ? item : { ...item, ...standingViewOf(raw as unknown as Record<string, unknown>, changeAgentOf(raw)) } }),
+  }
+}
 
 export interface RunSink {
   /** Delivers a message on a channel; false when the receiver is gone. */
@@ -171,7 +188,7 @@ export class Runs {
 
   /** The run as the UI shows it: whether its host approvals can be decided here depends on what the server advertises. */
   async #view(botId: string, run: RunView): Promise<RunViewModel> {
-    return toRunView(run, await this.#registry.features(botId))
+    return withStanding(toRunView(run, await this.#registry.features(botId)), run)
   }
 
   /** The stream is over: free it. A retained log lingers briefly so a subscriber arriving now still gets the replay. */

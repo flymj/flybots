@@ -262,6 +262,73 @@ export interface ApprovalView {
   /** The approval's own CAS revision: a host approval is decided with it, not with the run's (`hostApprovals`). */
   revision?: number
   detail?: ApprovalDetail
+  /** The server marked this kind standing-eligible (design D5); the scope says exactly what "always" would cover. Absent: no standing offer. */
+  standingEligible?: true
+  standingScope?: StandingScopeView
+}
+
+// ---------------------------------------------------------------- standing approvals (design D5)
+
+/** `approve_always` approves this one item AND asks the backend for a standing approval of its (agent, tool-class) scope. */
+export type ApprovalDecision = "approve" | "reject" | "approve_always"
+
+/** Exactly what a standing approval covers: one Agent and one class of tool. Shown on the card before the owner chooses "always". */
+export interface StandingScopeView {
+  ownerAccountId: string
+  agentId: string
+  agentName: string | null
+  toolClass: string
+  label: string
+}
+
+/** A standing approval as Settings lists it: who, what class, when it was granted, and when it lapses (null: until revoked). */
+export interface StandingApprovalView {
+  approvalId: string
+  ownerAccountId: string
+  agentId: string
+  agentName: string | null
+  toolClass: string
+  label: string
+  createdAt: number
+  expiresAt: number | null
+  /** When the owner revoked it; null while active. Revoked rows are history, never re-granted by an expiry edit. */
+  revokedAt: number | null
+}
+
+export type StandingListOutcome =
+  | { status: "ok"; approvals: StandingApprovalView[] }
+  | { status: "unsupported"; reason: string }
+
+/** What asking the backend for the standing rule did. A failure never hides the change that was already approved. */
+export type StandingSetOutcome =
+  | { status: "created"; scope: StandingScopeView }
+  | { status: "failed"; message: string }
+
+/** Classes that must never become standing approvals (design D5), whatever a server marks. One-off installs stay one-off too. */
+const STANDING_DENIED = new Set(["delete_agent", "forget_memory", "remove_library_skill", "install_library_skill", "revoke_a2a_invite", "connect_account", "disconnect_account", "update_model_provider", "rotate_model_provider_key", "remove_model_provider"])
+export function standingClassDenied(toolClass: string): boolean {
+  const name = toolClass.startsWith("voxloom_admin.") ? toolClass.slice("voxloom_admin.".length) : toolClass
+  return STANDING_DENIED.has(name) || /(^|[_\-.])(delete|remove|revoke|forget|publish|credential|audience|disconnect)([_\-.]|$)/.test(name)
+}
+
+/**
+ * The standing fields a view may carry, from the server's own record. Integration point (D5): VoxLoom writes
+ * `standingEligible: true` and `standingScope: { toolClass, label?, agentName? }` on eligible Change/approval records;
+ * without both, and without an Agent to scope to, nothing crosses. Destructive classes never cross.
+ */
+export function standingViewOf(raw: Record<string, unknown>, agent: { ownerAccountId: string; agentId: string } | null): { standingEligible?: true; standingScope?: StandingScopeView } {
+  if (raw.standingEligible !== true || agent === null) return {}
+  // The record's own tool is checked too: a destructive action never crosses as eligible, whatever its scope claims.
+  if (typeof raw.tool === "string" && standingClassDenied(raw.tool)) return {}
+  const scope = raw.standingScope
+  if (typeof scope !== "object" || scope === null) return {}
+  const record = scope as Record<string, unknown>
+  const toolClass = typeof record.toolClass === "string" ? record.toolClass.trim() : ""
+  if (toolClass === "" || toolClass.length > 120 || standingClassDenied(toolClass)) return {}
+  // The canonical scope also carries the record's own tool; check it too so a destructive tool never crosses via scope alone.
+  if (typeof record.tool === "string" && standingClassDenied(record.tool)) return {}
+  const named = (value: unknown): string | null => (typeof value === "string" && value.trim() !== "" ? value.trim().slice(0, 200) : null)
+  return { standingEligible: true, standingScope: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, agentName: named(record.agentName) ?? named(raw.agentName), toolClass, label: named(record.label) ?? toolClass } }
 }
 
 // ---------------------------------------------------------------- Changes (Agent API revision 4)
@@ -301,11 +368,14 @@ export interface ChangeView {
   failureCode?: string
   /** Set in main process when this Change created or references an OAuth MCP server that can be authorized in browser. */
   oauthServerId?: string
+  /** The server marked this kind standing-eligible (design D5); the scope says exactly what "always" would cover. Absent: no standing offer. */
+  standingEligible?: true
+  standingScope?: StandingScopeView
 }
 
 /** What a decision or an undo did. `refreshed`: the server refused it because the Change had moved on; here is its current state, nothing was applied. */
 export type ChangeActionOutcome =
-  | { status: "done"; change: ChangeView }
+  | { status: "done"; change: ChangeView; /** Present only for `approve_always`: what creating the standing rule did. */ standing?: StandingSetOutcome }
   | { status: "refreshed"; reason: "confirmation_mismatch" | "revision_conflict"; change: ChangeView }
 
 // ---------------------------------------------------------------- management
@@ -329,6 +399,8 @@ export interface RunViewModel {
   /** The Changes this run's model proposed (revision 4). Empty on an older server. */
   changes: ChangeView[]
   completedAt?: number
+  /** Present after an `approve_always` decision: what creating the standing rule did (design D5). */
+  standing?: StandingSetOutcome
 }
 
 /** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */

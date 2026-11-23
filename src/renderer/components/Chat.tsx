@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react"
-import type { AppStatus, AgentExchangeView } from "../../shared/model.ts"
+import type { AppStatus, AgentExchangeView, ApprovalDecision } from "../../shared/model.ts"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import type { DisplayBlock } from "../state/answer-stream.ts"
 import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
 import { useNow } from "../hooks/use-now.ts"
-import { entryFor, cardKind, needsAnswer, type ChangesState } from "../state/changes.ts"
+import { entryFor, cardKind, needsAnswer, standingCreatedText, standingFailedText, type ChangesState } from "../state/changes.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, ChangeTrace, type ChangeCardActions } from "./ChangeCard.tsx"
 import { Markdown } from "./Markdown.tsx"
@@ -18,7 +18,7 @@ import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-group
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
   loadApprovals(turn: Turn): void
-  decide(turn: Turn, approvalId: string, decision: "approve" | "reject"): Promise<{ consoleOnly: boolean }>
+  decide(turn: Turn, approvalId: string, decision: ApprovalDecision): Promise<{ consoleOnly: boolean }>
   reload(): void
   openInFlybots(): void
 }
@@ -146,6 +146,10 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
         <ApprovalCard run={turn.run} busy={busy}
           onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision) => actions.decide(turn, id, decision)} />
       )}
+      {/* What an approve_always decision did beyond this one approval (design D5): said plainly, with the way out. */}
+      {turn.run?.standing !== undefined && (turn.run.standing.status === "created"
+        ? <p className="note" role="status">{standingCreatedText(turn.run.standing.scope)}</p>
+        : <p className="note warn" role="alert">{standingFailedText(turn.run.standing.message)}</p>)}
       {turn.status === "cancelled" && <p className="note">{turn.run?.resultText ? "Interrupted." : "Cancelled."}</p>}
       {failure !== null && (
         <div className="card failure" role="alert"><p className="card-text">{failure.title}</p>{failure.fix !== undefined && <pre className="command">{failure.fix}</pre>}</div>

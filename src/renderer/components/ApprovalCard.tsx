@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react"
-import type { ApprovalDetail, RunViewModel } from "../../shared/model.ts"
+import type { ApprovalDecision, ApprovalDetail, RunViewModel } from "../../shared/model.ts"
+import { approvalStandingOffer } from "../state/changes.ts"
+import { StandingScopeLine } from "./ChangeCard.tsx"
 
 interface Props {
   run: RunViewModel | null
   busy: boolean
   /** Fetches the run's current view (the list of pending approvals). Called once when the card appears. */
   onNeedView(): void
-  onDecide(approvalId: string, decision: "approve" | "reject"): Promise<{ consoleOnly: boolean }>
+  onDecide(approvalId: string, decision: ApprovalDecision): Promise<{ consoleOnly: boolean }>
 }
 
 const LEVEL: Record<"write" | "high", string> = { write: "Changes data", high: "High impact" }
@@ -46,17 +48,24 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide }: Props) {
   return (
     <div className="card approval" role="group" aria-label="Approval needed">
       <p className="card-title">The Agent needs your approval</p>
-      {decidable.map((item) => (
-        <div className="approval-item" key={item.approvalId}>
-          {item.target !== undefined && <p className="card-text">{item.target}</p>}
-          {item.effect !== undefined && <p className="muted">{item.effect}</p>}
-          {item.detail !== undefined && <Detail detail={item.detail} />}
-          <div className="choices">
-            <button className="primary" disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "approve")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Approve</button>
-            <button disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "reject")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Reject</button>
+      {decidable.map((item) => {
+        const standing = approvalStandingOffer(item)
+        return (
+          <div className="approval-item" key={item.approvalId}>
+            {item.target !== undefined && <p className="card-text">{item.target}</p>}
+            {item.effect !== undefined && <p className="muted">{item.effect}</p>}
+            {item.detail !== undefined && <Detail detail={item.detail} />}
+            {standing !== null && <StandingScopeLine scope={standing} />}
+            <div className="choices">
+              <button className="primary" disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "approve")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Approve</button>
+              <button disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "reject")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Reject</button>
+              {standing !== null && (
+                <button disabled={busy} title="批准并以后同类自动批准" onClick={async () => { if ((await onDecide(item.approvalId, "approve_always")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Approve &amp; always allow this kind</button>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
       {(consoleOnly.length > 0 || run.approvals.length === 0) && (
         <div className="approval-item">
           {consoleOnly.map((item) => <p className="card-text" key={item.approvalId}>{item.target ?? item.effect ?? "An approval"}</p>)}

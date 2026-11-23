@@ -1,6 +1,7 @@
 // The Change card's state and the inbox, as pure functions (tested without a DOM). A Change is shown from its structured
 // fields only (design D9); the reducer holds what the server last said about each one and what the user is doing to it.
-import type { ChangeActionOutcome, ChangeView, IpcError } from "../../shared/model.ts"
+import type { ApprovalView, ChangeActionOutcome, ChangeView, IpcError, StandingScopeView } from "../../shared/model.ts"
+import { standingClassDenied } from "../../shared/model.ts"
 
 /** What the card looks like. `needs_input` is a typed place for Changes with `fields`: this version cannot collect them (F5). */
 export type ChangeCardKind = "receipt" | "confirm" | "needs_input" | "settled"
@@ -52,10 +53,33 @@ export function formatExpiry(expiresAt: number, now: number): string {
   return `Expires at ${at} (in ${minutes} min)`
 }
 
+// ---------------------------------------------------------------- standing approvals (design D5)
+
+/** The exact scope the third action ("Approve & always allow this kind") would cover, or null when it must not be offered. */
+export function standingOffer(change: ChangeView): StandingScopeView | null {
+  if (change.state !== "pending" || change.fields.length > 0 || change.standingEligible !== true) return null
+  const scope = change.standingScope
+  return scope === undefined || standingClassDenied(scope.toolClass) ? null : scope
+}
+
+/** The same offer for a host approval; a console-only one cannot be decided here at all. */
+export function approvalStandingOffer(item: ApprovalView): StandingScopeView | null {
+  if (item.consoleOnly || item.standingEligible !== true) return null
+  const scope = item.standingScope
+  return scope === undefined || standingClassDenied(scope.toolClass) ? null : scope
+}
+
+/** What the card says after the standing rule was created: the scope, and where it is undone. */
+export const standingCreatedText = (scope: StandingScopeView): string =>
+  `From now on, ${scope.toolClass} for ${scope.agentName ?? scope.agentId} is approved automatically. Revoke it any time in Settings → Standing approvals.`
+/** What it says when the rule could not be created: the change itself was approved, and the way out. */
+export const standingFailedText = (message: string): string =>
+  `This one was approved, but the always-allow rule was not created: ${message} Approve each one for now, or try again.`
+
 // ---------------------------------------------------------------- state
 
-export type ChangeBusy = "approve" | "reject" | "undo"
-export type ChangeNotice = { kind: "digest_changed" | "moved" | "error"; text: string }
+export type ChangeBusy = "approve" | "reject" | "approve_always" | "undo"
+export type ChangeNotice = { kind: "digest_changed" | "moved" | "error" | "standing" | "standing_failed"; text: string }
 export interface ChangeEntry { change: ChangeView; busy: ChangeBusy | null; notice: ChangeNotice | null }
 
 export interface ChangesState {
@@ -138,6 +162,12 @@ export function changesReducer(state: ChangesState, action: ChangesAction): Chan
           : undoing
             ? { kind: "moved", text: "This cannot be undone any more: the Agent has changed since. Nothing was changed." }
             : { kind: "moved", text: "The Agent changed in the meantime, so the decision was not applied. This is how the Change stands now." }
+      }
+      // approve_always: say what creating the standing rule did (design D5). A failure never hides the applied Change.
+      if (outcome.status === "done" && outcome.standing !== undefined) {
+        notice = outcome.standing.status === "created"
+          ? { kind: "standing", text: standingCreatedText(outcome.standing.scope) }
+          : { kind: "standing_failed", text: standingFailedText(outcome.standing.message) }
       }
       // The server's answer replaces what was shown, whatever its state: this is what it says now.
       const entries = { ...state.entries, [action.id]: { change: outcome.change, busy: null, notice } }

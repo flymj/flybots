@@ -2,12 +2,13 @@
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
 import { isIPv4, isIPv6 } from "node:net"
-import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, type AgentBackend, type ChangeInfo, type RunContextItem } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
-import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView } from "../shared/model.ts"
+import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView, RunViewModel, StandingApprovalView, StandingListOutcome, StandingScopeView, StandingSetOutcome } from "../shared/model.ts"
+import { standingViewOf } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
@@ -24,6 +25,7 @@ import { MAX_AGENT_ICONS, MAX_ONBOARDING } from "./settings.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
 import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
+import { withStanding } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
 import { discoverStoredProvider, listProviders, removeProvider, ROTATE_PROVIDER_KEY_TOOL, rotateProviderKey, updateProvider } from "./provider-admin.ts"
 import { ModelCatalog, setAgentEffort, setAgentModel, setDefaultModel } from "./model-catalog.ts"
@@ -192,11 +194,94 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   }
   /** A Change the server no longer holds (decided and aged out, or VoxLoom restarted): said plainly, with what to do. */
   const goneIfMissing = (error: unknown): unknown => (error instanceof AgentApiError && error.code === "not_found" ? new AgentApiError("not_found", "VoxLoom no longer has this Change (it expired, or VoxLoom restarted). Ask the Agent again if you still want it.", 404) : error)
+  /** A Change as the card shows it, with the standing scope where the server marked one (design D5). */
+  const changeViewOf = (raw: ChangeInfo, reading: ItemReading): ChangeView => ({ ...toChangeView(raw, reading), ...standingViewOf(raw as unknown as Record<string, unknown>, changeAgentOf(raw)) })
   /** The server refused because the Change moved on: fetch what it is now, so the card can show it. Nothing was applied. */
   const refreshed = async (backend: ChangesBackend, changeId: string, reason: "confirmation_mismatch" | "revision_conflict", reading: ItemReading): Promise<ChangeActionOutcome> =>
-    ({ status: "refreshed", reason, change: toChangeView(await backend.getChange(changeId), reading) })
+    ({ status: "refreshed", reason, change: changeViewOf(await backend.getChange(changeId), reading) })
   const moved = (error: unknown): "confirmation_mismatch" | "revision_conflict" | null =>
     error instanceof AgentApiError && (error.code === "confirmation_mismatch" || error.code === "revision_conflict") ? error.code : null
+
+  // ---------------------------------------------------------------- standing approvals (design D5)
+  // Integration point: VoxLoom implements these three control tools; Flybots reaches them through the generic
+  // catalog-invoke path (`createChange`, POST /changes) — the same mechanism provider administration uses.
+  const LIST_STANDING_TOOL = "list_standing_approvals"
+  const SET_STANDING_TOOL = "set_standing_approval"
+  const REVOKE_STANDING_TOOL = "revoke_standing_approval"
+  const NO_STANDING = "This VoxLoom does not have standing approvals yet; update it (voxloom update), then reopen this page."
+  const NOT_VOXLOOM_STANDING = "Standing approvals are only available for VoxLoom bots."
+
+  /**
+   * Invokes one standing-approval control tool. The owner's click in Flybots is the confirmation: a confirm-tier
+   * proposal is approved here only when it is exactly the tool asked for and needs no typed value; anything else is
+   * rejected, never approved.
+   */
+  const invokeStanding = async (botId: string, tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> =>
+    await registry.call(botId, async (backend) => {
+      if (backend.createChange === undefined || backend.decideChange === undefined) throw new AgentApiError("unsupported", NO_STANDING, 0)
+      const { result, change } = await backend.createChange({ tool, args })
+      if (change.state === "pending") {
+        const noFields = !Array.isArray(change.fields) || change.fields.length === 0
+        if (change.tool !== tool || !noFields) {
+          await backend.decideChange(change.changeId, { decision: "reject", digest: change.digest }).catch(() => undefined)
+          throw new AgentApiError("proposal_changed", "VoxLoom proposed something other than the standing-approval action you asked for, so nothing was applied.", 0)
+        }
+        const decided = await backend.decideChange(change.changeId, { decision: "approve", digest: change.digest })
+        if (decided.state !== "applied") {
+          const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+          throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not apply the standing-approval action (state: ${decided.state}).${why}`, 0)
+        }
+        return {}
+      }
+      if (change.state !== "applied" || change.tool !== tool) throw new AgentApiError(change.failure?.code ?? "not_applied", `VoxLoom did not apply the standing-approval action (state: ${change.state}).`, 0)
+      return result ?? {}
+    })
+
+  /** The rows the server reported, whitelisted and bounded; null when it did not report a list at all. */
+  const standingRowsOf = (result: Record<string, unknown>): StandingApprovalView[] | null => {
+    if (!Array.isArray(result.approvals)) return null
+    const rows: StandingApprovalView[] = []
+    for (const raw of result.approvals.slice(0, 200)) {
+      if (raw === null || typeof raw !== "object") continue
+      const row = raw as Record<string, unknown>
+      if (typeof row.approvalId !== "string" || row.approvalId === "" || typeof row.ownerAccountId !== "string" || typeof row.agentId !== "string" || typeof row.toolClass !== "string" || row.toolClass.trim() === "") continue
+      const toolClass = row.toolClass.slice(0, 120)
+      rows.push({
+        approvalId: row.approvalId.slice(0, 128), ownerAccountId: row.ownerAccountId.slice(0, 128), agentId: row.agentId.slice(0, 128),
+        agentName: typeof row.agentName === "string" && row.agentName !== "" ? row.agentName.slice(0, 200) : null,
+        toolClass, label: typeof row.label === "string" && row.label !== "" ? row.label.slice(0, 200) : toolClass,
+        createdAt: typeof row.createdAt === "number" && Number.isFinite(row.createdAt) ? row.createdAt : 0,
+        expiresAt: typeof row.expiresAt === "number" && Number.isFinite(row.expiresAt) && row.expiresAt > 0 ? row.expiresAt : null,
+        revokedAt: typeof row.revokedAt === "number" && Number.isFinite(row.revokedAt) && row.revokedAt > 0 ? row.revokedAt : null,
+      })
+    }
+    return rows
+  }
+
+  const listStanding = async (botId: string): Promise<StandingListOutcome> => {
+    const rows = standingRowsOf(await invokeStanding(botId, LIST_STANDING_TOOL, {}))
+    return rows === null ? { status: "unsupported", reason: NO_STANDING } : { status: "ok", approvals: rows }
+  }
+
+  /** A backend without the tools (or without the scope for them) says so in this app's words instead of an empty list. */
+  const standingOutcome = async (botId: string, fn: () => Promise<StandingListOutcome>): Promise<StandingListOutcome> => {
+    if (isA2a(botId)) return { status: "unsupported", reason: NOT_VOXLOOM_STANDING }
+    try { return await fn() } catch (error) {
+      if (error instanceof AgentApiError && error.code === "unsupported") return { status: "unsupported", reason: NO_STANDING }
+      if (error instanceof AgentApiError && (error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) return { status: "unsupported", reason: error.message }
+      throw error
+    }
+  }
+
+  /** Asks the backend for the standing rule of an already-approved scope. A failure is reported, never thrown: the change it follows was applied. */
+  const createStanding = async (botId: string, scope: StandingScopeView, ttlSeconds?: number | null): Promise<StandingSetOutcome> => {
+    try {
+      await invokeStanding(botId, SET_STANDING_TOOL, { ownerAccountId: scope.ownerAccountId, agentId: scope.agentId, toolClass: scope.toolClass, ...(ttlSeconds === undefined ? {} : { ttlSeconds }) })
+      return { status: "created", scope }
+    } catch (error) {
+      return { status: "failed", message: toIpcError(error).message }
+    }
+  }
 
   /** Validate, check the bot, run, and fold every failure into `{code, message}`. */
   const handler = <C extends InvokeChannel>(channel: C, run: (payload: Payloads[C], context: CallContext) => Promise<Responses[C]>): Handler => async (raw, context) => {
@@ -272,15 +357,21 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return { ...run, onboarding: attached }
     }),
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),
-    [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => toRunView(await registry.call(botId, (backend) => backend.getRun(runId)), await registry.features(botId))),
-    [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => toRunView(await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message })), await registry.features(botId))),
+    [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => {
+      const run = await registry.call(botId, (backend) => backend.getRun(runId))
+      return withStanding(toRunView(run, await registry.features(botId)), run)
+    }),
+    [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => {
+      const run = await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message }))
+      return withStanding(toRunView(run, await registry.features(botId)), run)
+    }),
     [CHANNELS.runsSteer]: handler(CHANNELS.runsSteer, ({ botId, runId, inputId, message }) => registry.call(botId, async backend => {
       const { capabilities } = await backend.meta()
       if (capabilities.deliverySteer === true && backend.steerDelivery !== undefined) {
         const receipt = await backend.steerDelivery(runId, { inputId, message })
         if (receipt.status !== "continued") return receipt.status
         const features = await registry.features(botId)
-        return { previous: toRunView(receipt.previous, features), run: toRunView(receipt.run, features) }
+        return { previous: withStanding(toRunView(receipt.previous, features), receipt.previous), run: withStanding(toRunView(receipt.run, features), receipt.run) }
       }
       if (backend.steer === undefined || capabilities.steer !== true) return "unsupported" as const
       return await backend.steer(runId, { inputId, message })
@@ -288,7 +379,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision }) => {
       const NO_APPROVE = "This bot's approvals are decided on the bot's own side; Flybots cannot decide them."
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_APPROVE, 0)
-      try { return toRunView(await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision })), await registry.features(botId)) } catch (error) { throw honest(error, NO_APPROVE) }
+      // approve_always: the scope must be one the server marked eligible on this very approval, checked before anything is decided.
+      let scope: StandingScopeView | null = null
+      if (decision === "approve_always") {
+        const before = await registry.call(botId, (backend) => backend.getRun(runId))
+        const raw = [...before.approvals ?? [], ...before.selfApprovals ?? [], ...before.mcpApprovals ?? []].find((item) => item.approvalId === approvalId)
+        scope = raw === undefined ? null : standingViewOf(raw, { ownerAccountId: before.agent.ownerAccountId, agentId: before.agent.agentId }).standingScope ?? null
+        if (scope === null) throw new AgentApiError("invalid_request", "This approval cannot be approved for always; approve or reject this one.", 0)
+      }
+      let run: RunView
+      try { run = await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision: decision === "approve_always" ? "approve" : decision })) } catch (error) { throw honest(error, NO_APPROVE) }
+      const view = withStanding(toRunView(run, await registry.features(botId)), run)
+      if (decision !== "approve_always" || scope === null) return view
+      return { ...view, standing: await createStanding(botId, scope) }
     }),
     [CHANNELS.runsCancel]: handler(CHANNELS.runsCancel, ({ botId, runId }) => runs.cancel(botId, runId)),
     // What a run did. The page names a run and a cursor; the answer is projected and bounded here. A bot or server without it says so (the page does not ask then).
@@ -374,15 +477,24 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.bundlesImportConfirm]: handler(CHANNELS.bundlesImportConfirm, (payload) => deps.bundles.importConfirm(payload)),
     [CHANNELS.bundlesImportCancel]: handler(CHANNELS.bundlesImportCancel, async ({ handle }) => { deps.bundles.cancel(handle); return null }),
     [CHANNELS.changesList]: handler(CHANNELS.changesList, ({ botId, state }) =>
-      withChanges(botId, async (backend, reading) => (await backend.listChanges({ state: state ?? "pending", limit: 100 }).catch((error: unknown) => { throw goneIfMissing(error) })).map((change) => toChangeView(change, reading)))),
+      withChanges(botId, async (backend, reading) => (await backend.listChanges({ state: state ?? "pending", limit: 100 }).catch((error: unknown) => { throw goneIfMissing(error) })).map((change) => changeViewOf(change, reading)))),
     [CHANNELS.changesGet]: handler(CHANNELS.changesGet, ({ botId, changeId }) =>
-      withChanges(botId, async (backend, reading) => toChangeView(await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) }), reading))),
+      withChanges(botId, async (backend, reading) => changeViewOf(await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) }), reading))),
     [CHANNELS.changesDecide]: handler(CHANNELS.changesDecide, ({ botId, changeId, decision, digest }) => withChanges(botId, async (backend, reading): Promise<ChangeActionOutcome> => {
+      // approve_always (design D5): the scope must be one the server marked eligible on the Change as it stands now, checked before anything is decided.
+      let scope: StandingScopeView | null = null
+      if (decision === "approve_always") {
+        const raw = await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) })
+        scope = standingViewOf(raw as unknown as Record<string, unknown>, changeAgentOf(raw)).standingScope ?? null
+        // A moved digest falls through: decideChange answers confirmation_mismatch and the card shows what the Change is now.
+        if (scope === null && raw.digest === digest) throw new AgentApiError("invalid_request", "This kind of Change cannot be approved for always; approve or reject this one.", 0)
+      }
       try {
-        const decided = await backend.decideChange(changeId, { decision, digest })
-        const change = toChangeView(decided, reading)
+        const decided = await backend.decideChange(changeId, { decision: decision === "approve_always" ? "approve" : decision, digest })
+        const change = changeViewOf(decided, reading)
         await endSetupAfter(botId, decided, change, reading)
-        return { status: "done", change }
+        if (decision !== "approve_always" || scope === null) return { status: "done", change }
+        return { status: "done", change, standing: await createStanding(botId, scope) }
       } catch (error) {
         // The Change was re-frozen since the card was drawn (or the Agent moved): show what it is now and let the user decide again.
         const reason = moved(error)
@@ -391,11 +503,25 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       }
     })),
     [CHANNELS.changesUndo]: handler(CHANNELS.changesUndo, ({ botId, changeId }) => withChanges(botId, async (backend, reading): Promise<ChangeActionOutcome> => {
-      try { return { status: "done", change: toChangeView((await backend.undoChange(changeId)).change, reading) } } catch (error) {
+      try { return { status: "done", change: changeViewOf((await backend.undoChange(changeId)).change, reading) } } catch (error) {
         const reason = moved(error)
         if (reason !== null) return await refreshed(backend, changeId, reason, reading)
         throw goneIfMissing(error)
       }
+    })),
+    [CHANNELS.standingList]: handler(CHANNELS.standingList, ({ botId }) => standingOutcome(botId, () => listStanding(botId))),
+    [CHANNELS.standingRevoke]: handler(CHANNELS.standingRevoke, ({ botId, approvalId }) => standingOutcome(botId, async () => {
+      await invokeStanding(botId, REVOKE_STANDING_TOOL, { approvalId })
+      return await listStanding(botId)
+    })),
+    [CHANNELS.standingSetTtl]: handler(CHANNELS.standingSetTtl, ({ botId, approvalId, ttlSeconds }) => standingOutcome(botId, async () => {
+      // The scope comes from the server's own row, never from the page: the page names only the approval and the ttl.
+      const row = standingRowsOf(await invokeStanding(botId, LIST_STANDING_TOOL, {}))?.find((entry) => entry.approvalId === approvalId)
+      if (row === undefined) throw new AgentApiError("not_found", "VoxLoom no longer lists this standing approval; refresh the list.", 404)
+      // A revoked grant is history: editing its expiry must never mint a fresh always-allow rule.
+      if (row.revokedAt !== null) throw new AgentApiError("revoked", "This standing approval was revoked; it cannot be re-enabled by an expiry edit.", 409)
+      await invokeStanding(botId, SET_STANDING_TOOL, { ownerAccountId: row.ownerAccountId, agentId: row.agentId, toolClass: row.toolClass, ttlSeconds })
+      return await listStanding(botId)
     })),
     [CHANNELS.agentsCreate]: handler(CHANNELS.agentsCreate, async ({ botId, ...input }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
