@@ -44,12 +44,17 @@ export function remoteA2aForwards(localPort: number, remotePort: number): string
   return ["-L", `127.0.0.1:${remotePort}:127.0.0.1:${remotePort}`, "-R", `127.0.0.1:${localPort}:127.0.0.1:${localPort}`]
 }
 
-/** The certificate stays on the host that serves A2A. All interpolated values are generated locally. */
+/**
+ * The certificate stays on the host that serves A2A. All interpolated values are generated locally.
+ * Collaboration is an addition to the engine, never a condition of it: a server without `openssl` (or one where the
+ * certificate cannot be written) still starts its engine, without the A2A listener; the card sync then says so.
+ */
 export function remoteA2aCommand(command: string, port: number): string {
   const dir = `${REMOTE_DATA_DIR}/a2a`
   const cert = `${dir}/certificate.pem`
   const key = `${dir}/private-key.pem`
-  return `umask 077 && mkdir -p ${dir} && (test -s ${cert} && test -s ${key} || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=Flybots-A2A -keyout ${key} -out ${cert} </dev/null >/dev/null 2>&1) && VOXLOOM_PERSONAL_SSH_A2A_ORIGIN=https://127.0.0.1:${port} VOXLOOM_PERSONAL_SSH_A2A_CERT=${cert} VOXLOOM_PERSONAL_SSH_A2A_KEY=${key} ${command}`
+  const identity = `umask 077 && mkdir -p ${dir} && { test -s ${cert} && test -s ${key} || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=Flybots-A2A -keyout ${key} -out ${cert} </dev/null >/dev/null 2>&1; }`
+  return `if ${identity}; then VOXLOOM_PERSONAL_SSH_A2A_ORIGIN=https://127.0.0.1:${port} VOXLOOM_PERSONAL_SSH_A2A_CERT=${cert} VOXLOOM_PERSONAL_SSH_A2A_KEY=${key} ${command}; else ${command}; fi`
 }
 
 /** `exec <bin> <words>` for the remote shell, or null when a word would need quoting (nothing is quoted here, on purpose). */

@@ -25,11 +25,22 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
       // The packaged VoxLoom says so (its checksum was verified before it started): "VoxLoom (bundled 1.2.3) is running".
       const tag = sidecar.bundled === undefined ? "" : ` (bundled${sidecar.bundled.version === null ? "" : ` ${sidecar.bundled.version}`})`
       const where = sidecar.state === "attached" ? "Connected to the VoxLoom that is already running" : `VoxLoom${tag} is running`
-      if (status.login === "not_logged_in") return { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true }
+      // The packaged engine is never fixed from a terminal: a `voxloom` typed there is whatever other VoxLoom the system has, on that one's data.
+      const packaged = sidecar.bundled !== undefined
+      if (status.login === "not_logged_in") {
+        return packaged
+          ? { tone: "warn", text: `${where}, but it did not hand out its key.`, detail: "Retry; if it stays like this, restart Flybots.", retry: true }
+          : { tone: "warn", text: `${where}, but this machine is not logged in.`, command: "voxloom login", detail: "Run this in a terminal, then retry.", retry: true }
+      }
       const ready = sidecar.ready
       if (ready?.model === "missing") {
         if (options.hasConfiguredModels === true) {
           return { tone: "warn", text: `${where}, but no default model is set yet.`, detail: "Choose a default model in Models so new Agents use it automatically.", retry: false, chooseDefaultModel: true }
+        }
+        if (packaged) {
+          return options.canAddModel === true
+            ? { tone: "warn", text: `${where}, but it has no shared model yet.`, detail: "Add one here. VoxLoom picks it up within a few seconds.", retry: false, addModel: true }
+            : { tone: "warn", text: `${where}, but it has no shared model yet.`, detail: "Add a model provider under Models.", retry: false }
         }
         if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Add one here, or run this in a terminal. VoxLoom picks it up within a few seconds.", retry: false, addModel: true }
         return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false }
@@ -37,7 +48,7 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
       if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {
         return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false }
       }
-      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false }
+      return { tone: "ok", text: `${where}`, retry: false }
     }
   }
 }
@@ -68,7 +79,7 @@ function describeServer(status: AppStatus, host: string, options: { canAddModel?
       if (ready !== undefined && ready.executor !== "connected" && ready.executor !== "external") {
         return { tone: ready.executor === "failed" ? "bad" : "busy", text: `${where}; the executor is ${ready.executor === "starting" ? "connecting…" : ready.executor}.`, retry: false }
       }
-      return { tone: "ok", text: `${where}${ready?.agent ? ` · Agent: ${ready.agent}` : ""}`, retry: false }
+      return { tone: "ok", text: `${where}`, retry: false }
     }
   }
 }

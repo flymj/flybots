@@ -35,6 +35,13 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     void loadModels(botId)
   }, [loadSkills, loadModels])
 
+  /** "Runs on": the Agent will be created on another machine's engine. Its models replace the list; the name and icon stay. */
+  const setHost = useCallback((botId: string, canAddModel: boolean) => {
+    if (latest.current === null || latest.current.botId === botId) return
+    dispatch({ type: "host", botId, submission: newSubmission(), canAddModel })
+    void loadModels(botId)
+  }, [loadModels])
+
   /**
    * A model was added from this dialog: say so and read the list again until the model is there (the new model becomes a choice, and
    * Create works). VoxLoom puts a new provider into the account's catalog within seconds, not at once, so the list is read again a few
@@ -95,5 +102,5 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     opts.current.onCreated(state.agent, state.botId, [])
   }, [])
 
-  return { dialog, dispatch, open, modelAdded, create, retryAttach, continueWithout, close: () => dispatch({ type: "close" }) }
+  return { dialog, dispatch, open, setHost, modelAdded, create, retryAttach, continueWithout, close: () => dispatch({ type: "close" }) }
 }

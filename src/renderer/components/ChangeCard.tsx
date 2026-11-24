@@ -1,3 +1,4 @@
+import { engineWords } from "../../shared/engine-words.ts"
 import type { ApprovalDecision, ChangeItemView, StandingScopeView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import { canAskAgain } from "../state/onboarding.ts"
@@ -93,21 +94,47 @@ export function ChangeItems({ items }: { items: readonly ChangeItemView[] }) {
  * an Agent's message text can say anything, so nothing here comes from it. Only the two kinds that wait for the reader are
  * cards — confirm and needs input. Applied and settled Changes are drawn by `ChangeTrace` instead.
  */
-export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: number; actions: ChangeCardActions }) {
+export function ChangeCard({ entry, now, actions, compact = false }: { entry: ChangeEntry; now: number; actions: ChangeCardActions; /** In the dock above the composer: one line and the buttons, the rest behind "Details". */ compact?: boolean }) {
   const { change, busy, notice } = entry
   const kind = cardKind(change, now)
   const from = change.origin === "model" ? "Proposed by the Agent" : "Started from Flybots"
   const title = kind === "receipt" ? "Applied" : kind === "confirm" ? "Needs your approval" : kind === "needs_input" ? "Needs input" : null
   const settled = kind === "settled" ? settledText(settledState(change, now)) : null
   const standing = kind === "confirm" ? standingOffer(change) : null
+  const noticeLine = notice !== null && (
+    <p className={notice.kind === "standing" ? "note" : "note warn"} role={notice.kind === "standing" ? "status" : "alert"}>{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></p>
+  )
+  if (compact && (kind === "confirm" || kind === "needs_input")) {
+    const expiry = formatExpiry(change.expiresAt, now)
+    return (
+      <div className={`ask change-${kind}`} role="group" aria-label={`Change: ${change.summary}`} data-change-id={change.changeId} data-change-kind={kind}>
+        <div className="ask-line">
+          <span className="ask-title">{title}</span>
+          <span className="ask-summary" title={change.summary}>{change.summary}</span>
+          <span className="ask-actions">
+            {kind === "confirm" && <button className="primary" disabled={busy !== null} onClick={() => actions.decide(entry, "approve")}>{busy === "approve" ? "Approving…" : "Approve"}</button>}
+            {kind === "needs_input" && actions.openSecure !== undefined && <button className="primary" disabled={busy !== null} onClick={() => actions.openSecure!(entry)}>Enter in secure window…</button>}
+            <button disabled={busy !== null} onClick={() => actions.decide(entry, "reject")}>{busy === "reject" ? "Rejecting…" : "Reject"}</button>
+            {standing !== null && <button className="quiet" disabled={busy !== null} title={`批准并以后同类自动批准 · Always allow ${standing.toolClass} (${standing.label}) for ${standing.agentName ?? standing.agentId} only. Revoke any time in Settings → Standing approvals.`} onClick={() => actions.decide(entry, "approve_always")}>{busy === "approve_always" ? "Approving…" : "Always allow"}</button>}
+          </span>
+        </div>
+        {noticeLine}
+        <details className="ask-details">
+          <summary>Details<span className="muted"> · {from}{expiry === "" ? "" : ` · ${expiry}`}</span></summary>
+          <ChangeItems items={change.items} />
+          {kind === "needs_input" && <p className="card-text">{actions.openSecure === undefined ? engineWords(NEEDS_INPUT_TEXT) : NEEDS_INPUT_SECURE_TEXT}</p>}
+          {kind === "needs_input" && change.fields.length > 0 && <p className="muted">Requested fields: {change.fields.map((field) => field.label).join(", ")}</p>}
+          {standing !== null && <StandingScopeLine scope={standing} />}
+        </details>
+      </div>
+    )
+  }
   return (
     <div className={`card change change-${kind}`} role="group" aria-label={`Change: ${change.summary}`} data-change-id={change.changeId} data-change-kind={kind}>
       <p className="card-title">{settled !== null ? settled.title : title}<span className="chip">{from}</span></p>
       <p className="card-text">{change.summary}</p>
       <ChangeItems items={change.items} />
-      {notice !== null && (
-        <p className={notice.kind === "standing" ? "note" : "note warn"} role={notice.kind === "standing" ? "status" : "alert"}>{notice.text} <button className="quiet" onClick={() => actions.dismissNotice(entry)}>Dismiss</button></p>
-      )}
+      {noticeLine}
       {kind === "confirm" && (
         <>
           <p className="muted">{formatExpiry(change.expiresAt, now)}</p>
@@ -123,7 +150,7 @@ export function ChangeCard({ entry, now, actions }: { entry: ChangeEntry; now: n
       )}
       {kind === "needs_input" && (
         <>
-          <p className="card-text">{actions.openSecure === undefined ? NEEDS_INPUT_TEXT : NEEDS_INPUT_SECURE_TEXT}</p>
+          <p className="card-text">{actions.openSecure === undefined ? engineWords(NEEDS_INPUT_TEXT) : NEEDS_INPUT_SECURE_TEXT}</p>
           {change.fields.length > 0 && <p className="muted">Requested fields: {change.fields.map((field) => field.label).join(", ")}</p>}
           <p className="muted">{formatExpiry(change.expiresAt, now)}</p>
           <div className="choices">

@@ -7,8 +7,10 @@ import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
+import { HOUSE_RULES_LABEL, HOUSE_RULES_NOTE, MACHINES_LABEL, machinesNote, type MachineNoteInput } from "../shared/house-rules.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView, RunViewModel, StandingApprovalView, StandingListOutcome, StandingScopeView, StandingSetOutcome } from "../shared/model.ts"
 import { standingViewOf } from "../shared/model.ts"
+import { engineKind, engineWords } from "../shared/engine-words.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
@@ -114,6 +116,9 @@ export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVer
   const servers = deps.servers?.statuses()
   return {
     ...(servers === undefined ? {} : { servers }),
+    // Optional reads: a stand-in sidecar (tests) has neither.
+    ...((deps.sidecar.droppedEnv ?? []).length === 0 ? {} : { droppedEnv: deps.sidecar.droppedEnv.slice(0, 40) }),
+    ...((deps.sidecar.shim ?? null) === null ? {} : { engineCommand: true }),
     sidecar: deps.sidecar.view,
     login: deps.keys.login,
     dataDir: deps.sidecar.dataDir ?? null,
@@ -149,6 +154,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const decorateAgent = (botId: string, view: ReturnType<typeof toAgentView>) => {
     const icon = deps.store.read().agentIcons[agentIconKey(botId, view.ref)]
     return icon === undefined ? view : { ...view, icon }
+  }
+  /** The machines Flybots runs bots on, as a run on `botId` is told them: names the user gave, never an address. */
+  const machinesFor = (botId: string): MachineNoteInput => {
+    const servers = deps.store.read().servers
+    const statuses = deps.servers?.statuses() ?? {}
+    const connected = (id: string): boolean => statuses[id]?.sidecar.state === "running"
+    const others = servers.filter((server) => server.id !== botId).map((server) => ({ name: server.name, connected: connected(server.id) }))
+    const here = servers.find((server) => server.id === botId)
+    return here === undefined ? { here: null, others } : { here: here.name, others: [{ name: "desktop", connected: sidecar.view.state === "running" || sidecar.view.state === "attached" }, ...others] }
   }
   const creation = new AgentCreation(registry)
   const catalog = new ModelCatalog(registry)
@@ -290,11 +304,20 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const payload = parsers[channel](raw)
       const botId = (payload as { botId?: string } | undefined)?.botId
       if (botId !== undefined && !registry.has(botId)) return { ok: false, error: { code: "not_found", message: "No such bot." } }
-      return { ok: true, value: await run(payload, context) }
+      const value = await run(payload, context)
+      // "This VoxLoom cannot ...; update it" as a normal answer: the hint is put in the words of the engine in use, like an error's.
+      const answer = value as { status?: unknown; reason?: unknown } | null | undefined
+      if (botId !== undefined && typeof answer === "object" && answer !== null && answer.status === "unsupported" && typeof answer.reason === "string") {
+        return { ok: true, value: { ...answer, reason: engineWords(answer.reason, engineKind(sidecarFor(botId).view)) } }
+      }
+      return { ok: true, value }
     } catch (error) {
       const ipcError = toIpcError(error)
       if (ipcError.code === "internal_error") deps.log?.(`ipc ${channel} failed`, error)
-      return { ok: false, error: ipcError }
+      // Update and login hints name the engine in use, never a `voxloom` command that would reach another install (shared/engine-words.ts).
+      const botId = (raw as { botId?: unknown } | null | undefined)?.botId
+      const kind = typeof botId === "string" && registry.get(botId)?.kind === "voxloom" ? engineKind(sidecarFor(botId).view) : "system"
+      return { ok: false, error: { code: ipcError.code, message: engineWords(ipcError.message, kind) } }
     }
   }
 
@@ -359,7 +382,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const attached = setup && features?.management === true
       // The base conversation style goes with every VoxLoom run, in either window.
       const style: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }] : []
-      const sent = [...context, ...(attached ? note : []), ...style]
+      // The app's rules for skills, tools and credentials, and the machines it runs bots on (shared/house-rules.ts): its own sentences, to its own engines only.
+      const house: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: HOUSE_RULES_LABEL, text: HOUSE_RULES_NOTE }] : []
+      const machines = botKind === "voxloom" ? machinesNote(machinesFor(botId)) : null
+      if (machines !== null) house.push({ kind: "note", label: MACHINES_LABEL, text: machines })
+      const sent = [...context, ...(attached ? note : []), ...style, ...house]
       const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }) })
       return { ...run, onboarding: attached }
     }),

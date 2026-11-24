@@ -1,6 +1,7 @@
 // The two bundle dialogs (export and import) as pure state machines, and the words they show. Effects (the IPC calls,
 // closing) live in components/BundleDialogs.tsx and app.tsx. The page only ever holds what main sent back: a file name,
 // a size, a plan and an opaque handle; never bytes, a path or a key.
+import { engineWords } from "../../shared/engine-words.ts"
 import type { BundleConfirmOutcome, BundleExportOutcome, BundleImportView, BundleKnowledgeChoice, BundleMemoryChoice, BundlePlanView, BundlePreviewOutcome, IpcError } from "../../shared/model.ts"
 
 // ---------------------------------------------------------------- words
@@ -20,7 +21,8 @@ export const NEVER_TRAVELS = "Never in the file: credentials and tokens, knowled
 export const INTEGRITY_LINE = "The file is integrity-checked (sha256-pinned) but not signed: trust it only as much as where it came from."
 
 /** An error in words, with what to do next. `where` decides what "not found" means. */
-export function bundleErrorText(error: IpcError, where: "export" | "import"): string {
+export function bundleErrorText(error: IpcError, where: "export" | "import"): string { return engineWords(bundleErrorWords(error, where)) }
+function bundleErrorWords(error: IpcError, where: "export" | "import"): string {
   switch (error.code) {
     case "scope_required": return "This machine's VoxLoom sign-in is not allowed to move Agents: it needs a management key. Run `voxloom login` in a terminal, then try again."
     case "unauthorized": return "VoxLoom did not accept this machine's key. Run `voxloom login` in a terminal, then try again."

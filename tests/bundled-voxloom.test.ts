@@ -126,7 +126,7 @@ describe("the sidecar with a bundled VoxLoom", () => {
     expect(view).toMatchObject({ state: "running", bundled: { version: "voxloom 1.2.3" } })
     expect(m.binary).toBe(join(bundled, "voxloom"))
     const status = { sidecar: view, login: "ok", dataDir: null, shortcut: { accelerator: "", state: "off" }, versions: { app: "0", sdk: "0", apiMajor: 1, apiRevision: 3 } } as AppStatus
-    expect(describeStatus(status).text).toBe("VoxLoom (bundled voxloom 1.2.3) is running · Agent: Assistant")
+    expect(describeStatus(status).text).toBe("VoxLoom (bundled voxloom 1.2.3) is running")
     await m.stop()
     expect(m.view).toMatchObject({ state: "stopped", bundled: { version: "voxloom 1.2.3" } })
   })
@@ -149,8 +149,8 @@ describe("the sidecar with a bundled VoxLoom", () => {
 
   test("without a bundled binary the wording is the old one", () => {
     const status = { sidecar: { state: "running", ready: { executor: "connected", model: "ready", agent: "A" } }, login: "ok", dataDir: null, shortcut: { accelerator: "", state: "off" }, versions: { app: "0", sdk: "0", apiMajor: 1, apiRevision: 3 } } as AppStatus
-    expect(describeStatus(status).text).toBe("VoxLoom is running · Agent: A")
-    expect(describeStatus({ ...status, sidecar: { ...status.sidecar, bundled: { version: null } } }).text).toBe("VoxLoom (bundled) is running · Agent: A")
+    expect(describeStatus(status).text).toBe("VoxLoom is running")
+    expect(describeStatus({ ...status, sidecar: { ...status.sidecar, bundled: { version: null } } }).text).toBe("VoxLoom (bundled) is running")
   })
 })
 

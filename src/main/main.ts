@@ -227,7 +227,7 @@ const desktop: DesktopHooks = {
 
 let activeCore: Core | null = null
 const core: Core = createCore({
-  sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), bundled: bundledVoxloom, env: sidecarEnv },
+  sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
   bundleFiles,
   a2aFiles,
   imeAssetsDir: paths.imeAssets,

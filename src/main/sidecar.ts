@@ -12,8 +12,9 @@
 //  - an unexpected exit restarts with capped backoff; repeated immediate failures end in `failed` with the last
 //    stderr line, and only `retry()` leaves that state.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process"
-import { accessSync, constants, statSync } from "node:fs"
+import { accessSync, chmodSync, constants, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { delimiter, isAbsolute, join } from "node:path"
+import { engineShimScript, packagedEngineEnv } from "./host-env.ts"
 import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/voxloom-agent-client/src/node.ts"
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
@@ -45,6 +46,12 @@ export interface SidecarConfig {
    * from VoxLoom's default directory, so another VoxLoom on this system (a service, a terminal) is a different instance.
    */
   ownDataDir?: string | undefined
+  /**
+   * Where the `voxloom` command for this engine is written (`<shimDir>/voxloom`: the binary in use on the data directory in use).
+   * The directory goes first on the engine's PATH, so a `voxloom ...` an Agent runs is this engine and never another VoxLoom
+   * installed on the system. Absent: nothing is written (tests, Windows).
+   */
+  shimDir?: string | undefined
   /** The VoxLoom packaged with the app: checked (checksum against its manifest) when the resolver reaches it; null when none is bundled. */
   bundled?: (() => BundledCheck | null) | undefined
   readyTimeoutMs?: number
@@ -85,6 +92,16 @@ export interface SidecarDeps {
   freePort?: () => Promise<number>
   /** sha256 of the local binary (remote mode). */
   hash?: (path: string) => { sha256: string; size: number }
+  /** Writes the engine's `voxloom` command file (executable, replaced atomically). */
+  writeShim?: (path: string, script: string) => void
+}
+
+function writeShimFile(path: string, script: string): void {
+  mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 })
+  const temp = `${path}.${process.pid}.tmp`
+  writeFileSync(temp, script, { mode: 0o755 })
+  chmodSync(temp, 0o755)
+  renameSync(temp, path)
 }
 
 // ---------------------------------------------------------------- binary lookup
@@ -172,6 +189,9 @@ export class SidecarManager {
   #remoteBin: string | null = null
   /** The checksum of the local binary, remembered per path (it is tens of megabytes). */
   #hashed: { path: string; sha256: string } | null = null
+  readonly #writeShim: (path: string, script: string) => void
+  /** Variables of the user's environment the packaged engine was not given (they belong to another VoxLoom install). */
+  #droppedEnv: string[] = []
 
   constructor(config: SidecarConfig, deps: SidecarDeps = {}) {
     this.#config = config
@@ -181,6 +201,7 @@ export class SidecarManager {
     this.#isExecutable = deps.isExecutable ?? isExecutableFile
     this.#freePort = deps.freePort ?? netFreePort
     this.#hash = deps.hash ?? hashFile
+    this.#writeShim = deps.writeShim ?? writeShimFile
   }
 
   get view(): SidecarView { return this.#view }
@@ -212,6 +233,32 @@ export class SidecarManager {
     const command = remoteCommand(this.#remoteBin, ["--data-dir", REMOTE_DATA_DIR, ...words])
     return command === null ? null : { file: this.#ssh, args: sshArgs(this.#remote, command) }
   }
+  /** `VOXLOOM_*` variables of the user's environment that the packaged engine was started without. */
+  get droppedEnv(): readonly string[] { return this.#droppedEnv }
+  /** The `voxloom` command file of the engine in use, once written; null when there is none. */
+  get shim(): string | null { return this.#shim }
+  #shim: string | null = null
+
+  /**
+   * The environment of a local child (`voxloom up`, `voxloom endpoint`): the packaged engine gets the user's environment without
+   * another install's `VOXLOOM_*` wiring, and its own `voxloom` command first on PATH. Any other binary gets the environment as it is.
+   */
+  childEnv(): Record<string, string | undefined> {
+    if (this.#remote !== null || this.#bundled === null) { this.#droppedEnv = []; return { ...this.#config.env } }
+    const { env, dropped } = packagedEngineEnv(this.#config.env)
+    this.#droppedEnv = dropped
+    return this.#shim === null ? env : { ...env, PATH: [join(this.#shim, ".."), ...(env.PATH ?? "").split(delimiter).filter(Boolean)].join(delimiter) }
+  }
+
+  /** Writes the engine's own `voxloom` command. Failing to is not a reason not to start: the engine runs, only a bare `voxloom` in an Agent's shell is then the system's. */
+  #prepareShim(binary: string): void {
+    this.#shim = null
+    const dir = this.#config.shimDir
+    if (dir === undefined || this.#remote !== null || this.#bundled === null || (this.#config.platform ?? process.platform) === "win32") return
+    const path = join(dir, BINARY_NAME)
+    try { this.#writeShim(path, engineShimScript(binary, this.dataDir)); this.#shim = path } catch { this.#shim = null }
+  }
+
   /** Whether a child process started by this manager is alive. */
   get hasChild(): boolean { return this.#child !== null && this.#child.exitCode === null && this.#child.signalCode === null }
 
@@ -395,9 +442,10 @@ export class SidecarManager {
     // `--data-dir` is a global option of voxloom and comes before the subcommand.
     const dataDir = this.dataDir
     const args = remoteArgs ?? [...(dataDir === undefined ? [] : ["--data-dir", dataDir]), "up", "--exit-with-parent", "--json", "--port", "0"]
+    if (remote === undefined) this.#prepareShim(binary)
     let child: ChildProcess
     try {
-      child = this.#spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...this.#config.env } as NodeJS.ProcessEnv, windowsHide: true, shell: false })
+      child = this.#spawn(binary, args, { stdio: ["pipe", "pipe", "pipe"], env: this.childEnv() as NodeJS.ProcessEnv, windowsHide: true, shell: false })
     } catch (error) {
       this.#set({ state: "failed", reason: `could not start ${binary}: ${(error as NodeJS.ErrnoException).code ?? "spawn failed"}` })
       return

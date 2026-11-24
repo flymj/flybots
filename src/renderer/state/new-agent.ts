@@ -1,6 +1,7 @@
 // The New Agent dialog (design D1, D7) as a pure state machine, and every sentence it shows. Effects (the IPC calls, the new
 // conversation) live in hooks/use-new-agent.ts and app.tsx. The page holds names, descriptions and one submission id; the tool
 // calls, the persona text and the proposal check are in the main process.
+import { currentEngineKind, engineWords } from "../../shared/engine-words.ts"
 import type { BotView, IpcError, LibrarySkillView, ModelChoiceView, ModelListOutcome, ModelReasoningView, NewAgentOutcome, NewAgentRef, SkillsListOutcome } from "../../shared/model.ts"
 import { DEFAULT_AGENT_ICON, isAgentIcon } from "../../shared/agent-icons.ts"
 import { modelFixCommand } from "./failure.ts"
@@ -19,8 +20,23 @@ export type NewAgentAvailability = { kind: "hidden" } | { kind: "disabled"; reas
 export function newAgentAvailability(bot: BotView | null): NewAgentAvailability {
   if (bot === null || bot.kind !== "voxloom") return { kind: "hidden" }
   if (bot.capabilities === null) return { kind: "disabled", reason: bot.problem ?? "VoxLoom is not reachable yet." }
-  if (!bot.capabilities.changes) return { kind: "disabled", reason: NEEDS_NEWER_NEW_AGENT }
+  if (!bot.capabilities.changes) return { kind: "disabled", reason: engineWords(NEEDS_NEWER_NEW_AGENT) }
   return { kind: "enabled", skills: bot.capabilities.librarySkills }
+}
+
+/** Where a new Agent can run: this computer's engine and every server's, each with why it cannot be chosen right now. */
+export interface AgentHost { id: string; name: string; disabledReason: string | null; canAddModel: boolean }
+
+/** The machines of the "Runs on" choice: every VoxLoom-kind bot (the computer first), named as the rail names it. */
+export function agentHosts(bots: readonly BotView[]): AgentHost[] {
+  return bots.filter((bot) => bot.kind === "voxloom").map((bot) => {
+    const availability = newAgentAvailability(bot)
+    return {
+      id: bot.id, name: bot.server === undefined ? "This computer" : bot.name,
+      disabledReason: availability.kind === "enabled" ? null : availability.kind === "disabled" ? availability.reason : "Not available",
+      canAddModel: bot.capabilities?.changeFields === true,
+    }
+  })
 }
 
 // ---------------------------------------------------------------- words
@@ -37,6 +53,15 @@ export const NO_SKILLS_TEXT = "Your skill library is empty, so this Agent starts
 
 /** A failure of a step, in words, with what to do next. `step`: where it happened. Every one is retryable from the dialog. */
 export function problemOf(error: IpcError, step: "create" | "attach", dataDir: string | null, canAddModel = false): Problem {
+  const problem = problemWords(error, step, dataDir, canAddModel)
+  const text = engineWords(problem.text)
+  // A terminal command reaches whatever `voxloom` is on PATH: for an engine this app runs (packaged, or on a server) the model is added in the app.
+  if (problem.fix !== undefined && currentEngineKind() !== "system") {
+    return problem.fix.kind === "add_model" ? { code: problem.code, text, fix: { kind: "add_model", command: "" } } : { code: problem.code, text: `${text} Add a model provider under Models (⋯ → Models).` }
+  }
+  return { ...problem, text }
+}
+function problemWords(error: IpcError, step: "create" | "attach", dataDir: string | null, canAddModel: boolean): Problem {
   const code = error.code
   const again = step === "create" ? "press Create again" : "press Retry attaching skills"
   switch (code) {
@@ -155,6 +180,8 @@ export type NewAgentState = NewAgentDialog | null
 
 export type NewAgentAction =
   | { type: "open"; botId: string; submission: string; dataDir: string | null; skills: boolean; canAddModel?: boolean }
+  /** Another machine was chosen under "Runs on": the Agent will be created on that engine, whose models are read next. What was typed stays. */
+  | { type: "host"; botId: string; submission: string; canAddModel: boolean }
   /** A model was added from this dialog's no-model failure: the failure is cleared and Create works again (the same submission, so no second Agent). */
   | { type: "model_added"; message: string }
   | { type: "skills_loaded"; outcome: SkillsListOutcome; /** After the list changed under the dialog: keep what was ticked. */ reload?: boolean }
@@ -187,6 +214,7 @@ export function newAgentReducer(state: NewAgentState, action: NewAgentAction): N
   if (action.type === "open") return { botId: action.botId, name: "", icon: DEFAULT_AGENT_ICON, purpose: "", submission: action.submission, skills: action.skills ? { status: "loading" } : { status: "unavailable", reason: "" }, models: { status: "loading" }, effort: null, phase: "form", agent: null, half: null, problem: null, note: null, dataDir: action.dataDir, canAddModel: action.canAddModel === true }
   if (state === null || action.type === "close") return null
   switch (action.type) {
+    case "host": return state.phase !== "form" || action.botId === state.botId ? state : { ...state, botId: action.botId, submission: action.submission, models: { status: "loading" }, effort: null, problem: null, note: null, dataDir: null, canAddModel: action.canAddModel }
     case "skills_loaded": {
       if (action.outcome.status === "unsupported") return { ...state, skills: { status: "unavailable", reason: action.outcome.reason } }
       const before = state.skills.status === "ready" ? new Map(state.skills.rows.map((row) => [row.name, row.ticked])) : new Map<string, boolean>()

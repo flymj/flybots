@@ -1,6 +1,7 @@
 // Setup mode (design D8) as the page sees it: which words the hint and the start card show, when "Ask again" is offered, and
 // when the rail must be asked for its Agents again. Pure. The page only mirrors which conversations the main process holds as in
 // setup mode; the interview note itself is attached there, never here.
+import { engineWords } from "../../shared/engine-words.ts"
 import type { BotView, ChangeView } from "../../shared/model.ts"
 import type { ChatState } from "./chat.ts"
 import { cardKind, settledState, type ChangeEntry } from "./changes.ts"
@@ -12,7 +13,7 @@ export function setupHint(bot: BotView | null, onboarding: readonly string[], co
   if (bot === null || bot.kind !== "voxloom" || conversationId === null || !onboarding.includes(conversationId)) return null
   const name = agentName ?? "The Agent"
   const text = `Setup: ${name} is getting to know you. It will propose its own instructions for you to approve.`
-  if (bot.capabilities?.management !== true) return { text, warning: "This VoxLoom cannot let an Agent manage itself from a conversation (it needs a newer version: voxloom update), so the Agent cannot propose its instructions. You can end setup." }
+  if (bot.capabilities?.management !== true) return { text, warning: engineWords("This VoxLoom cannot let an Agent manage itself from a conversation (it needs a newer version: voxloom update), so the Agent cannot propose its instructions. You can end setup.") }
   return { text, warning: null }
 }
 

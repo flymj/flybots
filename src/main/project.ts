@@ -61,14 +61,39 @@ const isInstructionsItem = (item: unknown, reading: ItemReading): boolean => {
   if (reading.legacyLabels !== true) return false
   return typeof raw.label === "string" && (raw.label.includes("指令") || /instructions?/iu.test(raw.label))
 }
+/** Changes of the model catalog: the header's model choices and the Models page read their lists again when one applies. */
+const MODEL_LIST_TOOLS: ReadonlySet<string> = new Set([
+  "add_model_provider",
+  "update_model_provider",
+  "remove_model_provider",
+  "rotate_model_provider_key",
+  "set_default_model",
+  "use_discovered_local_model",
+  "connect_t_one",
+])
+
+/** The doors a model-proposed Change names before its tool (`voxloom_admin.update_agent`, `agent_self.propose_create_agent`); a direct write carries the bare name. */
+const TOOL_DOORS = ["voxloom_admin.", "voxloom_operator.", "agent_self."] as const
+/** An Agent's own proposals to add or remove an Agent, in the list's words. */
+const SELF_TOOLS: Readonly<Record<string, string>> = { propose_create_agent: "create_agent", propose_delete_agent: "delete_agent" }
+
+/** The tool of a Change without the door it came through. Never crosses to the page. */
+export function bareToolName(tool: unknown): string | null {
+  if (typeof tool !== "string") return null
+  const door = TOOL_DOORS.find((prefix) => tool.startsWith(prefix))
+  const name = door === undefined ? tool : tool.slice(door.length)
+  return SELF_TOOLS[name] ?? name
+}
+
 /** What the app acts on, from the tool (which never crosses) and the items' machine fields: see ChangeView.affects. */
 function affectsOf(raw: Record<string, unknown>, reading: ItemReading): ChangeView["affects"] {
-  const tool = raw.tool
-  if (typeof tool !== "string") return null
-  // A model-proposed Change carries the name of the door it came through: `voxloom_admin.update_agent` (chat port), `update_config` (the Agent's own
-  // config tool); a direct write and an app-origin Change carry the bare name. Found by tests/integration-real-model-plumbing.test.ts.
-  const name = tool.startsWith("voxloom_admin.") ? tool.slice("voxloom_admin.".length) : tool
+  // A model-proposed Change carries the name of the door it came through: `voxloom_admin.update_agent` (chat port), `voxloom_operator.add_model_provider`,
+  // `agent_self.propose_create_agent`, `update_config` (the Agent's own config tool); a direct write and an app-origin Change carry the bare name.
+  // Found by tests/integration-real-model-plumbing.test.ts.
+  const name = bareToolName(raw.tool)
+  if (name === null) return null
   if ((name === "update_agent" || name === "update_config") && Array.isArray(raw.items) && raw.items.some((item) => isInstructionsItem(item, reading))) return "instructions"
+  if (MODEL_LIST_TOOLS.has(name)) return "models"
   return AGENT_LIST_TOOLS.has(name) ? "agents" : null
 }
 
@@ -81,9 +106,8 @@ export function changeAgentOf(change: ChangeInfo): { ownerAccountId: string; age
 const OAUTH_MCP_TOOLS: ReadonlySet<string> = new Set(["add_oauth_mcp_server", "start_mcp_oauth"])
 
 function oauthServerIdOf(raw: Record<string, unknown>): string | undefined {
-  const tool = raw.tool
-  if (typeof tool !== "string") return undefined
-  const name = tool.startsWith("voxloom_admin.") ? tool.slice("voxloom_admin.".length) : tool
+  const name = bareToolName(raw.tool)
+  if (name === null) return undefined
   if (!OAUTH_MCP_TOOLS.has(name) || !Array.isArray(raw.items)) return undefined
   for (const item of raw.items) {
     if (typeof item !== "object" || item === null) continue

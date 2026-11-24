@@ -1,3 +1,4 @@
+import { engineWords } from "../../shared/engine-words.ts"
 import { useEffect, useState } from "react"
 import type { A2aImportConfirmOutcome, A2aImportPreviewView, A2aImportSourcePayload, BotView } from "../../shared/model.ts"
 import { Modal } from "./BundleDialogs.tsx"
@@ -125,7 +126,7 @@ export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onR
         <div className="form">
           <p className="muted">Imports a local copy from a <code>.vxagent</code> bundle file. It runs on this machine with your models, skills, and tools.</p>
           {!supportsBundles ? (
-            <p className="note warn">This VoxLoom does not support <code>.vxagent</code> bundles (update with <code>voxloom update</code>).</p>
+            <p className="note warn">{engineWords("This VoxLoom does not support .vxagent bundles (update with voxloom update).")}</p>
           ) : (
             <div className="choices">
               <button type="button" className="primary" onClick={() => { close(); onChooseLocalBundle(bot.id) }}>Choose .vxagent file…</button>

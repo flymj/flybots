@@ -23,7 +23,10 @@ model, the IPC surface or how credentials are held.
   the package is always the one in use: it is started in Flybots' own data directory (`<userData>/voxloom`, unless the
   user chose one) and never traded for a VoxLoom the system already runs. Only a build without a bundled VoxLoom
   (running from source, `voxloomBin`) attaches to one already running. A VoxLoom bundled in the package is started only after its sha256
-  matches its manifest; a mismatch is refused, never skipped.
+  matches its manifest; a mismatch is refused, never skipped. The bundled engine is started without the user's
+  `VOXLOOM_*` variables that wire another install (`host-env.ts#packagedEngineEnv`), with its own `voxloom` command
+  (`<userData>/bin/voxloom`: this binary, this data directory) first on its PATH, and no message tells the user to run a
+  bare `voxloom` command for it (`shared/engine-words.ts`).
 - A VoxLoom on a server the user added (`src/main/servers.ts`, `src/main/remote.ts`) is reached only through the user's own
   `ssh`, which never prompts (`BatchMode`). It is started only after the server's `sha256sum` printed the checksum of the
   local binary, is always one this app started (never attached to) and always stopped with it. The destination passes

@@ -7,6 +7,16 @@ export interface SshAgentCard {
   expiresAt: number
   origin: string
   revision: number
+  /** The name the replica was imported under (the Agent's name and its machine); absent on cards from before names carried the machine. */
+  name?: string
+}
+
+/** A replica's name on the other machine: the Agent's own name and where it lives, so a model reading its directory can tell machines apart. */
+export function replicaName(name: string, machine: string | undefined): string {
+  const label = machine?.replace(/[\u0000-\u001f\u007f]/gu, " ").trim() ?? ""
+  if (label === "") return name.slice(0, 80)
+  const suffix = ` @${label.slice(0, 30)}`
+  return `${name.slice(0, 80 - suffix.length)}${suffix}`
 }
 
 export async function syncSshAgentCards(input: {
@@ -19,6 +29,8 @@ export async function syncSshAgentCards(input: {
   save(ref: string, card: SshAgentCard | undefined): void
   importCard(name: string, invite: A2aInvite): Promise<string>
   removeCard(ref: string): Promise<void>
+  /** The machine the source Agents live on, as the user named it: it becomes part of each replica's name. */
+  machine?: string
   clear?: boolean
 }): Promise<void> {
   const { source, target, origin, cards, save, importCard, removeCard } = input
@@ -35,18 +47,19 @@ export async function syncSshAgentCards(input: {
   for (const row of eligible) {
     const previous = cards[row.ref]
     const exists = previous !== undefined && targetRefs.has(previous.ref)
-    if (exists && previous.origin === origin && previous.revision === row.revision && previous.expiresAt > Date.now() + 3_600_000) continue
+    const name = replicaName(row.name, input.machine)
+    if (exists && previous.origin === origin && previous.revision === row.revision && previous.name === name && previous.expiresAt > Date.now() + 3_600_000) continue
     const invite = await source.createA2aInvite({ ownerAccountId: row.ownerAccountId, agentId: row.agentId }, row.revision, { ssh: true })
     let ref: string
     try {
       const expected = `${origin}/a2a/agents/${encodeURIComponent(row.agentId)}`
       if (invite.address !== expected || !A2A_PIN.test(invite.certPin ?? "") || !invite.tokenId) throw new Error("VoxLoom returned an unexpected SSH Agent Card address or identity.")
-      ref = await importCard(row.name, invite)
+      ref = await importCard(name, invite)
     } catch (error) {
       if (invite.tokenId) await source.revokeA2aInvite?.(invite.tokenId).catch(() => undefined)
       throw error
     }
-    save(row.ref, { ref, tokenId: invite.tokenId!, expiresAt: invite.expiresAt, origin, revision: row.revision })
+    save(row.ref, { ref, tokenId: invite.tokenId!, expiresAt: invite.expiresAt, origin, revision: row.revision, name })
     if (exists && previous.ref !== ref) await removeCard(previous.ref)
     if (previous !== undefined) await source.revokeA2aInvite?.(previous.tokenId)
   }

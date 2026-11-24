@@ -1,3 +1,4 @@
+import { engineWords } from "../../shared/engine-words.ts"
 import { useEffect } from "react"
 import { useNow } from "../hooks/use-now.ts"
 import type { BotView } from "../../shared/model.ts"
@@ -23,7 +24,7 @@ export function ChangesView({ bot, changes, actions, onRefresh, onClearSettled }
   return (
     <section className="changes-view" aria-label="Changes waiting for you">
       <h2>Changes</h2>
-      {gated && <p className="note warn" role="status">{NEEDS_NEWER_VOXLOOM}</p>}
+      {gated && <p className="note warn" role="status">{engineWords(NEEDS_NEWER_VOXLOOM)}</p>}
       {!gated && (
         <>
           <div className="choices">

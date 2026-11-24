@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import type { AppStatus, BotView, Result, SettingsView, StandingApprovalView, StandingListOutcome } from "../../shared/model.ts"
 import { describeHostEnvironment } from "../state/host-env-view.ts"
 import { shortcutNote } from "../state/status-text.ts"
+import { dataDirWarning, describeEngine } from "../state/engine-view.ts"
 import {
   readBuiltinImePreference,
   resolveBuiltinImeEnabled,
@@ -30,6 +31,9 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
 
   const note = shortcutNote(status)
   const hostEnv = describeHostEnvironment(bot)
+  const engine = describeEngine(status, bot)
+  const packaged = status?.sidecar.bundled !== undefined && status.sidecar.remote === undefined
+  const dirWarning = dataDirWarning(dataDir, packaged)
   return (
     <div className="page">
       <h1>Settings</h1>
@@ -37,6 +41,17 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
       {message !== null && <p className={`note ${message.tone === "warn" ? "warn" : ""}`} role={message.tone === "warn" ? "alert" : "status"}>{message.text}</p>}
       {view === null ? <p className="muted">Loading…</p> : (
         <>
+          <section className="card form" aria-label="Engine">
+            <p className="card-title">{engine.title}</p>
+            <p className="muted">{engine.summary}</p>
+            {engine.lines.map((line) => <p className="muted" key={line}>{line}</p>)}
+            {engine.warnings.map((line) => <p className="note warn" key={line}>{line}</p>)}
+            {engine.features !== null && (
+              <ul className="engine-features">
+                {engine.features.map((feature) => <li key={feature.label} className={feature.available ? undefined : "engine-feature-missing"}><span aria-hidden="true">{feature.available ? "✓" : "–"}</span> {feature.label}{feature.available ? "" : " (not available on this engine)"}</li>)}
+              </ul>
+            )}
+          </section>
           <section className="card form" aria-label="Host environment">
             <p className="card-title">{hostEnv.title}</p>
             <p className="muted">{hostEnv.summary}</p>
@@ -59,9 +74,12 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
             <div className="choices"><button type="submit" className="primary" disabled={busy}>Save shortcut</button><button type="button" disabled={busy} onClick={() => setShortcut(view.defaultShortcut)}>Use the default</button></div>
           </form>
           <form className="card form" onSubmit={(event) => { event.preventDefault(); void save({ voxloomBin: bin.trim() === "" ? null : bin.trim(), dataDir: dataDir.trim() === "" ? null : dataDir.trim() }, "Saved. This applies after you restart Flybots.") }} aria-label="VoxLoom">
-            <p className="card-title">VoxLoom</p>
-            <label>voxloom binary<input type="text" value={bin} placeholder="voxloom (looked up on PATH)" autoComplete="off" spellCheck={false} onChange={(event) => setBin(event.target.value)} /></label>
-            <label>Data directory<input type="text" value={dataDir} placeholder="VoxLoom's default" autoComplete="off" spellCheck={false} onChange={(event) => setDataDir(event.target.value)} /></label>
+            <p className="card-title">VoxLoom (advanced)</p>
+            {packaged && <p className="muted">Leave both empty to run the VoxLoom packaged with Flybots on Flybots' own data directory: that is the tested combination. Another binary, or another VoxLoom's data directory, makes this app share state with that install.</p>}
+            <label>voxloom binary<input type="text" value={bin} placeholder={packaged ? "The VoxLoom packaged with Flybots" : "voxloom (looked up on PATH)"} autoComplete="off" spellCheck={false} onChange={(event) => setBin(event.target.value)} /></label>
+            <label>Data directory<input type="text" value={dataDir} placeholder={packaged ? "Flybots' own data directory" : "VoxLoom's default"} autoComplete="off" spellCheck={false} onChange={(event) => setDataDir(event.target.value)} /></label>
+            {packaged && bin.trim() !== "" && <p className="note warn">With a binary set here, Flybots stops using its packaged VoxLoom and may attach to a VoxLoom that is already running.</p>}
+            {dirWarning !== null && <p className="note warn">{dirWarning}</p>}
             <p className="muted">A path or a command name; the data directory must be absolute. Changing the binary asks you to confirm in a system dialog. <strong>Applies after restart.</strong> The environment variables FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR are used when a field is empty.</p>
             <div className="choices">
               <button type="submit" className="primary" disabled={busy}>Save</button>

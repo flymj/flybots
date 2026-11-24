@@ -1,6 +1,7 @@
 // How deep the conversation's Agent thinks, as the header shows it, and the words around changing it. Pure; the effects are in
 // hooks/use-agent-effort.ts. The levels come from the effective model's reasoning profile (main process projected); the page never
 // names a level the model does not offer, except to keep an unsupported current value visible.
+import { engineWords } from "../../shared/engine-words.ts"
 import type { AgentModelView, AgentView, BotView, IpcError, ModelChoiceView, ModelReasoningView } from "../../shared/model.ts"
 import { showsModel, type ModelOption } from "./agent-model.ts"
 
@@ -21,6 +22,33 @@ export function effectiveReasoning(choices: readonly ModelChoiceView[], current:
 /** Whether the header offers the effort: everything the model select needs, plus a server that reports the effort and a model that offers levels. */
 export function showsEffort(bot: BotView | null, agent: AgentView | null, choices: readonly ModelChoiceView[] | null): agent is AgentView & { model: AgentModelView; thinkingEffort: string | null } {
   return showsModel(bot, agent) && agent.kind !== "a2a" && agent.thinkingEffort !== undefined && choices !== null && effectiveReasoning(choices, agent.model) !== undefined
+}
+
+/**
+ * Whether the header shows the thinking control at all: an owned VoxLoom Agent on an engine that reports the effort. A model
+ * without a reasoning profile still gets the control, explained and limited to its default, so the feature is never silently
+ * absent (the user cannot otherwise tell "this model cannot" from "this app cannot").
+ */
+export function showsEffortControl(bot: BotView | null, agent: AgentView | null, choices: readonly ModelChoiceView[] | null): agent is AgentView & { model: AgentModelView; thinkingEffort: string | null } {
+  return showsModel(bot, agent) && agent.kind !== "a2a" && agent.thinkingEffort !== undefined && choices !== null
+}
+
+/** Why a model offers no levels, and what that means for turning thinking off. */
+export const NO_LEVELS_NOTE = "This model does not report thinking levels to VoxLoom, so its thinking cannot be changed or turned off here: it runs with the model's own default."
+/** Why a model with levels cannot be turned off. */
+export const NO_OFF_NOTE = "This model does not allow thinking to be turned off; the lowest level is the closest."
+
+/** The choices for a model without a reasoning profile: its default only, plus the current value (kept visible) when one is set. */
+export function effortOptionsWithoutLevels(current: string | null): ModelOption[] {
+  const options: ModelOption[] = [{ value: DEFAULT_EFFORT_VALUE, label: "Model default" }]
+  if (current !== null) options.push({ value: current, label: `${effortLabel(current)} (not supported by this model)`, disabled: true })
+  return options
+}
+
+/** What the control says under it, or undefined: why there are no levels, or why "Off" is missing. */
+export function effortNote(reasoning: ModelReasoningView | undefined): string | undefined {
+  if (reasoning === undefined) return NO_LEVELS_NOTE
+  return reasoning.levels.includes("none") && reasoning.offAllowed !== false ? undefined : NO_OFF_NOTE
 }
 
 /** Whether the model's profile accepts this effort (`auto` and null always pass; `none` only when thinking may be turned off). */
@@ -50,7 +78,8 @@ export function effortOptions(reasoning: ModelReasoningView, current: string | n
 export const effortValue = (current: string | null): string => current ?? DEFAULT_EFFORT_VALUE
 
 /** What the header says when a change did not happen, with what to do. */
-export function effortChangeText(error: IpcError): string {
+export function effortChangeText(error: IpcError): string { return engineWords(effortChangeWords(error)) }
+function effortChangeWords(error: IpcError): string {
   switch (error.code) {
     case "effort_unsupported": case "proposal_changed": case "unsupported": return error.message
     case "revision_conflict": case "stale": return "The Agent changed in the meantime, so its thinking effort was not changed. Pick the effort again."

@@ -1,5 +1,6 @@
 // Which model the conversation's Agent uses, as the header shows it, and the words around changing it. Pure; the effects are in
 // hooks/use-agent-model.ts. Only ids and labels the main process gave: the page never names a tool.
+import { engineWords } from "../../shared/engine-words.ts"
 import type { AgentModelView, AgentView, BotView, IpcError, ModelChoiceView } from "../../shared/model.ts"
 
 /** The select's value for "follow the default model". A model id is never empty, so it cannot collide. */
@@ -28,7 +29,8 @@ export function modelOptions(choices: readonly ModelChoiceView[], current: Agent
 export const modelValue = (current: AgentModelView): string => (current.kind === "pinned" ? current.id : FOLLOW_DEFAULT_VALUE)
 
 /** What the header says when a change did not happen, with what to do. */
-export function modelChangeText(error: IpcError): string {
+export function modelChangeText(error: IpcError): string { return engineWords(modelChangeWords(error)) }
+function modelChangeWords(error: IpcError): string {
   switch (error.code) {
     case "model_unavailable": return `${error.message}`
     case "proposal_changed": return error.message

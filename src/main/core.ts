@@ -80,7 +80,7 @@ export function createCore(options: CoreOptions): Core {
   const sidecar = new SidecarManager(options.sidecar, options.sidecarDeps)
   const keys = new KeyHolder({
     command: (words) => sidecar.cliCommand(words),
-    env: options.sidecar.env,
+    envOf: () => sidecar.childEnv(),
     ...options.keys,
   })
   const registry = new BackendRegistry([new LocalVoxloomBot({ sidecar, keys })])

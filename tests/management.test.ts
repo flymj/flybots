@@ -11,6 +11,7 @@ import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
 import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../src/shared/conversation-style.ts"
+import { HOUSE_RULES_LABEL, HOUSE_RULES_NOTE } from "../src/shared/house-rules.ts"
 import type { RunStartView } from "../src/shared/model.ts"
 import { secureDeps, FakeA2aBackend, FakeBackend, FakeBot } from "./fakes.ts"
 
@@ -48,7 +49,7 @@ describe("runs carry no management flag (2026-11-22 permission model)", () => {
     const s = setup(backend, "voxloom", "some text")
     const clip = await s.call(CHANNELS.runsStart, { ...s.input, attachClipboard: true }, "quick")
     expect(clip).toMatchObject({ ok: true })
-    expect(backend.starts[0]!.context).toEqual([{ kind: "selection", label: "clipboard", text: "some text" }, { kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }])
+    expect(backend.starts[0]!.context).toEqual([{ kind: "selection", label: "clipboard", text: "some text" }, { kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }, { kind: "note", label: HOUSE_RULES_LABEL, text: HOUSE_RULES_NOTE }])
     expect("management" in backend.starts[0]!).toBe(false)
   })
 
@@ -82,7 +83,7 @@ describe("the setup interview note follows the server's self-management capabili
     s.store.update((raw) => { raw.onboarding = ["c1"] })
     const started = await s.call(CHANNELS.runsStart, s.input) as { ok: true; value: RunStartView }
     expect(started.value.onboarding).toBe(true)
-    expect(backend.starts[0]!.context?.some((item) => item.kind === "note" && item.label !== CONVERSATION_STYLE_LABEL)).toBe(true)
+    expect(backend.starts[0]!.context?.some((item) => item.kind === "note" && item.label !== CONVERSATION_STYLE_LABEL && item.label !== HOUSE_RULES_LABEL)).toBe(true)
     const old = new FakeBackend()
     old.metaValue = { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 3 } }, capabilities: { conversations: true } }
     const o = setup(old)

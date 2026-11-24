@@ -1,5 +1,6 @@
+import { engineWords } from "../../shared/engine-words.ts"
 import { useEffect, useState } from "react"
-import type { ApprovalDecision, ApprovalDetail, RunViewModel } from "../../shared/model.ts"
+import type { ApprovalDecision, ApprovalDetail, ApprovalView, RunViewModel } from "../../shared/model.ts"
 import { approvalStandingOffer } from "../state/changes.ts"
 import { StandingScopeLine } from "./ChangeCard.tsx"
 
@@ -9,6 +10,8 @@ interface Props {
   /** Fetches the run's current view (the list of pending approvals). Called once when the card appears. */
   onNeedView(): void
   onDecide(approvalId: string, decision: ApprovalDecision): Promise<{ consoleOnly: boolean }>
+  /** In the dock above the composer: one line and the buttons per approval, the rest behind "Details". */
+  compact?: boolean
 }
 
 const LEVEL: Record<"write" | "high", string> = { write: "Changes data", high: "High impact" }
@@ -38,13 +41,60 @@ function Detail({ detail }: { detail: ApprovalDetail }) {
   )
 }
 
-export function ApprovalCard({ run, busy, onNeedView, onDecide }: Props) {
+/** What one approval is about, in one line: the server's own target, or the typed detail in words. */
+function headline(item: ApprovalView): string {
+  if (item.target !== undefined) return item.target
+  const detail = item.detail
+  if (detail?.kind === "mcp_tool") return `${detail.agentName === "" ? "The Agent" : detail.agentName} wants to run ${detail.tool} on ${detail.server}`
+  if (detail !== undefined && detail.items.length > 0) return detail.items.map((row) => row.label).join(", ")
+  return item.effect ?? "An approval"
+}
+
+export function ApprovalCard({ run, busy, onNeedView, onDecide, compact = false }: Props) {
   // Approvals an older server refused to take here (`confirmation_required`) need a newer VoxLoom (`voxloom update`).
   const [refused, setRefused] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => { onNeedView() }, [])
-  if (run === null) return <div className="card approval"><p className="card-text">Loading the approval details…</p></div>
+  if (run === null) return <div className={compact ? "ask approval" : "card approval"}><p className="card-text">Loading the approval details…</p></div>
   const decidable = run.approvals.filter((item) => !item.consoleOnly && !refused.has(item.approvalId))
   const consoleOnly = run.approvals.filter((item) => item.consoleOnly || refused.has(item.approvalId))
+  const decide = async (approvalId: string, decision: ApprovalDecision): Promise<void> => { if ((await onDecide(approvalId, decision)).consoleOnly) setRefused(new Set([...refused, approvalId])) }
+  if (compact) {
+    return (
+      <div className="ask approval" role="group" aria-label="Approval needed">
+        {decidable.map((item) => {
+          const standing = approvalStandingOffer(item)
+          const more = item.effect !== undefined || item.detail !== undefined || standing !== null
+          return (
+            <div className="approval-item" key={item.approvalId}>
+              <div className="ask-line">
+                <span className="ask-title">Needs your approval</span>
+                <span className="ask-summary" title={headline(item)}>{headline(item)}</span>
+                <span className="ask-actions">
+                  <button className="primary" disabled={busy} onClick={() => { void decide(item.approvalId, "approve") }}>Approve</button>
+                  <button disabled={busy} onClick={() => { void decide(item.approvalId, "reject") }}>Reject</button>
+                  {standing !== null && <button className="quiet" disabled={busy} title={`批准并以后同类自动批准 · Always allow ${standing.toolClass} (${standing.label}) for ${standing.agentName ?? standing.agentId} only. Revoke any time in Settings → Standing approvals.`} onClick={() => { void decide(item.approvalId, "approve_always") }}>Always allow</button>}
+                </span>
+              </div>
+              {more && (
+                <details className="ask-details">
+                  <summary>Details</summary>
+                  {item.effect !== undefined && <p className="muted">{item.effect}</p>}
+                  {item.detail !== undefined && <Detail detail={item.detail} />}
+                  {standing !== null && <StandingScopeLine scope={standing} />}
+                </details>
+              )}
+            </div>
+          )
+        })}
+        {(consoleOnly.length > 0 || run.approvals.length === 0) && (
+          <div className="approval-item">
+            {consoleOnly.map((item) => <p className="card-text" key={item.approvalId}>{item.target ?? item.effect ?? "An approval"}</p>)}
+            <p className="muted">This version of VoxLoom cannot accept this approval from Flybots (it changes the Agent itself or uses a write-capable tool). {engineWords("Update VoxLoom (voxloom update) to decide it directly in Flybots.")}</p>
+          </div>
+        )}
+      </div>
+    )
+  }
   return (
     <div className="card approval" role="group" aria-label="Approval needed">
       <p className="card-title">The Agent needs your approval</p>
@@ -69,7 +119,7 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide }: Props) {
       {(consoleOnly.length > 0 || run.approvals.length === 0) && (
         <div className="approval-item">
           {consoleOnly.map((item) => <p className="card-text" key={item.approvalId}>{item.target ?? item.effect ?? "An approval"}</p>)}
-          <p className="muted">This version of VoxLoom cannot accept this approval from Flybots (it changes the Agent itself or uses a write-capable tool). Update VoxLoom (<code>voxloom update</code>) to decide it directly in Flybots.</p>
+          <p className="muted">This version of VoxLoom cannot accept this approval from Flybots (it changes the Agent itself or uses a write-capable tool). {engineWords("Update VoxLoom (voxloom update) to decide it directly in Flybots.")}</p>
         </div>
       )}
     </div>

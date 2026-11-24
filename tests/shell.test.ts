@@ -109,7 +109,7 @@ describe("tray model", () => {
   test("show, quick ask, the sidecar state in words (disabled), about, quit", () => {
     const items = trayMenuModel(status())
     expect(items.map((item) => item.kind === "separator" ? "-" : item.kind === "info" ? `info:${item.label}` : `${item.action}:${item.label}`)).toEqual([
-      "show:Show Flybots", `quick:Quick ask (${DEFAULT_SHORTCUT})`, "-", "info:VoxLoom is running · Agent: Assistant", "-", "about:About Flybots", "quit:Quit Flybots",
+      "show:Show Flybots", `quick:Quick ask (${DEFAULT_SHORTCUT})`, "-", "info:VoxLoom is running", "-", "about:About Flybots", "quit:Quit Flybots",
     ])
   })
 

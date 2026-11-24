@@ -1,0 +1,339 @@
+# Group chat: people and their Agents in one room, across machines
+
+Status: proposed (design only; nothing here is implemented). Date: 2026-11-25.
+Scope: Flybots (this repository) and VoxLoom (`../voxloom`: Chat API, Agent API, memory, Dream, A2A ingress).
+
+## What was asked
+
+1. Create a group chat that includes Agents. The owner of every Agent in it is a member automatically.
+2. A group created in one Flybots appears, at once, in every other Flybots that runs or owns one of its Agents.
+3. Agent memory is hierarchical: what an Agent learns in a group stays with the group until a dreaming step promotes it
+   to the Agent's global, long-term memory.
+4. Files and images.
+
+## What exists today (surveyed 2026-11-25, VoxLoom `093cb0e0`)
+
+| Need | Already there | Missing |
+|---|---|---|
+| A room with humans and Agents | VoxLoom Chat API (`/api/chat/v1`): `ChatRoom.kind: "group"`, members `human \| agent`, up to 100 (`src/chat/model.ts`, `store.ts`) | Only inside one VoxLoom; only mounted by the multi-account Workbench, never by `voxloom up`; owners are not added with their Agents |
+| Who answers | `@handle` mentions, Agent-to-Agent relay, chain caps 12 runs / 3 per Agent (`src/chat/mentions.ts`, `coordinator.ts`, `chain-limits.ts`) | Rules for Agents on other engines; a policy for unaddressed messages |
+| Push | Chat API `GET /live` (account-wide SSE over `chat_events`) | The Agent API has per-run SSE only; Flybots uses none of the Chat API |
+| Group memory | `installation` store per group binding, `group_memory.propose / recall` with human confirmation, a group Dream that must not extract facts about members (`src/dream/dream-service.ts`) | One group store per Agent per room on its own engine; **any promotion from a group store to the personal store** |
+| Isolation | Group-sourced runs neither receive nor learn personal memory (`personal-tools/service.ts`, `isGroupSourced`) | Nothing: this rule is kept |
+| Across engines | A2A calls (one key, one Agent, one call); Flybots' ssh card sync | Any replication of state; any identity of the caller beyond a token id |
+| Files | Run files 512 KiB × 8; artifacts 8 MiB; A2A file parts 8 MiB | Room attachments; images to the model through the Agent API (vision input exists for channel intake only) |
+
+So the room model, routing, relay limits, group memory and Dream are reused. Four things are new: a room that spans
+engines, automatic owner membership with consent, promotion between memory layers, and attachments.
+
+## Design in one page
+
+- **A group is a replicated, totally ordered event log.** One member engine is the group's **home**: it assigns sequence
+  numbers. Every member engine keeps a **full replica**, so each Flybots shows the group from its own engine, each Agent
+  reads the transcript locally, and the group is readable when the home is away.
+- **A member is `(engine, account, human | agent)`.** Adding an Agent adds its owner (same engine, the Agent's
+  `ownerAccountId`) as a human member in the same event. Someone else's Agent joins only after that owner accepts.
+- **An Agent always runs on its own engine**, with its owner's model, tools and files. The home only decides *that* an
+  Agent has the turn; the Agent's engine does the run and posts the reply.
+- **Flybots learns of groups from a new account event stream** on the Agent API of each engine it talks to. The same
+  stream finally gives the app "the Agent list changed" and "the model list changed" (today it re-reads on a timer).
+- **Memory has four layers**: transcript → per-Agent group notebook (plus the group's shared pinboard) → the Agent's
+  long-term memory → the person's memory. Group runs write only to the notebook. **Dream is the only way up**, with
+  provenance, gates and the owner's say.
+- **Attachments are content-addressed blobs** referenced from log events, fetched lazily, handled only by Flybots' main
+  process, shown to the page as pixels through a read-only protocol, and given to Agents as run files or vision input.
+
+```
+ Flybots A (creator)                 Flybots B (owns Agent b)
+   │ Agent API + /events               │ Agent API + /events
+   ▼                                   ▼
+ engine A  ── home of group G ──────  engine B  (replica of G; runs Agent b)
+   │  log seq 1..n, blobs      group link (TLS, pinned, token scoped to G)
+   └── ssh ── engine A2 on devbox (same person; replica of G; runs Agent a2)
+```
+
+## 1. Membership
+
+**Identity.** `MemberRef = { engineId, accountId, kind: "human" | "agent", agentId? }`. `engineId` is new: a stable id
+with an Ed25519 key pair each engine creates once (`<data>/control/instance-key`), shown as a short fingerprint. Account
+ids are per engine, so the same person on two engines is two accounts.
+
+**One person, several engines.** A Flybots that holds the owner login of several engines (this computer and the servers
+it added) knows they are one person. It records a **person link** `{ personId, accounts: [(engineId, accountId)…] }`,
+signed by each of those engines, and submits it with membership. The room then lists that person once, and "my Agents"
+means the Agents of any linked account. No link is ever inferred from names.
+
+**Owner follows Agent.** `member.added(agent)` carries `ownerOf: (engineId, accountId)`; the reducer adds that human
+with `via: [agentRef]`. A human present only `via` Agents leaves when the last of those Agents leaves; a human added in
+their own right stays. The UI shows "added because they own Builder", never a silent addition.
+
+**Consent.**
+
+| Who is added | What happens |
+|---|---|
+| The creator's own Agents (any linked engine) | Joined at once |
+| Another person's Agent | `member.invited`; that owner's Flybots shows one card (who invites, the group's name, members, memory and retention policy, "your Agent will run on your model when mentioned"); `Accept` → `member.joined`, `Decline` → `member.declined`. Invitations expire after 7 days |
+| A human with no Agent | Same invitation, addressed to the account |
+| A plain A2A agent (no VoxLoom behind it, e.g. Qoder) | A **guest**: called over ordinary A2A when mentioned, with `contextId = groupId` and the recent transcript as context; it holds no replica, its owner is not a member, and the room says so on its chip |
+
+Joining exposes an Agent to other people's text and spends its owner's tokens, so acceptance is never implied by an
+existing A2A key or by the ssh collaboration grant.
+
+**Roles.** `admin` (the creator; can add and remove members, change settings, move the home), `member`. Any member can
+leave. An owner can always remove their own Agent. Removing a member revokes its link token; it keeps what it already
+replicated, and the UI says that removal cannot recall history.
+
+## 2. The log and how it travels
+
+**Events** (each `{ groupId, seq, eventId (ULID, chosen by the author), author: MemberRef, at, type, body, sig }`):
+`group.created`, `settings.changed`, `member.invited | joined | declined | left | removed`, `role.changed`,
+`message.posted { text, mentions[], replyTo?, attachments[] }`, `message.edited`, `message.deleted` (tombstone),
+`reaction.set`, `turn.granted { agent, upToSeq, chainId }`, `turn.ended { agent, outcome }`,
+`pin.added | pin.removed` (shared group memory), `file.removed`, `home.moved`.
+Not logged: typing, streaming deltas, read markers (delivered live, kept per member).
+
+**Order.** Only the home assigns `seq`. A member engine sends a *proposal* (`eventId`, body, signature) and learns the
+`seq` from the stream. `eventId` makes every submission idempotent; a proposal the home never saw sits in the member's
+outbox and is sent again. One sequencer means no merge logic and no duplicate turns.
+
+**Authorship.** The author's engine signs `(groupId, eventId, type, body-hash)` with its instance key. Replicas verify
+it against the engine keys recorded at `member.joined`. The home can withhold or reorder, but it cannot put words in
+another owner's mouth.
+
+**Transport.** Three cases, one protocol (`/api/group-link/v1` on the engine's existing A2A TLS listener):
+
+| Members | Path |
+|---|---|
+| Same engine | In process |
+| This computer and its ssh servers (one person) | The loopback forwards Flybots already opens for ssh collaboration (`remoteA2aForwards`) |
+| Different people | The home's A2A listener (LAN or published address), certificate pinned, as A2A sharing does today |
+
+Calls: `POST /groups/:id/proposals`, `GET /groups/:id/events?after=<seq>` (SSE, resumable), `GET|PUT /groups/:id/blobs/:sha256`
+(ranged, resumable), `POST /groups/:id/join`. Each `(group, member engine)` gets its own bearer token scoped
+`group:<id>`, minted at acceptance, stored in the engine's `credentials.json` like `mcp:<id>` entries, rotated every 30
+days, revoked on removal.
+
+**Catch-up.** A replica stores `lastSeq`; on connect it reads `after=lastSeq`. A hole is a refusal, never a guess. A
+new member receives the log from `joinSeq − history` where `history` is the group's setting (`from_join`, the default
+for other people's Agents; or `all`).
+
+**When the home is away.** Flybots stops the engines it started when it quits (`--exit-with-parent`), so a home on a
+laptop is offline whenever that Flybots is closed. This is stated, not hidden:
+
+- Every replica stays readable. A post made meanwhile is shown as *waiting for <home machine>* and sent on reconnect.
+- The New Group dialog names the home ("This group lives on devbox; others can post while it is running") and offers
+  the creator's engines as choices, preferring one that other members can reach.
+- `home.moved`: an admin moves the home to another member engine (the old home, if reachable, signs the last `seq`).
+- Phase 4 adds automatic takeover: a lease with a term number; the member with the longest verified log takes the next
+  term after the lease expires; queued proposals are sequenced by the new home. Until then moving is manual.
+
+## 3. Who speaks
+
+Reused from the Chat coordinator, run by the home:
+
+- A message goes to the Agents it mentions. Agents mentioned in an Agent's reply get the next turns (relay), within the
+  existing caps (12 runs per chain, 3 per Agent). The cap is a group setting bounded by those maxima.
+- **Unaddressed messages** follow the group's `routing`: `mention_only` (default with two or more Agents),
+  `facilitator` (one named Agent answers and may pass the turn), `single` (a group with one Agent: it always answers).
+  There is no "everyone answers".
+- `turn.granted` is an event, so every replica shows "Builder is thinking…" from the same fact, and an Agent's engine
+  acts on a grant exactly once (`chainId`, `agent`, `upToSeq` is its idempotency key).
+
+**The run.** The Agent's engine starts a run in conversation `group.<groupId>` for that Agent, source `group`, with:
+the transcript window (recent messages verbatim up to a budget, older ones through the per-Agent rolling summary the
+Runtime already keeps per conversation), the member list with roles, its own notebook and the group's pins, and the
+attachments of the messages in the window. The reply streams to the home as live deltas and is committed as one
+`message.posted`. If the model writes nothing, `turn.ended { outcome: "silent" }` is still recorded.
+
+**The owner's controls for their own Agent, per group** (stored on the Agent's engine, not in the log): `reply:
+automatic | ask_me` (a draft waits in the owner's dock, like the twin's approval mode), `muted`, a daily run budget,
+and which tools the Agent may use here. Budgets exist because every reply is paid for by that Agent's owner.
+
+**Approvals.** A tool approval of an Agent's run goes only to its owner, in their Flybots' dock. Everyone else sees
+"waiting for <owner>". Standing approvals do not apply to group runs unless the grant names the group: other members'
+text is untrusted input, and "always allow" given in a private thread must not be steerable by a stranger.
+
+### Presence: a Flybots, its owner and its Agents can be offline
+
+Offline is a first-class state, shown, never guessed from silence. Three things have presence, and they differ:
+
+| Who | Online means | Offline means for the room |
+|---|---|---|
+| An engine | Its group link to the home is connected (heartbeat every 20 s; offline after 60 s without one) | Its Agents cannot take turns; its posts queue in its outbox |
+| An Agent | Its engine is online, the Agent is enabled, not muted, has a usable model and budget left | A mention gets `turn.ended { outcome: "unavailable", reason }` at once instead of a 30 s wait; the chip says why ("offline", "muted by its owner", "no model", "budget used up") |
+| A human (owner) | At least one Flybots of theirs is connected to one of their engines and its window was used in the last 5 minutes; otherwise `away` (app running, hidden or idle) or `offline` (no Flybots) | Nothing is blocked. Their Agents may still answer when their engine runs without the window (tray). What needs the owner (an approval, a draft in `ask_me` mode, an invitation) waits and is marked "waiting for <owner>, who is offline" |
+
+Presence is live state, not log content: the home keeps `{ member, state, since }` in memory, sends changes on the event
+stream, and every replica marks all members of an engine `unknown` when its own link to the home drops (it cannot know).
+An owner may set **appear offline** (their Agents keep working) and, per group, **when I am offline**: `Agents keep
+answering` (default), `Agents answer but anything needing me waits`, or `Agents go offline with me`. The last one is the
+safe choice for a room with strangers: nothing runs on your model while you are not there to see it.
+
+Because Flybots stops the engines it started when it quits, "the owner quit Flybots" normally takes the engine and its
+Agents offline together; the three states only come apart with the tray (window closed, app running) and with an engine
+that outlives the app (open question 1).
+
+## 4. Memory
+
+```
+L0  Transcript            the log; shared by all members; replicated
+L1  Group notebook        per (Agent, group); private to the Agent's owner; on the Agent's engine
+L1s Group pinboard        facts the room agreed on; `pin.*` events; shared by all members
+L2  Agent memory          per Agent, across all its conversations (VoxLoom `personal` store)
+L3  Person memory         per account, across that person's Agents (VoxLoom `person` store)
+```
+
+**Reading in a group run.** L0 window, own L1, L1s. **Not** L2 or L3 by default: this is VoxLoom's existing rule for
+group-sourced runs, and it is what keeps an owner's private facts out of a room with other people. An owner may mark
+individual L2 entries `shareable: groups` or `shareable: group:<id>`; only those are read.
+
+**Writing in a group run.** `memory_note` lands in L1 as an *observation* with provenance `{ groupId, seqs[], authors[] }`.
+`group_memory.propose` creates a pin proposal that a human confirms in the room (the existing 「确认沉淀」 flow, as a
+button). Nothing a group run does writes L2 or L3.
+
+**Dream: the only way up.** Nightly per Agent (existing scheduler, 03:30 by default) and on `dream_now`, a new stage
+runs once per group the Agent is in:
+
+1. **Consolidate L1.** Merge near-duplicates (existing `memory-consolidation`), drop what the transcript later
+   contradicted, keep provenance.
+2. **Propose promotions L1 → L2.** A candidate must pass every gate:
+
+   | Gate | Rule |
+   |---|---|
+   | Policy | The group's `memory` setting is `may_be_learnt` (not `stays_here`), and the owner's per-group setting is not `never` |
+   | Generality | Useful outside this room: a skill, a working preference of the owner, a durable fact about the world or the project. Room logistics and one-off decisions stay in L1 |
+   | Other people | Nothing about another human member's private circumstances (the existing Dream rule); what a colleague prefers at work may go to a separate "people I work with" partition of L2, never to instructions |
+   | Source trust | A statement by the Agent's own owner can become a preference. A statement by anyone else is recorded as "X said…", is never turned into an instruction, and cannot be promoted on that statement alone |
+   | Corroboration | Seen on two or more days or in two or more chains, or confirmed by the owner |
+   | Confidentiality | No secret, credential, or content of an attachment marked private |
+
+3. **Probation.** A promoted entry enters L2 as `tier: observation`, tagged `origin: group:<id>`. It becomes
+   `confirmed` when the owner approves it, or (the rule already designed in Aerie's `auto-evolve`) after runs in two or
+   more other conversations read it and finished normally. Entries never reach L3 from a group without the owner.
+4. **The Dream report.** Each morning the Agent's own thread in Flybots shows one compact card: "From *Release crew* I
+   would like to remember 3 things" with `Approve all`, `Review`, `Not from this group again`. The per-group owner
+   setting is `ask` (default), `auto` (only the low-risk categories: skills and world facts), or `never`.
+
+**The way down.** Leaving or deleting a group purges that group's L1 on the Agent's engine (or archives it for 30
+days, the owner's choice). "Forget what you learnt in this group" also removes L2 entries whose `origin` is that
+group. Provenance makes both exact.
+
+**Why this shape.** A room with several owners is the place where a model is most exposed to text its owner never
+saw. Keeping group learning in a sandboxed layer, and making promotion a batch step with gates and a report, gives the
+owner one small decision a day instead of a memory that drifts with whoever talked most.
+
+## 5. Files and images
+
+**Model.** `Attachment = { sha256, name, mediaType (sniffed, not trusted from the name), size, kind: "image" | "file",
+width?, height?, thumb? (≤ 48 KiB WebP, inline in the event) }`. A message has up to 10. Blobs live at
+`<data>/groups/<groupId>/blobs/<sha256>` on each replica that fetched them.
+
+**Limits (group settings, bounded).** 25 MiB per file, 1 GiB per group, retention `forever | 90d | 30d`. Above 8 MiB
+the transfer is chunked and resumable; a blob is accepted only when its hash matches.
+
+**Sending (Flybots).** The page never sees a path or bytes, as today:
+
+- *Attach…* opens a native dialog in the main process. Drag and drop and paste hand the main process a handle (the
+  preload resolves a dropped file with `webUtils.getPathForFile`; a pasted image is read from the clipboard by the main
+  process at send time, like quick ask's clipboard text). The page gets `{ handle, name, size, kind }`.
+- The main process hashes, makes the thumbnail, optionally strips image metadata (on by default), uploads to its own
+  engine, and posts the message with the attachment references.
+
+**Viewing.** Images are drawn from `flybots-blob://<handle>`, a read-only protocol the main process serves from the
+engine's blob store, allowed only in `img-src`, only for `png | jpeg | webp | gif` (SVG is never rendered). This is a
+new, narrow exception to "files never pass through the page" and must be added to `AGENTS.md` with the feature: the page
+may *display* an attachment's pixels; it still never gets a path, and cannot read the bytes back. Every other file is a
+chip with *Save as…* and *Open* (native dialog and the system's default app, started by the main process, with a
+warning for executable types). Thumbnails come with the event; the full blob is fetched on first view.
+
+**Agents.** For a turn, the attachments in the window are given to the run:
+
+- Images go as vision input when the Agent's model supports images (`RuntimeImageAttachment`, up to 8 × 8 MiB;
+  larger ones are downscaled by the engine). This needs the Agent-API-to-images path VoxLoom lacks today. A model
+  without vision gets "image: name, 1280×720" and may say it cannot see it.
+- Other files are placed in the run's inbound-files directory and listed; text is extracted for the common types.
+- An Agent shares a file with `group_files.share { path | artifactId }`. Sharing something from its owner's machine
+  into a room with other people is an exfiltration path, so it is confirm-tier: the owner approves in their dock
+  (standing approval allowed per Agent *and* group, never account-wide).
+
+**Removal.** `file.removed` is a tombstone; every replica deletes the blob when it sees it. Across owners this is best
+effort, and the UI says so.
+
+## 6. VoxLoom changes
+
+- **Mount the Chat coordinator in `voxloom up`** and generalise rooms to remote members (`chat_members` gains
+  `engine_id`, `via_json`; `chat_messages` gains `event_id`, `sig`, `attachments_json`; new `chat_group_links`,
+  `chat_outbox`, `chat_blobs`).
+- **Instance identity** (`engineId`, Ed25519) and **person links**.
+- **Group link** endpoints on the A2A TLS listener; token scope `group:<id>`.
+- **Agent API**, capability `groups` (and `events`, `images`):
+  `GET /events` (account SSE: `group.*`, `agent.changed`, `models.changed`, `change.pending`),
+  `GET|POST /groups`, `GET|PATCH /groups/:id`, `POST /groups/:id/members`, `POST /groups/:id/invitations/:id/decision`,
+  `POST /groups/:id/messages`, `GET /groups/:id/events?after=`, `PUT|GET /groups/:id/blobs/:sha256`,
+  `PUT /groups/:id/agents/:agentId/controls`, `POST /groups/:id/read`; run input gains `images`.
+- **Memory**: an `installation`-kind store keyed `(agent, group)` for L1; pins as events; the Dream stage of section 4;
+  `shareable` on personal entries; provenance on every entry; control tools `dream_report`, `dream_decide`,
+  `forget_group`.
+- **Run posture** `group`: no personal memory, write tools confirm-tier, standing approvals only when group-scoped,
+  transcript text marked as untrusted member input in the prompt.
+
+## 7. Flybots changes
+
+- **Main**: `groups.ts` (one view of a group merged across the engines that hold it, de-duplicated by `groupId`),
+  `group-events.ts` (one `/events` subscription per engine, with resume), `attachments.ts` (handles, hashing,
+  thumbnails, upload and download, the `flybots-blob` protocol), person links in `servers.ts`.
+- **IPC** (`src/shared/ipc.ts`, chat window only): `groups.list | create | get | update | leave`,
+  `groups.members.add | remove`, `groups.invitation.decide`, `groups.post`, `groups.history`, `groups.read`,
+  `groups.agent.controls`, `attachments.choose | paste | drop | save | open`, event channel `groups.event`.
+  Every payload is validated; the page never receives a token, an origin, a path or blob bytes.
+- **Renderer**: a *Groups* section in the rail with unread counts; *New group* (name, icon, pick Agents across all
+  engines and bots, see the owners that come with them, choose the home, memory and retention policy); the group view
+  (the existing `Chat` with authors: avatar, name, machine chip; `@` autocomplete that works with the built-in IME;
+  attachments in the composer and in bubbles; "waiting for <home>" on queued posts); a members panel; per-group
+  controls for my Agents; the approval dock limited to my Agents' asks; the Dream report card in each Agent's own
+  thread; invitations as cards in the inbox.
+- **Quick ask** stays one Agent's own conversation; it does not post to groups.
+
+## 8. Failure modes
+
+| Situation | Behaviour |
+|---|---|
+| Home offline | Read-only replica; posts queue with a visible state; manual `home.moved`; automatic takeover in phase 4 |
+| Member engine offline | Its Agents cannot take turns: `turn.ended { outcome: "unavailable" }` after 30 s, shown as "Builder is offline" |
+| Two Flybots of one person | Both subscribe to the same engines; read markers are per account, so they agree |
+| Clock skew | Order is `seq`; `at` is display only |
+| A member forges an author | Signature check fails; the event is dropped and the admin is told |
+| Runaway Agent loop | Chain caps, per-Agent daily budget, admin `mute` |
+| Prompt injection from another member | Group posture: no personal memory, confirm-tier writes, statements by others never become instructions (section 4) |
+| Removed member | Token revoked; no new events; history already held cannot be recalled (said in the confirmation) |
+| Blob missing on the home | The chip says "not available"; any replica that holds the hash can serve it |
+| Engines of different versions | Capability check at join; an engine without `groups` cannot be added and the dialog says which one |
+
+## 9. Phases
+
+| Phase | Content | Proves |
+|---|---|---|
+| G1 | One engine: rooms mounted in `voxloom up`, Agent API `groups` and `/events`, Flybots rail, New group, group view, mention routing, owners auto-added (trivially: one person) | The UI and the turn model; `/events` also retires the Agent-list and model-list polling |
+| G2 | One person, several machines: instance identity, person links, group link over the ssh forwards, replicas, outbox | "Appears on every Flybots at once" |
+| G3 | Memory: L1 notebook, pins, the Dream stage with gates, the report card, forget-by-group | Requirement 3 |
+| G4 | Attachments: blobs, thumbnails, `flybots-blob`, images to the model, Agent file sharing with approval | Requirement 4 |
+| G5 | Other people: invitations and consent, signatures, group links over the A2A listener, guests, per-owner budgets | Multi-owner rooms |
+| G6 | Home lease and automatic takeover; retention and tombstone sweeps | Rooms that outlive one laptop |
+
+Each phase ships with tests at three levels, as the rest of the app does: reducers and projections (pure), the
+main-process services against fakes, and two real `voxloom up` instances linked on loopback (the pattern of VoxLoom's
+`agent-api-a2a-import` ssh test).
+
+## 10. Open questions
+
+1. **Always-on home.** Should a server added over ssh be allowed to keep running after Flybots quits when it is the
+   home of a group with other people? That contradicts today's invariant ("always stopped with it") and needs a
+   deliberate decision; the alternative is G6.
+2. **A relay for members behind NAT** who share no reachable address. Out of scope here; G5 requires that the home is
+   reachable by the others.
+3. **End-to-end encryption.** Links are TLS with pinned certificates and events are signed, but the home sees content.
+   With engine keys in place, per-group content keys are possible later.
+4. **Editing history.** `message.edited` keeps the original in the log; whether replicas show history is a setting to
+   decide.
+5. **Dream cost.** One extra model pass per Agent per active group per night; a cap (active groups only, a token
+   budget) should be set from measurements in G3.

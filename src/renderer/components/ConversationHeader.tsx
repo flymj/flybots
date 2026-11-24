@@ -1,3 +1,4 @@
+import { engineWords } from "../../shared/engine-words.ts"
 import { useEffect, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { AgentA2aSummaryView, AgentView, ScheduleView } from "../../shared/model.ts"
@@ -13,7 +14,7 @@ import { AgentAvatar } from "./AgentAvatar.tsx"
 /** The Agent's model as the header offers it (state/agent-model.ts): the choices, the current value, and the outcome of the last pick. */
 export interface HeaderModelProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
 /** The Agent's thinking effort, offered only when its model has levels (state/agent-effort.ts). Same shape as the model's. */
-export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
+export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; /** Why levels or "Off" are missing for this model. */ note?: string; onPick(value: string): void }
 /** Read-only Agent capability & schedule summary drawer with quick-fill actions for the composer. */
 export interface HeaderCapabilitiesProps {
   skills?: string[] | undefined
@@ -35,12 +36,10 @@ export interface HeaderRemoteA2aProps {
   onRemove(): void
 }
 
+/** The toggle always names what it opens, with counts where the engine reports them: the same words on every machine. */
 function capabilitiesSummary(cap: HeaderCapabilitiesProps): string {
-  const parts: string[] = []
-  if (cap.skills !== undefined && cap.skills.length > 0) parts.push(`${cap.skills.length} skill${cap.skills.length === 1 ? "" : "s"}`)
-  if (cap.mcpServers !== undefined && cap.mcpServers.length > 0) parts.push(`${cap.mcpServers.length} MCP`)
-  if (cap.schedules.length > 0) parts.push(`${cap.schedules.length} routine${cap.schedules.length === 1 ? "" : "s"}`)
-  return parts.length > 0 ? parts.join(" · ") : "Capabilities"
+  const count = (list: readonly unknown[] | undefined): string => (list === undefined ? "" : ` ${list.length}`)
+  return `Skills${count(cap.skills)} · MCP${count(cap.mcpServers)} · Routines${cap.schedulesSupported ? ` ${cap.schedules.length}` : ""}`
 }
 
 export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, capabilities, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
@@ -66,9 +65,9 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
         </label>
       )}
       {effort !== undefined && (
-        <label className="header-model" title="How deeply this Agent thinks before answering. Default uses the model's own setting; Off turns thinking off where the model allows it.">
+        <label className="header-model" title={`How deeply this Agent thinks before answering. Default uses the model's own setting; Off turns thinking off where the model allows it.${effort.note === undefined ? "" : ` ${effort.note}`}`}>
           <span className="muted">Thinking</span>
-          <select aria-label="Thinking effort" value={effort.value} disabled={effort.busy} onChange={(event) => effort.onPick(event.target.value)}>
+          <select aria-label="Thinking effort" aria-description={effort.note} value={effort.value} disabled={effort.busy || effort.options.filter((option) => option.disabled !== true).length < 2 && effort.options.length < 2} onChange={(event) => effort.onPick(event.target.value)}>
             {effort.options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>)}
           </select>
           {effort.busy && <span className="muted" role="status">Changing…</span>}
@@ -140,14 +139,14 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
         <section className="header-capabilities card" aria-label="Agent capabilities and routines">
           <div className="cap-row">
             <strong>Skills</strong>
-            <span className="muted">{capabilities.skills === undefined ? "Unavailable on this engine" : capabilities.skills.length === 0 ? "None attached" : capabilities.skills.join(", ")}</span>
+            <span className="muted">{capabilities.skills === undefined ? "This engine does not report an Agent's skills (see Settings → Engine)" : capabilities.skills.length === 0 ? "None attached" : capabilities.skills.join(", ")}</span>
             {capabilities.onQuickFill !== undefined && (
               <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Install a skill for this Agent: ") }}>Install a skill…</button>
             )}
           </div>
           <div className="cap-row">
             <strong>MCP servers</strong>
-            <span className="muted">{capabilities.mcpServers === undefined ? "Unavailable on this engine" : capabilities.mcpServers.length === 0 ? "None connected" : capabilities.mcpServers.join(", ")}</span>
+            <span className="muted">{capabilities.mcpServers === undefined ? "This engine does not report an Agent's MCP servers (see Settings → Engine)" : capabilities.mcpServers.length === 0 ? "None connected" : capabilities.mcpServers.join(", ")}</span>
             {capabilities.onQuickFill !== undefined && (
               <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Add an MCP server for this Agent: ") }}>Add an MCP server…</button>
             )}
@@ -189,7 +188,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           <div className="cap-row">
             <strong>Routines</strong>
             {!capabilities.schedulesSupported ? (
-              <span className="muted">Update VoxLoom (`voxloom update`) to view scheduled routines.</span>
+              <span className="muted">{engineWords("Update VoxLoom (voxloom update) to view scheduled routines.")}</span>
             ) : capabilities.schedulesError !== null ? (
               <span className="note warn">{capabilities.schedulesError}</span>
             ) : capabilities.schedules.length === 0 ? (

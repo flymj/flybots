@@ -362,7 +362,7 @@ describe("status line", () => {
     expect(unsetDefault.command).toBeUndefined()
   })
   test("running, attached, failed, not logged in", () => {
-    expect(describeStatus(status({ sidecar: { state: "running", ready: { executor: "connected", model: "ready", agent: "Assistant" } } }))).toMatchObject({ tone: "ok", text: "VoxLoom is running · Agent: Assistant" })
+    expect(describeStatus(status({ sidecar: { state: "running", ready: { executor: "connected", model: "ready", agent: "Assistant" } } }))).toMatchObject({ tone: "ok", text: "VoxLoom is running" })
     expect(describeStatus(status({ sidecar: { state: "attached" } })).text).toContain("already running")
     expect(describeStatus(status({ sidecar: { state: "failed", reason: "boom" } }))).toMatchObject({ tone: "bad", detail: "boom", retry: true })
     expect(describeStatus(status({ sidecar: { state: "running" }, login: "not_logged_in" })).command).toBe("voxloom login")

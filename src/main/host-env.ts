@@ -10,7 +10,7 @@ export const SHELL_ENV_MAX_BUFFER = 256 * 1024
 
 const VALID_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/u
 const STRIPPED_EXACT = new Set(["ORIGINAL_XDG_CURRENT_DESKTOP"])
-const STRIPPED_PREFIXES = ["ELECTRON_", "CHROME_", "VOXLOOM_PERSONAL_A2A_"] as const
+const STRIPPED_PREFIXES = ["ELECTRON_", "CHROME_", "VOXLOOM_PERSONAL_A2A_", "VOXLOOM_PERSONAL_SSH_A2A_"] as const
 
 const PROXY_ENV_KEYS = [
   "HTTP_PROXY",
@@ -232,4 +232,48 @@ export function mergeProxyEnv(
   setPair("ALL_PROXY", "all_proxy", proxyConfig.allProxy)
   setPair("NO_PROXY", "no_proxy", proxyConfig.noProxy)
   return next
+}
+
+// ---------------------------------------------------------------- the packaged engine's own environment
+
+/** What Flybots itself sets for the engine it starts (main.ts): these always pass. */
+const FLYBOTS_ENGINE_ENV = new Set(["VOXLOOM_NO_WEB_UI", "VOXLOOM_SHELL_ENV_RESOLVED"])
+const FLYBOTS_ENGINE_ENV_PREFIXES = ["VOXLOOM_PERSONAL_A2A_", "VOXLOOM_PERSONAL_SSH_A2A_"] as const
+/**
+ * `VOXLOOM_*` variables of the user's shell that configure services, not an install: they are as right for the packaged engine as
+ * for any other VoxLoom, so they pass. Everything else under `VOXLOOM_` wires one particular install (its data directory, its
+ * executor link, its helper binaries, its token) and would make the packaged engine use parts of another VoxLoom.
+ */
+const SERVICE_ENGINE_ENV = new Set([
+  "VOXLOOM_EXA_API_KEY", "VOXLOOM_BRAVE_API_KEY", "VOXLOOM_DINGTALK_CLIENT_SECRET", "VOXLOOM_FEISHU_CLIENT_SECRET", "VOXLOOM_PZONE_BOT_TOKEN",
+  "VOXLOOM_QCA_PAT", "VOXLOOM_QCA_ENDPOINT", "VOXLOOM_LOG_LEVEL", "VOXLOOM_GIT_HOSTS", "VOXLOOM_WEB_ACCESS_DEFAULT",
+])
+
+/**
+ * The environment of the VoxLoom packaged with the app: the user's own, without the variables that belong to another VoxLoom
+ * install on this system. `FLYBOTS_VOXLOOM_ENV_KEEP` (comma-separated names) lets a user pass more of them on purpose.
+ * Returns the names it dropped, so the app can say so.
+ */
+export function packagedEngineEnv(env: Readonly<Record<string, string | undefined>>): { env: Record<string, string | undefined>; dropped: string[] } {
+  const keep = new Set((env.FLYBOTS_VOXLOOM_ENV_KEEP ?? "").split(",").map((name) => name.trim()).filter(Boolean))
+  const out: Record<string, string | undefined> = {}
+  const dropped: string[] = []
+  for (const [key, value] of Object.entries(env)) {
+    const foreign = key.toUpperCase().startsWith("VOXLOOM_") && !FLYBOTS_ENGINE_ENV.has(key) && !FLYBOTS_ENGINE_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)) && !SERVICE_ENGINE_ENV.has(key) && !keep.has(key)
+    if (foreign) { if (value !== undefined) dropped.push(key) } else out[key] = value
+  }
+  return { env: out, dropped: dropped.sort() }
+}
+
+/**
+ * The `voxloom` command the engine's Agents (and the fix commands this app shows) should reach: the engine in use, on its own
+ * data directory. A bare `voxloom` typed by an Agent would otherwise be whatever VoxLoom is on PATH, working on that one's data.
+ * An explicit `--data-dir` (VoxLoom reads it only as the first argument) is passed through untouched.
+ */
+export function engineShimScript(binary: string, dataDir: string | undefined): string {
+  const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`
+  const lines = ["#!/bin/sh", "# Written by Flybots at every start: the VoxLoom this app runs, on this app's data directory. Do not edit."]
+  if (dataDir !== undefined) lines.push(`if [ "$1" = "--data-dir" ]; then exec ${quote(binary)} "$@"; fi`, `exec ${quote(binary)} --data-dir ${quote(dataDir)} "$@"`)
+  else lines.push(`exec ${quote(binary)} "$@"`)
+  return `${lines.join("\n")}\n`
 }

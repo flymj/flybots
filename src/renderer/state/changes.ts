@@ -2,6 +2,7 @@
 // fields only (design D9); the reducer holds what the server last said about each one and what the user is doing to it.
 import type { ApprovalView, ChangeActionOutcome, ChangeView, IpcError, StandingScopeView } from "../../shared/model.ts"
 import { standingClassDenied } from "../../shared/model.ts"
+import type { ChatState, Turn } from "./chat.ts"
 
 /** What the card looks like. `needs_input` is a typed place for Changes with `fields`: this version cannot collect them (F5). */
 export type ChangeCardKind = "receipt" | "confirm" | "needs_input" | "settled"
@@ -190,3 +191,28 @@ export const pendingCount = (state: ChangesState, now: number): number =>
 
 /** The entry a card shows: the store's latest word, or the run view's own when the store has not seen it yet. */
 export const entryFor = (state: ChangesState, change: ChangeView): ChangeEntry => state.entries[change.changeId] ?? { change, busy: null, notice: null }
+
+// ---------------------------------------------------------------- what waits for the reader
+
+/** One thing a conversation waits on the reader for: a run paused on approvals, or a Change that asks to be confirmed or given a value. */
+export type PendingAsk = { kind: "approval"; turn: Turn } | { kind: "change"; entry: ChangeEntry }
+
+/**
+ * Everything the conversation waits on the reader for, oldest first: this is what the dock above the composer shows, so the
+ * history holds no card. `changes` is null where the window has no Changes (an A2A bot, quick ask).
+ */
+export function pendingAsks(chat: ChatState, changes: ChangesState | null, now: number): PendingAsk[] {
+  const asks: PendingAsk[] = []
+  const seen = new Set<string>()
+  for (const turn of chat.turns) {
+    if (turn.status === "waiting_approval") asks.push({ kind: "approval", turn })
+    if (changes === null) continue
+    for (const change of turn.run?.changes ?? []) {
+      if (seen.has(change.changeId)) continue
+      seen.add(change.changeId)
+      const entry = entryFor(changes, change)
+      if (needsAnswer(cardKind(entry.change, now))) asks.push({ kind: "change", entry })
+    }
+  }
+  return asks
+}

@@ -358,3 +358,19 @@ an existing packaged install: bots and models made before F10 are in `~/.voxloom
 them back. Nothing is migrated or copied (that directory may belong to a live service).
 Verified: `tests/sidecar.test.ts` (a discoverable foreign server is neither used nor stopped; own directory; chosen
 directory wins; exit 7), `tests/remote.test.ts`. Not verified: the packaged app next to a real VoxLoom service.
+
+## Implementation notes (2026-11-25): review fixes
+
+See `2026-11-25-review-and-fixes.md` for causes and what VoxLoom still owes. What changed here:
+
+- **F10 completed.** The packaged engine's environment, its own `voxloom` command and engine-aware hints (above document, section 1).
+  F10's "set *Data directory* to `~/.voxloom`" is safe only when no other VoxLoom runs there; Settings now warns.
+- **Approval dock** (`components/ApprovalDock.tsx`, `state/changes.ts#pendingAsks`): what waits for the reader is docked above the
+  composer, one line each; the history keeps a pointer and the trace. Quick ask is unchanged (hand-off to the chat window).
+- **Refresh.** `ChangeView.affects` gains `models`; every door prefix of a Change's tool is understood
+  (`project.ts#bareToolName`); Agents are re-read after each tool batch and twice at run end; model lists settle over 12 s.
+- **Machines.** `shared/house-rules.ts` (two notes attached to every VoxLoom run: skills, tools and credentials; the machines
+  Flybots runs bots on), "Runs on" in the New Agent dialog, replicas named `Name @machine`, offline server removal cleans this
+  machine's side, `remoteA2aCommand` no longer makes the engine depend on `openssl`.
+- **Settings → Engine** (`state/engine-view.ts`) and a header toggle that always names Skills, MCP and Routines.
+- **Thinking** is always offered for an owned Agent; a model without levels says why.

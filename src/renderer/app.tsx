@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type IpcError, type Result } from "../shared/model.ts"
+import { engineKind, setEngineKind } from "../shared/engine-words.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
@@ -8,6 +9,7 @@ import { qoderSetupRequest } from "./state/qoder-setup.ts"
 import { QcaSetupForm } from "./components/QcaSetup.tsx"
 import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
+import { ApprovalDock } from "./components/ApprovalDock.tsx"
 import { ChangesView } from "./components/ChangesView.tsx"
 import { ConversationHeader, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
@@ -33,6 +35,7 @@ import { useRunActivity } from "./hooks/use-run-activity.ts"
 import { useAgentExchanges } from "./hooks/use-agent-exchanges.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
+import { agentHosts } from "./state/new-agent.ts"
 import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, unreadAgentsOf, viewingEarlier, type View } from "./state/app-state.ts"
 import { agentThreadId, isAgentThread } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, emptyChat, type ChatAction } from "./state/chat.ts"
@@ -40,9 +43,14 @@ import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
 import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
-import { effectiveReasoning, effortOptions, effortValue, showsEffort } from "./state/agent-effort.ts"
+import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLevels, effortValue, showsEffortControl } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ScheduleView, SecureEndedView } from "../shared/model.ts"
+
+/** After a change of the model catalog, when the lists are read again (VoxLoom settles within seconds; a busy executor swaps later). */
+const MODEL_SETTLE_MS = [800, 2_000, 5_000, 12_000] as const
+/** After a run ends, when the Agent list is read a second time. */
+const AGENTS_REREAD_MS = 2_000
 
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
@@ -61,6 +69,8 @@ export function App() {
   const botId = state.selectedBotId
   // What every part below reads is the selected bot's engine: the one on this machine, or the server the bot runs on.
   const status = statusFor(state.status, botId)
+  // Update and sign-in hints are worded for the engine behind the selected bot (shared/engine-words.ts).
+  setEngineKind(engineKind(status?.sidecar))
   const sidecarReady = (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && status.login !== "not_logged_in"
   // The local VoxLoom needs its sidecar; an A2A bot is reachable on its own.
   const ready = bot === null ? sidecarReady : bot.kind === "voxloom" ? sidecarReady : true
@@ -135,6 +145,9 @@ export function App() {
   const refreshAgents = useCallback(async () => {
     if (botId !== null) await readAgents(botId)
   }, [botId, readAgents])
+  const agentModelRef = useRef<{ reload(): Promise<unknown> } | null>(null)
+  const refreshAgentsRef = useRef(refreshAgents)
+  refreshAgentsRef.current = refreshAgents
   useEffect(() => {
     if (!ready || botId === null) return
     void readAgents(botId, true)
@@ -172,6 +185,8 @@ export function App() {
         const marked = await unwrap(window.flybots.setOnboarding(id, true))
         if (marked.ok) dispatch({ type: "onboarding", conversations: marked.value.conversations })
         const agents = await unwrap(window.flybots.agents(createdBotId))
+        // The Agent may have been created on another machine than the one shown: its list belongs to that bot.
+        dispatch({ type: "select_bot", id: createdBotId })
         if (agents.ok) dispatch({ type: "agents", agents: agents.value })
         dispatch({ type: "show_view", view: "chat" })
         dispatch({ type: "select_agent", ref: created.ref })
@@ -191,11 +206,16 @@ export function App() {
     if (agent === null || agent.thinkingEffort === undefined) return
     await agentEffort.clearIfUnsupported(ref, agent.thinkingEffort, model, choices)
   } })
+  agentModelRef.current = agentModel
   const headerEffort: HeaderEffortProps | undefined = (() => {
-    if (!showsEffort(bot, agent, agentModel.choices)) return undefined
+    if (!showsEffortControl(bot, agent, agentModel.choices)) return undefined
     const reasoning = effectiveReasoning(agentModel.choices ?? [], agent.model)
-    if (reasoning === undefined) return undefined
-    return { options: effortOptions(reasoning, agent.thinkingEffort), value: effortValue(agent.thinkingEffort), busy: agentEffort.busy, error: agentEffort.error, onPick: (value) => { void agentEffort.pick(agent.ref, value) } }
+    const note = effortNote(reasoning)
+    return {
+      options: reasoning === undefined ? effortOptionsWithoutLevels(agent.thinkingEffort) : effortOptions(reasoning, agent.thinkingEffort),
+      value: effortValue(agent.thinkingEffort), busy: agentEffort.busy, error: agentEffort.error, ...(note === undefined ? {} : { note }),
+      onPick: (value) => { void agentEffort.pick(agent.ref, value) },
+    }
   })()
   const conversationId = state.selectedConversation
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
@@ -294,11 +314,20 @@ export function App() {
   latest.current = state
 
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0)
+  // VoxLoom applies a provider or default change to its catalog a moment after it answers (it reconciles, and may swap its executor), so one read
+  // right away can still show the old list: the lists are read now and again a few times while it settles. A newer change replaces the schedule.
+  const modelSettle = useRef<Array<ReturnType<typeof setTimeout>>>([])
+  const settleModels = useCallback(() => {
+    for (const timer of modelSettle.current) clearTimeout(timer)
+    const read = (): void => { setModelsRefreshKey((k) => k + 1); void agentModelRef.current?.reload(); void refreshAgentsRef.current() }
+    read()
+    modelSettle.current = MODEL_SETTLE_MS.map((ms) => setTimeout(read, ms))
+  }, [])
+  useEffect(() => () => { for (const timer of modelSettle.current) clearTimeout(timer) }, [])
   const reloadAfterModel = () => {
-    setModelsRefreshKey((k) => k + 1)
     void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
     void refreshBots()
-    void agentModel.waitForModels()
+    settleModels()
   }
   // ---- Add a model (design D4): from the status line and from the New Agent dialog's no-model failure. The key is typed in the secure-input window.
   const addModel = useAddModel({
@@ -331,12 +360,14 @@ export function App() {
   useEffect(() => window.flybots.onSecureEnded((ended) => secureEndedRef.current(ended)), [])
 
   // ---- Agents created or deleted by conversation (a card, the inbox or a run's own report): the rail asks for its list again
+  //      A Change of the model catalog (a provider added, removed or edited by conversation, a new default) makes the model lists read again too.
   const accounted = useRef(new Set<string>())
   useEffect(() => {
     const fresh = newAgentListChanges(state.changes.entries, accounted.current)
     if (fresh.length === 0 || botId === null) return
     for (const id of fresh) accounted.current.add(id)
     void refreshAgents()
+    if (fresh.some((key) => state.changes.entries[key.split(":undo:")[0]!]?.change.affects === "models")) reloadAfterModelRef.current()
   }, [state.changes.entries, botId, refreshAgents])
 
   // ---- live runs
@@ -344,7 +375,13 @@ export function App() {
     chats: state.chats,
     botIdFor: (id) => state.botOf[id] ?? botId,
     dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
-    onEnd: (id, run) => { const target = latest.current.botOf[id] ?? botId; if (target !== null) void readAgents(target); void refreshConversations(); void refreshSchedules(); if (run !== null && run.changes.length > 0) void changes.refresh() },
+    onEnd: (id, run) => {
+      const target = latest.current.botOf[id] ?? botId
+      // What a run changed about its Agent (a new name, a skill) may be written as the run closes, and a rename the Agent makes itself leaves
+      // no Change to learn it from: read the list now and once more shortly after.
+      if (target !== null) { void readAgents(target); setTimeout(() => { void readAgents(target) }, AGENTS_REREAD_MS) }
+      void refreshConversations(); void refreshSchedules(); if (run !== null && run.changes.length > 0) void changes.refresh()
+    },
     // A managing run reports what its model proposed on the run view: look when a batch of tools finished, not on a timer.
     onEvent: (id, runId, logged) => {
       const event = logged.event as { kind: string; code?: unknown }
@@ -355,8 +392,9 @@ export function App() {
       void window.flybots.getRun(target, runId).then((r) => {
         if (!r.ok) return
         dispatch({ type: "chat", conversationId: id, action: { type: "run", run: r.value } })
-        if (target !== latest.current.selectedBotId && r.value.changes.some(change => change.affects !== null && change.state === "applied")) void readAgents(target)
       })
+      // The tools that just ran may have renamed or reconfigured the Agent without a Change (its own direct write): the list is cheap to read again.
+      void readAgents(target)
     },
   })
 
@@ -537,8 +575,9 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain } } } : {})} />
+              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
+              <ApprovalDock decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain } } : undefined} />
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </>)}
       </main>
@@ -562,7 +601,7 @@ export function App() {
             })
           }
         }} />
-      <NewAgentDialogView state={newAgent} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
+      <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       <AddModelDialogView state={addModel} />
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
       <BuiltinIme />

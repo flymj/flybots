@@ -36,6 +36,9 @@ export interface ServersDeps {
   onChange(): void
 }
 
+/** How Agents of the computer Flybots runs on are named on a server (`<name> @desktop`). */
+export const LOCAL_MACHINE_LABEL = "desktop"
+
 interface Entry { record: ServerRecord; sidecar: SidecarManager; keys: KeyHolder; bot: LocalVoxloomBot; cardsRevision: number; collaborationProblem?: string }
 
 export class ServersService {
@@ -119,6 +122,7 @@ export class ServersService {
     this.#entries.delete(botId)
     await this.#syncs.get(entry)
     if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
+    await this.#purge(botId)
     registry.remove(botId)
     runs.stopBot(botId)
     store.update((raw) => {
@@ -132,6 +136,29 @@ export class ServersService {
     await entry.sidecar.stop()
     entry.keys.clear()
     this.#deps.onChange()
+  }
+
+  /**
+   * What is left of a removed server on this machine. The two-sided clear above needs both engines running; a server that is
+   * offline (the usual reason to remove one) would otherwise leave its Agents' replicas here: callable by the local Agents,
+   * hidden from the rail, and failing on every call. This side is cleaned whatever the server's state; the server's own side
+   * is its data, and comes back clean when it is added again (its replicas of local Agents are re-issued then).
+   */
+  async #purge(serverId: string): Promise<void> {
+    const { collaboration, registry, store } = this.#deps
+    const left = Object.entries(store.read().sshAgentCards).filter(([key]) => key.startsWith(`${serverId}|`))
+    if (left.length === 0) return
+    const localUp = collaboration !== undefined && (collaboration.local.view.state === "running" || collaboration.local.view.state === "attached")
+    for (const [key, card] of left) {
+      const sourceId = key.split("|")[1]
+      if (!localUp) continue
+      // A card whose source is the server is a replica on this machine; one whose source is this machine is an invite this machine issued.
+      if (sourceId === serverId) await collaboration.transfer.removeA2aAgent(LOCAL_VOXLOOM_ID, card.ref).catch(() => undefined)
+      else await registry.call(LOCAL_VOXLOOM_ID, async (backend) => { await backend.revokeA2aInvite?.(card.tokenId) }).catch(() => undefined)
+    }
+    // With the local engine down nothing could be removed: the records stay, and the next start of a re-added server reconciles them.
+    if (!localUp) return
+    store.update((raw) => { raw.sshAgentCards = Object.fromEntries(Object.entries(store.read().sshAgentCards).filter(([key]) => !key.startsWith(`${serverId}|`))) })
   }
 
   /** Begins connecting to every server; does not wait (a slow or dead server must not hold the app's start up). */
@@ -171,14 +198,14 @@ export class ServersService {
     if (collaboration === undefined || localOrigin === undefined || remotePort === undefined ||
         collaboration.local.view.state !== "running" || entry.sidecar.view.state !== "running") return
     const remoteOrigin = `https://127.0.0.1:${remotePort}`
-    const sync = (sourceId: string, targetId: string, origin: string, sourceKeys: KeyHolder, targetKeys: KeyHolder) =>
+    const sync = (sourceId: string, targetId: string, origin: string, sourceKeys: KeyHolder, targetKeys: KeyHolder, machine: string) =>
       registry.call(sourceId, source => registry.call(targetId, async target => {
         const sourceOwner = sourceKeys.current()?.account.accountId
         const targetOwner = targetKeys.current()?.account.accountId
         if (sourceOwner === undefined || targetOwner === undefined) return
         const prefix = `${entry.record.id}|${sourceId}|${sourceOwner}|${targetOwner}|`
         const cards = Object.fromEntries(Object.entries(store.read().sshAgentCards).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value]))
-        await syncSshAgentCards({ source, target, sourceOwner, targetOwner, origin, cards, clear,
+        await syncSshAgentCards({ source, target, sourceOwner, targetOwner, origin, cards, clear, machine,
           save: (ref, card) => {
             store.update(raw => {
               const updated = store.read().sshAgentCards
@@ -194,8 +221,8 @@ export class ServersService {
         })
       }))
     const results = await Promise.allSettled([
-      sync(LOCAL_VOXLOOM_ID, entry.record.id, localOrigin, collaboration.keys, entry.keys),
-      sync(entry.record.id, LOCAL_VOXLOOM_ID, remoteOrigin, entry.keys, collaboration.keys),
+      sync(LOCAL_VOXLOOM_ID, entry.record.id, localOrigin, collaboration.keys, entry.keys, LOCAL_MACHINE_LABEL),
+      sync(entry.record.id, LOCAL_VOXLOOM_ID, remoteOrigin, entry.keys, collaboration.keys, entry.record.name),
     ])
     if (results.some(result => result.status === "rejected")) throw new Error("Could not sync SSH Agent Cards.")
   }

@@ -99,7 +99,8 @@ async function caseReal(): Promise<void> {
     check(isolation.require === "undefined" && isolation.process === "undefined", "renderer has no require/process (no Node integration)")
     check(isolation.fetch === "blocked", "renderer fetch is blocked by the CSP")
     check(isolation.csp.includes("default-src 'none'") && !isolation.csp.includes("unsafe-inline"), "strict CSP is in force")
-    check(!isolation.api.some((key) => /origin|token|key/iu.test(key)), `the bridge exposes no origin or key (${isolation.api.join(", ")})`)
+    // rotateProviderKey is a method that sends a key the user typed; it does not expose one.
+    check(!isolation.api.some((key) => key !== "rotateProviderKey" && /origin|token|key/iu.test(key)), `the bridge exposes no origin or key (${isolation.api.join(", ")})`)
 
     // The sidecar comes up (the real `voxloom up`).
     await page.waitForSelector(".status-text:has-text('VoxLoom is running')", { timeout: 60_000 })

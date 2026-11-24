@@ -1,7 +1,7 @@
 import type { useNewAgent } from "../hooks/use-new-agent.ts"
 import { AGENT_ICONS, builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
-import { canAttach, canCreate, dialogReasoning, halfText, lacksModel, modelLabel, nameProblem, NAME_MAX, NO_MODEL_YET, NO_SKILLS_TEXT, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
+import { type AgentHost, canAttach, canCreate, dialogReasoning, halfText, lacksModel, modelLabel, nameProblem, NAME_MAX, NO_MODEL_YET, NO_SKILLS_TEXT, type NewAgentDialog as Dialog, type Problem } from "../state/new-agent.ts"
 import { DEFAULT_EFFORT_VALUE, effortOptions, effortValue } from "../state/agent-effort.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
@@ -12,8 +12,7 @@ function ProblemView({ problem, onAddModel }: { problem: Problem; onAddModel?: (
       {problem.fix?.kind === "add_model" && onAddModel !== undefined && (
         <>
           <div className="choices"><button className="primary" onClick={onAddModel}>Add a model…</button></div>
-          <p className="muted">Or in a terminal:</p>
-          <pre className="command">{problem.fix.command}</pre>
+          {problem.fix.command !== "" && <><p className="muted">Or in a terminal:</p><pre className="command">{problem.fix.command}</pre></>}
         </>
       )}
       {problem.fix?.kind === "command" && <pre className="command">{problem.fix.command}</pre>}
@@ -97,7 +96,7 @@ export function IconPicker({ value, disabled = false, onPick }: { value: string;
 }
 
 /** The New Agent dialog: a name and an icon, nothing else (everything else is settled in conversation). A dialog opened with a skill list still shows it; after Create, the half-created state says plainly what exists and what does not. */
-export function NewAgentDialogView({ state, onAddModel }: { state: ReturnType<typeof useNewAgent>; onAddModel?: () => void }) {
+export function NewAgentDialogView({ state, onAddModel, hosts = [], onHost }: { state: ReturnType<typeof useNewAgent>; onAddModel?: () => void; /** The machines an Agent can be created on; the choice is shown when there is more than one. */ hosts?: readonly AgentHost[]; /** Another machine was chosen: the window follows it, so "Add a model" and the new conversation are that machine's. */ onHost?: (botId: string) => void }) {
   const { dialog, dispatch } = state
   if (dialog === null) return null
   const working = dialog.phase === "creating" || dialog.phase === "attaching"
@@ -117,6 +116,15 @@ export function NewAgentDialogView({ state, onAddModel }: { state: ReturnType<ty
           </label>
           {nameError !== null && <p className="note warn" role="alert">{nameError}</p>}
           <IconPicker value={builtinAgentIcon(dialog.icon, dialog.name.trim())} disabled={dialog.phase !== "form"} onPick={(icon) => dispatch({ type: "icon", value: icon })} />
+          {hosts.length > 1 && (
+            <label className="field">
+              <span>Runs on</span>
+              <select aria-label="Runs on" value={dialog.botId} disabled={dialog.phase !== "form"} onChange={(event) => { const host = hosts.find((candidate) => candidate.id === event.target.value); if (host !== undefined) { state.setHost(host.id, host.canAddModel); onHost?.(host.id) } }}>
+                {hosts.map((host) => <option key={host.id} value={host.id} disabled={host.disabledReason !== null && host.id !== dialog.botId}>{host.name}{host.disabledReason === null ? "" : ` (${host.disabledReason})`}</option>)}
+              </select>
+              <span className="muted">An Agent lives on one machine and works with that machine's files and tools. Your Agents on other machines can still delegate to it.</span>
+            </label>
+          )}
           <ModelField dialog={dialog} onPick={(id) => dispatch({ type: "model", id, submission: fresh() })} onAddModel={onAddModel} />
           <EffortField dialog={dialog} onPick={(value) => dispatch({ type: "effort", value: value === DEFAULT_EFFORT_VALUE ? null : value, submission: fresh() })} />
           <p className="muted">That is all. What it is for, how it should talk and what it may use are settled by talking to it: its first conversation opens next.</p>

@@ -45,6 +45,13 @@ export interface AppStatus {
   versions: { app: string; sdk: string; apiMajor: number; apiRevision: number }
   /** The same facts for every server the user added, by bot id (absent: none). */
   servers?: Record<string, ServerStatus>
+  /**
+   * `VOXLOOM_*` variables of the user's environment the packaged engine was started without, because they wire another VoxLoom
+   * install (names only, never values). Absent: none, or the engine is not the packaged one.
+   */
+  droppedEnv?: string[]
+  /** The engine in use has its own `voxloom` command for Agents' shells (first on their PATH). */
+  engineCommand?: boolean
 }
 
 /** A server's engine, as `AppStatus` tells it for the one on this machine. */
@@ -347,9 +354,10 @@ export interface ChangeView {
   changeId: string
   /**
    * What the Change is about, as far as the app acts on it (decided in the main process from the tool; the page never sees the tool):
-   * `instructions` is a change of an Agent's instructions (it ends setup mode), `agents` changes the Agent list or its displayed configuration.
+   * `instructions` is a change of an Agent's instructions (it ends setup mode), `agents` changes the Agent list or its displayed configuration,
+   * `models` changes the model catalog (providers, their models, the default).
    */
-  affects: "instructions" | "agents" | null
+  affects: "instructions" | "agents" | "models" | null
   origin: "model" | "app"
   runId?: string
   summary: string

@@ -4,6 +4,7 @@ import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icon
 import type { DisplayBlock } from "../state/answer-stream.ts"
 import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
+import { engineKind } from "../../shared/engine-words.ts"
 import { useNow } from "../hooks/use-now.ts"
 import { entryFor, cardKind, needsAnswer, standingCreatedText, standingFailedText, type ChangesState } from "../state/changes.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
@@ -35,7 +36,13 @@ export interface ChangesUi { state: ChangesState; actions: ChangeCardActions }
 /** The steps of a turn (thinking, tools, calls to other Agents). Only a bot that reports them has this; `onWant` asks for an earlier turn's. */
 export interface StepsUi { onWant(turn: Turn): void }
 
-interface Props { chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[] }
+/**
+ * Where what waits for the reader is drawn. `inline`: as cards in the conversation. `docked`: the window shows them in the
+ * dock above the composer (ApprovalDock), and the conversation keeps one quiet line in their place.
+ */
+export type AsksPlacement = "inline" | "docked"
+
+interface Props { chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[] }
 
 function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
@@ -58,7 +65,7 @@ function GroupPart({ part }: { part: GroupItem }) {
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", compact = false, changes, steps, exchanges = noExchanges }: Props) {
+export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges }: Props) {
   const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -76,12 +83,14 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
         const until = next?.at ?? chat.turns[index + 1]?.run?.createdAt ?? Infinity
         return <article className="turn" key={`${turn.key}/${reply.key}`}>
           <div className="bubble user">{reply.input}</div>
-          <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} steps={steps}
+          <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
             blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
             return needsAnswer(cardKind(entry.change, now))
-              ? <ChangeCard key={change.changeId} entry={entry} now={now} actions={changes.actions} />
+              ? asks === "docked"
+                ? <p key={change.changeId} className="ask-pointer" role="status" data-change-id={change.changeId}><span className="ask-pointer-dot" aria-hidden="true" />Waiting for you below: {entry.change.summary}</p>
+                : <ChangeCard key={change.changeId} entry={entry} now={now} actions={changes.actions} />
               : <ChangeTrace key={change.changeId} entry={entry} now={now} actions={changes.actions} />
           })}
         </article>
@@ -99,6 +108,7 @@ interface TurnControlsProps {
   busy: boolean
   actions: TurnActions
   approvals: ApprovalMode
+  asks: AsksPlacement
   steps: StepsUi | undefined
 }
 
@@ -123,8 +133,8 @@ function TurnBody({ notices, blocks, interrupted, ...controls }: TurnControlsPro
   )
 }
 
-function TurnControls({ turn, agentName, agentIcon, status, busy, actions, approvals, steps }: TurnControlsProps) {
-  const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null)
+function TurnControls({ turn, agentName, agentIcon, status, busy, actions, approvals, asks, steps }: TurnControlsProps) {
+  const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null, engineKind(status?.sidecar))
   return (
     <>
       {turn.status === "waiting_input" && turn.question !== null && (
@@ -142,7 +152,10 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
       {turn.status === "waiting_approval" && approvals === "external" && (
         <p className="note" role="status">This bot is waiting for an approval that is given on the bot's own side. Flybots cannot decide it.</p>
       )}
-      {turn.status === "waiting_approval" && approvals === "decide" && (
+      {turn.status === "waiting_approval" && approvals === "decide" && asks === "docked" && (
+        <p className="ask-pointer" role="status"><span className="ask-pointer-dot" aria-hidden="true" />{agentName} is waiting for your approval below.</p>
+      )}
+      {turn.status === "waiting_approval" && approvals === "decide" && asks === "inline" && (
         <ApprovalCard run={turn.run} busy={busy}
           onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision) => actions.decide(turn, id, decision)} />
       )}

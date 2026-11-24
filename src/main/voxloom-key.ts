@@ -26,6 +26,8 @@ export interface KeyHolderOptions {
   command?: (words: readonly string[]) => { file: string; args: string[] } | null
   dataDir?: () => string | undefined
   env?: Readonly<Record<string, string | undefined>>
+  /** Instead of `env`: read at each call, so the CLI gets the same environment as the engine it asks. */
+  envOf?: () => Readonly<Record<string, string | undefined>>
   timeoutMs?: number
   execFile?: ExecFile
 }
@@ -103,9 +105,10 @@ export class KeyHolder {
     }
     if (binary === null) return Promise.resolve({ ok: false, reason: "unavailable", message: "VoxLoom is not installed, so there is no key to read." })
     const exec = this.#options.execFile ?? (nodeExecFile as unknown as ExecFile)
+    const env = this.#options.envOf?.() ?? this.#options.env
     return new Promise((resolve) => {
       // execFile never uses a shell; the timeout kills a hung CLI.
-      exec(binary, args, { timeout: this.#options.timeoutMs ?? 20_000, maxBuffer: 1 << 20, encoding: "utf8", windowsHide: true, ...(this.#options.env === undefined ? {} : { env: { ...this.#options.env } as NodeJS.ProcessEnv }) }, (error, stdout, stderr) => {
+      exec(binary, args, { timeout: this.#options.timeoutMs ?? 20_000, maxBuffer: 1 << 20, encoding: "utf8", windowsHide: true, ...(env === undefined ? {} : { env: { ...env } as NodeJS.ProcessEnv }) }, (error, stdout, stderr) => {
         if (error !== null) {
           if (error.killed === true) { resolve({ ok: false, reason: "unavailable", message: "voxloom endpoint did not answer in time." }); return }
           if (error.code === ENDPOINT_NOT_CONNECTED) {
