@@ -16,7 +16,7 @@ import { lastLine } from "./origin.ts"
 export type Spawn = (command: string, args: string[], options: SpawnOptions) => ChildProcess
 
 /** Options of every ssh call: never ask anything, give up on a dead host, notice a dead connection. */
-export const SSH_OPTIONS = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"] as const
+export const SSH_OPTIONS = ["-T", "-o", "RemoteCommand=none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"] as const
 
 /** ssh's own exit status for "the connection (or a forward) failed", as opposed to the remote command's status. */
 export const SSH_FAILED = 255
@@ -34,6 +34,22 @@ export const REMOTE_DATA_DIR = ".flybots/data"
 
 export function sshArgs(host: string, command: string, extra: readonly string[] = []): string[] {
   return [...SSH_OPTIONS, ...extra, host, command]
+}
+
+/** Keep the HTTPS origin advertised in each Agent Card identical on either side of SSH. */
+export function remoteA2aForwards(localPort: number, remotePort: number): string[] {
+  if (localPort === remotePort || [localPort, remotePort].some(port => !Number.isInteger(port) || port < 1 || port > 65535)) {
+    throw new RangeError("A2A requires two distinct TCP ports.")
+  }
+  return ["-L", `127.0.0.1:${remotePort}:127.0.0.1:${remotePort}`, "-R", `127.0.0.1:${localPort}:127.0.0.1:${localPort}`]
+}
+
+/** The certificate stays on the host that serves A2A. All interpolated values are generated locally. */
+export function remoteA2aCommand(command: string, port: number): string {
+  const dir = `${REMOTE_DATA_DIR}/a2a`
+  const cert = `${dir}/certificate.pem`
+  const key = `${dir}/private-key.pem`
+  return `umask 077 && mkdir -p ${dir} && (test -s ${cert} && test -s ${key} || openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=Flybots-A2A -keyout ${key} -out ${cert} </dev/null >/dev/null 2>&1) && VOXLOOM_PERSONAL_SSH_A2A_ORIGIN=https://127.0.0.1:${port} VOXLOOM_PERSONAL_SSH_A2A_CERT=${cert} VOXLOOM_PERSONAL_SSH_A2A_KEY=${key} ${command}`
 }
 
 /** `exec <bin> <words>` for the remote shell, or null when a word would need quoting (nothing is quoted here, on purpose). */

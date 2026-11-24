@@ -69,11 +69,11 @@ export function listA2aHostCandidates(): A2aInterfaceOption[] {
   return out
 }
 
-export function prepareA2aIdentity(directory: string, hostOverride?: string, port = A2A_PORT): { origin: string; cert: string; key: string; pin: string } | null {
+export function prepareA2aIdentity(directory: string, hostOverride?: string, port = A2A_PORT, loopback = false): { origin: string; cert: string; key: string; pin: string } | null {
   const defaultAddress = listA2aHostCandidates()[0]?.address
   const candidate = hostOverride?.trim() === "" ? undefined : hostOverride
   const checked = candidate === undefined ? (defaultAddress === undefined ? null : { ok: true as const, value: defaultAddress }) : checkA2aHost(candidate)
-  const host = checked?.ok ? checked.value : undefined
+  const host = loopback ? "127.0.0.1" : checked?.ok ? checked.value : undefined
   if (host === undefined) return null
   const cert = join(directory, "certificate.pem")
   const key = join(directory, "private-key.pem")

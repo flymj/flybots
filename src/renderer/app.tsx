@@ -148,7 +148,7 @@ export function App() {
     const timer = setInterval(refresh, 15_000)
     window.addEventListener("focus", refresh)
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
-  }, [ready, botId, bot?.kind, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state])
+  }, [ready, botId, bot?.kind, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
 
   // ---- Agent bundles: an imported Agent shows up in the rail and is selected
   const bundles = useBundles({

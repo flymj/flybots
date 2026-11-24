@@ -13,10 +13,12 @@
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, ServerStatus } from "../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../shared/remote-host.ts"
-import { LocalVoxloomBot, type BackendRegistry } from "./backends.ts"
+import { LOCAL_VOXLOOM_ID, LocalVoxloomBot, type BackendRegistry } from "./backends.ts"
+import type { A2aTransferService } from "./a2a-transfer.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import type { Runs } from "./runs.ts"
-import { MAX_SERVERS, type ServerRecord, type SettingsStore } from "./settings.ts"
+import { MAX_SERVERS, SSH_A2A_PORT, type ServerRecord, type SettingsStore } from "./settings.ts"
+import { syncSshAgentCards } from "./ssh-agent-cards.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
 
@@ -28,16 +30,19 @@ export interface ServersDeps {
   /** The local sidecar's configuration: the same binary (setting, environment, bundled, PATH) is what gets copied to a server. */
   sidecar: SidecarConfig
   sidecarDeps?: SidecarDeps
+  collaboration?: { local: SidecarManager; keys: KeyHolder; transfer: A2aTransferService; onError?(server: string): void }
   keys?: Pick<KeyHolderOptions, "timeoutMs" | "execFile">
   /** A server's engine or login state changed. */
   onChange(): void
 }
 
-interface Entry { record: ServerRecord; sidecar: SidecarManager; keys: KeyHolder; bot: LocalVoxloomBot }
+interface Entry { record: ServerRecord; sidecar: SidecarManager; keys: KeyHolder; bot: LocalVoxloomBot; cardsRevision: number; collaborationProblem?: string }
 
 export class ServersService {
   readonly #deps: ServersDeps
   readonly #entries = new Map<string, Entry>()
+  #timer: ReturnType<typeof setInterval> | undefined
+  #syncs = new Map<Entry, Promise<void>>()
 
   constructor(deps: ServersDeps) {
     this.#deps = deps
@@ -47,15 +52,16 @@ export class ServersService {
   #create(record: ServerRecord): Entry {
     const { sidecar: config, sidecarDeps, registry, onChange } = this.#deps
     // The local data directory means nothing on the server: its engine keeps its data in its own default place there.
-    const sidecar = new SidecarManager({ ...config, dataDir: undefined, remoteHost: record.host }, sidecarDeps)
+    const sidecar = new SidecarManager({ ...config, dataDir: undefined, remoteHost: record.host,
+      ...(record.collaborationPort === undefined ? {} : { remoteA2aPort: record.collaborationPort }) }, sidecarDeps)
     const keys = new KeyHolder({ command: (words) => sidecar.cliCommand(words), env: config.env, ...this.#deps.keys })
     const bot = new LocalVoxloomBot({ sidecar, keys, server: record })
     sidecar.onChange((view) => {
       onChange()
-      if (view.state === "running") void keys.refresh().catch(() => undefined)
+      if (view.state === "running") void keys.refresh().then(() => this.#scheduleSync(entry)).catch(() => undefined)
     })
     keys.onChange(onChange)
-    const entry = { record, sidecar, keys, bot }
+    const entry: Entry = { record, sidecar, keys, bot, cardsRevision: 0 }
     this.#entries.set(record.id, entry)
     registry.add(bot)
     return entry
@@ -68,7 +74,10 @@ export class ServersService {
   /** By bot id; undefined when no server was added. */
   statuses(): Record<string, ServerStatus> | undefined {
     if (this.#entries.size === 0) return undefined
-    return Object.fromEntries([...this.#entries].map(([id, { sidecar, keys }]) => [id, { sidecar: sidecar.view, login: keys.login }]))
+    return Object.fromEntries([...this.#entries].map(([id, { record, sidecar, keys, cardsRevision, collaborationProblem }]) => [id, {
+      sidecar: sidecar.view, login: keys.login, collaboration: record.collaborationPort !== undefined, cardsRevision,
+      ...(collaborationProblem === undefined ? {} : { collaborationProblem }),
+    }]))
   }
 
   async add(input: { host: string; name?: string }): Promise<BotView> {
@@ -76,12 +85,27 @@ export class ServersService {
     const host = parseRemoteHost(input.host)
     if (host === null) throw new AgentApiError("invalid_request", REMOTE_HOST_HINT, 0)
     const servers = store.read().servers
-    if (servers.length >= MAX_SERVERS) throw new AgentApiError("invalid_request", `At most ${MAX_SERVERS} servers can be added. Remove one first.`, 0)
     const existing = servers.find((server) => server.host === host)
-    if (existing !== undefined) throw new AgentApiError("invalid_request", `This server is already added as "${existing.name}".`, 0)
+    if (existing?.collaborationPort !== undefined) throw new AgentApiError("invalid_request", `This server is already added as "${existing.name}".`, 0)
+    if (existing === undefined && servers.length >= MAX_SERVERS) throw new AgentApiError("invalid_request", `At most ${MAX_SERVERS} servers can be added. Remove one first.`, 0)
     if (!(await desktop.confirmServer(host))) throw new AgentApiError("not_granted", "The server was not confirmed, so it was not added.", 0)
-    const record: ServerRecord = { id: `srv-${crypto.randomUUID()}`, name: input.name?.trim() || host, host }
-    store.update((raw) => { raw.servers = [...store.read().servers, record] })
+    const current = store.read().servers
+    const currentServer = current.find(server => server.host === host)
+    if (currentServer?.id !== existing?.id || currentServer?.collaborationPort !== undefined || (existing === undefined && current.length >= MAX_SERVERS)) {
+      throw new AgentApiError("invalid_request", "The server list changed. Review it and try again.", 0)
+    }
+    const collaborationPort = Array.from({ length: MAX_SERVERS }, (_, index) => SSH_A2A_PORT + index)
+      .find(port => !current.some(server => server.collaborationPort === port))!
+    const record: ServerRecord = { id: existing?.id ?? `srv-${crypto.randomUUID()}`, name: existing?.name ?? (input.name?.trim() || host), host, collaborationPort }
+    store.update((raw) => { raw.servers = existing === undefined ? [...current, record] : current.map(server => server.id === record.id ? record : server) })
+    if (existing !== undefined) {
+      const old = this.#entries.get(record.id)
+      this.#deps.runs.stopBot(record.id)
+      await old?.sidecar.stop()
+      if (!store.read().servers.some(server => server.id === record.id)) throw new AgentApiError("not_found", "The server was removed.", 404)
+      this.#deps.registry.remove(record.id)
+      old?.keys.clear()
+    }
     const entry = this.#create(record)
     void entry.sidecar.start()
     return await entry.bot.describe()
@@ -93,6 +117,8 @@ export class ServersService {
     const entry = this.#entries.get(botId)
     if (entry === undefined) throw new AgentApiError("not_found", "No such server.", 404)
     this.#entries.delete(botId)
+    await this.#syncs.get(entry)
+    if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
     registry.remove(botId)
     runs.stopBot(botId)
     store.update((raw) => {
@@ -109,6 +135,68 @@ export class ServersService {
   }
 
   /** Begins connecting to every server; does not wait (a slow or dead server must not hold the app's start up). */
-  startAll(): void { for (const { sidecar } of this.#entries.values()) void sidecar.start() }
-  async stopAll(): Promise<void> { await Promise.all([...this.#entries.values()].map(({ sidecar }) => sidecar.stop())) }
+  startAll(): void {
+    for (const { sidecar } of this.#entries.values()) void sidecar.start()
+    if (this.#deps.collaboration !== undefined) this.#timer ??= setInterval(() => {
+      for (const entry of this.#entries.values()) this.#scheduleSync(entry)
+    }, 5_000)
+  }
+
+  async stopAll(): Promise<void> {
+    clearInterval(this.#timer)
+    this.#timer = undefined
+    await Promise.all([...this.#entries.values()].map(({ sidecar }) => sidecar.stop()))
+    await Promise.all(this.#syncs.values())
+  }
+
+  #scheduleSync(entry: Entry): void {
+    if (this.#timer === undefined || this.#entries.get(entry.record.id) !== entry || this.#syncs.has(entry)) return
+    const pending = this.#sync(entry).then(() => {
+      if (entry.collaborationProblem === undefined) return
+      delete entry.collaborationProblem
+      this.#deps.onChange()
+    }).catch(() => {
+      if (entry.collaborationProblem !== undefined) return
+      entry.collaborationProblem = "Agent Cards could not sync. Use matching VoxLoom versions and reconnect the server."
+      this.#deps.collaboration?.onError?.(entry.record.name)
+      this.#deps.onChange()
+    }).finally(() => this.#syncs.delete(entry))
+    this.#syncs.set(entry, pending)
+  }
+
+  async #sync(entry: Entry, clear = false): Promise<void> {
+    const { collaboration, registry, store, sidecar } = this.#deps
+    const localOrigin = sidecar.env.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN
+    const remotePort = entry.record.collaborationPort
+    if (collaboration === undefined || localOrigin === undefined || remotePort === undefined ||
+        collaboration.local.view.state !== "running" || entry.sidecar.view.state !== "running") return
+    const remoteOrigin = `https://127.0.0.1:${remotePort}`
+    const sync = (sourceId: string, targetId: string, origin: string, sourceKeys: KeyHolder, targetKeys: KeyHolder) =>
+      registry.call(sourceId, source => registry.call(targetId, async target => {
+        const sourceOwner = sourceKeys.current()?.account.accountId
+        const targetOwner = targetKeys.current()?.account.accountId
+        if (sourceOwner === undefined || targetOwner === undefined) return
+        const prefix = `${entry.record.id}|${sourceId}|${sourceOwner}|${targetOwner}|`
+        const cards = Object.fromEntries(Object.entries(store.read().sshAgentCards).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value]))
+        await syncSshAgentCards({ source, target, sourceOwner, targetOwner, origin, cards, clear,
+          save: (ref, card) => {
+            store.update(raw => {
+              const updated = store.read().sshAgentCards
+              if (card === undefined) delete updated[prefix + ref]
+              else updated[prefix + ref] = card
+              raw.sshAgentCards = updated
+            })
+            entry.cardsRevision++
+            this.#deps.onChange()
+          },
+          importCard: (name, invite) => collaboration.transfer.importSshCard(targetId, name, invite),
+          removeCard: async ref => { await collaboration.transfer.removeA2aAgent(targetId, ref) },
+        })
+      }))
+    const results = await Promise.allSettled([
+      sync(LOCAL_VOXLOOM_ID, entry.record.id, localOrigin, collaboration.keys, entry.keys),
+      sync(entry.record.id, LOCAL_VOXLOOM_ID, remoteOrigin, entry.keys, collaboration.keys),
+    ])
+    if (results.some(result => result.status === "rejected")) throw new Error("Could not sync SSH Agent Cards.")
+  }
 }

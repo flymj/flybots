@@ -15,10 +15,14 @@ import type { A2aSharingSettings, ProxySettings, QuickPrefs } from "../shared/mo
 export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string; managedQca?: true }
 
 /** A server the user added: bots created there run there (src/main/servers.ts). `host` is an ssh destination. */
-export interface ServerRecord { id: string; name: string; host: string }
+import type { SshAgentCard } from "./ssh-agent-cards.ts"
+
+export const SSH_A2A_PORT = 47824
+export interface ServerRecord { id: string; name: string; host: string; collaborationPort?: number }
 
 export interface Settings {
   servers: ServerRecord[]
+  sshAgentCards: Record<string, SshAgentCard>
   /** Path (or command name) of the voxloom binary. */
   voxloomBin?: string
   /** Data directory handed to `voxloom --data-dir`. Absolute. */
@@ -72,7 +76,10 @@ function parseServers(value: unknown): ServerRecord[] {
     if (!isRecord(item) || typeof item.id !== "string" || !OPAQUE_ID.test(item.id) || typeof item.name !== "string" || item.name.trim() === "" || item.name.length > 80) continue
     const host = parseRemoteHost(item.host)
     if (host === null || out.some((server) => server.id === item.id || server.host === host)) continue // a doctored entry is dropped, not repaired
-    out.push({ id: item.id, name: item.name.trim(), host })
+    const port = item.collaborationPort
+    const collaborationPort = typeof port === "number" && Number.isInteger(port) && port >= SSH_A2A_PORT && port < SSH_A2A_PORT + MAX_SERVERS &&
+      !out.some(server => server.collaborationPort === port) ? port : undefined
+    out.push({ id: item.id, name: item.name.trim(), host, ...(collaborationPort === undefined ? {} : { collaborationPort }) })
     if (out.length >= MAX_SERVERS) break
   }
   return out
@@ -131,7 +138,16 @@ export function parseSettings(text: string | null): Settings {
   let raw: unknown
   try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
   const record = isRecord(raw) ? raw : {}
-  const out: Settings = { servers: parseServers(record.servers), bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons) }
+  const sshAgentCards: Record<string, SshAgentCard> = Object.create(null)
+  if (isRecord(record.sshAgentCards)) {
+    for (const [key, card] of Object.entries(record.sshAgentCards)) {
+      if (isRecord(card) && typeof card.ref === "string" && typeof card.origin === "string" && typeof card.tokenId === "string" &&
+          typeof card.expiresAt === "number" && typeof card.revision === "number") {
+        sshAgentCards[key] = { ref: card.ref, origin: card.origin, tokenId: card.tokenId, expiresAt: card.expiresAt, revision: card.revision }
+      }
+    }
+  }
+  const out: Settings = { servers: parseServers(record.servers), sshAgentCards, bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons) }
   const collabGrantAt = parseCollabGrant(record.collabGrantAt)
   if (collabGrantAt !== undefined) out.collabGrantAt = collabGrantAt
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()

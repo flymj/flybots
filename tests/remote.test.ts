@@ -174,7 +174,7 @@ describe("ServersService", () => {
     await expect(servers.add({ host: "dev box" })).rejects.toMatchObject({ code: "invalid_request" })
     const view = await servers.add({ host: "devbox" })
     expect(view).toMatchObject({ kind: "voxloom", name: "devbox", server: "devbox", removable: true })
-    expect(store.read().servers).toEqual([{ id: view.id, name: "devbox", host: "devbox" }])
+    expect(store.read().servers).toEqual([{ id: view.id, name: "devbox", host: "devbox", collaborationPort: 47824 }])
     await expect(servers.add({ host: "devbox" })).rejects.toMatchObject({ code: "invalid_request" })
 
     const engine = servers.engine(view.id)!

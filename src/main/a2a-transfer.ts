@@ -10,6 +10,7 @@ import {
   supportsChangeFields,
   supportsChanges,
   type AgentBackend,
+  type A2aInvite,
   type ChangeInfo,
 } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { checkAgentUrl } from "../shared/agent-url.ts"
@@ -515,6 +516,13 @@ export class A2aTransferService {
     } finally {
       this.cancelImport(input.handle)
     }
+  }
+
+  async importSshCard(botId: string, name: string, invite: A2aInvite): Promise<string> {
+    if (invite.certPin === undefined) throw new AgentApiError("invalid_request", "An SSH Agent Card requires a certificate fingerprint.", 0)
+    const result = await this.#applyFirstClassImport(botId, { name: name.slice(0, 80), cardUrl: invite.address, pin: invite.certPin, allowPrivate: false, withKey: true, key: invite.key })
+    if (result.kind !== "imported") throw new AgentApiError("not_applied", "VoxLoom did not import the SSH Agent Card.", 0)
+    return result.agentRef
   }
 
   async #applyFirstClassImport(

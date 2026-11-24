@@ -101,10 +101,6 @@ export function createCore(options: CoreOptions): Core {
   })
   // eslint-disable-next-line prefer-const
   let emit: () => void = () => undefined
-  const servers = new ServersService({
-    store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => emit(),
-    ...(options.sidecarDeps === undefined ? {} : { sidecarDeps: options.sidecarDeps }), ...(options.keys === undefined ? {} : { keys: options.keys }),
-  })
   const settings = new SettingsService({
     store, keys: keyStore, desktop,
     ...(options.defaultA2aSharingEnabled === undefined ? {} : { defaultA2aSharingEnabled: options.defaultA2aSharingEnabled }),
@@ -121,7 +117,6 @@ export function createCore(options: CoreOptions): Core {
     shell: { show: () => desktop.showSecureInput(), close: () => desktop.closeSecureInput(), ended: (view) => desktop.secureEnded(view) },
     afterModelAdded: (botId) => models.afterApplied(botId),
   })
-  models = new ModelSetup({ registry, secure, sidecar, sidecarOf: (botId) => servers.engine(botId)?.sidecar })
   const a2aTransfer = new A2aTransferService({
     registry, sidecar, keys, bots, clipboard,
     secure, store, botKeys: keyStore,
@@ -131,6 +126,13 @@ export function createCore(options: CoreOptions): Core {
     ...(options.bundles?.ttlMs === undefined ? {} : { ttlMs: options.bundles.ttlMs }),
     ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
+  const servers = new ServersService({
+    store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => emit(),
+    collaboration: { local: sidecar, keys, transfer: a2aTransfer,
+      onError: (server) => options.log?.(`Could not sync Agent Cards with ${server}. Check both VoxLoom engines and their SSH connection.`, undefined) },
+    ...(options.sidecarDeps === undefined ? {} : { sidecarDeps: options.sidecarDeps }), ...(options.keys === undefined ? {} : { keys: options.keys }),
+  })
+  models = new ModelSetup({ registry, secure, sidecar, sidecarOf: (botId) => servers.engine(botId)?.sidecar })
   const cloudOutbound = desktop.confirmCloud ? new QcaOutboundWorker({
     registry, store, keys: keyStore, confirm: desktop.confirmCloud, grants,
     ready: () => sidecar.view.state === "running" || sidecar.view.state === "attached",

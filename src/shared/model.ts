@@ -48,11 +48,11 @@ export interface AppStatus {
 }
 
 /** A server's engine, as `AppStatus` tells it for the one on this machine. */
-export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown" }
+export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; collaboration?: boolean; cardsRevision?: number; collaborationProblem?: string }
 
 /** Changes whenever any engine (this machine's or a server's) changes state or login: what a list of all bots depends on. */
 export const enginesKey = (status: AppStatus | null): string =>
-  status === null ? "" : [`${status.sidecar.state}:${status.login}`, ...Object.entries(status.servers ?? {}).map(([id, server]) => `${id}:${server.sidecar.state}:${server.login}`)].join(",")
+  status === null ? "" : [`${status.sidecar.state}:${status.login}`, ...Object.entries(status.servers ?? {}).map(([id, server]) => `${id}:${server.sidecar.state}:${server.login}:${server.cardsRevision ?? 0}`)].join(",")
 
 /** Whether the engine behind this bot can be called now. */
 export function engineReady(status: AppStatus | null, botId: string | null): boolean {

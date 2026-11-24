@@ -318,7 +318,14 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.
       const own = ownAccountOf(botId)
-      return agents.map((agent) => decorateAgent(botId, toAgentView(agent, own)))
+      const replicas = new Set<string>()
+      for (const [key, card] of Object.entries(deps.store.read().sshAgentCards)) {
+        const [serverId, sourceId, , targetOwner] = key.split("|")
+        const targetId = sourceId === "voxloom" ? serverId : "voxloom"
+        if (targetId === botId && targetOwner === own) replicas.add(card.ref)
+      }
+      return agents.filter(agent => agent.kind !== "a2a" || !replicas.has(agent.ref))
+        .map(agent => decorateAgent(botId, toAgentView(agent, own)))
     }),
     [CHANNELS.conversationsList]: handler(CHANNELS.conversationsList, async ({ botId }) => {
       // Not "no conversations": a bot with no shared session has no list at all, and the UI must be able to tell.

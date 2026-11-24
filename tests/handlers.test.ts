@@ -27,10 +27,25 @@ function setup(options?: { dataDir?: string }) {
   const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
   const handlers = createHandlers({ ...secureDeps(registry), sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
   const sink = { send: () => true }
-  return { backend, handlers, opened, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
+  return { backend, handlers, opened, store, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
 }
 
 describe("IPC handlers", () => {
+  test("the desktop directory omits SSH replicas while keeping original and manually imported Agents", async () => {
+    const { backend, call, store } = setup()
+    const callable = { submitTask: true, getTask: true, update: true }
+    backend.agents = async () => [
+      { ref: "o/local", ownerAccountId: "o", agentId: "local", revision: 1, name: "Local", access: "owner", serviceProfile: "local", kind: "local", enabled: true, callable },
+      { ref: "o/mirror", ownerAccountId: "o", agentId: "mirror", revision: 1, name: "Remote", access: "owner", serviceProfile: "a2a", kind: "a2a", enabled: true, callable },
+      { ref: "o/manual", ownerAccountId: "o", agentId: "manual", revision: 1, name: "Remote", access: "owner", serviceProfile: "a2a", kind: "a2a", enabled: true, callable },
+    ]
+    store.update(raw => {
+      raw.sshAgentCards = { "srv-example|srv-example|remote-owner|o|remote-owner/agent": { ref: "o/mirror", tokenId: "id", expiresAt: Date.now() + 60_000, origin: "https://127.0.0.1:47824", revision: 1 } }
+    })
+    const result = await call(CHANNELS.agentsList, { botId: "voxloom" })
+    expect(result.ok && Array.isArray(result.value) && result.value.map(agent => agent.ref)).toEqual(["o/local", "o/manual"])
+  })
+
   test("an unknown bot id is not_found; invalid payloads are invalid_request with a message, never a throw", async () => {
     const { call } = setup()
     expect(await call(CHANNELS.agentsList, { botId: "other" })).toEqual({ ok: false, error: { code: "not_found", message: "No such bot." } })

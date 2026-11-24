@@ -181,15 +181,15 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
     }
   }
 
-  const addServer = async (): Promise<void> => {
-    const host = parseRemoteHost(serverHost)
+  const addServer = async (destination = serverHost): Promise<void> => {
+    const host = parseRemoteHost(destination)
     if (host === null) { setServerMessage({ tone: "warn", text: REMOTE_HOST_HINT }); return }
     setBusy(true); setServerMessage(null)
     const r = await window.flybots.addServer({ host })
     setBusy(false)
     if (r.ok) {
       setServerHost("")
-      setServerMessage({ tone: "ok", text: `${host} was added. Flybots is connecting to it; it appears in the left panel, where its + creates an Agent there.` })
+      setServerMessage({ tone: "ok", text: `Flybots is connecting to ${host} and will sync Agent Cards in both directions.` })
       await refreshBots()
     } else {
       setServerMessage({ tone: "warn", text: r.error.message })
@@ -309,9 +309,11 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
               {describeCapabilities(bot) !== "" && <p className="muted">{describeCapabilities(bot)}</p>}
               {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
               <p className="muted">{describeStatus(statusFor(status, bot.id)).text}</p>
+              {status?.servers?.[bot.id]?.collaborationProblem && <p className="note warn">{status.servers[bot.id]?.collaborationProblem}</p>}
               {bot.removable && (
                 <div className="choices">
                   <button onClick={() => { void window.flybots.retrySidecar(bot.id) }}>Reconnect</button>
+                  {status?.servers?.[bot.id]?.collaboration === false && <button disabled={busy} onClick={() => { if (bot.server) void addServer(bot.server) }}>Enable Agent collaboration</button>}
                   {confirming === bot.id
                     ? <><span className="muted">Disconnect from {bot.name}? Its Agents stay on the server and come back if you add it again.</span><button className="danger" onClick={() => void remove(bot.id)}>Yes, remove</button><button onClick={() => setConfirming(null)}>Cancel</button></>
                     : <button onClick={() => setConfirming(bot.id)}>Remove</button>}

@@ -18,7 +18,7 @@ import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/vox
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
-import { freePort as netFreePort, prepareRemote, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
+import { freePort as netFreePort, prepareRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -68,6 +68,7 @@ export interface SidecarConfig {
    * names a VoxLoom already installed there, and nothing is copied.
    */
   remoteHost?: string | undefined
+  remoteA2aPort?: number
   /** The ssh client; `ssh` on PATH when absent. */
   sshBin?: string
   /** What the local binary was built for (this process's platform and architecture when absent). */
@@ -377,9 +378,16 @@ export class SidecarManager {
     try { port = await this.#freePort() } catch { if (generation === this.#generation) this.#set({ state: "failed", reason: "No free local port could be found for the connection to the server." }); return }
     if (generation !== this.#generation) return
     // The same number on both sides: the origin the server reports is the origin this machine calls.
-    const command = remoteCommand(remoteBin, ["--data-dir", REMOTE_DATA_DIR, "up", "--exit-with-parent", "--json", "--no-web-ui", "--port", String(port)])
+    let command = remoteCommand(remoteBin, ["--data-dir", REMOTE_DATA_DIR, "up", "--exit-with-parent", "--json", "--no-web-ui", "--port", String(port)])
     if (command === null) { this.#set({ state: "failed", reason: "The path of the engine on the server is not a plain path." }); return }
     const forward = ["-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`]
+    const remoteA2aPort = this.#config.remoteA2aPort
+    const localA2aOrigin = this.#config.env.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN
+    if (remoteA2aPort !== undefined && localA2aOrigin !== undefined) {
+      const localPort = Number(new URL(localA2aOrigin).port)
+      forward.push(...remoteA2aForwards(localPort, remoteA2aPort))
+      command = remoteA2aCommand(command, remoteA2aPort)
+    }
     this.#spawnChild(generation, this.#ssh, sshArgs(host, command, forward), { host, expectOrigin: `http://127.0.0.1:${port}` })
   }
 

@@ -46,6 +46,7 @@ const settingsFile = paths.settingsFile(userData)
 const settings = readSettings(settingsFile)
 const dataDir = resolveDataDir(settings, process.env)
 let a2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
+let sshA2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
 let resolvedBaseEnv: Record<string, string | undefined> = buildFallbackHostEnv(process.env)
 const sidecarEnv: Record<string, string | undefined> = {
   ...mergeProxyEnv(resolvedBaseEnv, settings.proxy),
@@ -61,6 +62,11 @@ function syncProxyIntoSidecarEnv(proxy: ProxySettings | undefined): void {
     next.VOXLOOM_PERSONAL_A2A_ORIGIN = a2aIdentity.origin
     next.VOXLOOM_PERSONAL_A2A_CERT = a2aIdentity.cert
     next.VOXLOOM_PERSONAL_A2A_KEY = a2aIdentity.key
+  }
+  if (sshA2aIdentity !== null) {
+    next.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN = sshA2aIdentity.origin
+    next.VOXLOOM_PERSONAL_SSH_A2A_CERT = sshA2aIdentity.cert
+    next.VOXLOOM_PERSONAL_SSH_A2A_KEY = sshA2aIdentity.key
   }
   applyEnvInPlace(sidecarEnv, next)
 }
@@ -83,6 +89,14 @@ async function prepareRuntimeEnv(): Promise<void> {
     }
   } else {
     a2aIdentity = null
+  }
+  try {
+    if (sshA2aIdentity === null) {
+      const port = await resolveA2aPort(47823)
+      if (!quitting) sshA2aIdentity = prepareA2aIdentity(join(userData, "ssh-a2a"), undefined, port, true)
+    }
+  } catch {
+    console.error("[flybots] Could not prepare the TLS identity for SSH Agent collaboration.")
   }
   syncProxyIntoSidecarEnv(currentSettings.proxy)
 }
@@ -187,7 +201,7 @@ const desktop: DesktopHooks = {
   },
   async confirmServer(host) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
-    const options = { type: "question" as const, buttons: ["Add this server", "Cancel"], defaultId: 1, cancelId: 1, title: "Add a server", message: "Flybots will sign in to this machine with your ssh login and run your bots there:", detail: `${host}\n\nBots on a server can read and change files there with your rights on that machine. Flybots copies its engine into ~/.flybots there the first time.` }
+    const options = { type: "question" as const, buttons: ["Connect and allow collaboration", "Cancel"], defaultId: 1, cancelId: 1, title: "Connect an SSH server", message: "Allow your Agents on both machines to discover and delegate to one another?", detail: `${host}\n\nFlybots uses your SSH login and runs VoxLoom on the server. Enabled Agents you own on either machine share their Agent Cards over this connection and can accept tasks from the other machine. Agents run with your rights on their own machine.` }
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
