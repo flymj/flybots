@@ -74,10 +74,19 @@ their own right stays. The UI shows "added because they own Builder", never a si
 | The creator's own Agents (any linked engine) | Joined at once |
 | Another person's Agent | `member.invited`; that owner's Flybots shows one card (who invites, the group's name, members, memory and retention policy, "your Agent will run on your model when mentioned"); `Accept` → `member.joined`, `Decline` → `member.declined`. Invitations expire after 7 days |
 | A human with no Agent | Same invitation, addressed to the account |
-| A plain A2A agent (no VoxLoom behind it, e.g. Qoder) | A **guest**: called over ordinary A2A when mentioned, with `contextId = groupId` and the recent transcript as context; it holds no replica, its owner is not a member, and the room says so on its chip |
+| A QCA Agent (a Qoder Cloud Agent the member connected) | **Owned by the member who connected it**: it is theirs to add, like a local Agent, and joins at once in their own groups (by invitation of its owner in someone else's). It runs in Qoder's cloud: when mentioned, the owner's engine calls it with `contextId = groupId` and the recent transcript as context. Its replies are paid from its owner's Qoder account |
+| An A2A Agent someone imported (`kind: "a2a"`, or an added A2A bot) | **Cannot be added by the importer.** An imported Agent belongs to whoever runs it; the importer holds a key to call it, not the right to put it in front of other people, lend its answers, or spend its owner's tokens. It joins a group only when its real owner is a member and adds it from their own engine, where it is that owner's local Agent |
 
 Joining exposes an Agent to other people's text and spends its owner's tokens, so acceptance is never implied by an
 existing A2A key or by the ssh collaboration grant.
+
+**Only an owner shares.** One rule covers groups and every other way of sharing (publishing over A2A, exporting a
+bundle, the ssh card sync): an Agent can be shared only by its owner. A local Agent's owner is its `ownerAccountId`. A
+QCA Agent's owner is the member who connected it. An imported A2A Agent is never owned by its importer, so the importer
+can talk to it and let their own Agents delegate to it, and nothing more: it is not offered in *New group*, not
+published, not exported, not replicated to the importer's other machines as something to pass on. Flybots already hides
+*Share* and *Export* for `kind: "a2a"`; the engine must refuse the same on its side, so the rule does not depend on the
+app.
 
 **Roles.** `admin` (the creator; can add and remove members, change settings, move the home), `member`. Any member can
 leave. An owner can always remove their own Agent. Removing a member revokes its link token; it keeps what it already
@@ -153,25 +162,48 @@ and which tools the Agent may use here. Budgets exist because every reply is pai
 "waiting for <owner>". Standing approvals do not apply to group runs unless the grant names the group: other members'
 text is untrusted input, and "always allow" given in a private thread must not be steerable by a stranger.
 
-### Presence: a Flybots, its owner and its Agents can be offline
+### Presence
 
-Offline is a first-class state, shown, never guessed from silence. Three things have presence, and they differ:
+Offline is a first-class state, shown, never guessed from silence. There are two rules, by the kind of member:
 
-| Who | Online means | Offline means for the room |
+**A local Agent shares its owner's state.** An Agent that lives on one of its owner's engines (VoxLoom `kind: "local"`,
+on this computer or on a server that owner's Flybots runs) has no presence of its own. The owner and all their local
+Agents are one presence unit, driven by that owner's Flybots:
+
+| State | Means | For the room |
 |---|---|---|
-| An engine | Its group link to the home is connected (heartbeat every 20 s; offline after 60 s without one) | Its Agents cannot take turns; its posts queue in its outbox |
-| An Agent | Its engine is online, the Agent is enabled, not muted, has a usable model and budget left | A mention gets `turn.ended { outcome: "unavailable", reason }` at once instead of a 30 s wait; the chip says why ("offline", "muted by its owner", "no model", "budget used up") |
-| A human (owner) | At least one Flybots of theirs is connected to one of their engines and its window was used in the last 5 minutes; otherwise `away` (app running, hidden or idle) or `offline` (no Flybots) | Nothing is blocked. Their Agents may still answer when their engine runs without the window (tray). What needs the owner (an approval, a draft in `ask_me` mode, an invitation) waits and is marked "waiting for <owner>, who is offline" |
+| `online` | A Flybots of the owner is running and connected to its engines; the window was used in the last 5 minutes | The owner reads and answers; their Agents take turns |
+| `away` | Flybots is running (tray, or idle window) | Their Agents still take turns; what needs the owner (an approval, a draft in `ask_me` mode, an invitation) waits, marked "waiting for <owner>, who is away" |
+| `offline` | No Flybots of the owner is connected (heartbeat every 20 s on the group link; offline after 60 s without one) | Owner and Agents are offline together. A mention of one of their Agents gets `turn.ended { outcome: "unavailable", reason: "offline" }` at once, not a 30 s wait; their posts made meanwhile queue in their engine's outbox |
 
-Presence is live state, not log content: the home keeps `{ member, state, since }` in memory, sends changes on the event
-stream, and every replica marks all members of an engine `unknown` when its own link to the home drops (it cannot know).
-An owner may set **appear offline** (their Agents keep working) and, per group, **when I am offline**: `Agents keep
-answering` (default), `Agents answer but anything needing me waits`, or `Agents go offline with me`. The last one is the
-safe choice for a room with strangers: nothing runs on your model while you are not there to see it.
+This matches how the app works: Flybots stops the engines it started when it quits, so an owner who is gone has no
+running Agents. It also keeps the room honest: nothing answers in a person's name, on their model, while they are not
+there. An owner with several engines is `online` when any of their Flybots is; an Agent whose particular engine is down
+while its owner is online is shown as that owner's Agent with a reason ("devbox is not connected"), which is a fault to
+fix, not a presence state. Reasons that are the owner's own choice are shown the same way: `muted`, `no model`,
+`budget used up`. An owner may set **appear offline**: the room sees `offline`, mentions of their Agents are refused,
+and they still read.
 
-Because Flybots stops the engines it started when it quits, "the owner quit Flybots" normally takes the engine and its
-Agents offline together; the three states only come apart with the tray (window closed, app running) and with an engine
-that outlives the app (open question 1).
+**An A2A Agent and a QCA Agent have their own presence.** They do not live on a member's engine: an A2A Agent runs on
+its provider, a Qoder Cloud Agent in Qoder's cloud. Whether the person who imported or connected them is at their
+Flybots says nothing about them, and the reverse.
+
+| Kind | Ownership | How its state is known | States |
+|---|---|---|---|
+| QCA Agent | The member who connected it (the importer is the owner) | The managed Qoder connection's own status (the PAT is valid, the cloud Agent exists and is callable) | `online`, `offline` (with Qoder's reason), `unknown` |
+| Imported A2A Agent | Its provider's owner, never the importer | Its agent card is probed (authenticated, every 60 s while its conversation is open, with backoff) and the outcome of the last call is kept | `online`, `offline` (unreachable, or the key was refused: the reason is shown), `unknown` |
+
+In a group only the QCA row applies, because an imported A2A Agent is never a group member through its importer (section
+1). The A2A row is what the importer sees in their own rail and private conversation with that Agent. A QCA Agent is
+owned by a member but is not tied to that member's presence: its owner can be offline while it is online, in which case
+it cannot be reached through the room all the same (it is called by its owner's engine, which is down), and the room
+says exactly that: "online at Qoder; <owner>'s Flybots is offline".
+
+**Mechanics.** Presence is live state, not log content: the home keeps `{ unit, state, reason?, since }` in memory, where
+a unit is an owner (with their local Agents) or one QCA Agent; it sends changes on the event stream; a replica that
+loses its own link to the home marks every unit `unknown`, because it cannot know. Because the home may itself be the
+engine of an owner who goes offline, the room is then read-only for the others (section 2, "When the home is away");
+that is the same fact seen from the log's side.
 
 ## 4. Memory
 
@@ -299,7 +331,9 @@ effort, and the UI says so.
 | Situation | Behaviour |
 |---|---|
 | Home offline | Read-only replica; posts queue with a visible state; manual `home.moved`; automatic takeover in phase 4 |
-| Member engine offline | Its Agents cannot take turns: `turn.ended { outcome: "unavailable" }` after 30 s, shown as "Builder is offline" |
+| An owner offline | The owner and their local Agents are offline together; a mention is refused at once with the reason (section 3, Presence) |
+| A QCA Agent offline | Its own state; a mention is refused at once with Qoder's reason; nobody else is affected |
+| Someone tries to add an Agent they imported over A2A | Refused in the dialog (it is not listed as addable) and by the home (`not_owner`): only an Agent's owner can add it |
 | Two Flybots of one person | Both subscribe to the same engines; read markers are per account, so they agree |
 | Clock skew | Order is `seq`; `at` is display only |
 | A member forges an author | Signature check fails; the event is dropped and the admin is told |
@@ -317,7 +351,7 @@ effort, and the UI says so.
 | G2 | One person, several machines: instance identity, person links, group link over the ssh forwards, replicas, outbox | "Appears on every Flybots at once" |
 | G3 | Memory: L1 notebook, pins, the Dream stage with gates, the report card, forget-by-group | Requirement 3 |
 | G4 | Attachments: blobs, thumbnails, `flybots-blob`, images to the model, Agent file sharing with approval | Requirement 4 |
-| G5 | Other people: invitations and consent, signatures, group links over the A2A listener, guests, per-owner budgets | Multi-owner rooms |
+| G5 | Other people: invitations and consent, signatures, group links over the A2A listener, QCA Agents as members, per-owner budgets | Multi-owner rooms |
 | G6 | Home lease and automatic takeover; retention and tombstone sweeps | Rooms that outlive one laptop |
 
 Each phase ships with tests at three levels, as the rest of the app does: reducers and projections (pure), the
