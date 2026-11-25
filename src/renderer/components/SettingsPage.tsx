@@ -95,6 +95,14 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
             {view.launchAtLogin.supported && view.launchAtLogin.note !== undefined && <p className="note warn">{view.launchAtLogin.note}</p>}
             {view.launchAtLogin.supported && <p className="muted">It starts hidden in the tray; the quick-ask shortcut works right away. This reflects the system's own setting, read just now.</p>}
           </section>
+          <section className="card form" aria-label="Pictures">
+            <p className="card-title">Pictures and files</p>
+            <label className="toggle">
+              <input type="checkbox" checked={view.stripImageMetadata} disabled={busy} onChange={(event) => { void save({ stripImageMetadata: event.target.checked }, event.target.checked ? "Location and camera data will be removed from pictures before they are sent." : "Pictures will be sent exactly as they are.") }} />
+              <span>Remove location and camera data from images</span>
+            </label>
+            <p className="muted">Applies to JPEG and PNG pictures, sent in a group or to an Agent: where and with what a photo was taken (Exif, XMP, comments) is taken off, and the picture itself is not changed. GIF and WebP pictures, animated or not, and every other kind of file are sent as they are.</p>
+          </section>
           <p className="muted">Keys of added bots: {view.keyStorage === "available" ? "stored encrypted by the system." : "this session has no secure storage, so keys cannot be saved."}</p>
           <section className="card form" aria-label="Input method">
             <p className="card-title">Input method</p>

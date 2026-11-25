@@ -3,6 +3,7 @@
 // move and take-over, the pre-G2 line, the new sentences for turn outcomes, and the validators of the new channels (nothing but names, ids and
 // booleans cross).
 import { describe, expect, test } from "bun:test"
+import { NO_FILES_VIEW } from "../src/shared/attachments.ts"
 import { NO_MEMORY_HEAD } from "../src/shared/group-memory.ts"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -35,7 +36,7 @@ const members: GroupMemberView[] = [
   { kind: "agent", agent: A1, name: "Alpha", handle: "Alpha", role: "member", machine: THIS_COMPUTER, presence: "connected" },
   { kind: "agent", agent: B1, name: "Beta", handle: "Beta", role: "member", machine: "devbox", presence: "offline" },
 ]
-const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...summary(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], memory: NO_MEMORY_HEAD, ...partial })
+const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...summary(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], memory: NO_MEMORY_HEAD, files: NO_FILES_VIEW, ...partial })
 const machines: GroupMachineView[] = [
   { botId: "voxloom", name: THIS_COMPUTER, local: true, state: "ready", link: "linked", canHost: true },
   { botId: "srv-1", name: "devbox", local: false, state: "ready", link: "linked", canHost: true },

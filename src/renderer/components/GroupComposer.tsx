@@ -4,6 +4,9 @@ import { GROUP_LIMITS } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { applyMention, mentionCandidates, mentionQuery, mentionsIn, pickerStep, type AgentMember } from "../state/mentions.ts"
 import { shouldSend } from "../state/composer.ts"
+import type { StagedView } from "../../shared/attachments.ts"
+import type { Staging } from "../hooks/use-staging.ts"
+import { StagedChips } from "./Attachments.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 
 interface Props {
@@ -14,7 +17,10 @@ interface Props {
   /** Why it cannot send, or what to know before sending. */
   reason: string | null
   groupName: string
-  onSend(text: string, mentions: AgentTarget[]): Promise<boolean>
+  onSend(text: string, mentions: AgentTarget[], files: StagedView[]): Promise<boolean>
+  /** Files waiting to be sent. Absent: this group takes none (an engine without group files; `attachReason` says why). */
+  staging?: Staging
+  attachReason?: string | null
 }
 
 /** The mention list: one option per matching Agent, the highlighted one marked. Pure markup (the keyboard is in the composer). */
@@ -36,7 +42,7 @@ export function MentionList({ candidates, index, onPick, iconOf }: { candidates:
  * Escape closes). Nothing is taken while an input method composes: the built-in one swallows its own keys before this sees them, and a
  * system one reports `isComposing` (or keyCode 229).
  */
-export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, groupName, onSend }: Props) {
+export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, groupName, onSend, staging, attachReason = null }: Props) {
   const [text, setText] = useState("")
   const [caret, setCaret] = useState(0)
   const [index, setIndex] = useState(0)
@@ -69,11 +75,12 @@ export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, gr
   }
   const send = async (): Promise<void> => {
     const value = text.trim()
-    if (value === "" || !enabled || inFlight.current) return
+    const files = staging?.staged ?? []
+    if ((value === "" && files.length === 0) || !enabled || inFlight.current) return
     inFlight.current = true
     setSending(true)
     try {
-      if (await onSend(value, mentionsIn(value, members))) { setText((current) => (current.startsWith(text) ? current.slice(text.length) : current)); setCaret(0) }
+      if (await onSend(value, mentionsIn(value, members), files)) { staging?.handOver(); setText((current) => (current.startsWith(text) ? current.slice(text.length) : current)); setCaret(0) }
     } finally { inFlight.current = false; setSending(false) }
   }
 
@@ -81,12 +88,25 @@ export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, gr
     <div className="composer group-composer" data-ime-anchor="">
       {reason !== null && <p className={enabled ? "note" : "note warn"} role={enabled ? "status" : "alert"}>{reason}</p>}
       {open && <MentionList candidates={candidates} index={active} iconOf={iconFor} onPick={accept} />}
+      {staging !== undefined && staging.problems.length > 0 && (
+        <div className="note warn attach-problems" role="alert">{staging.problems.map((problem) => <p key={problem}>{problem}</p>)}<button type="button" className="quiet" onClick={staging.dismissProblems}>Dismiss</button></div>
+      )}
+      {staging === undefined && attachReason !== null && <p className="note attach-reason">{attachReason}</p>}
+      {staging !== undefined && <StagedChips staged={staging.staged} progress={staging.progress} locked={sending} privacy onRemove={staging.remove} onPrivate={staging.setPrivate} />}
       <div className="composer-row">
+        {staging !== undefined && <button type="button" className="attach-button" aria-label="Attach files" title="Attach files (or drop them here, or paste a picture)" disabled={!enabled || sending || staging.busy} onClick={() => void staging.choose()}>
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 4.5 5.2 9.8a1.6 1.6 0 0 0 2.3 2.3l5.6-5.6a3 3 0 0 0-4.2-4.2L3.4 8a4.4 4.4 0 0 0 6.2 6.2l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+        </button>}
         <textarea ref={area} rows={2} value={text} disabled={!enabled} aria-label="Message" maxLength={GROUP_LIMITS.message}
           aria-autocomplete="list" aria-expanded={open} aria-controls={open ? "mention-list" : undefined}
           placeholder={members.length === 0 ? `Message ${groupName}` : `Message ${groupName} — @ to mention an Agent`}
           onChange={(event) => { setText(event.target.value); setDismissedAt(null); follow(event.target) }}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onPaste={(event) => {
+            // A picture on the clipboard is read by the main process when asked (the page never sees its bytes); text pastes as it always did.
+            if (staging === undefined || !enabled) return
+            if (Array.from(event.clipboardData.items).some((item) => item.kind === "file" && item.type.startsWith("image/"))) { event.preventDefault(); void staging.paste() }
+          }}
           onClick={(event) => follow(event.currentTarget)}
           onKeyUp={(event) => { if (event.key.startsWith("Arrow") && !open) follow(event.currentTarget) }}
           onCompositionStart={() => { composing.current = true }}
@@ -101,7 +121,7 @@ export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, gr
             }
             if (shouldSend(key, text, enabled)) { event.preventDefault(); void send() }
           }} />
-        <button className="primary" disabled={!enabled || sending || text.trim() === ""} onClick={() => void send()}>Send</button>
+        <button className="primary" disabled={!enabled || sending || (text.trim() === "" && (staging?.staged.length ?? 0) === 0)} onClick={() => void send()}>Send</button>
       </div>
     </div>
   )

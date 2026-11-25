@@ -1,5 +1,6 @@
 // Group memory in the chat window (phase G3), renderToStaticMarkup: the pin proposal row, its trace, the dock, the Pinned panel and the
 // timeline; the reducers that say where a proposal stands (pure); and the group view with and without group memory.
+import { NO_FILES_VIEW } from "../src/shared/attachments.ts"
 import { describe, expect, test } from "bun:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
@@ -25,7 +26,7 @@ const members: GroupMemberView[] = [
   { kind: "agent", agent: A2, name: "Reviewer", handle: "Reviewer", role: "member" },
 ]
 const head = (partial: Partial<GroupMemoryHeadView> = {}): GroupMemoryHeadView => ({ supported: true, policy: "may_be_learnt", pins: [], proposals: [], ...partial })
-const detail = (memory: GroupMemoryHeadView = head(), partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, waitSeconds: 1800, activeTurns: [], waiting: [], queued: [], memory, ...partial })
+const detail = (memory: GroupMemoryHeadView = head(), partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, waitSeconds: 1800, activeTurns: [], waiting: [], queued: [], memory, files: NO_FILES_VIEW, ...partial })
 const agent = (id: string): AgentView => ({ ref: `${O}/${id}`, ownerAccountId: O, agentId: id, name: id === "a1" ? "Builder" : "Reviewer", enabled: true, owned: true, callable: true, kind: "local" })
 let n = 0
 const at = (seq: number) => ({ seq, at: 1_700_000_000_000 + seq * 1000, eventId: `evt-${String(seq).padStart(8, "0")}-${++n}` })

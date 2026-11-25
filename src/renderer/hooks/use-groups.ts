@@ -2,6 +2,7 @@
 // selected group, the read marker while it is looked at, and the calls the group view and the dialogs make. The state is in
 // state/groups.ts; which window may call what, and what is checked, is decided in the main process.
 import { useCallback, useEffect, useRef } from "react"
+import type { GroupFilesPatch, StagedView } from "../../shared/attachments.ts"
 import { GROUP_LIMITS, type GroupDetailView, type GroupRoutingView, type GroupStreamView } from "../../shared/groups.ts"
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import { engineReady, type AppStatus, type IpcError } from "../../shared/model.ts"
@@ -77,7 +78,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     if (message.type === "event") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "events", events: [message.event] } } })
       const t = message.event.type
-      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed" || t === "turn.waiting" || t === "pin.proposed" || t === "pin.added" || t === "pin.rejected" || t === "pin.removed") refreshDetailSoon(botId, groupId)
+      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed" || t === "turn.waiting" || t === "pin.proposed" || t === "pin.added" || t === "pin.rejected" || t === "pin.removed" || t === "file.removed" || (message.event.type === "message.posted" && (message.event.attachments?.length ?? 0) > 0)) refreshDetailSoon(botId, groupId)
     } else if (message.type === "live") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "live", frame: message.frame } } })
     } else {
@@ -142,21 +143,21 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   }, [refreshDetailSoon])
 
   // ---- what the group view and the dialogs do
-  const submit = useCallback(async (bid: string, gid: string, eventId: string, text: string, mentions: AgentTarget[]): Promise<void> => {
-    const result = await window.flybots.postGroupMessage(bid, gid, { eventId, text, ...(mentions.length === 0 ? {} : { mentions }) })
+  const submit = useCallback(async (bid: string, gid: string, eventId: string, text: string, mentions: AgentTarget[], files: readonly StagedView[] = []): Promise<void> => {
+    const result = await window.flybots.postGroupMessage(bid, gid, { eventId, text, ...(mentions.length === 0 ? {} : { mentions }), ...(files.length === 0 ? {} : { attachments: files.map((file) => file.handle) }) })
     // A post a copy of the group took into its outbox (the home is away) is not logged yet: it waits, shown as such, until the logged event arrives.
     if (result.ok && result.value.queued) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_queued", eventId } } })
     else if (result.ok) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "events", events: [result.value.event] } } })
     else send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_failed", eventId, error: result.error } } })
   }, [send])
-  const post = useCallback(async (text: string, mentions: AgentTarget[]): Promise<boolean> => {
+  const post = useCallback(async (text: string, mentions: AgentTarget[], files: readonly StagedView[] = []): Promise<boolean> => {
     const s = latest.current
     const bid = selectedGroupBot(s)
     if (bid === null || s.groups.selected === null) return false
     const gid = s.groups.selected
     const eventId = `fb-${crypto.randomUUID()}`
-    send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_start", post: { eventId, text, mentions, at: Date.now(), status: "sending" } } } })
-    await submit(bid, gid, eventId, text, mentions)
+    send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_start", post: { eventId, text, mentions, at: Date.now(), status: "sending", ...(files.length === 0 ? {} : { files: [...files] }) } } } })
+    await submit(bid, gid, eventId, text, mentions, files)
     return true
   }, [send, submit])
   const retry = useCallback(async (eventId: string): Promise<void> => {
@@ -167,7 +168,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     const pending = s.groups.timelines[groupKey(bid, gid)]?.pending.find((post) => post.eventId === eventId)
     if (pending === undefined) return
     send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_retry", eventId } } })
-    await submit(bid, gid, eventId, pending.text, pending.mentions)
+    await submit(bid, gid, eventId, pending.text, pending.mentions, pending.files)
   }, [send, submit])
   const dismiss = useCallback((eventId: string): void => {
     const s = latest.current
@@ -211,6 +212,8 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   }, [send])
   const rename = useCallback((name: string) => change((b, g) => window.flybots.updateGroup(b, g, { name })), [change])
   const setRouting = useCallback((routing: GroupRoutingView) => change((b, g) => window.flybots.updateGroup(b, g, { routing })), [change])
+  /** An admin changes the group's file limits (the engine decides who may; its refusal is shown). */
+  const setFiles = useCallback((files: GroupFilesPatch) => change((b, g) => window.flybots.updateGroup(b, g, { files })), [change])
   const setWaitSeconds = useCallback((waitSeconds: number) => change((b, g) => window.flybots.updateGroup(b, g, { waitSeconds })), [change])
   const addAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.addGroupAgents(b, g, [agent])), [change])
   const removeAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.removeGroupAgent(b, g, agent)), [change])
@@ -253,7 +256,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const moveGroup = useCallback((to: string) => place((gid) => window.flybots.moveGroup(gid, to))(), [place])
   const takeOverGroup = useCallback((to: string) => place((gid) => window.flybots.takeOverGroup(gid, to))(), [place])
 
-  return { onHint, readList, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup, decidePin, removePin }
+  return { onHint, readList, setFiles, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup, decidePin, removePin }
 }
 
 export type GroupsApi = ReturnType<typeof useGroups>
