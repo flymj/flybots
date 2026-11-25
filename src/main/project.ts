@@ -507,10 +507,13 @@ export function toGroupDetailView(raw: GroupView, own: string | null): GroupDeta
 
 const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
 
+/** An event id as the engine writes it: the ones it makes itself (a turn's grant is named after the message and the Agent) are longer and use more characters than the ids a client may choose for a post. */
+const LOGGED_EVENT_ID = /^[^\s\u0000-\u001f\u007f]{1,200}$/u
+
 /** A logged event, or null when it is not one (no id, no seq, a bad id). An event type this app does not draw is `other`: it keeps its place in the order. */
 export function toGroupEventView(raw: GroupEvent, own: string | null): GroupEventView | null {
   const seq = seqOf(raw?.seq)
-  if (seq < 1 || typeof raw.eventId !== "string" || !/^[A-Za-z0-9._-]{8,64}$/u.test(raw.eventId)) return null
+  if (seq < 1 || typeof raw.eventId !== "string" || !LOGGED_EVENT_ID.test(raw.eventId)) return null
   const base = { seq, at: seqOf(raw.at), eventId: raw.eventId }
   const b = ((raw as { body?: unknown }).body ?? {}) as Record<string, any>
   switch (raw.type) {
@@ -537,7 +540,7 @@ export function toGroupEventView(raw: GroupEvent, own: string | null): GroupEven
     }
     case "message.posted": {
       const mentions = (Array.isArray(b.mentions) ? b.mentions : []).slice(0, GROUP_LIMITS.mentions).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
-      const replyTo = typeof b.replyTo === "string" && /^[A-Za-z0-9._-]{8,64}$/u.test(b.replyTo) ? b.replyTo : undefined
+      const replyTo = typeof b.replyTo === "string" && LOGGED_EVENT_ID.test(b.replyTo) ? b.replyTo : undefined
       return { ...base, type: "message.posted", author: authorView(raw.author, own), text: body(b.text, GROUP_LIMITS.message), mentions, ...(replyTo === undefined ? {} : { replyTo }) }
     }
     case "turn.granted": {

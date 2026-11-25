@@ -138,6 +138,8 @@ describe("words", () => {
     expect(turnOutcomeText("Builder", "unavailable", "executor_unavailable")).toContain("model is not ready")
     expect(turnOutcomeText("Builder", "unavailable", "chain_runs")).toContain("limit of runs")
     expect(turnOutcomeText("Builder", "failed")).toBe("Builder could not answer.")
+    expect(turnOutcomeText("Builder", "failed", "executor_run_failed")).toContain("executor stopped the run")
+    expect(turnOutcomeText("Builder", "failed", "something_new")).toBe("Builder could not answer.")
     expect(turnOutcomeText("Builder", "replied")).toBeNull()
     for (const reason of ["chain_agent_runs", "conversation_busy", "agent_unavailable", "not_member", "removed", "account_not_connected", "timeout", "poll_failed", "start_failed", "run_failed"]) expect(turnOutcomeText("Builder", "failed", reason)).toMatch(/^Builder /u)
   })

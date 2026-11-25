@@ -221,6 +221,8 @@ describe("group projections whitelist and bound every field", () => {
     expect(toGroupEventView({ groupId: groupIdOf(1), seq: 6, eventId: "evt-0000002", at: 3, author: { kind: "system" }, type: "pin.added", body: {} } as never, OWNER)).toMatchObject({ type: "other", seq: 6 })
     expect(toGroupEventView({ seq: 0, eventId: "evt-0000003", type: "message.posted" } as never, OWNER)).toBeNull()
     expect(toGroupEventView({ seq: 2, eventId: "bad id!", type: "message.posted" } as never, OWNER)).toBeNull()
+    // The ids the engine writes itself (a grant is named after the message and the Agent) are longer than a client's and use "/" and ":".
+    expect(toGroupEventView({ groupId: groupIdOf(1), seq: 4, eventId: `grant-fb-0001-${OWNER}/a1:with-a-long-agent-id-${"x".repeat(40)}`, at: 1, author: { kind: "system" }, type: "turn.granted", body: { agent: { ownerAccountId: OWNER, agentId: "a1" }, upToSeq: 3, chainId: "c", triggerSeq: 3, reason: "mention" } } as never, OWNER)).toMatchObject({ type: "turn.granted", seq: 4, agent: { agentId: "a1" } })
     // A person other than the signed-in owner is `person`, without an id.
     expect(toGroupEventView({ groupId: groupIdOf(1), seq: 7, eventId: "evt-0000004", at: 1, author: { kind: "human", accountId: "stranger" }, type: "message.posted", body: { text: "hi", mentions: [] } } as never, OWNER)).toMatchObject({ author: { kind: "person" } })
     expect(toGroupLiveView({ type: "message.delta", groupId: groupIdOf(1), agent: { ownerAccountId: OWNER, agentId: "a1" }, grantSeq: 3, delta: "hi", chainId: "c" } as never, OWNER)).toEqual({ type: "message.delta", agent: { ownerAccountId: OWNER, agentId: "a1" }, grantSeq: 3, delta: "hi" })

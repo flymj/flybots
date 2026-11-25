@@ -145,7 +145,10 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "poll_failed": return "was interrupted: VoxLoom lost track of the run. Ask again."
     case "start_failed": return "could not start. Check that it has a model, then ask again."
     case "run_failed": return "could not finish its reply. Ask again; if it keeps failing, open its own conversation."
-    default: return outcome === "failed" ? "could not answer." : "is unavailable."
+    default:
+      // The engine passes on the reason of the run itself (`executor_run_failed`, `executor_disconnected`, ...): VoxLoom's executor, not the group, failed.
+      if (reason !== undefined && reason.startsWith("executor_")) return "could not finish: VoxLoom's executor stopped the run. Ask again in a moment."
+      return outcome === "failed" ? "could not answer." : "is unavailable."
   }
 }
 
