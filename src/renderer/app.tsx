@@ -18,6 +18,7 @@ import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { GroupRail } from "./components/GroupRail.tsx"
 import { GroupView } from "./components/GroupView.tsx"
+import { JoinGroupDialog } from "./components/JoinGroupDialog.tsx"
 import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
@@ -95,6 +96,7 @@ export function App() {
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
   const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
+  const [joining, setJoining] = useState(false)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
   // The machines a group can live on (and how each is linked), and YOUR Agents on every one of them: the New group dialog picks across machines.
   const groupLinks = useGroupLinks(newGroup !== null)
@@ -576,6 +578,7 @@ export function App() {
           }} />
         <GroupRail bots={state.bots} list={state.groups.list} selectedGroupId={state.groups.selected}
           onSelect={(id, groupId) => { dispatch({ type: "select_group", botId: id, groupId }) }}
+          onJoin={() => setJoining(true)}
           onNew={() => {
             // The group lives on this computer by default; every connected machine's Agents are read so they can be picked.
             const capable = state.bots.filter((candidate) => candidate.kind === "voxloom" && candidate.capabilities?.groups === true)
@@ -679,6 +682,7 @@ export function App() {
           }
         }} />
       <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
+      {joining && <JoinGroupDialog onClose={() => setJoining(false)} onJoined={(joinedBot, groupId) => { setJoining(false); dispatch({ type: "select_group", botId: joinedBot, groupId }) }} />}
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
         choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}

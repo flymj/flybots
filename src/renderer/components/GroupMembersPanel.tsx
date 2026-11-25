@@ -9,6 +9,8 @@ import { agentNamer, routingWords } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupMemorySection, type MemoryActions } from "./GroupMemorySection.tsx"
 import { GroupFilesSection } from "./GroupFilesSection.tsx"
+import { GroupPeopleSection } from "./GroupPeopleSection.tsx"
+import { NO_PEOPLE_ENGINE } from "../../shared/group-people.ts"
 import type { GroupFilesPatch } from "../../shared/attachments.ts"
 
 interface Props {
@@ -39,6 +41,8 @@ interface Props {
   memory?: MemoryActions
   /** The Files section (phase G4): an admin changes the limits; absent where the caller has none. */
   onFiles?(patch: GroupFilesPatch): Promise<string | null>
+  /** Groups with other people (phase G5): absent where the caller has none. `supported`: this computer's VoxLoom offers them. */
+  people?: { supported: boolean; onInvite(): void; onLeft(): void }
   onClose(): void
 }
 
@@ -48,7 +52,7 @@ export function PresenceDot({ state }: { state: GroupPresenceState }) {
   return <span className={`presence presence-${state}`} role="img" aria-label={GROUP_PRESENCE_WORDS[state]} title={GROUP_PRESENCE_WORDS[state]}>●</span>
 }
 
-export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, memory, onFiles, onClose }: Props) {
+export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, memory, onFiles, people, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -89,7 +93,14 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
         <label className="field"><span>Name</span><input type="text" value={name} maxLength={120} disabled={busy || blocked !== null} onChange={(event) => setName(event.target.value)} /></label>
         <button disabled={busy || blocked !== null || name.trim() === "" || name.trim() === detail.name}>Rename</button>
       </form>
-      <ul className="member-list">
+      {people !== undefined && detail.people.multiPerson && <GroupPeopleSection detail={detail} supported={people.supported} onInvite={people.onInvite} onLeft={people.onLeft} />}
+      {people !== undefined && !detail.people.multiPerson && (
+        <p className="group-invite-line">
+          <button type="button" className="quiet" disabled={!people.supported || blocked !== null || detail.people.closed !== null || detail.people.myRole === "member"} title={!people.supported ? NO_PEOPLE_ENGINE : undefined} onClick={people.onInvite}>Invite someone…</button>
+          {!people.supported && <span className="muted"> {engineWords(NO_PEOPLE_ENGINE)}</span>}
+        </p>
+      )}
+      <ul className="member-list" hidden={people !== undefined && detail.people.multiPerson}>
         {members.map((member, index) => member.kind === "agent" ? (
           <li key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} className="member-row">
             <AgentAvatar icon={iconOf(member.agent)} />

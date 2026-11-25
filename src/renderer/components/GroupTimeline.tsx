@@ -1,3 +1,4 @@
+import { PRE_JOIN_WORDS } from "../../shared/group-people.ts"
 import { useEffect, useMemo, useRef } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
@@ -68,13 +69,15 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
   useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [timeline.items.length, timeline.pending.length, activity.length, timeline.live])
   const isQca = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "qca" && sameAgent(member.agent, agent))
   const author = (who: GroupAuthorView): { name: string; icon: BuiltinAgentIcon | null } => who.kind === "agent" ? { name: nameOf(who.agent), icon: iconOf(who.agent) } : { name: who.kind === "you" ? "You" : who.kind === "person" ? "Someone" : "Group", icon: null }
+  // Another person's Agent: the wait is its owner's, said in words.
+  const ownerOf = (agent: AgentTarget): string | undefined => { const member = (detail?.members ?? []).find((item) => item.kind === "agent" && sameAgent(item.agent, agent)); return member?.kind === "agent" && member.mine === false ? member.ownerName ?? "its owner" : undefined }
   const empty = timeline.loaded && timeline.items.filter((item) => item.kind === "message").length === 0 && timeline.pending.length === 0
   return (
     <div className="chat group-chat" ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
       <div className="group-timeline">
         {timelineHasEarlier(timeline) && <p className="group-earlier"><button className="quiet" onClick={actions.loadEarlier}>Show earlier messages</button></p>}
         {!timeline.loaded && <p className="phase" role="status">Opening the group…</p>}
-        {timeline.items.map((item) => {
+        {timeline.items.map((item, index) => {
           if (item.kind === "notice") return <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf)}</p>
           if (item.kind === "outcome") {
             const text = turnOutcomeText(nameOf(item.agent), item.outcome, item.reason)
@@ -83,7 +86,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
           }
           if (item.kind === "waiting") {
             const active = timeline.waits.some((wait) => wait.grantSeq === item.grantSeq)
-            return <p key={item.seq} className={`group-outcome group-waiting ${active ? "active" : "past"}`} role="status" data-waiting={item.waitKind}>{waitingText(nameOf(item.agent), item.waitKind, active)}</p>
+            return <p key={item.seq} className={`group-outcome group-waiting ${active ? "active" : "past"}`} role="status" data-waiting={item.waitKind}>{waitingText(nameOf(item.agent), item.waitKind, active, ownerOf(item.agent))}</p>
           }
           if (item.kind === "pin") {
             // Without group memory (an older engine, or the group not read yet) there is nothing to decide here, so nothing is drawn.
@@ -93,6 +96,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
               ? <PinProposalRow key={item.seq} pinId={item.pinId} agentName={nameOf(item.proposer)} text={item.text} sources={item.sources} busy={pins.busy.has(item.pinId)} error={pins.errors[item.pinId]} onDecide={pins.decide} />
               : <PinTrace key={item.seq} agentName={nameOf(item.proposer)} text={item.text} status={status} />
           }
+          if (item.redacted === true) return (timeline.items[index - 1] as { redacted?: true } | undefined)?.redacted === true ? null : <p key={item.seq} className="group-notice group-redacted" role="note" data-seq={item.seq}>{PRE_JOIN_WORDS}</p>
           const who = author(item.author)
           const attachments = item.attachments === undefined || item.attachments.length === 0 ? null : (
             <AttachmentList attachments={item.attachments} removed={(handle) => timeline.removedFiles[handle] === true} lostSome={timeline.removedInMessage[item.seq] === true} mayRemove={files?.canRemove(item.author) === true}

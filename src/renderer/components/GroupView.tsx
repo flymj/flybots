@@ -15,6 +15,9 @@ import { useDropZone } from "../hooks/use-drop-zone.ts"
 import type { FileNote } from "../state/attachments.ts"
 import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
+import { InviteDialog } from "./InviteDialog.tsx"
+import { GroupDraftDock, useGroupDrafts } from "./GroupDraftRow.tsx"
+import { LINK_CLOSED_WORDS } from "../../shared/group-people.ts"
 import { GroupWaitingDock } from "./GroupWaitingDock.tsx"
 import { useGroupWaiting } from "../hooks/use-group-waiting.ts"
 import { useGroupMemory } from "../hooks/use-group-memory.ts"
@@ -41,7 +44,7 @@ interface Props {
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
-export function GroupView({ summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null }: Props) {
+export function GroupView({ summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null, bots }: Props) {
   const [showMembers, setShowMembers] = useState(false)
   const [showPins, setShowPins] = useState(false)
   const [pinBusy, setPinBusy] = useState<ReadonlySet<string>>(new Set())
@@ -67,7 +70,14 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const links = useGroupLinks(showMembers)
   const place = view?.place
   const groupMemory = useGroupMemory(detail?.botId ?? botId, detail?.groupId ?? null, showMembers)
-  const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, tl.waits)
+  // Only the turns of YOUR Agents wait for you: in a group with other people the others' waits are words in the timeline, never a dock. A held draft has its own row.
+  const isMineAgent = (agent: AgentTarget): boolean => detail?.members.find((member) => member.kind === "agent" && sameAgent(member.agent, agent))?.mine !== false
+  const mineWaits = tl.waits.filter((wait) => isMineAgent(wait.agent))
+  const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, mineWaits.filter((wait) => wait.kind !== "draft"))
+  const drafts = useGroupDrafts(detail?.botId ?? botId, summary?.groupId ?? detail?.groupId ?? null, mineWaits.filter((wait) => wait.kind === "draft"), nameOf)
+  const [showInvite, setShowInvite] = useState(false)
+  const peopleSupported = (bots ?? []).find((bot) => bot.id === detail?.botId)?.capabilities.groupInvitations === true
+  const closed = detail?.people.closed ?? null
   const memory = detail?.memory
   const pinning = async (pinId: string, call: (() => Promise<IpcError | null>) | undefined, panel: boolean): Promise<void> => {
     if (call === undefined) return
@@ -125,8 +135,9 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
         <GroupMembersPanel detail={detail} agents={agents} qca={qca} local={detail.place.homeBotId === LOCAL_ENGINE_ID} machines={links?.machines.filter((machine) => machine.state === "ready") ?? null} agentsOf={(id) => agentsByBot?.[id]?.agents} readBotId={detail.botId} iconOf={iconOf}
           onMove={async (to) => (await api.moveGroup?.(to))?.message ?? null} onTakeOver={async (to) => (await api.takeOverGroup?.(to))?.message ?? null} onClose={() => setShowMembers(false)}
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
-          onAdd={async (agent) => (await api.addAgent(agent))?.message ?? null} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
+          onAdd={async (agent) => { if (detail.people.multiPerson) { const r = await window.flybots.addMyGroupAgents(detail.botId, detail.groupId, [agent]); return r.ok ? null : engineWords(r.error.message) } return (await api.addAgent(agent))?.message ?? null }} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
           memory={{ state: groupMemory.state, setPolicy: (policy) => groupMemory.change({ policy }), setAgent: (agent, patch) => groupMemory.change({ agent, ...patch }), forget: groupMemory.forget }}
+          people={{ supported: peopleSupported, onInvite: () => setShowInvite(true), onLeft: () => undefined }}
           {...(api.setFiles === undefined ? {} : { onFiles: async (patch) => (await api.setFiles!(patch))?.message ?? null })}
           onDelete={async () => { const error = await api.deleteGroup(); if (error === null) setShowMembers(false); return error?.message ?? null }} />
       )}
@@ -139,11 +150,14 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
       <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
       {fileNote !== null && <p className={`note ${fileNote.tone === "warn" ? "warn" : ""} group-note file-note`} role={fileNote.tone === "warn" ? "alert" : "status"}>{fileNote.text} <button type="button" className="quiet" onClick={() => setFileNote(null)}>Dismiss</button></p>}
+      {closed !== null && <p className="note warn group-closed-banner" role="status" data-closed={closed}>{LINK_CLOSED_WORDS[closed]} Earlier messages stay readable; nothing new arrives and you cannot post.</p>}
+      <GroupDraftDock rows={drafts.rows} onDecide={(agent, grantSeq, decision) => { void drafts.decide(agent, grantSeq, decision) }} />
       <GroupWaitingDock rows={waiting.rows} nameOf={nameOf} onDecide={waiting.decide} onReply={(wait, message) => { void waiting.reply(wait, message) }} />
       {pinActions !== undefined && memory !== undefined && <PinDock proposals={memory.proposals} nameOf={nameOf} actions={pinActions} />}
-      <GroupComposer key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null} reason={gate.reason}
+      <GroupComposer key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null && closed === null} reason={closed !== null ? LINK_CLOSED_WORDS[closed] : gate.reason}
         iconOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.icon} iconSeedOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.ref ?? `${agent.ownerAccountId}/${agent.agentId}`}
         onSend={(text, mentions, files) => api.post(text, mentions, files)} {...(filesSupported && gate.enabled ? { staging } : {})} attachReason={filesSupported || detail === undefined ? null : engineWords(NO_GROUP_FILES)} />
+      {showInvite && detail !== undefined && <InviteDialog botId={detail.botId} groupId={detail.groupId} onClose={() => setShowInvite(false)} />}
       {lightbox !== null && <Lightbox picture={lightbox} onClose={closeLightbox} onSave={fileActions.save} />}
     </div>
   )
