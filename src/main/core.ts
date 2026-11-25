@@ -9,6 +9,7 @@ import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
 import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
+import { GroupMemoryService } from "./group-memory.ts"
 import { GroupLinks } from "./group-links.ts"
 import { GroupsService, type GroupsOptions } from "./groups.ts"
 import { ModelSetup } from "./model-setup.ts"
@@ -188,10 +189,14 @@ export function createCore(options: CoreOptions): Core {
     registry, engines, ownAccount, links,
     ...(options.log === undefined ? {} : { log: options.log }), ...options.groups,
   })
+  const groupMemory = new GroupMemoryService({
+    registry, routes: groups,
+    ...(desktop.confirmForget === undefined ? {} : { confirmForget: (input) => desktop.confirmForget!(input) }),
+  })
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),

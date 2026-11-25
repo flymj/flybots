@@ -1,6 +1,7 @@
 // Component tests (JSX-importing, like approval-dock.test.tsx): the rail section, the New group dialog, the group timeline, the mention list,
 // the members panel and the whole group view. renderToStaticMarkup: what is drawn for a state, not what a click does (that is state/).
 import { describe, expect, test } from "bun:test"
+import { NO_MEMORY_HEAD } from "../src/shared/group-memory.ts"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView, QcaGroupTargetView } from "../src/shared/groups.ts"
@@ -28,7 +29,7 @@ const members: GroupMemberView[] = [
   { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
   { kind: "agent", agent: A2, name: "Reviewer", handle: "Reviewer", role: "member" },
 ]
-const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, waitSeconds: 1800, activeTurns: [], waiting: [], queued: [], ...partial })
+const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, waitSeconds: 1800, activeTurns: [], waiting: [], queued: [], memory: NO_MEMORY_HEAD, ...partial })
 const agent = (id: string, extra: Partial<AgentView> = {}): AgentView => ({ ref: `${O}/${id}`, ownerAccountId: O, agentId: id, name: id === "a1" ? "Builder" : id === "a2" ? "Reviewer" : id, enabled: true, owned: true, callable: true, kind: "local", ...extra })
 let n = 0
 const at = (seq: number) => ({ seq, at: 1_700_000_000_000 + seq * 1000, eventId: `evt-${String(seq).padStart(8, "0")}-${++n}` })

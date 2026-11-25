@@ -16,6 +16,7 @@ import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
+import type { GroupMemoryService } from "./group-memory.ts"
 import type { QcaGroupTargetView } from "../shared/groups.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
@@ -100,6 +101,8 @@ export interface HandlerDeps {
   servers?: ServersService
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
+  /** What Agents keep from groups: pins excepted, which are the group's (absent in tests that have none). */
+  groupMemory?: GroupMemoryService
   /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
   qcaTargets?: () => QcaGroupTargetView[]
   settings: SettingsService
@@ -380,6 +383,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }
   }
 
+  const memory = (): GroupMemoryService => {
+    if (deps.groupMemory === undefined) throw new AgentApiError("unavailable", "Group memory needs the desktop app.", 0)
+    return deps.groupMemory
+  }
   /** A window's run sink is its one channel to the page; it carries group messages as well (main.ts `sinkFor` forwards whatever it is given). */
   const groupSinkOf = (sink: RunSink): GroupSink => sink as unknown as GroupSink
   const groups = (): GroupsService => {
@@ -822,6 +829,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.groupsWaitingGet]: handler(CHANNELS.groupsWaitingGet, ({ botId, groupId, agent, grantSeq }) => groups().waitingGet(botId, groupId, agent, grantSeq)),
     [CHANNELS.groupsWaitingDecide]: handler(CHANNELS.groupsWaitingDecide, ({ botId, groupId, agent, grantSeq, ...decision }) => groups().waitingDecide(botId, groupId, agent, grantSeq, decision)),
     [CHANNELS.groupsWaitingReply]: handler(CHANNELS.groupsWaitingReply, ({ botId, groupId, agent, grantSeq, ...reply }) => groups().waitingReply(botId, groupId, agent, grantSeq, reply)),
+    // Group memory (phase G3): the room's pins, the group's policy and one's own Agents' settings, forgetting, the Dream report, and `shareable`.
+    [CHANNELS.groupsPinsDecide]: handler(CHANNELS.groupsPinsDecide, ({ botId, groupId, pinId, decision }) => groups().pinDecide(botId, groupId, pinId, decision)),
+    [CHANNELS.groupsPinsRemove]: handler(CHANNELS.groupsPinsRemove, ({ botId, groupId, pinId }) => groups().pinRemove(botId, groupId, pinId)),
+    [CHANNELS.groupsMemoryGet]: handler(CHANNELS.groupsMemoryGet, ({ botId, groupId }) => memory().overview(botId, groupId)),
+    [CHANNELS.groupsMemorySet]: handler(CHANNELS.groupsMemorySet, (input) => "policy" in input ? memory().setPolicy(input.botId, input.groupId, input.policy) : memory().setAgent(input.botId, input.groupId, input.agent, { ...(input.promote === undefined ? {} : { promote: input.promote }), ...(input.onLeave === undefined ? {} : { onLeave: input.onLeave }) })),
+    [CHANNELS.groupsMemoryForget]: handler(CHANNELS.groupsMemoryForget, ({ botId, groupId, agent, alsoPromoted }) => memory().forget(botId, groupId, agent, alsoPromoted)),
+    [CHANNELS.dreamReportGet]: handler(CHANNELS.dreamReportGet, ({ botId, agent }) => memory().dreamReport(botId, agent)),
+    [CHANNELS.dreamReportDecide]: handler(CHANNELS.dreamReportDecide, ({ botId, agent, ...input }) => memory().dreamDecide(botId, agent, input)),
+    [CHANNELS.memoryShareableSet]: handler(CHANNELS.memoryShareableSet, ({ botId, agent, entryId, shareable }) => memory().setShareable(botId, agent, entryId, shareable)),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

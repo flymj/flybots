@@ -1,5 +1,5 @@
 // A scriptable AgentBackend for tests of the registry, run streams and handlers.
-import { AgentApiError, type AgentBackend, type AgentRef, type CreateGroupInput, type GroupAuthor, type GroupEvent, type GroupEventsOptions, type GroupMember, type GroupRouting, type GroupStreamMessage, type GroupSummary, type GroupView, type PostGroupMessageInput, type UpdateGroupInput, type AgentInfo, type ChangeInfo, type ChangeState, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type DreamDecisionInput, type DreamDecisionResult, type DreamReport, type GroupMemorySettings, type AgentRef, type CreateGroupInput, type GroupAuthor, type GroupEvent, type GroupEventsOptions, type GroupMember, type GroupRouting, type GroupStreamMessage, type GroupSummary, type GroupView, type PostGroupMessageInput, type UpdateGroupInput, type AgentInfo, type ChangeInfo, type ChangeState, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
 import type { Bot } from "../src/main/backends.ts"
 import type { SafeStorageLike } from "../src/main/key-store.ts"
 import type { BackendRegistry } from "../src/main/backends.ts"
@@ -298,6 +298,15 @@ export class FakeGroupsBackend extends FakeBackend {
   replied: Array<{ runId: string; expectedRevision: number; message: string }> = []
   /** The `settings.waiting.ownerTimeoutSeconds` of each group (default 1800). */
   waitSeconds = new Map<string, number>()
+  /** Group memory (SDK 1.4.20): the pins and proposals of each group, its `settings.memory`, an Agent's per-group settings, the Dream report and what was asked. */
+  pins = new Map<string, Array<{ pinId: string; text: string; addedSeq: number; confirmedBy: { kind: "human"; accountId: string } }>>()
+  pinProposals = new Map<string, Array<{ pinId: string; text: string; proposer: { kind: "agent"; ownerAccountId: string; agentId: string }; sources: number[]; proposedSeq: number }>>()
+  groupMemory = new Map<string, "may_be_learnt" | "stays_here">()
+  memorySettings = new Map<string, { promote: "ask" | "auto" | "never"; onLeave: "purge" | "archive_30d"; lastPassAt: number }>()
+  dream: DreamReport | null = null
+  dreamDecisions: DreamDecisionInput[] = []
+  shared: Array<{ agentId: string; candidateId: string; shareable: string | null }> = []
+  forgotten: Array<{ agentId: string; groupId: string; alsoPromoted: boolean }> = []
   #n = 0
   #wakers = new Set<() => void>()
   #live: GroupStreamMessage[] = []
@@ -306,7 +315,7 @@ export class FakeGroupsBackend extends FakeBackend {
 
   constructor() {
     super()
-    this.metaValue = { ...this.metaValue, capabilities: { ...this.metaValue.capabilities, groups: true, accountEvents: true } }
+    this.metaValue = { ...this.metaValue, capabilities: { ...this.metaValue.capabilities, groups: true, accountEvents: true, groupMemory: true } }
     this.addAgent("a1", "Builder")
     this.addAgent("a2", "Reviewer")
   }
@@ -337,7 +346,8 @@ export class FakeGroupsBackend extends FakeBackend {
       headSeq: group.events.length, createdAt: group.createdAt, lastActivityAt: group.events.at(-1)?.at ?? group.createdAt,
       lastMessage: last === undefined ? null : { seq: last.seq, at: last.at, author: last.author, text: (last.body as { text: string }).text },
       readSeq: group.readSeq, unread: messages.filter((m) => m.seq > group.readSeq && m.author.kind !== "human").length,
-      settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waiting: { ownerTimeoutSeconds: this.waitSeconds.get(group.id) ?? 1800 }, home: null, history: "all" }, creator: { kind: "human", accountId: OWNER },
+      settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waiting: { ownerTimeoutSeconds: this.waitSeconds.get(group.id) ?? 1800 }, home: null, history: "all", memory: this.groupMemory.get(group.id) ?? "may_be_learnt" },
+      pins: this.pins.get(group.id) ?? [], pinProposals: this.pinProposals.get(group.id) ?? [], creator: { kind: "human", accountId: OWNER },
       waiting: (this.waits.get(group.id) ?? []).filter((wait) => !ended.has(wait.grantSeq)),
       members: group.members, activeTurns: granted.filter((g) => !ended.has(g.seq)).map((g) => ({ agent: (g.body as { agent: AgentRef }).agent, grantSeq: g.seq, chainId: "c", triggerSeq: 1 })),
     }
@@ -375,6 +385,7 @@ export class FakeGroupsBackend extends FakeBackend {
     this.calls.push("updateGroup"); this.fail("updateGroup")
     const group = this.#group(id)
     if (patch.name !== undefined) group.name = patch.name
+    if (patch.settings?.memory !== undefined) this.groupMemory.set(id, patch.settings.memory)
     if (patch.routing !== undefined) group.routing = patch.routing
     const seconds = patch.settings?.waiting?.ownerTimeoutSeconds
     if (seconds !== undefined) {
@@ -421,6 +432,68 @@ export class FakeGroupsBackend extends FakeBackend {
     const group = this.#group(id)
     group.readSeq = Math.max(group.readSeq, Math.min(seq, group.events.length))
     return { readSeq: group.readSeq, unread: this.#view(group).unread }
+  }
+
+  /** An Agent proposes a pin: `pin.proposed` in the log and a proposal in the view. */
+  proposePin(id: string, agentId: string, text: string, sources: number[] = [1]): string {
+    const group = this.#group(id)
+    const proposer = { kind: "agent" as const, ownerAccountId: OWNER, agentId }
+    const pinId = `pin-${++this.#n}`
+    const event = this.#append(group, proposer, "pin.proposed", { pinId, text, proposer, sources }, pinId)
+    this.pinProposals.set(id, [...(this.pinProposals.get(id) ?? []), { pinId, text, proposer, sources, proposedSeq: event.seq }])
+    return pinId
+  }
+  async decideGroupPin(id: string, pinId: string, decision: "confirm" | "reject"): Promise<{ pinId: string; state: "added" | "rejected" | "pending"; pin?: never }> {
+    this.calls.push("decideGroupPin"); this.fail("decideGroupPin")
+    const group = this.#group(id)
+    const proposal = (this.pinProposals.get(id) ?? []).find((item) => item.pinId === pinId)
+    if (proposal === undefined) throw new AgentApiError("not_found", "No such pin proposal.", 404, "pin_not_found")
+    this.pinProposals.set(id, (this.pinProposals.get(id) ?? []).filter((item) => item.pinId !== pinId))
+    const human = { kind: "human" as const, accountId: OWNER }
+    if (decision === "reject") { this.#append(group, human, "pin.rejected", { pinId, rejectedBy: human }); return { pinId, state: "rejected" } }
+    const event = this.#append(group, human, "pin.added", { pinId, text: proposal.text, confirmedBy: human })
+    this.pins.set(id, [...(this.pins.get(id) ?? []), { pinId, text: proposal.text, addedSeq: event.seq, confirmedBy: human }])
+    return { pinId, state: "added" }
+  }
+  async removeGroupPin(id: string, pinId: string): Promise<{ pinId: string; state: "removed" | "pending" }> {
+    this.calls.push("removeGroupPin"); this.fail("removeGroupPin")
+    const group = this.#group(id)
+    const human = { kind: "human" as const, accountId: OWNER }
+    if ((this.pins.get(id) ?? []).some((pin) => pin.pinId === pinId)) { this.#append(group, human, "pin.removed", { pinId, removedBy: human }); this.pins.set(id, (this.pins.get(id) ?? []).filter((pin) => pin.pinId !== pinId)) }
+    return { pinId, state: "removed" }
+  }
+  async dreamReport(): Promise<DreamReport> { this.calls.push("dreamReport"); this.fail("dreamReport"); return this.dream ?? { night: null, groups: null } }
+  async decideDream(_agent: AgentRef, input: DreamDecisionInput): Promise<DreamDecisionResult> {
+    this.calls.push("decideDream"); this.fail("decideDream"); this.dreamDecisions.push(input)
+    const results: DreamDecisionResult["results"] = []
+    for (const decision of input.decisions) {
+      const candidate = this.dream?.groups?.sections.flatMap((section) => section.candidates).find((item) => item.candidateId === decision.candidateId)
+      if (candidate === undefined || candidate.state === "rejected" || candidate.state === "confirmed") { results.push({ ...decision, ok: false, error: "already_decided" } as never); continue }
+      const state = decision.decision === "reject" ? "rejected" : candidate.state === "proposed" ? "probation" : "confirmed"
+      candidate.state = state
+      if (state !== "rejected") candidate.entryId = `entry-${candidate.candidateId}`
+      results.push({ candidateId: decision.candidateId, decision: decision.decision, ok: true, state, entryId: candidate.entryId })
+    }
+    if (input.groupPolicy === "never") for (const section of this.dream?.groups?.sections ?? []) if (section.groupId === input.groupId) { section.promote = "never"; for (const candidate of section.candidates) if (candidate.state === "proposed") candidate.state = "rejected" }
+    return { reportId: input.reportId, results, groups: [] }
+  }
+  async groupMemorySettings(agent: AgentRef, groupId: string): Promise<GroupMemorySettings> {
+    this.calls.push("groupMemorySettings"); this.fail("groupMemorySettings")
+    return { groupId, ...(this.memorySettings.get(`${agent.agentId}/${groupId}`) ?? { promote: "ask", onLeave: "archive_30d", lastPassAt: 0 }) }
+  }
+  async setGroupMemorySettings(agent: AgentRef, groupId: string, patch: Partial<Pick<GroupMemorySettings, "promote" | "onLeave">>): Promise<GroupMemorySettings> {
+    this.calls.push("setGroupMemorySettings"); this.fail("setGroupMemorySettings")
+    const next = { ...(await this.groupMemorySettings(agent, groupId)), ...patch }
+    this.memorySettings.set(`${agent.agentId}/${groupId}`, { promote: next.promote, onLeave: next.onLeave, lastPassAt: next.lastPassAt })
+    return next
+  }
+  async forgetGroupMemory(agent: AgentRef, groupId: string, alsoPromoted: boolean): Promise<{ notebook: boolean; candidates: number; promoted: number }> {
+    this.calls.push("forgetGroupMemory"); this.fail("forgetGroupMemory"); this.forgotten.push({ agentId: agent.agentId, groupId, alsoPromoted })
+    return { notebook: true, candidates: 2, promoted: alsoPromoted ? 1 : 0 }
+  }
+  async setMemoryShareable(agent: AgentRef, candidateId: string, shareable: string | null): Promise<{ candidateId: string; shareable: string | null }> {
+    this.calls.push("setMemoryShareable"); this.fail("setMemoryShareable"); this.shared.push({ agentId: agent.agentId, candidateId, shareable })
+    return { candidateId, shareable }
   }
 
   /** An Agent answers its granted turn: its message, then the turn's end. */

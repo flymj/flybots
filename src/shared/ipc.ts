@@ -5,6 +5,7 @@
 import { checkAccelerator } from "./accelerator.ts"
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
+import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSetting, type DreamDecisionInput, GROUP_MEMORY_POLICIES, PROMOTE_SETTINGS, ON_LEAVE_SETTINGS, type DreamDecisionView, type DreamReportView, type ForgetView, type GroupMemoryOverview } from "./group-memory.ts"
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
@@ -191,6 +192,16 @@ export const CHANNELS = {
   groupsMove: "flybots:groups.move",
   groupsTakeover: "flybots:groups.takeover",
   groupsWithdraw: "flybots:groups.withdraw",
+  /** Group memory (phase G3): confirm or reject an Agent's pin proposal, remove a pin; the group's memory policy and YOUR Agents' per-group settings; forget what an Agent learnt in a group (a native confirmation when its promoted entries go too). */
+  groupsPinsDecide: "flybots:groups.pins.decide",
+  groupsPinsRemove: "flybots:groups.pins.remove",
+  groupsMemoryGet: "flybots:groups.memory.get",
+  groupsMemorySet: "flybots:groups.memory.set",
+  groupsMemoryForget: "flybots:groups.memory.forget",
+  /** An Agent's Dream report (its group sections) and the owner's decisions on it; which groups' runs may read a memory entry. */
+  dreamReportGet: "flybots:dream.report.get",
+  dreamReportDecide: "flybots:dream.report.decide",
+  memoryShareableSet: "flybots:memory.shareable.set",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -230,10 +241,16 @@ export const runChannel = (runId: string): string => `flybots:run:${runId}`
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
-export type AccountHint = { botId: string; kind: Exclude<AccountHintKind, "groups"> } | { botId: string; kind: "groups"; groupId?: string }
+export type AccountHint =
+  | { botId: string; kind: Exclude<AccountHintKind, "groups" | "pins" | "dream"> }
+  | { botId: string; kind: "groups"; groupId?: string }
+  /** `pins`: a pin or a pin proposal of this group changed (read the group again). */
+  | { botId: string; kind: "pins"; groupId: string }
+  /** `dream`: this Agent's Dream wrote a report with group sections (read it again). The Agent is named as the page already knows it. */
+  | { botId: string; kind: "dream"; agent: AgentTarget }
 /** Rebuilds a hint from whatever arrived on the event channel, or null: a different shape (extra fields included) is dropped, not trimmed. */
 export function parseAccountHint(raw: unknown): AccountHint | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null
@@ -247,8 +264,19 @@ export function parseAccountHint(raw: unknown): AccountHint | null {
     const { groupId } = raw as Record<string, unknown>
     return keys.length === 3 && keys.includes("groupId") && typeof groupId === "string" && GROUP_ID.test(groupId) ? { botId, kind, groupId } : null
   }
+  if (kind === "pins") {
+    const { groupId } = raw as Record<string, unknown>
+    return keys.length === 3 && keys.includes("groupId") && typeof groupId === "string" && GROUP_ID.test(groupId) ? { botId, kind, groupId } : null
+  }
+  if (kind === "dream") {
+    const { agent } = raw as Record<string, unknown>
+    if (keys.length !== 3 || !keys.includes("agent") || typeof agent !== "object" || agent === null || Array.isArray(agent)) return null
+    const a = agent as Record<string, unknown>
+    if (Object.keys(a).length !== 2 || typeof a.ownerAccountId !== "string" || typeof a.agentId !== "string" || !OPAQUE_ID.test(a.ownerAccountId) || !OPAQUE_ID.test(a.agentId)) return null
+    return { botId, kind, agent: { ownerAccountId: a.ownerAccountId, agentId: a.agentId } }
+  }
   if (keys.length !== 2) return null
-  return { botId, kind: kind as Exclude<AccountHintKind, "groups"> }
+  return { botId, kind: kind as Exclude<AccountHintKind, "groups" | "pins" | "dream"> }
 }
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
@@ -404,6 +432,18 @@ export interface Payloads {
   [CHANNELS.groupsTakeover]: { groupId: string; to: string }
   /** Takes back a post that is waiting for the home (answered with the group as it is now). */
   [CHANNELS.groupsWithdraw]: { botId: string; groupId: string; eventId: string }
+  /** Confirms or rejects an Agent's pin proposal (a person's decision; it goes to the group's home). */
+  [CHANNELS.groupsPinsDecide]: { botId: string; groupId: string; pinId: string; decision: "confirm" | "reject" }
+  [CHANNELS.groupsPinsRemove]: { botId: string; groupId: string; pinId: string }
+  [CHANNELS.groupsMemoryGet]: { botId: string; groupId: string }
+  /** Either the group's policy (to its home), or one of YOUR Agents' settings for the group (to the engine the Agent runs on). */
+  [CHANNELS.groupsMemorySet]: { botId: string; groupId: string; policy: GroupMemoryPolicy } | { botId: string; groupId: string; agent: AgentTarget; promote?: PromoteSetting; onLeave?: OnLeaveSetting }
+  /** `alsoPromoted`: the entries of the Agent's memory that came from this group go too. The native confirmation for that is shown by the main process, never by the page. */
+  [CHANNELS.groupsMemoryForget]: { botId: string; groupId: string; agent: AgentTarget; alsoPromoted: boolean }
+  [CHANNELS.dreamReportGet]: { botId: string; agent: AgentTarget }
+  [CHANNELS.dreamReportDecide]: { botId: string; agent: AgentTarget } & DreamDecisionInput
+  /** `shareable`: null, "groups" or "group:<groupId>"; `entryId` is the memory entry a confirmed candidate carries. */
+  [CHANNELS.memoryShareableSet]: { botId: string; agent: AgentTarget; entryId: string; shareable: string | null }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -516,6 +556,15 @@ export interface Responses {
   [CHANNELS.groupsMove]: GroupDetailView
   [CHANNELS.groupsTakeover]: GroupDetailView
   [CHANNELS.groupsWithdraw]: GroupDetailView
+  [CHANNELS.groupsPinsDecide]: GroupDetailView
+  [CHANNELS.groupsPinsRemove]: GroupDetailView
+  [CHANNELS.groupsMemoryGet]: GroupMemoryOverview
+  [CHANNELS.groupsMemorySet]: GroupMemoryOverview
+  [CHANNELS.groupsMemoryForget]: ForgetView
+  /** `null`: the Agent's Dream has not looked at a group (no report with group sections). */
+  [CHANNELS.dreamReportGet]: DreamReportView | null
+  [CHANNELS.dreamReportDecide]: DreamDecisionView
+  [CHANNELS.memoryShareableSet]: { entryId: string; shareable: string | null }
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -565,6 +614,9 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
   [CHANNELS.groupsQcaTargets]: MAIN, [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
   [CHANNELS.groupsLinks]: MAIN, [CHANNELS.groupsMove]: MAIN, [CHANNELS.groupsTakeover]: MAIN, [CHANNELS.groupsWithdraw]: MAIN,
+  // Group memory: the chat window's, like the group itself; the quick-ask window never reads or decides what an Agent keeps from groups.
+  [CHANNELS.groupsPinsDecide]: MAIN, [CHANNELS.groupsPinsRemove]: MAIN, [CHANNELS.groupsMemoryGet]: MAIN, [CHANNELS.groupsMemorySet]: MAIN, [CHANNELS.groupsMemoryForget]: MAIN,
+  [CHANNELS.dreamReportGet]: MAIN, [CHANNELS.dreamReportDecide]: MAIN, [CHANNELS.memoryShareableSet]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -757,6 +809,8 @@ function fileField(raw: unknown, what: string): { requestId: string; field: stri
 
 // ---- group chat validators
 
+/** Decisions one `dream.report.decide` may carry (a section holds at most 50 candidates, a report at most 10 sections). */
+const DREAM_DECISIONS_MAX = 100
 const groupId = (value: unknown): string => pattern(value, "groupId", GROUP_ID)
 const agentRefOf = (raw: unknown, what: string): AgentTarget => {
   const r = record(raw, what, ["ownerAccountId", "agentId"])
@@ -1197,6 +1251,55 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.groupsMove]: (raw) => { const r = record(raw, "groups.move", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
   [CHANNELS.groupsTakeover]: (raw) => { const r = record(raw, "groups.takeover", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
   [CHANNELS.groupsWithdraw]: (raw) => { const r = record(raw, "groups.withdraw", ["botId", "groupId", "eventId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID) } },
+  [CHANNELS.groupsPinsDecide]: (raw) => {
+    const r = record(raw, "groups.pins.decide", ["botId", "groupId", "pinId", "decision"])
+    if (r.decision !== "confirm" && r.decision !== "reject") throw new IpcValidationError("decision must be confirm or reject")
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), pinId: pattern(r.pinId, "pinId", MEMORY_ID), decision: r.decision }
+  },
+  [CHANNELS.groupsPinsRemove]: (raw) => { const r = record(raw, "groups.pins.remove", ["botId", "groupId", "pinId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), pinId: pattern(r.pinId, "pinId", MEMORY_ID) } },
+  [CHANNELS.groupsMemoryGet]: (raw) => { const r = record(raw, "groups.memory.get", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsMemorySet]: (raw) => {
+    const r = record(raw, "groups.memory.set", ["botId", "groupId", "policy", "agent", "promote", "onLeave"])
+    const base = { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) }
+    if (r.policy !== undefined) {
+      if (r.agent !== undefined || r.promote !== undefined || r.onLeave !== undefined) throw new IpcValidationError("groups.memory.set takes the group's policy or an Agent's settings, not both")
+      if (!(GROUP_MEMORY_POLICIES as readonly unknown[]).includes(r.policy)) throw new IpcValidationError("policy must be may_be_learnt or stays_here")
+      return { ...base, policy: r.policy as GroupMemoryPolicy }
+    }
+    if (r.agent === undefined) throw new IpcValidationError("groups.memory.set: nothing to change")
+    if (r.promote === undefined && r.onLeave === undefined) throw new IpcValidationError("groups.memory.set: nothing to change")
+    if (r.promote !== undefined && !(PROMOTE_SETTINGS as readonly unknown[]).includes(r.promote)) throw new IpcValidationError("promote must be ask, auto or never")
+    if (r.onLeave !== undefined && !(ON_LEAVE_SETTINGS as readonly unknown[]).includes(r.onLeave)) throw new IpcValidationError("onLeave must be archive_30d or purge")
+    return { ...base, agent: agentRefOf(r.agent, "agent"), ...(r.promote === undefined ? {} : { promote: r.promote as PromoteSetting }), ...(r.onLeave === undefined ? {} : { onLeave: r.onLeave as OnLeaveSetting }) }
+  },
+  [CHANNELS.groupsMemoryForget]: (raw) => {
+    const r = record(raw, "groups.memory.forget", ["botId", "groupId", "agent", "alsoPromoted"])
+    if (typeof r.alsoPromoted !== "boolean") throw new IpcValidationError("alsoPromoted must be true or false")
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), alsoPromoted: r.alsoPromoted }
+  },
+  [CHANNELS.dreamReportGet]: (raw) => { const r = record(raw, "dream.report.get", ["botId", "agent"]); return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent") } },
+  [CHANNELS.dreamReportDecide]: (raw) => {
+    const r = record(raw, "dream.report.decide", ["botId", "agent", "reportId", "decisions", "groupPolicy", "groupId"])
+    if (!Array.isArray(r.decisions) || r.decisions.length > DREAM_DECISIONS_MAX) throw new IpcValidationError(`decisions must be a list of at most ${DREAM_DECISIONS_MAX}`)
+    const decisions = r.decisions.map((item): { candidateId: string; decision: "approve" | "reject" } => {
+      const d = record(item, "decision", ["candidateId", "decision"])
+      if (d.decision !== "approve" && d.decision !== "reject") throw new IpcValidationError("decision must be approve or reject")
+      return { candidateId: pattern(d.candidateId, "candidateId", MEMORY_ID), decision: d.decision }
+    })
+    if (new Set(decisions.map((d) => d.candidateId)).size !== decisions.length) throw new IpcValidationError("a candidate is decided once")
+    if (r.groupPolicy !== undefined && r.groupPolicy !== "never") throw new IpcValidationError("groupPolicy can only be never")
+    if (decisions.length === 0 && r.groupPolicy === undefined) throw new IpcValidationError("dream.report.decide: nothing to decide")
+    if ((r.groupPolicy === undefined) !== (r.groupId === undefined)) throw new IpcValidationError("groupPolicy goes with the groupId it is about")
+    return {
+      botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), reportId: pattern(r.reportId, "reportId", MEMORY_ID), decisions,
+      ...(r.groupPolicy === undefined ? {} : { groupPolicy: "never" as const, groupId: groupId(r.groupId) }),
+    }
+  },
+  [CHANNELS.memoryShareableSet]: (raw) => {
+    const r = record(raw, "memory.shareable.set", ["botId", "agent", "entryId", "shareable"])
+    const shareable = r.shareable === null ? null : r.shareable === "groups" ? "groups" : pattern(r.shareable, "shareable", /^group:[A-Za-z0-9_-]{26}$/u)
+    return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), entryId: pattern(r.entryId, "entryId", MEMORY_ID), shareable }
+  },
   [CHANNELS.groupsQcaTargets]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.qcaTargets takes no payload"); return undefined },
   [CHANNELS.groupsWaitingGet]: (raw) => { const r = record(raw, "groups.waiting.get", ["botId", "groupId", "agent", "grantSeq"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: grantSeq(r.grantSeq) } },
   [CHANNELS.groupsWaitingDecide]: (raw) => {
@@ -1355,6 +1458,15 @@ export interface FlybotsApi {
   getGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }): Promise<Result<GroupWaitingView>>
   decideGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }, input: { approvalId: string; expectedRevision: number; decision: "approve" | "reject" }): Promise<Result<GroupWaitingView>>
   replyGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }, input: { expectedRevision: number; message: string }): Promise<Result<GroupWaitingView>>
+  /** Group memory (phase G3). */
+  decideGroupPin(botId: string, groupId: string, pinId: string, decision: "confirm" | "reject"): Promise<Result<GroupDetailView>>
+  removeGroupPin(botId: string, groupId: string, pinId: string): Promise<Result<GroupDetailView>>
+  getGroupMemory(botId: string, groupId: string): Promise<Result<GroupMemoryOverview>>
+  setGroupMemory(botId: string, groupId: string, input: { policy: GroupMemoryPolicy } | { agent: AgentTarget; promote?: PromoteSetting; onLeave?: OnLeaveSetting }): Promise<Result<GroupMemoryOverview>>
+  forgetGroupMemory(botId: string, groupId: string, agent: AgentTarget, alsoPromoted: boolean): Promise<Result<ForgetView>>
+  getDreamReport(botId: string, agent: AgentTarget): Promise<Result<DreamReportView | null>>
+  decideDream(botId: string, agent: AgentTarget, input: DreamDecisionInput): Promise<Result<DreamDecisionView>>
+  setMemoryShareable(botId: string, agent: AgentTarget, entryId: string, shareable: string | null): Promise<Result<{ entryId: string; shareable: string | null }>>
   onGroupEvent(listener: (message: GroupStreamView) => void): () => void
   onSecureRequested(listener: () => void): () => void
   onSecureEnded(listener: (ended: SecureEndedView) => void): () => void

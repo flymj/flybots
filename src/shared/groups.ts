@@ -7,6 +7,7 @@
 // server id the page needs to address a group) and an Agent's `{ ownerAccountId, agentId }`, which the page already holds from the
 // Agent list and sends back to name a member.
 import type { AgentTarget } from "./ipc.ts"
+import type { GroupMemoryHeadView } from "./group-memory.ts"
 import type { ApprovalView } from "./model.ts"
 
 /** The engine's own limits (VoxLoom `GROUP_LIMITS`), plus the app's bounds on what it forwards. */
@@ -124,6 +125,8 @@ export interface GroupDetailView extends GroupSummaryView {
   activeTurns: Array<{ agent: AgentTarget; grantSeq: number }>
   /** The active turns waiting for you right now (an engine older than SDK 1.4.18 reports none). */
   waiting: GroupWaitView[]
+  /** The room's pins and pin proposals, and the group's memory policy (phase G3; `supported: false` for an engine without group memory). */
+  memory: GroupMemoryHeadView
 }
 
 /**

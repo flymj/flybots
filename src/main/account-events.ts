@@ -12,13 +12,26 @@
 //    group's unread count is read from the engine's own list when the page reads it again, never counted from a sequence number here.
 import { AgentApiError, subscribeAccountEvents, supportsAccountEvents, type AccountEventMessage } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { GROUP_ID } from "../shared/groups.ts"
-import type { AccountHint, AccountHintKind } from "../shared/ipc.ts"
+import type { AccountHint, AccountHintKind, AgentTarget } from "../shared/ipc.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 /** The group a `groups` hint is about, when the frame names a well-formed one. The only identifier a hint carries; no sequence number crosses. */
 export function hintGroupIdOf(message: AccountEventMessage): string | undefined {
   const groupId = (message as { groupId?: unknown }).groupId
   return typeof groupId === "string" && GROUP_ID.test(groupId) ? groupId : undefined
+}
+
+const ID_PART = /^[A-Za-z0-9._:@-]{1,128}$/u
+
+/** What a hint of this kind names besides the bot, from a well-formed frame; null for a frame that lacks it (a `pins` or `dream` hint without its subject tells the page nothing). */
+export function hintExtraOf(kind: AccountHintKind, message: AccountEventMessage): { groupId?: string; agent?: AgentTarget } | null {
+  if (kind === "groups") { const groupId = hintGroupIdOf(message); return groupId === undefined ? {} : { groupId } }
+  if (kind === "pins") { const groupId = hintGroupIdOf(message); return groupId === undefined ? null : { groupId } }
+  if (kind === "dream") {
+    const r = message as { ownerAccountId?: unknown; agentId?: unknown }
+    return typeof r.ownerAccountId === "string" && typeof r.agentId === "string" && ID_PART.test(r.ownerAccountId) && ID_PART.test(r.agentId) ? { agent: { ownerAccountId: r.ownerAccountId, agentId: r.agentId } } : null
+  }
+  return {}
 }
 
 /** An engine as the app sees it: `generation` is null while it cannot be called, otherwise an opaque string that changes when its credential does. */
@@ -52,6 +65,8 @@ export function hintKindOf(message: AccountEventMessage): AccountHintKind | null
     case "models.changed": return "models"
     case "change.pending": case "change.settled": return "changes"
     case "group.changed": case "group.activity": return "groups"
+    case "pin.changed": return "pins"
+    case "dream.report": return "dream"
     case "reset": return "reset"
     default: return null
   }
@@ -162,28 +177,34 @@ export class AccountEventsService {
       return
     }
     const kind = hintKindOf(message)
-    if (kind !== null) this.#hint(botId, kind, kind === "groups" ? hintGroupIdOf(message) : undefined)
+    if (kind === null) return
+    const extra = hintExtraOf(kind, message)
+    if (extra !== null) this.#hint(botId, kind, extra)
   }
 
   /** Leading edge now, then at most one more per window if anything arrived inside it. */
-  #hint(botId: string, kind: AccountHintKind, groupId?: string): void {
-    // One window per bot, kind and group: a burst in one group does not hide a change in another.
-    const key = `${botId}\0${kind}${groupId === undefined ? "" : `\0${groupId}`}`
+  #hint(botId: string, kind: AccountHintKind, extra: { groupId?: string; agent?: AgentTarget } = {}): void {
+    // One window per bot, kind and subject (a group, an Agent): a burst in one group does not hide a change in another.
+    const subject = extra.groupId ?? (extra.agent === undefined ? undefined : `${extra.agent.ownerAccountId}\u0001${extra.agent.agentId}`)
+    const key = `${botId}\0${kind}${subject === undefined ? "" : `\0${subject}`}`
     const open = this.#throttles.get(key)
     if (open !== undefined) { open.dirty = true; return }
-    this.#send(botId, kind, groupId)
+    this.#send(botId, kind, extra)
     const window = (): void => {
       const throttle = this.#throttles.get(key)
       if (throttle === undefined) return
       if (!throttle.dirty || !this.#o.registry.has(botId)) { this.#throttles.delete(key); return }
       throttle.dirty = false
-      this.#send(botId, kind, groupId)
+      this.#send(botId, kind, extra)
       throttle.cancel = (this.#o.schedule ?? defaultSchedule)(window, this.#o.coalesceMs ?? 300)
     }
     this.#throttles.set(key, { dirty: false, cancel: (this.#o.schedule ?? defaultSchedule)(window, this.#o.coalesceMs ?? 300) })
   }
 
-  #send(botId: string, kind: AccountHintKind, groupId?: string): void {
-    this.#o.emit(kind === "groups" ? { botId, kind, ...(groupId === undefined ? {} : { groupId }) } : { botId, kind })
+  #send(botId: string, kind: AccountHintKind, extra: { groupId?: string; agent?: AgentTarget }): void {
+    if (kind === "groups") this.#o.emit({ botId, kind, ...(extra.groupId === undefined ? {} : { groupId: extra.groupId }) })
+    else if (kind === "pins") { if (extra.groupId !== undefined) this.#o.emit({ botId, kind, groupId: extra.groupId }) }
+    else if (kind === "dream") { if (extra.agent !== undefined) this.#o.emit({ botId, kind, agent: extra.agent }) }
+    else this.#o.emit({ botId, kind })
   }
 }
