@@ -81,7 +81,7 @@ keys, encrypted with the system keyring and refused when there is none), `a2a/` 
    is another machine, rejects it locally and creates on that server; the card sync makes it callable within seconds.
    **Done on both sides** (VoxLoom `d3c6a654`; Flybots: "Create on <machine>" creates on the target engine first and then rejects the proposal,
    "Create here instead" decides with `placement: "here"`; see the design doc, "placement of new Agents"). The engine's run-approval door cannot carry
-   the override, so for "here" Flybots decides the same proposal through its Change. Still open: teaching the model to use `placement` (house rules).
+   the override, so for "here" Flybots decides the same proposal through its Change. Teaching the model to use `placement`: done (house rules, "house rules and `placement`" in the design doc: only on an engine that reports `agentPlacement`).
 6. **Thinking.** Let `add_model_provider` / `update_model_provider` carry a reasoning profile per model (the Runtime
    already accepts `reasoning_profile` with `source: "user"`); stop filtering profiles to `openai_reasoning_effort` and
    `moonshot_reasoning_effort` only (a model with an `enable_thinking` switch should report `levels: ["none", …]`);

@@ -474,7 +474,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const style: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }] : []
       // The app's rules for skills, tools and credentials, and the machines it runs bots on (shared/house-rules.ts): its own sentences, to its own engines only.
       const house: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: HOUSE_RULES_LABEL, text: HOUSE_RULES_NOTE }] : []
-      const machines = botKind === "voxloom" ? machinesNote(machinesFor(botId)) : null
+      // The engine this run is on says whether `propose_create_agent` takes a `placement`; only then is the model told it may name a machine.
+      const machines = botKind === "voxloom" ? machinesNote({ ...machinesFor(botId), placement: features?.placement === true }) : null
       if (machines !== null) house.push({ kind: "note", label: MACHINES_LABEL, text: machines })
       const sent = [...context, ...(attached ? note : []), ...style, ...house]
       const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }) })

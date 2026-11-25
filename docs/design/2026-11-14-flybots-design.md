@@ -576,6 +576,19 @@ turn's failures end it with `qca_offline | qca_failed | qca_egress_denied | qca_
   added and turns true on its own). **Not verified:** the line under Electron, and the refusal itself against a real engine (it needs a run admitted
   while a replacement waits for running work).
 
+### House rules and `placement`
+
+`shared/house-rules.ts#machinesNote` takes `placement`: true only when the engine THE RUN IS ON reports `agentPlacement` (`runs.start` reads `features(botId, { fresh: true })`,
+already read for the setup note). With it the note says: `create_agent` creates on the Agent's own machine; to create on another listed machine call
+`propose_create_agent` with that machine's name, exactly as written between 「」 in the note, as `placement` (this computer is "desktop"); only a listed name,
+never an invented one or the Agent's own machine; the owner sees "Create on <machine>" (the machine must be connected, else the owner is asked to connect it
+first) and the Agent is created there when it is approved; and still: no local Agent that merely knows the address, no remote-command tool in its place. Without the
+capability the earlier wording stays word for word (no `placement` argument is mentioned; the owner is sent to New Agent → "Runs on"). The note has its own size pin
+(`MACHINES_MAX`, 2,000 characters, for this computer and eight servers with 80-character names); the house rules keep `HOUSE_RULES_MAX`.
+**Verified:** `tests/machines.test.ts` (both texts, the pin, and a started run's context through the real handlers for an engine with and without the capability).
+**Not verified:** a real model proposing a placement after reading the note (the scripted model of `tests/fake-model.ts` proposes one by instruction, in
+`tests/integration-placement.test.ts`, as before).
+
 ### The e2e smoke script
 
 - **The bridge check.** `scripts/e2e-bridge.mts` (shared with `tests/e2e-bridge.test.ts`). The old check matched `/origin|token|key/` on the names of the
@@ -658,8 +671,8 @@ Two engine features (VoxLoom `d3c6a654`, SDK 1.4.16; vendored again at SDK 1.4.1
   target (`placedSubmission`), so a retry replays the same `create_agent` on the target.
 - **"here" at the run door** cannot carry the override, so main decides the same proposal through its Change (model-origin Change id = approval id),
   after checking the Change is pending, carries the same placement and the same items as the approval the card showed.
-- **Deviations.** The engine's reject carries no reason, so the original is rejected without one and the card says why. `machinesNote` still tells the
-  model it cannot name a machine; teaching it `placement` is a separate change of the house rules (and should follow the capability).
+- **Deviations.** The engine's reject carries no reason, so the original is rejected without one and the card says why. `machinesNote` told the
+  model it cannot name a machine at first; it now does follow the capability (see "house rules and `placement`" below).
 - **Verified:** `tests/placement.test.ts` (resolution, projection, validators, the "there" flow with two fake engines: order, target failure, offline,
   unknown, digest mismatch, retry idempotency, instructions carried only when exposed, model never; the override; the run door),
   `tests/placement-ui.test.tsx` (cards, inbox, approval card, reducer), `tests/integration-placement.test.ts` (one real engine, the "here" path only: the

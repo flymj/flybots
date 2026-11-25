@@ -9,7 +9,8 @@ import { ServersService } from "../src/main/servers.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { replicaName, syncSshAgentCards, type SshAgentCard } from "../src/main/ssh-agent-cards.ts"
 import { CONVERSATION_STYLE_MAX } from "../src/shared/conversation-style.ts"
-import { HOUSE_RULES_MAX, HOUSE_RULES_NOTE, machinesNote } from "../src/shared/house-rules.ts"
+import { HOUSE_RULES_MAX, HOUSE_RULES_NOTE, MACHINES_LABEL, MACHINES_MAX, machinesNote } from "../src/shared/house-rules.ts"
+import { setup as machinesNoteOfRun } from "./placement-setup.ts"
 import type { AgentBackend, AgentInfo } from "../vendor/voxloom-agent-client/src/types.ts"
 
 describe("what a run is told", () => {
@@ -31,6 +32,56 @@ describe("what a run is told", () => {
     expect(note).toContain("@desktop")
     expect(machinesNote({ here: "devbox", others: [{ name: "desktop", connected: true }] })).toContain("你住在：服务器「devbox」")
   })
+})
+
+describe("the machines note and `placement`", () => {
+  const others = [{ name: "devbox", connected: true }, { name: "gpu box", connected: false }]
+  test("an engine that reports agentPlacement: the model may name a listed machine in propose_create_agent, and is no longer sent to the New Agent dialog", () => {
+    const note = machinesNote({ here: null, others, placement: true })!
+    expect(note).toContain("propose_create_agent")
+    expect(note).toContain("placement 参数")
+    expect(note).toContain("Create on 机器名")
+    expect(note).toContain("只能填上面列出的名字")
+    expect(note).toContain("「devbox」（已连接）")
+    // The sentence that sent the owner to the dialog is gone, and the rule against a local Agent that merely knows the address stays.
+    expect(note).not.toContain("Runs on")
+    expect(note).not.toContain("左上角点 +")
+    expect(note).not.toContain("无法指定别的机器")
+    expect(note).toContain("不要在本机建一个只是记着对方地址的 Agent")
+    expect(note).toContain("@desktop")
+    // The next bullet starts on its own line.
+    expect(note).toMatch(/\n- 其他机器上主人自己的 Agent/u)
+  })
+  test("an engine without it keeps the old wording exactly (no placement argument is mentioned)", () => {
+    for (const placement of [undefined, false]) {
+      const note = machinesNote({ here: null, others, ...(placement === undefined ? {} : { placement }) })!
+      expect(note).toContain('"Runs on"')
+      expect(note).toContain("无法指定别的机器")
+      expect(note).not.toContain("placement")
+      expect(note).toContain("不要在本机建一个只是记着对方地址的 Agent")
+    }
+    expect(machinesNote({ here: null, others, placement: false })).toBe(machinesNote({ here: null, others }))
+  })
+  test("both variants stay within the size pin for the most machines Flybots allows (this computer and 8 servers, names of 80 characters)", () => {
+    const many = Array.from({ length: 8 }, (_, i) => ({ name: `${i}`.repeat(80), connected: i % 2 === 0 }))
+    for (const placement of [true, false]) {
+      expect(machinesNote({ here: "x".repeat(80), others: [{ name: "desktop", connected: true }, ...many], placement })!.length).toBeLessThanOrEqual(MACHINES_MAX)
+      expect(machinesNote({ here: null, others: many, placement })!.length).toBeLessThanOrEqual(MACHINES_MAX)
+    }
+    expect(MACHINES_MAX).toBeLessThan(32_000)
+  })
+})
+
+describe("what a run on an engine is told, end to end", () => {
+  test("the note follows the capability of the engine the run is on", async () => {
+    for (const placement of [true, false]) {
+      const note = await machinesNoteOfRun(placement)
+      expect(note).toContain("devbox")
+      expect(note.includes("placement 参数")).toBe(placement)
+      expect(note.includes('"Runs on"')).toBe(!placement)
+    }
+  })
+  test("the label is the app's own", () => { expect(MACHINES_LABEL).toBe("Flybots 机器") })
 })
 
 describe("replicas carry their machine", () => {

@@ -26,15 +26,29 @@ MCP 与凭据
 - 不要向主人索要绝对路径，也不要让主人把密钥写进某个文件再告诉你路径。命令写命令名（由 PATH 解析）；需要工作目录时用你自己的工作目录。确实只能用凭据文件的服务，如实告诉主人这一点，由主人决定。`
 
 export const MACHINES_LABEL = "Flybots 机器"
+/** The machines note for the most machines Flybots allows (8 servers and this computer, names of 80 characters) stays within this; a test pins it. */
+export const MACHINES_MAX = 2_000
 
 export interface MachineNoteInput {
   /** The machine this run's Agent lives on: `null` is the computer Flybots runs on, else the name the user gave the server. */
   here: string | null
   /** Every other machine Flybots runs bots on, by the name the user gave it, and whether it is connected now. */
   others: ReadonlyArray<{ name: string; connected: boolean }>
+  /**
+   * The engine this run is on reports `agentPlacement`: `propose_create_agent` takes a `placement` (one of the machine names listed here) and the
+   * owner is then offered "Create on <machine>". Absent or false: it does not, and the owner is sent to the New Agent dialog instead.
+   */
+  placement?: boolean
 }
 
 export const plain = (name: string): string => name.replace(/[\u0000-\u001f\u007f`]/gu, " ").trim().slice(0, 80)
+
+/** An engine without `agentPlacement`: the model cannot name a machine, so the owner picks it in the New Agent dialog. */
+const NO_PLACEMENT_LINES = `- 你创建 Agent 的工具（create_agent、propose_create_agent）只能把 Agent 建在你自己这台机器上，无法指定别的机器。
+- 主人要一个"运行在另一台机器上"的 Agent 时：不要在本机建一个只是记着对方地址的 Agent，也不要用远程命令工具冒充。请直接告诉主人：在 Flybots 左上角点 +（New Agent），在 "Runs on" 里选那台机器；建好后它会自动出现在你的协作名单里。`
+/** An engine with `agentPlacement`: the model may ask for an Agent on another listed machine; the owner decides on the card. */
+const PLACEMENT_LINES = `- create_agent 只能把 Agent 建在你自己这台机器上。要把 Agent 建到上面列出的另一台机器，用 propose_create_agent，并把那台机器的名字（「」里的文字，原样）填进 placement 参数；主人会看到"Create on 机器名"的批准卡片（机器未连接时需主人先连接），批准后 Flybots 在那台机器上创建它。
+- 只能填上面列出的名字，不要自己编，也不要填你自己所在的机器。主人要一个"运行在另一台机器上"的 Agent 时，不要在本机建一个只是记着对方地址的 Agent，也不要用远程命令工具冒充。`
 
 /**
  * Which machines the app runs bots on, and the one honest way to get an Agent onto another machine. VoxLoom's create tools
@@ -46,10 +60,10 @@ export function machinesNote(input: MachineNoteInput): string | null {
   if (others.length === 0) return null
   const here = input.here === null ? "主人的这台电脑" : `服务器「${plain(input.here)}」`
   const list = others.map((machine) => `「${machine.name}」（${machine.connected ? "已连接" : "未连接"}）`).join("、")
+  const tools = input.placement === true ? PLACEMENT_LINES : NO_PLACEMENT_LINES
   return `Flybots 在多台机器上运行 Agent，每个 Agent 只住在一台机器上，用那台机器的文件和工具。
 - 你住在：${here}。
 - 其他机器：${list}。
-- 你创建 Agent 的工具（create_agent、propose_create_agent）只能把 Agent 建在你自己这台机器上，无法指定别的机器。
-- 主人要一个"运行在另一台机器上"的 Agent 时：不要在本机建一个只是记着对方地址的 Agent，也不要用远程命令工具冒充。请直接告诉主人：在 Flybots 左上角点 +（New Agent），在 "Runs on" 里选那台机器；建好后它会自动出现在你的协作名单里。
+${tools}
 - 其他机器上主人自己的 Agent 已在你的协作名单里（agent_call 的 list / find），名字后面带「@机器名」（主人的电脑是「@desktop」）。需要它们做事就用 agent_call 委托，不要自己远程登录去做。`
 }
