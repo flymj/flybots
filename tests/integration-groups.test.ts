@@ -55,7 +55,7 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       const bots = ok<Array<{ capabilities: { groups?: boolean } }>>(await main(CHANNELS.botsList, {}))
       expect(bots[0]!.capabilities.groups).toBe(true)
       // No group yet is an empty list, not an error.
-      expect(ok<GroupSummaryView[]>(await main(CHANNELS.groupsList, { botId: "voxloom" }))).toEqual([])
+      expect(ok<GroupSummaryView[]>(await main(CHANNELS.groupsList))).toEqual([])
 
       // A model (the scripted endpoint), added the way the app does: non-secret values, then the key in the secure window's path.
       const added = ok<ModelAddOutcome>(await main(CHANNELS.modelsAdd, { botId: "voxloom", values: { providerId: "scripted", label: "Scripted", baseUrl: model.url, models: ["fake-1"] } }))
@@ -84,7 +84,7 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       // The engine's account stream tells the main process; the page gets the narrow hint with the group.
       await waitFor(() => hints.some((hint) => hint.kind === "groups" && hint.groupId === gid), 20_000, "the groups hint")
       for (const hint of hints.filter((h) => h.kind === "groups")) expect(Object.keys(hint).sort()).toEqual(["botId", "groupId", "kind"])
-      expect(ok<GroupSummaryView[]>(await main(CHANNELS.groupsList, { botId: "voxloom" })).map((g) => g.groupId)).toEqual([gid])
+      expect(ok<GroupSummaryView[]>(await main(CHANNELS.groupsList)).map((g) => g.groupId)).toEqual([gid])
 
       // Open it: the tail is replayed (created + two joins), then live.
       ok(await main(CHANNELS.groupsOpen, { botId: "voxloom", groupId: gid }))
@@ -118,7 +118,7 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       expect(JSON.stringify(received)).not.toMatch(/"accountId"|token|127\.0\.0\.1|"sig"/u)
 
       // An unread message from an Agent counts until the group is read.
-      const listed = ok<GroupSummaryView[]>(await main(CHANNELS.groupsList, { botId: "voxloom" }))[0]!
+      const listed = ok<GroupSummaryView[]>(await main(CHANNELS.groupsList))[0]!
       expect(listed.unread).toBeGreaterThanOrEqual(1)
       expect(listed.lastMessage).toMatchObject({ author: { kind: "agent", agent: A } })
       const read = ok<GroupReadView>(await main(CHANNELS.groupsRead, { botId: "voxloom", groupId: gid, seq: listed.headSeq }))
@@ -142,7 +142,7 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       ok(await main(CHANNELS.groupsDelete, { botId: "voxloom", groupId: gid }))
       await waitFor(() => received.some((m) => m.type === "state" && m.state === "closed"), 20_000, "the stream to close")
       expect(received.at(-1)).toMatchObject({ type: "state", state: "closed", closed: "deleted" })
-      expect(ok<GroupSummaryView[]>(await main(CHANNELS.groupsList, { botId: "voxloom" }))).toEqual([])
+      expect(ok<GroupSummaryView[]>(await main(CHANNELS.groupsList))).toEqual([])
       expect(core.groups.open).toEqual([])
     } finally {
       model.stop()

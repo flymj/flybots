@@ -741,7 +741,7 @@ and forced takeover of the home. This is the desktop side. Design: `2026-11-25-g
   group and cannot connect, and to remove it in Members. A creation that fails after the group exists says the group was created and what was not added.
   `create` makes the group on the machine it will live on with that machine's Agents (at least one is required) and adds the others through the links.
 - **Reachability** (the answer to "what origin does each engine advertise"): the local engine is started with `VOXLOOM_PERSONAL_SSH_A2A_ORIGIN=https://127.0.0.1:47823`
-  (main.ts `sshA2aIdentity`; the port is the first free one from 47823) and its own certificate, each server's engine with `https://127.0.0.1:<collaborationPort>`
+  (main.ts `sshA2aIdentity`; 47823, or a free port when that one is taken) and its own certificate, each server's engine with `https://127.0.0.1:<collaborationPort>`
   (47824 + n, `remoteA2aCommand`, certificate generated on the server); `meta.engine.link` is exactly that origin with the SHA-256 of that certificate (verified
   against two real engines started with those variables: `tests/integration-groups-links.test.ts`). The forwards (`remoteA2aForwards`) make each engine's origin
   reachable from this computer's engine and the reverse at the same address, but a server's forwards go to THIS computer only: **two servers do not reach each
