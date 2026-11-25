@@ -4,7 +4,7 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect } from "bun:test"
-import type { ChangeInfo } from "../vendor/voxloom-agent-client/src/index.ts"
+import { supportsModelExecutorState, type ChangeInfo } from "../vendor/voxloom-agent-client/src/index.ts"
 import { createCore } from "../src/main/core.ts"
 import type { RunSink } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
@@ -98,7 +98,17 @@ export async function runRealModelFlow(cfg: RealModelConfig, options: { allowWor
     // authorized for coding"), and one dispatched while the watcher sees the executor busy keeps the replacement deferred (VoxLoom side, reported separately).
     // The app tells a user "within a few seconds"; this flow waits for the executor's own copy.
     const executorModels = join(dir, "d", "local-executor", "runtime", "runtime-models.json")
-    await waitFor(() => { try { return readFileSync(executorModels, "utf8").includes(`"model": "${cfg.modelId}"`) } catch { return false } }, 30_000, "VoxLoom's executor to be replaced and read the new model (local-executor/runtime/runtime-models.json)")
+    // An engine with `modelExecutorState` says when the executor has the model (`executorCurrent`); an older one is judged by the executor's own file.
+    const executorState = async (): Promise<boolean | undefined> => {
+      try {
+        const state = await core.registry.call("voxloom", async (backend) => (backend.modelsState === undefined || !supportsModelExecutorState(await backend.meta()) ? undefined : (await backend.modelsState()).executorCurrent))
+        return state === null ? undefined : state
+      } catch { return undefined }
+    }
+    if (await executorState() !== undefined) {
+      let current = false
+      await waitFor(() => { void executorState().then((v) => { current = v === true }); return current }, 30_000, "the engine to report executorCurrent after the model was added")
+    } else await waitFor(() => { try { return readFileSync(executorModels, "utf8").includes(`"model": "${cfg.modelId}"`) } catch { return false } }, 30_000, "VoxLoom's executor to be replaced and read the new model (local-executor/runtime/runtime-models.json)")
 
     // ---- 2. Create an Agent through the app's creation path, no skills. (deterministic)
     step("2", "create the Agent")
