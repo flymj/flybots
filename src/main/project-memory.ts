@@ -143,3 +143,27 @@ export function toDreamReportView(report: DreamReport, agent: AgentTarget, names
   const day = typeof groups.day === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(groups.day) ? groups.day : ""
   return { reportId, day, agent, sections, skipped }
 }
+
+/**
+ * The body of a `pin.*` log event as the timeline draws it, or null when it is malformed (the event then keeps its place as `other`).
+ * Who decided is you or a person (no account id; the display name is not in the event, so another person is "A member").
+ */
+export function toPinEvent(type: string, b: Record<string, any>, own: Own):
+  | { type: "pin.proposed"; pinId: string; text: string; proposer: AgentTarget; sources: number }
+  | { type: "pin.added"; pinId: string; text: string; by: PinConfirmerView }
+  | { type: "pin.rejected"; pinId: string; by: PinConfirmerView }
+  | { type: "pin.removed"; pinId: string; by: PinConfirmerView }
+  | null {
+  const pinId = memoryId(b?.pinId)
+  if (pinId === null) return null
+  const who = (raw: unknown): PinConfirmerView => { const r = record(raw); return isYou(r.accountId, own) ? { kind: "you" } : { kind: "person", name: "A member" } }
+  if (type === "pin.proposed") {
+    const proposer = agentTarget(b.proposer)
+    const text = body(b.text, MEMORY_LIMITS.pinText).trim()
+    return proposer === null || text === "" ? null : { type: "pin.proposed", pinId, text, proposer, sources: Array.isArray(b.sources) ? Math.min(b.sources.length, 50) : 0 }
+  }
+  if (type === "pin.added") { const text = body(b.text, MEMORY_LIMITS.pinText).trim(); return text === "" ? null : { type: "pin.added", pinId, text, by: who(b.confirmedBy) } }
+  if (type === "pin.rejected") return { type: "pin.rejected", pinId, by: who(b.rejectedBy) }
+  if (type === "pin.removed") return { type: "pin.removed", pinId, by: who(b.removedBy) }
+  return null
+}

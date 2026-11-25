@@ -2,7 +2,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { toGroupMemoryHead } from "./project-memory.ts"
+import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
@@ -569,6 +569,10 @@ export function toGroupEventView(raw: GroupEvent, own: Own): GroupEventView | nu
       const agent = agentTarget(b.agent)
       const grantSeq = seqOf(b.grantSeq)
       return agent === null || grantSeq < 1 || !(GROUP_WAIT_KINDS as readonly unknown[]).includes(b.kind) ? { ...base, type: "other" } : { ...base, type: "turn.waiting", agent, grantSeq, kind: b.kind as GroupWaitKind }
+    }
+    case "pin.proposed": case "pin.added": case "pin.rejected": case "pin.removed": {
+      const pin = toPinEvent(raw.type, b, own)
+      return pin === null ? { ...base, type: "other" } : { ...base, ...pin }
     }
     case "turn.ended": {
       const agent = agentTarget(b.agent)

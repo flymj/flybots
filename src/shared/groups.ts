@@ -7,7 +7,7 @@
 // server id the page needs to address a group) and an Agent's `{ ownerAccountId, agentId }`, which the page already holds from the
 // Agent list and sends back to name a member.
 import type { AgentTarget } from "./ipc.ts"
-import type { GroupMemoryHeadView } from "./group-memory.ts"
+import type { GroupMemoryHeadView, PinConfirmerView } from "./group-memory.ts"
 import type { ApprovalView } from "./model.ts"
 
 /** The engine's own limits (VoxLoom `GROUP_LIMITS`), plus the app's bounds on what it forwards. */
@@ -160,6 +160,11 @@ export type GroupEventView = { seq: number; at: number; eventId: string } & (
   | { type: "message.posted"; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string }
   | { type: "turn.granted"; agent: AgentTarget; reason: GroupGrantReason; triggerSeq: number }
   | { type: "turn.waiting"; agent: AgentTarget; grantSeq: number; kind: GroupWaitKind }
+  /** Group memory (phase G3): an Agent proposes a fact for the room's pinboard; a person confirms, rejects or later removes it. `sources`: how many messages it cites. */
+  | { type: "pin.proposed"; pinId: string; text: string; proposer: AgentTarget; sources: number }
+  | { type: "pin.added"; pinId: string; text: string; by: PinConfirmerView }
+  | { type: "pin.rejected"; pinId: string; by: PinConfirmerView }
+  | { type: "pin.removed"; pinId: string; by: PinConfirmerView }
   | { type: "turn.ended"; agent: AgentTarget; outcome: GroupTurnOutcome; grantSeq: number | null; triggerSeq: number; reason?: string; /** The reason in words for a person (a Qoder Cloud Agent's turn), one bounded line. */ detail?: string; messageSeq?: number }
   | { type: "other" }
 )
@@ -325,7 +330,7 @@ export const ROUTING_LABELS: Record<Exclude<GroupRoutingPolicy, "single">, { lab
 // ---------------------------------------------------------------- the event channel's shape check (preload)
 
 const BOT_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
-const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "turn.granted", "turn.waiting", "turn.ended", "other"]
+const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "turn.granted", "turn.waiting", "pin.proposed", "pin.added", "pin.rejected", "pin.removed", "turn.ended", "other"]
 const object = (value: unknown): Record<string, unknown> | null => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null)
 
 /**

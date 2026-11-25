@@ -405,7 +405,18 @@ span.header-icon { border: 1px solid transparent; }
 .group-avatars .agent-avatar { width: 20px; }
 .group-routing { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 .group-members-toggle { flex: none; margin-left: auto; white-space: nowrap; }
+.group-pins-toggle { flex: none; margin-left: auto; white-space: nowrap; }
+.group-pins-toggle + .group-members-toggle { margin-left: 0; }
 .group-note { margin: 6px 24px 0; }
+.group-timeline > .pin-proposal { margin: 0; align-self: stretch; }
+.pin-sources { margin: 4px 0 0; font-size: 12px; }
+.group-pin-dock { padding-bottom: 0; }
+.pin-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.pin-item { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: start; padding: 6px 0; font-size: 13px; }
+.pin-item + .pin-item { border-top: 1px solid var(--line); }
+.pin-text { overflow-wrap: anywhere; }
+.pin-meta { grid-column: 1; font-size: 12px; }
+.pin-item button { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
 .group-chat { min-height: 0; }
 .group-timeline { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
 .group-msg { margin: 0; }
@@ -446,7 +457,7 @@ span.header-icon { border: 1px solid transparent; }
 .group-delete { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
 button.danger-quiet { color: var(--bad); background: none; border-color: transparent; }
 .group-timeline > .group-notice { margin: -3px 0; line-height: 1.35; }
-@media (max-width: 860px) { .group-routing { display: none; } .group-members-toggle { margin-left: auto; } }
+@media (max-width: 860px) { .group-routing { display: none; } .group-members-toggle, .group-pins-toggle { margin-left: auto; } .group-pins-toggle + .group-members-toggle { margin-left: 0; } }
 
 /* The secure-input window's credential file field (design F5/file): monospace, optionally masked, never spell-checked. */
 .field textarea.secret-file-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; white-space: pre; resize: vertical; min-height: 7em; }
