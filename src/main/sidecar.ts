@@ -19,7 +19,7 @@ import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/vox
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
-import { freePort as netFreePort, prepareRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
+import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, prepareRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -76,6 +76,10 @@ export interface SidecarConfig {
    */
   remoteHost?: string | undefined
   remoteA2aPort?: number
+  /** Delays between attempts to set the collaboration forwards up again (the last repeats). */
+  collaborationBackoffMs?: readonly number[]
+  /** How long a collaboration connection may take to say it is up. */
+  collaborationReadyMs?: number
   /** The ssh client; `ssh` on PATH when absent. */
   sshBin?: string
   /** What the local binary was built for (this process's platform and architecture when absent). */
@@ -190,6 +194,16 @@ export class SidecarManager {
   /** The checksum of the local binary, remembered per path (it is tens of megabytes). */
   #hashed: { path: string; sha256: string } | null = null
   readonly #writeShim: (path: string, script: string) => void
+  // Collaboration (remote mode): the A2A forwards live in a second ssh process, apart from the engine's, so a busy port costs collaboration only.
+  /** The collaboration ssh process, while there is one. */
+  #collab: ChildProcess | null = null
+  /** The forwards are up now (the process said so and has not ended). */
+  #collabOn = false
+  #collabProblem: string | undefined
+  #collabAttempts = 0
+  #collabTimer: unknown = null
+  /** The engine on the server could not take its A2A listener (the port was busy there): it runs without it until Flybots is started again. */
+  #a2aDisabled = false
   /** Variables of the user's environment the packaged engine was not given (they belong to another VoxLoom install). */
   #droppedEnv: string[] = []
 
@@ -259,6 +273,11 @@ export class SidecarManager {
     try { this.#writeShim(path, engineShimScript(binary, this.dataDir)); this.#shim = path } catch { this.#shim = null }
   }
 
+  /** Why collaboration with the server is not connected (a busy port, a refused forward), in words; undefined when it is, or was never asked for. The engine is unaffected. */
+  get collaborationProblem(): string | undefined { return this.#collabProblem }
+  /** The A2A forwards are up: Agent Cards can be synced over them. */
+  get collaborationReady(): boolean { return this.#collabOn }
+
   /** Whether a child process started by this manager is alive. */
   get hasChild(): boolean { return this.#child !== null && this.#child.exitCode === null && this.#child.signalCode === null }
 
@@ -273,6 +292,9 @@ export class SidecarManager {
     this.#stopping = false
     this.#failures = 0
     this.#clearTimers()
+    this.#dropCollaboration()
+    this.#a2aDisabled = false
+    this.#collabProblem = undefined
     const settled = this.#settled()
     this.#launch(this.#generation)
     return settled
@@ -305,7 +327,12 @@ export class SidecarManager {
     this.#clearTimers()
     const child = this.#child
     this.#child = null
-    if (child !== null && child.exitCode === null && child.signalCode === null) await this.#terminate(child)
+    const collab = this.#collab
+    this.#dropCollaboration()
+    await Promise.all([
+      child !== null && child.exitCode === null && child.signalCode === null ? this.#terminate(child) : Promise.resolve(),
+      collab !== null && collab.exitCode === null && collab.signalCode === null ? this.#terminate(collab) : Promise.resolve(),
+    ])
     this.#origin = null
     this.#set({ state: "stopped" })
   }
@@ -427,14 +454,11 @@ export class SidecarManager {
     // The same number on both sides: the origin the server reports is the origin this machine calls.
     let command = remoteCommand(remoteBin, ["--data-dir", REMOTE_DATA_DIR, "up", "--exit-with-parent", "--json", "--no-web-ui", "--port", String(port)])
     if (command === null) { this.#set({ state: "failed", reason: "The path of the engine on the server is not a plain path." }); return }
+    // The engine's own forward keeps ExitOnForwardFailure: without it there is no engine. The A2A forwards are NOT on this connection: a busy
+    // collaboration port on either side must cost collaboration only, so they are set up by a second ssh process once the engine is ready.
     const forward = ["-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`]
-    const remoteA2aPort = this.#config.remoteA2aPort
-    const localA2aOrigin = this.#config.env.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN
-    if (remoteA2aPort !== undefined && localA2aOrigin !== undefined) {
-      const localPort = Number(new URL(localA2aOrigin).port)
-      forward.push(...remoteA2aForwards(localPort, remoteA2aPort))
-      command = remoteA2aCommand(command, remoteA2aPort)
-    }
+    const a2a = this.#a2aPorts()
+    if (a2a !== null && !this.#a2aDisabled) command = remoteA2aCommand(command, a2a.remote)
     this.#spawnChild(generation, this.#ssh, sshArgs(host, command, forward), { host, expectOrigin: `http://127.0.0.1:${port}` })
   }
 
@@ -479,6 +503,7 @@ export class SidecarManager {
       this.#cancel(readyTimer)
       this.#origin = parsed.origin
       this.#set({ state: "running", ready: parsed.ready })
+      if (remote !== undefined && !this.#a2aDisabled && this.#a2aPorts() !== null) { this.#collabAttempts = 0; this.#connectCollaboration(generation, remote.host) }
       stableTimer = this.#after(this.#config.stableMs ?? 15_000, () => { this.#failures = 0 })
     }
     child.stdout?.setEncoding("utf8")
@@ -503,6 +528,16 @@ export class SidecarManager {
       if (generation !== this.#generation || this.#child !== child) return // stopped, restarted or replaced
       this.#child = null
       this.#origin = null
+      this.#dropCollaboration()
+      // The engine on the server could not take its A2A listener (the port is busy there): start it again without, once, and say so.
+      const a2a = this.#a2aPorts()
+      if (remote !== undefined && !ready && a2a !== null && !this.#a2aDisabled && this.#remoteBin !== null && ADDRESS_IN_USE.test(stderrTail)) {
+        this.#a2aDisabled = true
+        this.#collabProblem = `Port ${a2a.remote} on ${remote.host} is already in use, so its engine runs without collaboration. Free that port on ${remote.host} and restart Flybots to connect it.`
+        this.#set({ state: "starting", reason: this.#collabProblem })
+        void this.#spawnRemote(generation, remote.host, this.#remoteBin)
+        return
+      }
       if (!ready && code === 7) {
         // On a server there is no discovery file to read from here: the instance that runs there belongs to another Flybots (or a terminal).
         if (remote !== undefined) { this.#set({ state: "already_running_elsewhere" }); return }
@@ -519,6 +554,92 @@ export class SidecarManager {
       this.#failed(generation, reason)
     })
   }
+
+  /** The two A2A ports of a server connection (this machine's listener and the server's), or null when collaboration was not asked for. */
+  #a2aPorts(): { local: number; remote: number } | null {
+    const remote = this.#config.remoteA2aPort
+    const origin = this.#config.env.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN
+    if (this.#remote === null || remote === undefined || origin === undefined) return null
+    const local = Number(new URL(origin).port)
+    return Number.isInteger(local) && local > 0 ? { local, remote } : null
+  }
+
+  /** Ends the collaboration process (its stdin is the lifeline) and forgets its state; its callbacks see that it is no longer the current one. */
+  #dropCollaboration(): void {
+    if (this.#collabTimer !== null) { this.#cancel(this.#collabTimer); this.#collabTimer = null }
+    const child = this.#collab
+    this.#collab = null
+    this.#collabOn = false
+    if (child !== null && child.exitCode === null && child.signalCode === null) {
+      try { child.stdin?.end() } catch { /* already closed */ }
+      child.kill("SIGTERM")
+    }
+  }
+
+  /**
+   * A second ssh process that holds the A2A forwards (both directions) for as long as the engine runs. It has its own ExitOnForwardFailure,
+   * so a busy port ends only this process; Flybots then says which port and tries again with a growing delay. Its remote command is fixed
+   * (remote.ts COLLABORATION_COMMAND), its arguments are the validated destination and two port numbers, and closing its stdin ends it.
+   */
+  #connectCollaboration(generation: number, host: string): void {
+    const ports = this.#a2aPorts()
+    if (generation !== this.#generation || ports === null || this.#view.state !== "running") return
+    let forwards: string[]
+    try { forwards = remoteA2aForwards(ports.local, ports.remote) } catch (error) {
+      this.#collabProblem = `Collaboration with ${host} cannot use ports ${ports.local} and ${ports.remote}: ${(error as Error).message}`
+      this.#changed()
+      return
+    }
+    let child: ChildProcess
+    try {
+      child = this.#spawn(this.#ssh, sshArgs(host, COLLABORATION_COMMAND, ["-o", "ExitOnForwardFailure=yes", ...forwards]), { stdio: ["pipe", "pipe", "pipe"], env: this.childEnv() as NodeJS.ProcessEnv, windowsHide: true, shell: false })
+    } catch {
+      this.#collabProblem = `Collaboration with ${host} could not be started: ssh could not be run. Install an ssh client; Flybots tries again by itself.`
+      this.#changed()
+      this.#retryCollaboration(generation, host)
+      return
+    }
+    this.#collab = child
+    child.stdin?.on("error", () => undefined)
+    let stderrTail = ""
+    let buffer = ""
+    let established = false
+    const giveUp = this.#after(this.#config.collaborationReadyMs ?? COLLABORATION_READY_MS, () => { if (!established && this.#collab === child) child.kill("SIGTERM") })
+    child.stdout?.setEncoding("utf8")
+    child.stdout?.on("data", (chunk: string) => {
+      buffer = (buffer + chunk).slice(-4_096)
+      if (established || this.#collab !== child || !buffer.split("\n").some((line) => line.trim() === COLLABORATION_READY)) return
+      established = true
+      this.#cancel(giveUp)
+      this.#collabOn = true
+      this.#collabProblem = undefined
+      this.#collabAttempts = 0
+      this.#changed()
+    })
+    child.stderr?.setEncoding("utf8")
+    child.stderr?.on("data", (chunk: string) => { stderrTail = (stderrTail + chunk).slice(-4_096) })
+    const ended = (): void => {
+      this.#cancel(giveUp)
+      if (generation !== this.#generation || this.#collab !== child) return
+      this.#collab = null
+      this.#collabOn = false
+      this.#collabProblem = collaborationProblem({ host, localPort: ports.local, remotePort: ports.remote, stderr: stderrTail, dropped: established })
+      this.#changed()
+      this.#retryCollaboration(generation, host)
+    }
+    child.once("error", (error: NodeJS.ErrnoException) => { stderrTail += `${error.code ?? error.message}\n`; ended() })
+    child.once("exit", ended)
+  }
+
+  #retryCollaboration(generation: number, host: string): void {
+    const backoff = this.#config.collaborationBackoffMs ?? COLLABORATION_BACKOFF_MS
+    const delay = backoff[Math.min(this.#collabAttempts, backoff.length - 1)] ?? 60_000
+    this.#collabAttempts += 1
+    this.#collabTimer = this.#after(delay, () => { this.#collabTimer = null; this.#connectCollaboration(generation, host) })
+  }
+
+  /** Tells the listeners again (the view is the same; what changed is the collaboration). */
+  #changed(): void { for (const listener of [...this.#listeners]) listener(this.#view) }
 
   /** `voxloom up` exited 7: another instance owns the data directory. Use it once its endpoint file is readable. */
   async #alreadyRunning(generation: number): Promise<void> {

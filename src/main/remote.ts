@@ -45,6 +45,40 @@ export function remoteA2aForwards(localPort: number, remotePort: number): string
 }
 
 /**
+ * What the collaboration connection runs on the server: say it is up, then wait for stdin to close (the lifeline: when Flybots ends, however it
+ * ends, the pipe closes, `cat` ends and so does ssh with its forwards). A fixed sentence; nothing typed anywhere reaches it. `ExitOnForwardFailure`
+ * makes ssh end before this runs when a forward could not be set up (the server answers a remote forward before it starts the command), so the line
+ * is also the proof that both forwards exist.
+ */
+export const COLLABORATION_COMMAND = "echo flybots-collaboration-ready; exec cat >/dev/null"
+export const COLLABORATION_READY = "flybots-collaboration-ready"
+/** Delays between attempts to set the collaboration forwards up again (the last repeats). */
+export const COLLABORATION_BACKOFF_MS: readonly number[] = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000]
+/** How long a collaboration connection may take to say it is up (ssh itself gives up on an unreachable host after its ConnectTimeout of 10 s). */
+export const COLLABORATION_READY_MS = 25_000
+/** What the engine's own start prints when a port it was asked to listen on is taken. */
+export const ADDRESS_IN_USE = /EADDRINUSE|address already in use|address in use/iu
+
+/**
+ * Why the collaboration connection is not up, in words, naming the busy port and which side it is on when ssh says so, and what to do.
+ * The engine itself is unaffected: collaboration is an addition to it, never a condition of it.
+ */
+export function collaborationProblem(input: { host: string; localPort: number; remotePort: number; stderr: string; dropped: boolean }): string {
+  const { host, stderr } = input
+  const local = /bind \[?127\.0\.0\.1\]?:(\d+): Address already in use/iu.exec(stderr) ?? /cannot listen to port:? (\d+)/iu.exec(stderr)
+  if (local !== null) {
+    return `Port ${local[1]} on this computer is already in use, so collaboration with ${host} is not connected (its engine runs normally). It is usually another Flybots that uses the same server, or another program. Close that, or restart Flybots; it tries again by itself.`
+  }
+  const remote = /remote port forwarding failed for listen port (\d+)/iu.exec(stderr)
+  if (remote !== null) {
+    return `Port ${remote[1]} on ${host} is already in use, so collaboration with it is not connected (its engine runs normally). It is usually another computer's Flybots that uses the same server, or another program there. Close that, or free the port on ${host}; Flybots tries again by itself.`
+  }
+  const detail = lastLine(stderr)
+  if (input.dropped) return `The collaboration connection to ${host} dropped${detail === "" ? "" : `: ${detail}`}. Flybots reconnects by itself; its engine is not affected.`
+  return `Collaboration with ${host} is not connected${detail === "" ? "" : `: ${detail}`}. Its engine runs normally. Flybots tries again by itself; if it keeps failing, check that the server's ssh allows port forwarding (AllowTcpForwarding) and that ports ${input.remotePort} and ${input.localPort} are free on both sides.`
+}
+
+/**
  * The certificate stays on the host that serves A2A. All interpolated values are generated locally.
  * Collaboration is an addition to the engine, never a condition of it: a server without `openssl` (or one where the
  * certificate cannot be written) still starts its engine, without the A2A listener; the card sync then says so.

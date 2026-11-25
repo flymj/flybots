@@ -589,6 +589,29 @@ capability the earlier wording stays word for word (no `placement` argument is m
 **Not verified:** a real model proposing a placement after reading the note (the scripted model of `tests/fake-model.ts` proposes one by instruction, in
 `tests/integration-placement.test.ts`, as before).
 
+### Collaboration over ssh is optional (`#spawnRemote`, `remote.ts`)
+
+Before: one ssh process carried the engine's forward and both A2A forwards under `ExitOnForwardFailure=yes`, so a busy collaboration port on either side
+(another Flybots using the same server and the same local A2A port is the usual cause) failed the whole server start.
+Now the engine's connection carries only `-L <engine port>` and keeps `ExitOnForwardFailure=yes`: no engine forward, no engine. The A2A forwards are a **second
+ssh process** (`SidecarManager#connectCollaboration`), started when the engine reports ready, with its own `ExitOnForwardFailure=yes`, the same `BatchMode` options,
+`-L <remote A2A port>` and `-R <local A2A port>` (loopback, numbers only, `remoteA2aForwards`) and the fixed remote command `echo flybots-collaboration-ready; exec cat
+>/dev/null`. The line proves both forwards exist (the server answers a remote forward before it starts the command, and ssh ends first when a forward failed); `cat`
+on stdin is the lifeline, so closing the app, killing it, or `stop()` ends the process and its forwards, as for the engine. A ControlMaster with `ssh -O forward`
+was not chosen: it could not be tried here (no sshd on this machine) and whether a refused multiplexed forward leaves the master alive is OpenSSH behaviour this change
+would then depend on; a separate process uses only options the app already relies on, at the price of a second authenticated connection (key or agent, never a prompt).
+Nothing typed in the page reaches either process: the destination passes `shared/remote-host.ts`, the commands are fixed words, ports and a checksum.
+- **When the forwards cannot be set up** the engine keeps running; `ServerStatus.collaborationProblem` (from `SidecarManager.collaborationProblem`, shown on the Network
+  page) names the busy port and its side ("Port 47824 on this computer is already in use ..." / "Port 47822 on <server> is already in use ...") or ssh's own last line and
+  the `AllowTcpForwarding` hint, and says that Flybots tries again by itself: after 5, 15, 30, 60, 120 s and then every 300 s while the engine runs. A connection that was up and
+  drops says so and reconnects. The Agent Card sync waits for `collaborationReady` instead of failing with its own generic problem.
+- **The server's own listener.** If the engine on the server cannot take its A2A listener (it exits before ready with an address-in-use message while started with the A2A
+  environment), it is started again once without collaboration and the problem says which port; collaboration then returns when Flybots is started again. This path is
+  tested with a fake engine; what a real VoxLoom does with a busy A2A port was not checked.
+- **Verified:** `tests/remote-collab.test.ts` (fake ssh refusing the local or the remote forward as OpenSSH words it; the engine runs and later connects when the port frees;
+  a dropped connection comes back without touching the engine; stop ends both processes; the arguments). **Not verified:** a real sshd and real port conflicts, macOS ssh,
+  a real VoxLoom's reaction to a busy A2A port.
+
 ### The e2e smoke script
 
 - **The bridge check.** `scripts/e2e-bridge.mts` (shared with `tests/e2e-bridge.test.ts`). The old check matched `/origin|token|key/` on the names of the
