@@ -1,6 +1,7 @@
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
+import type { GroupPeople } from "./group-people.ts"
 import { isIPv4, isIPv6 } from "node:net"
 import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
@@ -105,6 +106,8 @@ export interface HandlerDeps {
   groups?: GroupsService
   /** What Agents keep from groups: pins excepted, which are the group's (absent in tests that have none). */
   groupMemory?: GroupMemoryService
+  /** Groups with other people: invitations, joining, people, controls, drafts (absent in tests that have none). */
+  groupPeople?: GroupPeople
   /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
   attachments?: Attachments
   /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
@@ -387,6 +390,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }
   }
 
+  const people = (): GroupPeople => {
+    if (deps.groupPeople === undefined) throw new AgentApiError("unavailable", "Groups with other people need the desktop app.", 0)
+    return deps.groupPeople
+  }
   const memory = (): GroupMemoryService => {
     if (deps.groupMemory === undefined) throw new AgentApiError("unavailable", "Group memory needs the desktop app.", 0)
     return deps.groupMemory
@@ -856,6 +863,25 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.groupsMove]: handler(CHANNELS.groupsMove, ({ groupId, to }) => groups().move(groupId, to)),
     [CHANNELS.groupsTakeover]: handler(CHANNELS.groupsTakeover, ({ groupId, to }) => groups().takeover(groupId, to)),
     [CHANNELS.groupsWithdraw]: handler(CHANNELS.groupsWithdraw, ({ botId, groupId, eventId }) => groups().withdraw(botId, groupId, eventId)),
+    // Groups with other people (phase G5). The invitation code stays in the people service: the page names a handle, main copies.
+    [CHANNELS.groupsInvite]: handler(CHANNELS.groupsInvite, ({ botId, groupId, ...input }) => people().invite(botId, groupId, input)),
+    [CHANNELS.groupsInviteCopy]: handler(CHANNELS.groupsInviteCopy, ({ handle }) => people().copyInvite(handle)),
+    [CHANNELS.groupsInviteDiscard]: handler(CHANNELS.groupsInviteDiscard, async ({ handle }) => people().discard(handle)),
+    [CHANNELS.groupsInvitations]: handler(CHANNELS.groupsInvitations, ({ botId, groupId }) => people().invitations(botId, groupId)),
+    [CHANNELS.groupsInvitationRevoke]: handler(CHANNELS.groupsInvitationRevoke, ({ botId, groupId, invitationId }) => people().revoke(botId, groupId, invitationId)),
+    [CHANNELS.groupsJoinPreview]: handler(CHANNELS.groupsJoinPreview, ({ source, ...options }) => people().preview(source, options)),
+    [CHANNELS.groupsJoinAccept]: handler(CHANNELS.groupsJoinAccept, ({ handle, ...input }) => people().accept(handle, input)),
+    [CHANNELS.groupsJoinDecline]: handler(CHANNELS.groupsJoinDecline, ({ handle }) => people().decline(handle)),
+    [CHANNELS.groupsPeople]: handler(CHANNELS.groupsPeople, ({ botId, groupId }) => people().people(botId, groupId)),
+    [CHANNELS.groupsPeopleRole]: handler(CHANNELS.groupsPeopleRole, ({ botId, groupId, person, role }) => people().setRole(botId, groupId, person, role)),
+    [CHANNELS.groupsPeopleRemove]: handler(CHANNELS.groupsPeopleRemove, ({ botId, groupId, person }) => people().removePerson(botId, groupId, person)),
+    [CHANNELS.groupsLeave]: handler(CHANNELS.groupsLeave, ({ botId, groupId }) => people().leave(botId, groupId)),
+    [CHANNELS.groupsMyAgentsAdd]: handler(CHANNELS.groupsMyAgentsAdd, ({ botId, groupId, agents }) => people().addMyAgents(botId, groupId, agents)),
+    [CHANNELS.groupsMyAgentsRemove]: handler(CHANNELS.groupsMyAgentsRemove, ({ botId, groupId, agent }) => people().removeMyAgent(botId, groupId, agent)),
+    [CHANNELS.groupsControlsGet]: handler(CHANNELS.groupsControlsGet, ({ botId, groupId, agent }) => people().controls(botId, groupId, agent)),
+    [CHANNELS.groupsControlsSet]: handler(CHANNELS.groupsControlsSet, ({ botId, groupId, agent, controls }) => people().setControls(botId, groupId, agent, controls)),
+    [CHANNELS.groupsDraftsList]: handler(CHANNELS.groupsDraftsList, ({ botId, groupId, agent }) => people().drafts(botId, groupId, agent)),
+    [CHANNELS.groupsDraftsDecide]: handler(CHANNELS.groupsDraftsDecide, ({ botId, groupId, agent, grantSeq, decision }) => people().decideDraft(botId, groupId, agent, grantSeq, decision)),
     [CHANNELS.groupsWaitingGet]: handler(CHANNELS.groupsWaitingGet, ({ botId, groupId, agent, grantSeq }) => groups().waitingGet(botId, groupId, agent, grantSeq)),
     [CHANNELS.groupsWaitingDecide]: handler(CHANNELS.groupsWaitingDecide, ({ botId, groupId, agent, grantSeq, ...decision }) => groups().waitingDecide(botId, groupId, agent, grantSeq, decision)),
     [CHANNELS.groupsWaitingReply]: handler(CHANNELS.groupsWaitingReply, ({ botId, groupId, agent, grantSeq, ...reply }) => groups().waitingReply(botId, groupId, agent, grantSeq, reply)),

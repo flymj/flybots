@@ -12,7 +12,9 @@ import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.t
 import { Attachments, type AttachmentFiles, type ImageCodec } from "./attachments.ts"
 import { BlobCache, BlobHandles } from "./blob-handles.ts"
 import { GroupMemoryService } from "./group-memory.ts"
+import { GroupPeople } from "./group-people.ts"
 import { GroupLinks } from "./group-links.ts"
+import { PresenceService } from "./presence.ts"
 import { GroupsService, type GroupsOptions } from "./groups.ts"
 import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
@@ -26,7 +28,7 @@ import { BotKeyStore } from "./key-store.ts"
 import { SettingsService } from "./settings-service.ts"
 import { MAX_RUN_IMAGE_RUNS, memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
-import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
+import { SidecarManager, type Clock, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
@@ -74,6 +76,8 @@ export interface CoreOptions {
   accountEvents?: Pick<AccountEventsOptions, "coalesceMs" | "backoffMs" | "schedule">
   /** Timing of the group streams (tests). */
   groups?: Pick<GroupsOptions, "backoffMs" | "schedule" | "historyTimeoutMs">
+  /** The presence heartbeat's clock (tests). */
+  presenceClock?: Clock
 }
 
 export interface Core {
@@ -90,6 +94,10 @@ export interface Core {
   secure: SecureInput
   /** Group chat: calls and live subscriptions of the groups the chat window has open. */
   groups: GroupsService
+  /** Groups with other people: invitations, joining, people, the owner's controls, drafts. */
+  groupPeople: GroupPeople
+  /** The owner's presence, reported to every engine that offers groups with other people. */
+  presence: PresenceService
   /** Files and pictures: staging, upload, save, open, remove, and the handles the image protocol serves. */
   attachments: Attachments
   handlers: Handlers
@@ -133,11 +141,14 @@ export function createCore(options: CoreOptions): Core {
   })
   // eslint-disable-next-line prefer-const
   let emit: () => void = () => undefined
+  // eslint-disable-next-line prefer-const
+  let presence: PresenceService
   const settings = new SettingsService({
     store, keys: keyStore, desktop,
     ...(options.defaultA2aSharingEnabled === undefined ? {} : { defaultA2aSharingEnabled: options.defaultA2aSharingEnabled }),
     ...(options.listA2aInterfaces === undefined ? {} : { listA2aInterfaces: options.listA2aInterfaces }),
     ...(options.onProxyChanged === undefined ? {} : { onProxyChanged: options.onProxyChanged }),
+    onAppearOfflineChanged: (value) => { void presence.setAppearOffline(value) },
   })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   const clipboard = options.clipboard ?? { readText: async () => "" }
@@ -202,6 +213,12 @@ export function createCore(options: CoreOptions): Core {
     registry, engines, ownAccount, links, handles,
     ...(options.log === undefined ? {} : { log: options.log }), ...options.groups,
   })
+  presence = new PresenceService({
+    registry, engines,
+    appearOffline: { get: () => store.read().appearOffline === true, set: (value) => { store.update((raw) => { if (value) raw.appearOffline = true; else delete raw.appearOffline }) } },
+    ...(options.presenceClock === undefined ? {} : { clock: options.presenceClock }),
+    ...(options.log === undefined ? {} : { log: options.log }),
+  })
   const attachments = new Attachments({
     handles, cache: new BlobCache(),
     engine: {
@@ -219,10 +236,15 @@ export function createCore(options: CoreOptions): Core {
     registry, routes: groups,
     ...(desktop.confirmForget === undefined ? {} : { confirmForget: (input) => desktop.confirmForget!(input) }),
   })
+  const groupPeople = new GroupPeople({
+    registry, groups, links, clipboard, localBotId: LOCAL_VOXLOOM_ID,
+    confirm: { ...(desktop.confirmRemovePerson === undefined ? {} : { removePerson: (input: { person: string; group: string; note: string }) => desktop.confirmRemovePerson!(input) }), ...(desktop.confirmLeaveGroup === undefined ? {} : { leaveGroup: (input: { group: string }) => desktop.confirmLeaveGroup!(input) }) },
+    ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
+  })
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -248,6 +270,7 @@ export function createCore(options: CoreOptions): Core {
     const key = engines().map((engine) => `${engine.botId}:${engine.generation === null ? "-" : "+"}`).join("|")
     if (!force && key === linkKey) return
     linkKey = key
+    presence.engineChanged()
     clearTimeout(linkTimer)
     linkTimer = setTimeout(() => {
       linkRun = linkRun.then(async () => { await links.sync(); await links.heal(); groups.reconcile() }).catch((error) => options.log?.("group links: sync failed", error))
@@ -265,13 +288,13 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, attachments,
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, presence, attachments,
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
     onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
-    async start() { servers.startAll(); await sidecar.start() },
-    async stop() { clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async start() { servers.startAll(); presence.start(); await sidecar.start() },
+    async stop() { presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }

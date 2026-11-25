@@ -279,6 +279,20 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmRemovePerson({ person, group, note }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "warning" as const, buttons: ["Remove", "Cancel"], defaultId: 1, cancelId: 1, title: "Remove a person from a group", message: `Remove ${person} from “${group}”?`,
+      detail: `${person} and their Agents leave the group at once, and their open turns end. ${note}` }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
+  async confirmLeaveGroup({ group }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "warning" as const, buttons: ["Leave", "Cancel"], defaultId: 1, cancelId: 1, title: "Leave a group", message: `Leave “${group}”?`,
+      detail: "You and your Agents leave. The group stays readable here, but nothing new arrives, and what you already received cannot be taken back from your computer or from the others'." }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   launchAtLogin: () => autostart.state(),
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
   get a2aSharing() {
@@ -313,7 +327,7 @@ const core: Core = createCore({
   settingsIo: fileSettingsIo(settingsFile),
   qcaHistory: fileSettingsIo(join(userData, "managed-qca-history.json")),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
-  clipboard: { readText: () => clipboard.readText() },
+  clipboard: { readText: () => clipboard.readText(), writeText: (text: string) => clipboard.writeText(text) },
   desktop,
   defaultA2aSharingEnabled: app.isPackaged,
   listA2aInterfaces: listA2aHostCandidates,
@@ -340,6 +354,9 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   const sink = sinkFor(contents)
   sinks.set(contents, sink)
   denyNavigation(contents, openExternal)
+  // The owner is here while a chat or quick window is focused or typed in: presence (online/away) for the groups with other people.
+  win.on("focus", () => core.presence.used())
+  contents.on("before-input-event", () => core.presence.used())
   // A closed or reloaded renderer stops the streams it was listening to.
   // A window that closes or reloads also drops its staged files and every file handle it was given.
   contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.attachments.windowClosed(sink) } })

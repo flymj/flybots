@@ -26,6 +26,10 @@ export interface DesktopHooks {
   confirmTakeover?(input: { group: string; machine: string; cost: string }): Promise<boolean>
   /** The native confirmation before the entries of an Agent's memory that came from a group are removed with "Forget what it learnt here": irreversible, and the page cannot click it. */
   confirmForget?(input: { agent: string; group: string }): Promise<boolean>
+  /** The native confirmation before an administrator removes a person from a group (it says what removal cannot do); the page cannot click it. */
+  confirmRemovePerson?(input: { person: string; group: string; note: string }): Promise<boolean>
+  /** The native confirmation before the person leaves a group. */
+  confirmLeaveGroup?(input: { group: string }): Promise<boolean>
   confirmCloud?(title: string, detail: string, button: string): Promise<boolean>
   /** The secure-input window (design D4): show it (creating it) and have it read its request; close it; tell the chat window how it ended. */
   showSecureInput(): void
@@ -54,4 +58,4 @@ export const noDesktop: DesktopHooks = {
 }
 
 /** Electron 45's clipboard is asynchronous. */
-export interface ClipboardLike { readText(): Promise<string> }
+export interface ClipboardLike { readText(): Promise<string>; /** Absent without the desktop: an invitation code is copied here, never through the page. */ writeText?(text: string): Promise<void> | void }

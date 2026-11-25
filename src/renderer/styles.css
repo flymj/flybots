@@ -548,3 +548,17 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .turn-image { display: block; width: 120px; height: 120px; border-radius: 8px; overflow: hidden; background: var(--user); }
 .turn-image-name { margin: 0; padding: 2px 8px; font-size: 12.5px; overflow-wrap: anywhere; }
 .turn-images-note { margin: 0; font-size: 12px; text-align: right; }
+
+/* Groups with other people (phase G5) */
+.presence-online { color: #2e9e5b; } .presence-away { color: #d2a02a; } .presence-offline { color: #8a8f98; } .presence-not_reported, .presence-unknown { color: #8a8f98; opacity: .6; }
+.people-list { list-style: none; margin: 0; padding: 0; }
+.person { padding: 6px 0; } .person + .person { border-top: 1px solid var(--line); }
+.person-head { flex-wrap: wrap; } .person-agents { margin: 0 0 0 18px; padding: 0; list-style: none; }
+.person-blocked { margin: 2px 0 4px 18px; font-size: 12px; }
+.agent-controls { border: 1px solid var(--line); border-radius: 8px; margin: 6px 0 8px; padding: 8px 10px; min-width: 0; }
+.agent-controls .field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; } .agent-controls input[type="number"] { max-width: 8em; }
+.role-chip.role-admin { font-weight: 600; }
+.join-card { max-height: min(70vh, 640px); overflow-y: auto; padding-right: 4px; } .join-terms { padding-left: 18px; margin: 4px 0 8px; }
+.rail-menu { display: flex; flex-direction: column; gap: 2px; padding: 4px; margin: 2px 8px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel, var(--bg)); } .rail-menu button { text-align: left; } .rail-menu-note { margin: 2px 6px; font-size: 12px; }
+.group-draft-text { margin: 4px 0; padding: 6px 10px; border-left: 3px solid var(--line); white-space: pre-wrap; max-height: 12em; overflow-y: auto; }
+.group-closed-banner { margin: 6px 12px; }

@@ -4,7 +4,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
-import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
+import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
@@ -507,21 +507,31 @@ export function toGroupDetailView(raw: GroupView, own: Own, at: GroupRead): Grou
   const summary = toGroupSummaryView(raw, own, at)
   if (summary === null) return null
   const chain = raw.settings?.chain
-  const members = (Array.isArray(raw.members) ? raw.members : []).slice(0, GROUP_LIMITS.members).flatMap((member) => { const view = memberView(member, own); return view === null ? [] : [view] })
+  const multi = raw.multiPerson === true
+  const ownerNames = new Map<string, string>()
+  if (multi) for (const member of Array.isArray(raw.members) ? raw.members : []) if (member?.ref?.kind === "human") ownerNames.set(member.ref.accountId, line(member.displayName, GROUP_LIMITS.handle, "Someone"))
+  const members = (Array.isArray(raw.members) ? raw.members : []).slice(0, GROUP_LIMITS.members).flatMap((member): GroupMemberView[] => {
+    const view = memberView(member, own)
+    if (view === null) return []
+    if (multi && view.kind === "agent" && member.ref.kind === "agent") return [{ ...view, mine: isYou(member.ref.ownerAccountId, own), ownerName: ownerNames.get(member.ref.ownerAccountId) ?? "its owner" }]
+    return [view]
+  })
   const activeTurns = (Array.isArray(raw.activeTurns) ? raw.activeTurns : []).slice(0, GROUP_LIMITS.members).flatMap((turn) => {
     const agent = agentTarget(turn?.agent)
     return agent === null || seqOf(turn.grantSeq) < 1 ? [] : [{ agent, grantSeq: seqOf(turn.grantSeq) }]
   })
   const waiting = (Array.isArray(raw.waiting) ? raw.waiting : []).slice(0, GROUP_LIMITS.members).flatMap((turn): GroupWaitView[] => {
     const agent = agentTarget(turn?.agent)
-    const kind = (GROUP_WAIT_KINDS as readonly unknown[]).includes(turn?.kind) ? turn.kind : null
+    const kind = (GROUP_WAIT_KINDS as readonly unknown[]).includes(turn?.kind) ? (turn.kind as GroupWaitKind) : null
     return agent === null || kind === null || seqOf(turn.grantSeq) < 1 ? [] : [{ agent, grantSeq: seqOf(turn.grantSeq), kind, sinceSeq: seqOf(turn.sinceSeq) }]
   })
   const seconds = raw.settings?.waiting?.ownerTimeoutSeconds
   const waitSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds >= WAIT_SECONDS.min && seconds <= WAIT_SECONDS.max ? seconds : WAIT_SECONDS.default
   const queued = (Array.isArray(raw.pending) ? raw.pending : []).slice(0, GROUP_LIMITS.groups).flatMap((post): GroupQueuedPostView[] =>
     typeof post?.eventId === "string" && GROUP_EVENT_ID.test(post.eventId) ? [{ eventId: post.eventId, text: body(post.text, GROUP_LIMITS.message), at: seqOf(post.at) }] : [])
-  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own), files: toGroupFilesView(raw) }
+  const closedReason = raw.home?.state === "refused" ? raw.home.reason : undefined
+  const people: GroupPeopleHead = { multiPerson: raw.multiPerson === true, myRole: raw.myRole === "admin" ? "admin" : raw.myRole === "member" ? "member" : null, closed: closedReason === "left" || closedReason === "removed" || closedReason === "group_deleted" ? closedReason : raw.myRole === null && raw.multiPerson === true ? "removed" : null }
+  return { ...summary, people, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own), files: toGroupFilesView(raw) }
 }
 
 const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
@@ -560,7 +570,8 @@ export function toGroupEventView(raw: GroupEvent, own: Own): GroupEventView | nu
     case "message.posted": {
       const mentions = (Array.isArray(b.mentions) ? b.mentions : []).slice(0, GROUP_LIMITS.mentions).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
       const replyTo = typeof b.replyTo === "string" && LOGGED_EVENT_ID.test(b.replyTo) ? b.replyTo : undefined
-      return withRawFiles({ ...base, type: "message.posted", author: authorView(raw.author, own), text: body(b.text, GROUP_LIMITS.message), mentions, ...(replyTo === undefined ? {} : { replyTo }) }, toRawAttachments(b.attachments))
+      const redacted = (b as { redacted?: unknown }).redacted !== undefined && (b as { redacted?: unknown }).redacted !== null
+      return withRawFiles({ ...base, type: "message.posted", ...(redacted ? { redacted: true as const } : {}), author: authorView(raw.author, own), text: body(b.text, GROUP_LIMITS.message), mentions, ...(replyTo === undefined ? {} : { replyTo }) }, toRawAttachments(b.attachments))
     }
     case "file.removed": {
       const sha = typeof b.sha256 === "string" && /^[a-f0-9]{64}$/u.test(b.sha256) ? b.sha256 : null
@@ -570,6 +581,10 @@ export function toGroupEventView(raw: GroupEvent, own: Own): GroupEventView | nu
       const agent = agentTarget(b.agent)
       return agent === null ? { ...base, type: "other" } : { ...base, type: "turn.granted", agent, reason: (GRANT_REASONS.includes(b.reason) ? b.reason : "mention") as GroupGrantReason, triggerSeq: seqOf(b.triggerSeq) }
     }
+    case "member.invited": return { ...base, type: "people.changed", what: "invited" }
+    case "member.declined": return { ...base, type: "people.changed", what: "declined" }
+    case "invitation.revoked": return { ...base, type: "people.changed", what: "revoked" }
+    case "role.changed": return { ...base, type: "people.changed", what: "role" }
     case "turn.waiting": {
       const agent = agentTarget(b.agent)
       const grantSeq = seqOf(b.grantSeq)

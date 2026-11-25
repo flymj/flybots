@@ -121,6 +121,8 @@ export interface BotCapabilities {
   groupMemory?: boolean
   /** The server takes files and pictures in groups (`supportsGroupFiles`). */
   groupFiles?: boolean
+  /** Groups with other people (SDK 1.4.22): invitations, people, presence, the owner's controls and drafts. */
+  groupInvitations?: boolean
   /** The server takes pictures in an ordinary conversation's run (`supportsRunImages`). */
   runImages?: boolean
 }
@@ -207,6 +209,8 @@ export interface SettingsView {
   a2aSharing: A2aSharingView
   /** Remove location and camera data from JPEG and PNG pictures before they are sent (on by default). */
   stripImageMetadata: boolean
+  /** "Appear offline in groups" (group chat G5): the people of a group see this person as offline whatever the app does. */
+  appearOffline: boolean
 }
 
 /** `supported: false` carries the reason (running from source, no launcher, an unsupported session). */

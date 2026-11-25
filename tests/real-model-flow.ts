@@ -1,7 +1,7 @@
 // The flow of tests/integration-real-model.test.ts as a function, so that the same code path runs against a real provider (opt-in) and against
 // the scripted local endpoint of tests/fake-model.ts (tests/integration-real-model-plumbing.test.ts). That file's header says what is
 // deterministic and what depends on the model: `[model]` marks the latter in the comments below.
-import { chmodSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect } from "bun:test"
 import { supportsModelExecutorState, type ChangeInfo } from "../vendor/voxloom-agent-client/src/index.ts"
@@ -21,7 +21,30 @@ import { extractVoxloomForTest, voxloomUnderTest } from "./voxloom-source.ts"
  * `PlatformPort.addModelProvider`). It is the only place the key may legitimately be found. A run with a fake key (the plumbing test) showed it is exactly `<data-dir>/provisions.json`;
  * that one file is excluded, nothing else. The assertion at the end names the paths of any other file that holds the key, never the key.
  */
-const allowedKeyStore = (relativePath: string): boolean => relativePath === "d/provisions.json"
+/**
+ * Since VoxLoom's "syncUnmanagedRuntimeModels" (so that the Dream judge can reach a model) the engine also writes the model catalog for its
+ * in-process Runtime, with the key, to `<dataDir>/runtime/runtime-credentials.json` (and the catalog without it to `runtime-models.json`).
+ * That file is the engine's own credential store inside the engine's own data directory, written 0600, no different in kind from the provisions
+ * store. It is allowed deliberately and only as that: the key may appear in exactly these two files, each must lie inside the engine data
+ * directory and be readable by its owner alone. Everything else (logs, events, anything Flybots wrote or projected, settings.json, any other
+ * file of the data directory) must stay clean.
+ */
+export const ALLOWED_KEY_FILES: readonly string[] = ["d/provisions.json", "d/runtime/runtime-credentials.json"]
+export function allowedKeyFile(relativePath: string): boolean { return ALLOWED_KEY_FILES.includes(relativePath) }
+/** The allowed files that exist: each must be under the engine data directory (no `..`, no symlink out) and mode 0600. Returns their relative paths. */
+export function checkAllowedKeyFiles(root: string, dataDirName = "d"): string[] {
+  const dataDir = realpathSync(join(root, dataDirName))
+  const found: string[] = []
+  for (const rel of ALLOWED_KEY_FILES) {
+    const path = join(root, rel)
+    if (!existsSync(path)) continue
+    expect(lstatSync(path).isSymbolicLink()).toBe(false)
+    expect(realpathSync(path).startsWith(`${dataDir}/`)).toBe(true)
+    expect(statSync(path).mode & 0o777).toBe(0o600)
+    found.push(rel)
+  }
+  return found
+}
 
 const ok = <T>(result: unknown): T => { const r = result as Result<T>; if (!r.ok) throw new Error(`call failed: ${JSON.stringify(r.error)}`); return r.value }
 const PERSONA = ["My name is Mei Lin. Please call me Mei.", "You are for planning my work week: calendar, priorities and short summaries.", "I like short answers in plain text, no more than five lines.", "Always give me the next action first. Never use emoji."]
@@ -233,5 +256,6 @@ export async function runRealModelFlow(cfg: RealModelConfig, options: { allowWor
   // ---- The key leaked nowhere: not in any captured output, not in what the core logged, not in any file but VoxLoom's own provisions store.
   expect(capture.text.includes(KEY)).toBe(false)
   expect(logged.some((line) => line.includes(KEY))).toBe(false)
-  expect(filesContaining(dir, KEY, allowedKeyStore)).toEqual([])
+  expect(filesContaining(dir, KEY, allowedKeyFile)).toEqual([])
+  expect(checkAllowedKeyFiles(dir)).toContain("d/provisions.json")
 }

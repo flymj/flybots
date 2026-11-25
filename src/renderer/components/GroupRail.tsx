@@ -1,3 +1,6 @@
+import { useState } from "react"
+import { engineWords } from "../../shared/engine-words.ts"
+import { NO_PEOPLE_ENGINE } from "../../shared/group-people.ts"
 import { THIS_COMPUTER } from "../../shared/groups.ts"
 import type { BotView } from "../../shared/model.ts"
 import { groupsAvailable } from "../state/new-group.ts"
@@ -10,6 +13,8 @@ interface Props {
   selectedGroupId: string | null
   onSelect(botId: string, groupId: string): void
   onNew(): void
+  /** "Join with an invitation…" (groups with other people). */
+  onJoin?(): void
 }
 
 /** "12", "99+": a count that fits the rail. */
@@ -19,15 +24,24 @@ export const countLabel = (n: number): string => (n > 99 ? "99+" : String(n))
  * The Groups section of the rail, under Agents: the person's groups (one row each, whichever engine they live on), each with its unread
  * count and, for a group that lives on a server, the machine; and the + that opens New group (disabled, with the reason, where no engine can do groups).
  */
-export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew }: Props) {
+export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin }: Props) {
   const availability = groupsAvailable(bots)
+  const [menu, setMenu] = useState(false)
+  const joinable = bots.some((bot) => bot.capabilities?.groupInvitations === true)
   const empty = availability.kind === "enabled" && list.status === "ok" && list.rows.length === 0
   return (
     <section className="rail rail-groups" aria-label="Groups">
       <div className="rail-heading">
         <span>Groups</span>
-        <button type="button" className="rail-add" aria-label="New group" disabled={availability.kind !== "enabled"} title={availability.kind === "disabled" ? availability.reason : "New group"} onClick={onNew}>+</button>
+        <button type="button" className="rail-add" aria-label="New group" disabled={availability.kind !== "enabled"} title={availability.kind === "disabled" ? availability.reason : "New group"} aria-haspopup={onJoin === undefined ? undefined : "menu"} aria-expanded={onJoin === undefined ? undefined : menu} onClick={() => { if (onJoin === undefined) onNew(); else setMenu(!menu) }}>+</button>
       </div>
+      {menu && onJoin !== undefined && (
+        <div className="rail-menu" role="menu" aria-label="Groups" onKeyDown={(event) => { if (event.key === "Escape") setMenu(false) }}>
+          <button type="button" role="menuitem" onClick={() => { setMenu(false); onNew() }}>New group…</button>
+          <button type="button" role="menuitem" disabled={!joinable} title={joinable ? undefined : engineWords(NO_PEOPLE_ENGINE)} onClick={() => { setMenu(false); onJoin() }}>Join with an invitation…</button>
+          {!joinable && <p className="muted rail-menu-note">{engineWords(NO_PEOPLE_ENGINE)}</p>}
+        </div>
+      )}
       {availability.kind === "disabled" && <p className="note quiet" role="status">{availability.reason}</p>}
       <ul className="agents group-list">
         {list.rows.map((row) => {

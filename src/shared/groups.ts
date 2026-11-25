@@ -6,6 +6,7 @@
 // (the owner is "you"), a raw SDK object or a field a newer engine adds. The only identifiers are `botId`, `groupId` (an opaque
 // server id the page needs to address a group) and an Agent's `{ ownerAccountId, agentId }`, which the page already holds from the
 // Agent list and sends back to name a member.
+import type { LinkClosedView } from "./group-people.ts"
 import type { AgentTarget } from "./ipc.ts"
 import type { GroupMemoryHeadView, PinConfirmerView } from "./group-memory.ts"
 import type { ApprovalView } from "./model.ts"
@@ -84,15 +85,21 @@ export type GroupMemberView =
   | { kind: "you"; name: string; handle: string; role: "admin" | "member"; /** The Agents of yours that keep you in the group (owner follows Agent). */ via: AgentTarget[]; own: boolean }
   | { kind: "agent"; agent: AgentTarget; name: string; handle: string; role: "admin" | "member"; /** A Qoder Cloud Agent (runs in Qoder's cloud, called through its owner's Flybots). Absent: a local Agent. */ agentKind?: "qca"
     /** The machine the Agent runs on (its owner's engine), when it is one this app runs; "another computer" otherwise. */ machine?: string
-    /** Whether the engine the Agent runs on is connected to the group, as far as this app can tell. Absent: not asked (a list). */ presence?: GroupPresenceState }
+    /** Whether the engine the Agent runs on is connected to the group, as far as this app can tell. Absent: not asked (a list). */ presence?: GroupPresenceState
+    /** Only in a group with other people: whether the Agent is one of yours, and its owner's name (so "waiting for <owner>" can be said of another person's Agent). */
+    mine?: boolean; ownerName?: string }
   | { kind: "person"; name: string; handle: string; role: "admin" | "member" }
 
 /** What a turn waits for from its Agent's owner: a decision on an approval, or the answer to a question. */
-export type GroupWaitKind = "approval" | "input"
-export const GROUP_WAIT_KINDS: readonly GroupWaitKind[] = ["approval", "input"]
+export type GroupWaitKind = "approval" | "input" | "draft"
+/** The waits the owner answers through the ordinary run door. A `draft` is the reply held for the owner (`reply: "ask_me"`): it has no run and is read through the drafts of its Agent. */
+export const GROUP_WAIT_KINDS: readonly GroupWaitKind[] = ["approval", "input", "draft"]
 
 /** A turn parked for you. No run id: it stays in the main process, which maps `{ groupId, agent, grantSeq }` to the run. */
 export interface GroupWaitView { agent: AgentTarget; grantSeq: number; kind: GroupWaitKind; sinceSeq: number }
+
+/** What the group says about its people (phase G5). `closed`: this computer's link to the group ended (you left, were removed, or the group was deleted): the copy stays readable. */
+export interface GroupPeopleHead { multiPerson: boolean; myRole: "admin" | "member" | null; closed: LinkClosedView | null }
 
 /** How long a turn waits for its owner before it ends (`settings.waiting.ownerTimeoutSeconds`: the engine's own bounds and default). */
 export const WAIT_SECONDS = { min: 60, max: 86_400, default: 1_800 } as const
@@ -128,6 +135,8 @@ export interface GroupDetailView extends GroupSummaryView {
   waiting: GroupWaitView[]
   /** The room's pins and pin proposals, and the group's memory policy (phase G3; `supported: false` for an engine without group memory). */
   memory: GroupMemoryHeadView
+  /** More than one person, your role, and whether you are out of the group (phase G5). */
+  people: GroupPeopleHead
   /** The group's file limits and what it holds (phase G4; `supported: false` for an engine without group files). */
   files: GroupFilesView
 }
@@ -160,7 +169,9 @@ export type GroupEventView = { seq: number; at: number; eventId: string } & (
   | { type: "member.joined"; member: GroupMemberRefView; name: string; handle: string; role: "admin" | "member" }
   | { type: "member.left"; member: GroupMemberRefView; reason: "left" | "owner_follows_agent" }
   | { type: "member.removed"; member: GroupMemberRefView; cascade: GroupMemberRefView[] }
-  | { type: "message.posted"; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string; /** Files and pictures (phase G4): handles, never hashes or paths. */ attachments?: GroupAttachmentView[] }
+  /** Someone was invited, an invitation was declined or taken back, or a role changed: nothing to draw, the members are read again. */
+  | { type: "people.changed"; what: "invited" | "declined" | "revoked" | "role" }
+  | { type: "message.posted"; /** The engine sent it without its content (posted before you joined, history `from_join`). */ redacted?: true; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string; /** Files and pictures (phase G4): handles, never hashes or paths. */ attachments?: GroupAttachmentView[] }
   /** An attachment of message `messageSeq` was removed (`handle`: which one, when this window knows it). The message stays; show a placeholder. */
   | { type: "file.removed"; messageSeq: number; handle?: string }
   | { type: "turn.granted"; agent: AgentTarget; reason: GroupGrantReason; triggerSeq: number }
@@ -187,6 +198,8 @@ export type GroupStreamView =
   | { type: "event"; botId: string; groupId: string; event: GroupEventView }
   | { type: "live"; botId: string; groupId: string; frame: GroupLiveView }
   | { type: "state"; botId: string; groupId: string; state: GroupStreamState; closed?: GroupClosedReason; message?: string }
+  /** This computer's link to the group ended (`link.closed`): the copy stays readable and stops updating. */
+  | { type: "linkClosed"; botId: string; groupId: string; reason: LinkClosedView }
 
 /** `queued`: the engine accepted the post into its outbox (the home is away): `event.seq` is 0 and nothing is logged yet; the logged event arrives on the stream with the same `eventId`. */
 export interface GroupPostView { event: GroupEventView; replayed: boolean; queued: boolean }
@@ -278,15 +291,18 @@ export function turnOutcomeText(name: string, outcome: GroupTurnOutcome, reason?
   switch (outcome) {
     case "replied": return null
     case "silent": return `${name} had nothing to add.`
-    case "cancelled": return `${name}'s turn was cancelled.`
+    case "cancelled": return reason === "draft_rejected" ? `${name}'s owner did not send the drafted reply.` : reason === "removed" ? `${name} was removed from the group, so its turn ended.` : `${name}'s turn was cancelled.`
     case "failed":
     case "unavailable": return `${name} ${reasonText(outcome, reason)}`
   }
 }
 
 /** What the timeline says where a turn is parked for you. */
-export function waitingText(name: string, kind: GroupWaitKind, active = true): string {
+export function waitingText(name: string, kind: GroupWaitKind, active = true, ownerName?: string): string {
+  // Another person's Agent: the wait is theirs, in words only (there is never a dock for it).
+  if (ownerName !== undefined) return active ? `${name} is waiting for ${ownerName}` : `${name} waited for ${ownerName}`
   if (kind === "input") return `${name} asked you a question`
+  if (kind === "draft") return active ? `${name} drafted a reply and is waiting for you` : `${name} drafted a reply for you to decide`
   return active ? `${name} is waiting for you` : `${name} waited for your approval`
 }
 
@@ -296,6 +312,9 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "waiting_for_approval": return "needed your approval, and this VoxLoom cannot ask for it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation."
     case "waiting_for_input": return "had a question for you, and this VoxLoom cannot ask it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation."
     case "owner_timeout": return "stopped waiting for you: nobody decided in time, so its turn was cancelled. Ask again; \"Wait for me up to\" in Members sets how long it waits."
+    case "owner_offline": return "did not run: its owner is offline, so nothing ran on their model. Ask again when they are back."
+    case "muted": return "did not run: its owner muted it in this group."
+    case "budget_used_up": return "did not run: its owner's daily limit for this group is used up. It starts again tomorrow (UTC)."
     case "chain_runs": return "was not asked: this reply chain reached its limit of runs."
     case "chain_agent_runs": return "was not asked again: it reached its limit of runs in this reply chain."
     case "conversation_busy": return "is still busy with an earlier turn in this group. Try again in a moment."
@@ -335,7 +354,7 @@ export const ROUTING_LABELS: Record<Exclude<GroupRoutingPolicy, "single">, { lab
 // ---------------------------------------------------------------- the event channel's shape check (preload)
 
 const BOT_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
-const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "file.removed", "turn.granted", "turn.waiting", "pin.proposed", "pin.added", "pin.rejected", "pin.removed", "turn.ended", "other"]
+const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "file.removed", "turn.granted", "turn.waiting", "pin.proposed", "pin.added", "pin.rejected", "pin.removed", "turn.ended", "people.changed", "other"]
 const object = (value: unknown): Record<string, unknown> | null => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null)
 
 /**
@@ -355,6 +374,10 @@ export function parseGroupStreamView(raw: unknown): GroupStreamView | null {
     if (frame === null || (frame.type !== "turn.typing" && frame.type !== "message.delta") || object(frame.agent) === null || typeof frame.grantSeq !== "number") return null
     if (frame.type === "message.delta" && typeof frame.delta !== "string") return null
     return { type: "live", botId: r.botId, groupId: r.groupId, frame: frame as unknown as GroupLiveView }
+  }
+  if (r.type === "linkClosed") {
+    if (r.reason !== "left" && r.reason !== "removed" && r.reason !== "group_deleted") return null
+    return { type: "linkClosed", botId: r.botId, groupId: r.groupId, reason: r.reason }
   }
   if (r.type === "state") {
     if (r.state !== "live" && r.state !== "reconnecting" && r.state !== "closed") return null

@@ -30,7 +30,7 @@ export type Notice =
   | { type: "settings"; name?: string; routing?: GroupRoutingView; reason?: "agent_added" | "facilitator_removed" }
 
 export type TimelineItem =
-  | { kind: "message"; seq: number; at: number; eventId: string; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string; attachments?: GroupAttachmentView[] }
+  | { kind: "message"; seq: number; at: number; eventId: string; /** Posted before you joined: the engine sent it without its content. */ redacted?: true; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string; attachments?: GroupAttachmentView[] }
   | { kind: "outcome"; seq: number; at: number; agent: AgentTarget; outcome: Exclude<GroupTurnOutcome, "replied">; reason?: string; detail?: string }
   /** The logged `turn.waiting`: the turn is parked for its owner. Stays in the log as the line "<Agent> is waiting for you". */
   | { kind: "waiting"; seq: number; at: number; agent: AgentTarget; grantSeq: number; waitKind: GroupWaitKind }
@@ -105,7 +105,7 @@ export const timelineHasEarlier = hasEarlier
 function itemOf(event: GroupEventView): TimelineItem | null {
   const base = { seq: event.seq, at: event.at }
   switch (event.type) {
-    case "message.posted": return { kind: "message", ...base, eventId: event.eventId, author: event.author, text: event.text, mentions: event.mentions, ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }), ...(event.attachments === undefined ? {} : { attachments: event.attachments }) }
+    case "message.posted": return { kind: "message", ...base, eventId: event.eventId, ...(event.redacted === true ? { redacted: true as const } : {}), author: event.author, text: event.text, mentions: event.mentions, ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }), ...(event.attachments === undefined ? {} : { attachments: event.attachments }) }
     case "turn.waiting": return { kind: "waiting", ...base, agent: event.agent, grantSeq: event.grantSeq, waitKind: event.kind }
     case "turn.ended": return event.outcome === "replied" ? null : { kind: "outcome", ...base, agent: event.agent, outcome: event.outcome, ...(event.reason === undefined ? {} : { reason: event.reason }), ...(event.detail === undefined ? {} : { detail: event.detail }) }
     case "group.created": return { kind: "notice", ...base, notice: { type: "created", name: event.name } }
@@ -114,7 +114,7 @@ function itemOf(event: GroupEventView): TimelineItem | null {
     case "member.removed": return { kind: "notice", ...base, notice: { type: "removed", member: event.member } }
     case "settings.changed": return event.name === undefined && event.routing === undefined && event.reason === undefined ? null : { kind: "notice", ...base, notice: { type: "settings", ...(event.name === undefined ? {} : { name: event.name }), ...(event.routing === undefined ? {} : { routing: event.routing }), ...(event.reason === undefined ? {} : { reason: event.reason }) } }
     case "pin.proposed": return { kind: "pin", ...base, pinId: event.pinId, text: event.text, proposer: event.proposer, sources: event.sources }
-    case "pin.added": case "pin.rejected": case "pin.removed": case "turn.granted": case "group.deleted": case "file.removed": case "other": return null
+    case "pin.added": case "pin.rejected": case "pin.removed": case "turn.granted": case "group.deleted": case "file.removed": case "people.changed": case "other": return null
   }
 }
 

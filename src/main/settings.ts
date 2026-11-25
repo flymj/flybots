@@ -47,6 +47,8 @@ export interface Settings {
   personId?: string
   /** Remove location and camera data from JPEG and PNG pictures before they are sent. Absent: on. */
   stripImageMetadata?: boolean
+  /** "Appear offline in groups": every engine is told to show this person as offline to the groups they are in. Absent: off. */
+  appearOffline?: boolean
   /** The names (never the pictures) of the images sent with a run, by run id: the engine does not return them, so history can say "[image: name]". Safe to lose. */
   runImageNames: Record<string, string[]>
 }
@@ -178,6 +180,7 @@ export function parseSettings(text: string | null): Settings {
   const a2aSharing = parseA2aSharing(record.a2aSharing)
   if (a2aSharing !== undefined) out.a2aSharing = a2aSharing
   if (typeof record.stripImageMetadata === "boolean") out.stripImageMetadata = record.stripImageMetadata
+  if (typeof record.appearOffline === "boolean") out.appearOffline = record.appearOffline
   if (typeof record.personId === "string" && PERSON_ID.test(record.personId)) out.personId = record.personId
   return out
 }
