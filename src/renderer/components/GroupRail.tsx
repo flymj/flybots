@@ -27,7 +27,7 @@ export const countLabel = (n: number): string => (n > 99 ? "99+" : String(n))
 export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin }: Props) {
   const availability = groupsAvailable(bots)
   const [menu, setMenu] = useState(false)
-  const joinable = bots.some((bot) => bot.capabilities.groupInvitations === true)
+  const joinable = bots.some((bot) => bot.capabilities?.groupInvitations === true)
   const empty = availability.kind === "enabled" && list.status === "ok" && list.rows.length === 0
   return (
     <section className="rail rail-groups" aria-label="Groups">

@@ -93,14 +93,14 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
         <label className="field"><span>Name</span><input type="text" value={name} maxLength={120} disabled={busy || blocked !== null} onChange={(event) => setName(event.target.value)} /></label>
         <button disabled={busy || blocked !== null || name.trim() === "" || name.trim() === detail.name}>Rename</button>
       </form>
-      {people !== undefined && detail.people.multiPerson && <GroupPeopleSection detail={detail} supported={people.supported} onInvite={people.onInvite} onLeft={people.onLeft} />}
-      {people !== undefined && !detail.people.multiPerson && (
+      {people !== undefined && detail.people?.multiPerson && <GroupPeopleSection detail={detail} supported={people.supported} onInvite={people.onInvite} onLeft={people.onLeft} />}
+      {people !== undefined && !detail.people?.multiPerson && (
         <p className="group-invite-line">
-          <button type="button" className="quiet" disabled={!people.supported || blocked !== null || detail.people.closed !== null || detail.people.myRole === "member"} title={!people.supported ? NO_PEOPLE_ENGINE : undefined} onClick={people.onInvite}>Invite someone…</button>
+          <button type="button" className="quiet" disabled={!people.supported || blocked !== null || detail.people?.closed !== null || detail.people?.myRole === "member"} title={!people.supported ? NO_PEOPLE_ENGINE : undefined} onClick={people.onInvite}>Invite someone…</button>
           {!people.supported && <span className="muted"> {engineWords(NO_PEOPLE_ENGINE)}</span>}
         </p>
       )}
-      <ul className="member-list" hidden={people !== undefined && detail.people.multiPerson}>
+      <ul className="member-list" hidden={people !== undefined && detail.people?.multiPerson}>
         {members.map((member, index) => member.kind === "agent" ? (
           <li key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} className="member-row">
             <AgentAvatar icon={iconOf(member.agent)} />
