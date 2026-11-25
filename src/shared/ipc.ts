@@ -309,6 +309,7 @@ export interface SettingsPatch {
   proxy?: ProxySettings
   a2aSharing?: A2aSharingPatch
   stripImageMetadata?: boolean
+  appearOffline?: boolean
 }
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
@@ -1019,7 +1020,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.settingsGet]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
-    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "stripImageMetadata"])
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "stripImageMetadata", "appearOffline"])
     const out: SettingsPatch = {}
     if (r.shortcut !== undefined) {
       const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
@@ -1030,6 +1031,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (r.dataDir !== undefined) out.dataDir = pathOrNull(r.dataDir, "dataDir", { absolute: true })
     if (r.launchAtLogin !== undefined) { if (typeof r.launchAtLogin !== "boolean") throw new IpcValidationError("launchAtLogin must be true or false"); out.launchAtLogin = r.launchAtLogin }
     if (r.stripImageMetadata !== undefined) { if (typeof r.stripImageMetadata !== "boolean") throw new IpcValidationError("stripImageMetadata must be true or false"); out.stripImageMetadata = r.stripImageMetadata }
+    if (r.appearOffline !== undefined) { if (typeof r.appearOffline !== "boolean") throw new IpcValidationError("appearOffline must be true or false"); out.appearOffline = r.appearOffline }
     if (r.proxy !== undefined) {
       const checked = checkProxySettings(r.proxy)
       if (!checked.ok) throw new IpcValidationError(checked.message)

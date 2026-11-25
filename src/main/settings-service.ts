@@ -19,6 +19,8 @@ export interface SettingsServiceDeps {
   defaultA2aSharingEnabled?: boolean
   listA2aInterfaces?: () => A2aInterfaceOption[]
   onProxyChanged?: (proxy: ProxySettings | undefined) => void
+  /** "Appear offline in groups" was changed: every engine is told now. */
+  onAppearOfflineChanged?: (value: boolean) => void
 }
 
 export class SettingsService {
@@ -28,6 +30,7 @@ export class SettingsService {
   readonly #defaultA2aSharingEnabled: boolean
   readonly #listA2aInterfaces: () => A2aInterfaceOption[]
   readonly #onProxyChanged: ((proxy: ProxySettings | undefined) => void) | undefined
+  readonly #onAppearOfflineChanged: ((value: boolean) => void) | undefined
 
   constructor(deps: SettingsServiceDeps) {
     this.#store = deps.store
@@ -36,6 +39,7 @@ export class SettingsService {
     this.#defaultA2aSharingEnabled = deps.defaultA2aSharingEnabled ?? false
     this.#listA2aInterfaces = deps.listA2aInterfaces ?? (() => [])
     this.#onProxyChanged = deps.onProxyChanged
+    this.#onAppearOfflineChanged = deps.onAppearOfflineChanged
   }
 
   view(): SettingsView {
@@ -51,6 +55,7 @@ export class SettingsService {
       launchAtLogin: this.#desktop.launchAtLogin(),
       proxy: settings.proxy ?? { mode: "system" },
       stripImageMetadata: settings.stripImageMetadata !== false,
+      appearOffline: settings.appearOffline === true,
       a2aSharing: {
         enabled: a2a?.enabled ?? this.#defaultA2aSharingEnabled,
         host: a2a?.host ?? null,
@@ -122,8 +127,10 @@ export class SettingsService {
       if (nextProxy !== undefined) raw.proxy = nextProxy
       if (nextA2a !== undefined) raw.a2aSharing = nextA2a
       if (patch.stripImageMetadata !== undefined) raw.stripImageMetadata = patch.stripImageMetadata
+      if (patch.appearOffline !== undefined) { if (patch.appearOffline) raw.appearOffline = true; else delete raw.appearOffline }
     })
     if (nextProxy !== undefined) this.#onProxyChanged?.(saved.proxy)
+    if (patch.appearOffline !== undefined) this.#onAppearOfflineChanged?.(patch.appearOffline)
     return this.view()
   }
 }

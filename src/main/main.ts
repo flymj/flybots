@@ -340,6 +340,9 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   const sink = sinkFor(contents)
   sinks.set(contents, sink)
   denyNavigation(contents, openExternal)
+  // The owner is here while a chat or quick window is focused or typed in: presence (online/away) for the groups with other people.
+  win.on("focus", () => core.presence.used())
+  contents.on("before-input-event", () => core.presence.used())
   // A closed or reloaded renderer stops the streams it was listening to.
   // A window that closes or reloads also drops its staged files and every file handle it was given.
   contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.attachments.windowClosed(sink) } })

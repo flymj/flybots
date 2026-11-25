@@ -103,6 +103,14 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
             </label>
             <p className="muted">Applies to JPEG and PNG pictures, sent in a group or to an Agent: where and with what a photo was taken (Exif, XMP, comments) is taken off, and the picture itself is not changed. GIF and WebP pictures, animated or not, and every other kind of file are sent as they are.</p>
           </section>
+          <section className="card form" aria-label="Presence in groups">
+            <p className="card-title">Groups with other people</p>
+            <label className="toggle">
+              <input type="checkbox" checked={view.appearOffline} disabled={busy} onChange={(event) => { void save({ appearOffline: event.target.checked }, event.target.checked ? "The people in your groups now see you as offline, and your Agents there do not answer." : "The people in your groups see you as online while you use Flybots.") }} />
+              <span>Appear offline in groups</span>
+            </label>
+            <p className="muted">While Flybots runs, the people in your groups see you as online when you used it in the last five minutes, and as away otherwise; quit it and you show as offline within a minute and a half. With this on you always show as offline, and a mention of one of your Agents there ends at once with “owner is offline” instead of running on your model.</p>
+          </section>
           <p className="muted">Keys of added bots: {view.keyStorage === "available" ? "stored encrypted by the system." : "this session has no secure storage, so keys cannot be saved."}</p>
           <section className="card form" aria-label="Input method">
             <p className="card-title">Input method</p>
