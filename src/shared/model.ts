@@ -629,7 +629,7 @@ export interface ModelChoiceView { id: string; label: string; isDefault: boolean
  * The models a new Agent can be given (`models.list`), or why this server cannot say. `listed` with no models: none was added yet.
  * `unsupported`: the server is older than the model list (Agent API capability `models`); a new Agent then gets the default model.
  */
-export type ModelListOutcome = { status: "listed"; models: ModelChoiceView[] } | { status: "unsupported"; reason: string }
+export type ModelListOutcome = { status: "listed"; models: ModelChoiceView[]; /** Only where the engine says (capability `modelExecutorState`): false while the executor has not read the model configuration that is current now (a run may wait or be refused `executor_model_pending`), true once it has. Absent: not known. */ executorCurrent?: boolean } | { status: "unsupported"; reason: string }
 /** `done`: the Agent now uses the chosen model (or follows the default again). `unchanged`: it already did; nothing was written. */
 export type AgentModelOutcome = { status: "done" } | { status: "unchanged" }
 /** `done`: the platform default model is now the chosen model. `unchanged`: it already was. */

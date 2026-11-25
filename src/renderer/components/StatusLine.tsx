@@ -1,4 +1,5 @@
 import type { AppStatus } from "../../shared/model.ts"
+import { MODEL_LOADING_DETAIL, MODEL_LOADING_TEXT } from "../state/models-loading.ts"
 import { describeStatus, shortcutNote } from "../state/status-text.ts"
 
 export function StatusLine({
@@ -7,6 +8,7 @@ export function StatusLine({
   onAddModel,
   hasConfiguredModels,
   onOpenModels,
+  modelLoading = false,
 }: {
   status: AppStatus | null
   onRetry(): void
@@ -16,6 +18,8 @@ export function StatusLine({
   hasConfiguredModels?: boolean | undefined
   /** Present when the user can jump directly to the Models view. */
   onOpenModels?: (() => void) | undefined
+  /** The engine says its executor has not read the new model yet (`GET /models` `executorCurrent`): said until it is true. */
+  modelLoading?: boolean | undefined
 }) {
   const line = describeStatus(status, { canAddModel: onAddModel !== undefined, ...(hasConfiguredModels === undefined ? {} : { hasConfiguredModels }) })
   const shortcut = shortcutNote(status)
@@ -25,6 +29,7 @@ export function StatusLine({
       <div className="status-body">
         <span className="status-text">{line.text}</span>
         {line.detail !== undefined && <span className="status-detail"> {line.detail}</span>}
+        {modelLoading && line.tone !== "bad" && <div className="status-model-loading" title={MODEL_LOADING_DETAIL}>{MODEL_LOADING_TEXT}</div>}
         {line.command !== undefined && <pre className="command">{line.command}</pre>}
         {shortcut !== null && <div className="status-shortcut">{shortcut}</div>}
       </div>

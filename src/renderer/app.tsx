@@ -34,6 +34,7 @@ import { useChanges } from "./hooks/use-changes.ts"
 import { useMcpOAuth } from "./hooks/use-mcp-oauth.ts"
 import { LOCAL_ENGINE_ID } from "../shared/groups.ts"
 import { useGroups } from "./hooks/use-groups.ts"
+import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./state/models-loading.ts"
 import { useQcaGroupTargets } from "./hooks/use-qca-group-targets.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
@@ -653,7 +654,7 @@ export function App() {
           void groups.create(newGroup.botId, payload).then((result) => { if (result.ok) setNewGroup(null); else dispatchNewGroup({ type: "failed", message: result.error.message }) })
         }} />}
       <AddModelDialogView state={addModel} />
-      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
+      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} modelLoading={bot?.kind === "voxloom" && agentModel.executorLoading} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
       <BuiltinIme />
     </div>
   )
@@ -662,5 +663,6 @@ function noticeText(error: IpcError): string {
   if (error.code === "conversation_busy") return "The Agent is still answering an earlier message. Your draft is still here."
   if (error.code === "steer_not_accepted" || error.code === "run_not_ready") return error.message
   if (error.code === "revision_conflict") return "The run changed in the meantime; try again."
+  if (error.code === MODEL_PENDING_CODE) return MODEL_PENDING_TEXT
   return `${error.message} (${error.code})`
 }

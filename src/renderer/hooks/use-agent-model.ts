@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { ModelChoiceView } from "../../shared/model.ts"
 import { FOLLOW_DEFAULT_VALUE, modelChangeText } from "../state/agent-model.ts"
+import { modelsLoading } from "../state/models-loading.ts"
 
 export function useAgentModel(options: { botId: string | null; enabled: boolean; agentRef: string | null; onChanged(): Promise<void>; afterPick?(info: { ref: string; model: string | null; choices: ModelChoiceView[] }): Promise<void> }) {
   const { botId, enabled, agentRef, onChanged, afterPick } = options
   const [choices, setChoices] = useState<ModelChoiceView[] | null>(null)
+  /** The engine says its executor has not read the current model configuration yet. */
+  const [executorLoading, setExecutorLoading] = useState(false)
   const [loading, setLoading] = useState(enabled && botId !== null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -24,6 +27,7 @@ export function useAgentModel(options: { botId: string | null; enabled: boolean;
     if (epoch.current !== seq) return null
     const listed = r.ok && r.value.status === "listed" ? r.value.models : null
     setChoices(listed)
+    setExecutorLoading(r.ok && modelsLoading(r.value))
     setLoading(false)
     return listed
   }, [botId, enabled])
@@ -38,6 +42,7 @@ export function useAgentModel(options: { botId: string | null; enabled: boolean;
       if (epoch.current !== seq) return
       const listed = r.ok && r.value.status === "listed" ? r.value.models : null
       setChoices(listed)
+      setExecutorLoading(r.ok && modelsLoading(r.value))
       setLoading(false)
       if (listed === null || listed.length > 0) return
       await new Promise((resolve) => setTimeout(resolve, 1_000))
@@ -61,5 +66,5 @@ export function useAgentModel(options: { botId: string | null; enabled: boolean;
     if (r.ok && afterPick !== undefined) await afterPick({ ref, model, choices: fresh ?? [] })
   }, [botId, onChanged, reload, afterPick])
 
-  return { choices, loading, busy, error, reload, waitForModels, pick }
+  return { choices, loading, executorLoading, busy, error, reload, waitForModels, pick }
 }

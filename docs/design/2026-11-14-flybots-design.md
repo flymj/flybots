@@ -556,6 +556,41 @@ turn's failures end it with `qca_offline | qca_failed | qca_egress_denied | qca_
   arrive, and a denied review ends the turn `qca_egress_denied` with the engine's detail. **Not verified:** a real Qoder account or cloud agent, the native confirmation dialog under Electron, the worker registering and
   the dialog listing it end to end in the running app, `qca_offline` against a real engine (heartbeat expiry).
 
+## Implementation notes (follow-ups of 2026-11-25: models honesty, house rules, e2e smoke, collaboration port)
+
+### Models honesty (`executorCurrent`)
+
+- **What the engine says.** With the `modelExecutorState` capability `GET /models` also carries `executorCurrent`: whether the executor that runs Agents has
+  read the model configuration that is current now. A model just added or chosen is listed at once; a run admitted before the flag is true waits for the
+  executor to be replaced, or, when running work holds it, is refused with the retryable reason `executor_model_pending` (a terminal event's `reasonCode`).
+  `models.changed` is published again when the flag flips.
+- **Main.** `ModelCatalog.list` reads `modelsState()` where the capability exists (one read: the list and the flag) and puts `executorCurrent` on
+  `ModelListOutcome` (`models.list`) only as a boolean; an engine without the capability, a host that does not supervise the executor (`null`) and an SDK
+  without the call leave it out.
+- **Page.** `state/models-loading.ts`. While the flag is `false` the status line adds "VoxLoom is loading the new model…" (its title says what that means)
+  and the Models page a note; both read it from the lists the page already reads, and those are read again on the `models` hint (`models.changed`), so
+  nothing polls: an engine with the account stream flips it on the event, one without keeps the existing settle reads (0.8 / 2 / 5 / 12 s) after a change.
+  A run that ended `executor_model_pending` shows "The engine is still loading the new model. Send again in a moment." instead of a generic failure
+  (`failure.ts`; the composer notice for a refusal carrying that code says the same); a group turn with that reason says it in words too.
+- **Verified:** `tests/models-honesty.test.tsx`, and `tests/integration-models.test.ts` against a real `voxloom up` (the flag is a boolean after a model is
+  added and turns true on its own). **Not verified:** the line under Electron, and the refusal itself against a real engine (it needs a run admitted
+  while a replacement waits for running work).
+
+### The e2e smoke script
+
+- **The bridge check.** `scripts/e2e-bridge.mts` (shared with `tests/e2e-bridge.test.ts`). The old check matched `/origin|token|key/` on the names of the
+  bridge's members and failed in quick ask on `rotateProviderKey` (the chat window's check already excepted it by name). Now every member must be a plain method
+  (a value or a getter on the bridge could carry an origin, token or key) and a method with one of the words in its name must be on a reviewed allowlist, each
+  with its reason (`rotateProviderKey`: it takes a key the user typed, it returns the provider list). A new method with such a name fails until it is read and added.
+  It cannot see a method with an innocent name that returns a credential: that is held by the typed IPC surface, where every answer is a projection.
+- **Cases that moved with the UI** (all updated to the new behaviour, none dropped): the views are in the "⋯ Navigation" menu (a closed `<details>`); the
+  Bots view is the Network page (the external A2A form is its folded "advanced" section, label "Add an A2A Agent"); "Import Agent…" opens a dialog whose
+  "Local .vxagent copy" tab leads to the native chooser; every Agent row carries its actions menu as a hidden `role=dialog` popover, so dialogs are counted as
+  `:visible`; there are two `+` buttons (Agents and Groups); the built-in input method's hint overlays part of the New Agent dialog, so the icon radio is
+  activated by its click event; the management switch was removed (the script asserts its absence). Added: the capability toggle reads "Skills n · MCP n ·
+  Routines n", the status line has no trailing "· Agent:", no approval dock while nothing waits, the Settings Engine card, the Groups rail with New group. **Not
+  covered by the script:** an approval in the dock (it needs a model that asks for one; unit-tested in `tests/approval-dock.test.tsx`).
+
 ## Implementation notes (credential file fields, placement of new Agents)
 
 Two engine features (VoxLoom `d3c6a654`, SDK 1.4.16; vendored again at SDK 1.4.17) and what Flybots does with them.

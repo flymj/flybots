@@ -1,6 +1,7 @@
 // Plain-words explanations of why a run did not finish, each with what the user can do.
 import type { Failure } from "./chat.ts"
 import type { EngineKind } from "../../shared/engine-words.ts"
+import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./models-loading.ts"
 
 /** The model fix command, in the wording `voxloom up` itself prints. */
 export function modelFixCommand(dataDir: string | null): string {
@@ -16,6 +17,9 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
     case "executor_unavailable":
     case "personal_executor_unavailable":
       return { title: "VoxLoom's executor is not connected.", fix: "Wait a moment and send again; if it persists, restart this app." }
+    // The executor has not read the new model configuration yet and its running work has not finished: nothing started, nothing is lost.
+    case MODEL_PENDING_CODE:
+      return { title: MODEL_PENDING_TEXT }
     default: break
   }
   const why = failure.reasonCode ?? (failure.code === "partial" ? "only a partial result came back" : failure.code === "stream_lost" ? "the event stream was lost" : failure.code === "not_started" ? "the run did not start" : failure.code)

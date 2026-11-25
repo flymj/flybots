@@ -54,7 +54,10 @@ suite(`Add a model against the real VoxLoom (${voxloomUnderTest(options)})`, () 
       const refused = bad(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "11111111-aaaa-bbbb-cccc-000000000001", name: "Scout", skills: [] }))
       expect(refused.code).toBe("default_model_unavailable")
       // ...and the model list says why: there is no model to choose (the dialog turns Create off and offers Add a model provider).
-      expect(ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))).toEqual({ status: "listed", models: [] })
+      const empty = ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))
+      expect(empty).toMatchObject({ status: "listed", models: [] })
+      // This engine (SDK 1.4.17+) says whether its executor has read the model configuration: the page may say "loading the new model" from it.
+      expect(typeof (empty as { executorCurrent?: unknown }).executorCurrent).toBe("boolean")
 
       // 2. The form comes from the server's own schema.
       const spec = ok<ModelSpecOutcome>(await main(CHANNELS.modelsSpec, { botId: "voxloom" }))
@@ -116,6 +119,9 @@ suite(`Add a model against the real VoxLoom (${voxloomUnderTest(options)})`, () 
       expect(models.status).toBe("listed")
       if (models.status !== "listed") return
       expect(models.models).toHaveLength(2)
+      // The executor reads the new model configuration when it is idle: the engine's own flag turns true (no timer of the app's decides it).
+      for (let i = 0; i < 100 && !(await (async () => { const again = ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" })); return again.status === "listed" && again.executorCurrent === true })()); i++) await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))).toMatchObject({ status: "listed", executorCurrent: true })
       expect(models.models.filter((m) => m.isDefault)).toHaveLength(1)
       expect(JSON.stringify(models)).not.toContain("127.0.0.1")
       expect(JSON.stringify(models)).not.toContain(KEY)
