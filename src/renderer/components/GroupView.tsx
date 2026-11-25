@@ -12,6 +12,7 @@ import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
 import { GroupWaitingDock } from "./GroupWaitingDock.tsx"
 import { useGroupWaiting } from "../hooks/use-group-waiting.ts"
+import { useGroupMemory } from "../hooks/use-group-memory.ts"
 import { GroupMembersPanel } from "./GroupMembersPanel.tsx"
 import { GroupTimeline } from "./GroupTimeline.tsx"
 import { GroupPinsPanel, PinDock, type PinActions } from "./GroupPins.tsx"
@@ -57,6 +58,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const qca = useQcaGroupTargets(showMembers)
   const links = useGroupLinks(showMembers)
   const place = view?.place
+  const groupMemory = useGroupMemory(detail?.botId ?? botId, detail?.groupId ?? null, showMembers)
   const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, tl.waits)
   const memory = detail?.memory
   const pinning = async (pinId: string, call: (() => Promise<IpcError | null>) | undefined, panel: boolean): Promise<void> => {
@@ -96,6 +98,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
           onMove={async (to) => (await api.moveGroup?.(to))?.message ?? null} onTakeOver={async (to) => (await api.takeOverGroup?.(to))?.message ?? null} onClose={() => setShowMembers(false)}
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
           onAdd={async (agent) => (await api.addAgent(agent))?.message ?? null} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
+          memory={{ state: groupMemory.state, setPolicy: (policy) => groupMemory.change({ policy }), setAgent: (agent, patch) => groupMemory.change({ agent, ...patch }), forget: groupMemory.forget }}
           onDelete={async () => { const error = await api.deleteGroup(); if (error === null) setShowMembers(false); return error?.message ?? null }} />
       )}
       {place !== undefined && place.away && (

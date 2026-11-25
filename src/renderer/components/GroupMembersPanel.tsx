@@ -7,6 +7,7 @@ import type { AgentView } from "../../shared/model.ts"
 import { addableAcross, addableRows, atMemberLimit, deleteWarning, managementProblem, moveTargets, qcaAddableRows, youExplanation, type AddableRow } from "../state/group-members.ts"
 import { agentNamer, routingWords } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { GroupMemorySection, type MemoryActions } from "./GroupMemorySection.tsx"
 
 interface Props {
   detail: GroupDetailView
@@ -32,6 +33,8 @@ interface Props {
   onAdd(agent: AgentTarget): Promise<string | null>
   onRemove(agent: AgentTarget): Promise<string | null>
   onDelete(): Promise<string | null>
+  /** The Memory section (group memory): absent where the caller has none. */
+  memory?: MemoryActions
   onClose(): void
 }
 
@@ -41,7 +44,7 @@ export function PresenceDot({ state }: { state: GroupPresenceState }) {
   return <span className={`presence presence-${state}`} role="img" aria-label={GROUP_PRESENCE_WORDS[state]} title={GROUP_PRESENCE_WORDS[state]}>●</span>
 }
 
-export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, onClose }: Props) {
+export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, memory, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -171,6 +174,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
         </select>
       </label>
       <p className="muted">A turn that needs your approval or your answer stays open this long. After that it ends and the Agent says so; you can ask again.</p>
+      {memory !== undefined && <GroupMemorySection detail={detail} memory={memory} blocked={blocked} />}
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       <div className="group-delete">
         {!confirming ? <button className="danger-quiet" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>Delete group…</button> : (

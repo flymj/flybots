@@ -345,3 +345,90 @@ describe("the Dream card: what it says", () => {
     ])
   })
 })
+
+// ---------------------------------------------------------------- the Memory section of the members panel
+
+import { setEngineKind } from "../src/shared/engine-words.ts"
+import type { GroupMemoryOverview } from "../src/shared/group-memory.ts"
+import { GroupMembersPanel } from "../src/renderer/components/GroupMembersPanel.tsx"
+import type { MemoryActions } from "../src/renderer/components/GroupMemorySection.tsx"
+import { emptyMemory, forgottenText, memoryProblem, memoryReducer, type MemoryState } from "../src/renderer/state/group-memory.ts"
+
+describe("the Memory section", () => {
+  const overview = (extra: Partial<GroupMemoryOverview> = {}): GroupMemoryOverview => ({ policy: "may_be_learnt", supported: true, agents: [
+    { agent: A1, name: "Builder", promote: "ask", onLeave: "archive_30d", supported: true },
+    { agent: A2, name: "Reviewer", promote: "never", onLeave: "purge", supported: true },
+  ], ...extra })
+  const memoryActions = (state: MemoryState): MemoryActions => ({ state, setPolicy: async () => null, setAgent: async () => null, forget: async () => ({ result: { notebook: true, candidates: 0, promoted: 0 } }) })
+  const panel = (d: GroupDetailView, memory?: MemoryActions) => renderToStaticMarkup(createElement(GroupMembersPanel, {
+    detail: d, agents: [agent("a1"), agent("a2")], iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop,
+    ...(memory === undefined ? {} : { memory }),
+  }))
+  const ready = (o: GroupMemoryOverview): MemoryState => ({ status: "ready", overview: o, error: null })
+
+  test("the group's policy in its two sentences, with the one in force chosen", () => {
+    const html = panel(detail(), memoryActions(ready(overview())))
+    expect(html).toContain("Memory</h3>")
+    expect(html).toContain("What is said here may be learnt by members&#x27; Agents")
+    expect(html).toContain("What is said here stays here")
+    expect(html).toMatch(/checked=""[^>]*\/><span><strong>May be learnt/u)
+    const stays = panel(detail(head({ policy: "stays_here" })), memoryActions(ready(overview({ policy: "stays_here" }))))
+    expect(stays).toMatch(/checked=""[^>]*\/><span><strong>Stays here/u)
+  })
+
+  test("each of YOUR Agents has its promote and on-leave choice in words, and a Forget", () => {
+    const html = panel(detail(), memoryActions(ready(overview())))
+    for (const label of ["Ask me", "Automatically for skills and facts", "Never", "Keep 30 days", "Delete"]) expect(html).toContain(label)
+    expect(html).toContain('<option value="ask" selected="">Ask me</option>')
+    expect(html).toContain('<option value="never" selected="">Never</option>')
+    expect(html).toContain('<option value="purge" selected="">Delete</option>')
+    expect(html).toContain("Forget what Builder learnt in this group…")
+    expect(html).toContain("Forget what Reviewer learnt in this group…")
+    expect(html).toContain("Nothing from this group is proposed to you.")
+  })
+
+  test("an Agent whose engine could not be asked says why instead of showing choices", () => {
+    const html = panel(detail(), memoryActions(ready(overview({ agents: [{ agent: A1, name: "Builder", promote: "ask", onLeave: "archive_30d", supported: true, error: "Office is not connected." }] }))))
+    expect(html).toContain("Office is not connected.")
+    expect(html).not.toContain("Builder: promote")
+    expect(html).not.toContain("Forget what Builder")
+  })
+
+  test("while it is read it says so; a failed read says what happened; no Agent of yours says that", () => {
+    expect(panel(detail(), memoryActions({ ...emptyMemory, status: "loading" }))).toContain("Reading what your Agents keep…")
+    expect(panel(detail(), memoryActions({ status: "failed", overview: null, error: "VoxLoom did not answer." }))).toContain("VoxLoom did not answer.")
+    expect(panel(detail(), memoryActions(ready(overview({ agents: [] }))))).toContain("None of your Agents is in this group")
+  })
+
+  test("an engine without group memory: the section says so in the words of the engine in use, and offers nothing", () => {
+    try {
+      setEngineKind("bundled")
+      const html = panel(detail(NO_MEMORY_HEAD), memoryActions(emptyMemory))
+      expect(html).toContain("This engine does not keep what Agents learn in groups apart yet.")
+      expect(html).toContain("install the latest Flybots")
+      expect(html).not.toContain("voxloom update")
+      expect(html).not.toContain("members-memory-policy")
+      expect(memoryProblem(detail(NO_MEMORY_HEAD))).toContain("install the latest Flybots")
+    } finally { setEngineKind("system") }
+    expect(memoryProblem(detail())).toBeNull()
+  })
+
+  test("a group whose home is away shows the policy but cannot change it", () => {
+    const away = detail(head(), { place: { ...here, viaHome: false, away: true, homeName: "Office", reason: "Office cannot be reached right now." } })
+    const html = panel(away, memoryActions(ready(overview())))
+    expect(html).toMatch(/<fieldset[^>]*disabled=""[^>]*>(?:(?!<\/fieldset>).)*members-memory-policy/u)
+    expect(html).toContain("The group&#x27;s setting waits for that machine.")
+  })
+
+  test("without the memory prop the panel is as before", () => { expect(panel(detail())).not.toContain("Memory</h3>") })
+
+  test("the reducer keeps what it had when a re-read fails; Forget says what it did", () => {
+    const loaded = memoryReducer(emptyMemory, { type: "loaded", overview: overview() })
+    expect(memoryReducer(loaded, { type: "failed", error: "x" })).toMatchObject({ status: "ready", error: "x", overview: loaded.overview })
+    expect(memoryReducer(loaded, { type: "loading" })).toBe(loaded)
+    expect(memoryReducer(emptyMemory, { type: "failed", error: "x" }).status).toBe("failed")
+    expect(forgottenText("Builder", { notebook: true, candidates: 2, promoted: 1 }, true)).toBe("Builder's notes about this group are gone; 2 things it had proposed to remember were dropped; 1 entry came out of its memory.")
+    expect(forgottenText("Builder", { notebook: false, candidates: 0, promoted: 0 }, true)).toBe("Builder had no notes about this group; nothing in its memory came from this group.")
+    expect(forgottenText("Builder", { notebook: true, candidates: 1, promoted: 0 }, false)).toBe("Builder's notes about this group are gone; 1 thing it had proposed to remember was dropped.")
+  })
+})
