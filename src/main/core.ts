@@ -24,7 +24,7 @@ import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
 import { fileImeAssets, noImeAssets } from "./ime-assets.ts"
 import { BotKeyStore } from "./key-store.ts"
 import { SettingsService } from "./settings-service.ts"
-import { memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
+import { MAX_RUN_IMAGE_RUNS, memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
 import { tmpdir } from "node:os"
@@ -212,6 +212,7 @@ export function createCore(options: CoreOptions): Core {
     ...(options.attachmentFiles === undefined ? {} : { files: options.attachmentFiles }), ...(options.imageCodec === undefined ? {} : { codec: options.imageCodec }),
     tempDir: options.attachmentsTempDir ?? join(tmpdir(), `flybots-open-${process.pid}`),
     stripMetadata: () => store.read().stripImageMetadata !== false,
+    runImageNames: { get: (runId) => store.read().runImageNames[runId], set: (runId, names) => { const current = store.read().runImageNames; store.update((raw) => { raw.runImageNames = Object.fromEntries([...Object.entries(current).filter(([id]) => id !== runId), [runId, names.slice(0, 8)]].slice(-MAX_RUN_IMAGE_RUNS)) }) } },
     ...(options.log === undefined ? {} : { log: options.log }),
   })
   const groupMemory = new GroupMemoryService({

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type DragEvent } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { LOCAL_ENGINE_ID, livesOnText, sameAgent, type GroupAuthorView, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
@@ -11,6 +11,7 @@ import { GroupComposer } from "./GroupComposer.tsx"
 import { Lightbox, type FileActions } from "./Attachments.tsx"
 import { NO_GROUP_FILES, type GroupAttachmentView } from "../../shared/attachments.ts"
 import { useStaging } from "../hooks/use-staging.ts"
+import { useDropZone } from "../hooks/use-drop-zone.ts"
 import type { FileNote } from "../state/attachments.ts"
 import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
@@ -46,7 +47,6 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const [pinBusy, setPinBusy] = useState<ReadonlySet<string>>(new Set())
   const [pinErrors, setPinErrors] = useState<Record<string, string>>({})
   const [pinPanelError, setPinPanelError] = useState<string | null>(null)
-  const [dragging, setDragging] = useState(false)
   const [lightbox, setLightbox] = useState<GroupAttachmentView | null>(null)
   const [fileBusy, setFileBusy] = useState<ReadonlySet<string>>(new Set())
   const [fileNote, setFileNote] = useState<FileNote | null>(null)
@@ -100,22 +100,11 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
     open: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.openAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "opened" ? `Opened ${r.value.name} with your system's app.` : null } : { ok: false, message: r.error.message } }) },
     remove: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.removeAttachment(handle); return r.ok ? { ok: true, text: r.value.note } : { ok: false, message: r.error.message } }) },
   }
-  const hasFiles = (event: DragEvent): boolean => Array.from(event.dataTransfer.types).includes("Files")
-  const dropHandlers = {
-    onDragEnter: (event: DragEvent) => { if (hasFiles(event)) { event.preventDefault(); setDragging(true) } },
-    onDragOver: (event: DragEvent) => { if (hasFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = filesSupported ? "copy" : "none" } },
-    onDragLeave: (event: DragEvent) => { if (!(event.currentTarget as Node).contains(event.relatedTarget as Node | null)) setDragging(false) },
-    onDrop: (event: DragEvent) => {
-      if (!hasFiles(event)) return
-      event.preventDefault(); setDragging(false)
-      if (filesSupported && gate.enabled) void staging.drop(Array.from(event.dataTransfer.files))
-      else setFileNote({ tone: "warn", text: filesSupported ? (gate.reason ?? "Files cannot be attached right now.") : engineWords(NO_GROUP_FILES) })
-    },
-  }
+  const drop = useDropZone(filesSupported && gate.enabled, (files) => { void staging.drop(files) }, () => setFileNote({ tone: "warn", text: filesSupported ? (gate.reason ?? "Files cannot be attached right now.") : engineWords(NO_GROUP_FILES) }))
   if (view === null && detailError !== null) return <p className="empty" role="alert">{detailError.message}</p>
   return (
-    <div className={`group-view${dragging ? " dragging" : ""}`} {...dropHandlers}>
-      {dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{filesSupported ? "Drop to attach to your message" : "This group cannot take files"}</span></div>}
+    <div className={`group-view${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
+      {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{filesSupported ? "Drop to attach to your message" : "This group cannot take files"}</span></div>}
       <header className="conversation-header group-header">
         <span className="group-glyph header-glyph" aria-hidden="true">#</span>
         <span className="title">{name}</span>

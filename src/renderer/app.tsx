@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type IpcError, type Result } from "../shared/model.ts"
-import { engineKind, setEngineKind } from "../shared/engine-words.ts"
+import { engineKind, engineWords, setEngineKind } from "../shared/engine-words.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
@@ -40,6 +40,9 @@ import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./state/models-loading.t
 import { useQcaGroupTargets } from "./hooks/use-qca-group-targets.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
+import { useStaging } from "./hooks/use-staging.ts"
+import { useDropZone } from "./hooks/use-drop-zone.ts"
+import { NO_RUN_IMAGES, type StagedView } from "../shared/attachments.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
 import { useAgentExchanges } from "./hooks/use-agent-exchanges.ts"
 import { agentPollMs, readsForHint } from "./state/account-refresh.ts"
@@ -468,11 +471,11 @@ export function App() {
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
-  const startMessage = async (text: string, target: OpenTarget): Promise<boolean> => {
+  const startMessage = async (text: string, target: OpenTarget, images: readonly StagedView[] = []): Promise<boolean> => {
     const { botId, conversationId, agent } = target
     const key = `local:${counter.current += 1}`
-    dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text } })
-    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId }))
+    dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text, images: images.map((image) => ({ name: image.name, ...(image.previewHandle === undefined ? {} : { previewHandle: image.previewHandle }) })) } })
+    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId, ...(images.length === 0 ? {} : { images: images.map((image) => image.handle) }) }))
     if (!r.ok) { dispatch({ type: "chat", conversationId, action: { type: "send_failed", key, error: r.error } }); return false }
     dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value } })
     if (botId === state.selectedBotId) void refreshConversations()
@@ -495,13 +498,17 @@ export function App() {
     await startMessage("连接验证，请只回复 QCA_READY。", target)
   }
 
-  const send = async (text: string): Promise<boolean> => {
+  const send = async (text: string, images: readonly StagedView[] = []): Promise<boolean> => {
     if (agent === null || conversationId === null || botId === null) return false
     const active = activeTurn(latest.current.chats[conversationId] ?? emptyChat)
     if (active === null) {
-      const request = bot?.kind === "voxloom" && botId === "voxloom" && agent.kind !== "a2a" ? qoderSetupRequest(text) : null
+      const request = bot?.kind === "voxloom" && botId === "voxloom" && agent.kind !== "a2a" && images.length === 0 ? qoderSetupRequest(text) : null
       if (request !== null) { setQoderError(null); setQoderRequest(request); return true }
-      return startMessage(text, { botId, conversationId, agent })
+      return startMessage(text, { botId, conversationId, agent }, images)
+    }
+    if (images.length > 0) {
+      chatDispatch({ type: "notice", error: { code: "run_busy", message: "Pictures can only go with a new message. Wait for the Agent to finish, or take the pictures off this one." } })
+      return false
     }
     if (active.status === "waiting_input") return actions.reply(active, text)
     if (active.status === "waiting_approval" || active.runId === null) {
@@ -529,6 +536,12 @@ export function App() {
   // An earlier conversation is read-only: the Agent is talked to in its one long-term conversation.
   const earlier = viewingEarlier(state)
   const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)
+  // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
+  const imagesOk = bot?.kind === "voxloom" && bot.capabilities?.runImages === true && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
+  const imagesReason = bot?.kind === "voxloom" && bot.capabilities?.runImages !== true && agent !== null && agent.kind !== "a2a" ? engineWords(NO_RUN_IMAGES) : null
+  const staging = useStaging(imagesOk ? `run:${conversationId}` : null)
+  const [pictureNote, setPictureNote] = useState<string | null>(null)
+  const drop = useDropZone(imagesOk && gate.enabled, (files) => { void staging.drop(files) }, () => setPictureNote(imagesOk ? gate.reason ?? "Pictures cannot be attached right now." : imagesReason ?? "Pictures can be attached to a conversation with an Agent on an engine that takes them."))
   const hint = setupHint(bot, state.onboarding, conversationId, agent?.name ?? null)
   const endSetup = (): void => {
     if (conversationId === null) return
@@ -588,7 +601,8 @@ export function App() {
           </nav>
         </details>
       </aside>
-      <main className="main">
+      <main className={`main${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
+        {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{imagesOk ? "Drop pictures to attach them" : "Pictures cannot be attached here"}</span></div>}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
@@ -640,7 +654,8 @@ export function App() {
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
-              <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
+              {pictureNote !== null && <p className="note warn" role="alert">{pictureNote} <button type="button" className="quiet" onClick={() => setPictureNote(null)}>Dismiss</button></p>}
+              <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </>)}
       </main>
       <BundleDialogs bundles={bundles} />

@@ -71,7 +71,8 @@ export interface AttachmentsOptions {
   chunkBytes?: number
   /** At least this long between two progress events of one file (the last one is always sent). */
   progressMs?: number
-  /** The first-bytes read for the executable check. */
+  /** The names of the pictures sent with each run, kept across restarts (the engine does not return them). */
+  runImageNames?: { get(runId: string): string[] | undefined; set(runId: string, names: string[]): void }
   log?: (message: string, error: unknown) => void
 }
 
@@ -145,6 +146,8 @@ export class Attachments {
   readonly #now: () => number
   readonly #files: AttachmentFiles
   readonly #codec: ImageCodec
+  /** The previews of the pictures sent with a run, for this session (their handles belong to the window that sent them). */
+  readonly #sent = new Map<string, Array<{ name: string; previewHandle?: string }>>()
 
   constructor(options: AttachmentsOptions) {
     this.#o = options
@@ -413,6 +416,20 @@ export class Attachments {
       // The previews stay (the bubble shows them for the session); only the staged files go.
       consume: () => { for (const item of items) this.#drop(item, false) },
     }
+  }
+
+  /** The pictures a run was started with: their previews for this session, their names for good. */
+  rememberRunImages(runId: string, previews: ReadonlyArray<{ name: string; previewHandle?: string }>): void {
+    if (previews.length === 0) return
+    this.#sent.set(runId, previews.map((item) => ({ ...item })))
+    while (this.#sent.size > 300) this.#sent.delete(this.#sent.keys().next().value!)
+    this.#o.runImageNames?.set(runId, previews.map((item) => item.name))
+  }
+  /** What is known of the pictures of a run: a preview handle where this window still holds the picture, else the name alone. */
+  recallRunImages(owner: object, runId: string): Array<{ name: string; previewHandle?: string }> | undefined {
+    const known = this.#sent.get(runId)
+    if (known !== undefined) return known.map((item) => ({ name: item.name, ...(item.previewHandle !== undefined && this.handles.getFor(owner, item.previewHandle) !== undefined ? { previewHandle: item.previewHandle } : {}) }))
+    return this.#o.runImageNames?.get(runId)?.map((name) => ({ name }))
   }
 
   // ---------------------------------------------------------------- groups: download, save, open, remove

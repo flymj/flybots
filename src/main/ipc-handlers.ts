@@ -460,9 +460,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_LIST, 0)
       try { return (await registry.call(botId, (backend) => backend.conversations({ limit: 200 }))).map(toConversationView) } catch (error) { throw honest(error, NO_LIST) }
     }),
-    [CHANNELS.conversationsRuns]: handler(CHANNELS.conversationsRuns, async ({ botId, conversationId }) => {
+    [CHANNELS.conversationsRuns]: handler(CHANNELS.conversationsRuns, async ({ botId, conversationId }, { sink }) => {
       const features = await registry.features(botId)
-      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: isA2a(botId) ? A2A_PAGE : 200 }))).runs.map((turn) => toTurnView(turn, features)) } catch (error) {
+      // The engine does not return the pictures of a run: what this app sent is named again (a preview while this window still holds it, else the name).
+      const withImages = (turn: ReturnType<typeof toTurnView>): ReturnType<typeof toTurnView> => { const images = deps.attachments?.recallRunImages(sink, turn.run.runId); return images === undefined ? turn : { ...turn, images } }
+      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: isA2a(botId) ? A2A_PAGE : 200 }))).runs.map((turn) => withImages(toTurnView(turn, features))) } catch (error) {
         // A conversation that has no run yet does not exist on the server; for the UI it is simply empty.
         if ((error as { code?: unknown } | null)?.code === "not_found") return []
         throw honest(error, "This bot cannot list the earlier runs of a conversation.")
@@ -505,6 +507,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         throw error
       }
       pictures?.consume()
+      if (pictures !== null) deps.attachments?.rememberRunImages(run.runId, pictures.previews)
       return { ...run, onboarding: attached, ...(pictures === null ? {} : { images: pictures.previews }) }
     }),
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),

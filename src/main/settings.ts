@@ -47,6 +47,8 @@ export interface Settings {
   personId?: string
   /** Remove location and camera data from JPEG and PNG pictures before they are sent. Absent: on. */
   stripImageMetadata?: boolean
+  /** The names (never the pictures) of the images sent with a run, by run id: the engine does not return them, so history can say "[image: name]". Safe to lose. */
+  runImageNames: Record<string, string[]>
 }
 
 /** The shape the engine accepts for a person id (`[A-Za-z0-9_-]{8,64}`). */
@@ -58,6 +60,7 @@ export const MAX_SERVERS = 8
 export const MAX_MANAGEMENT_OFF = 200
 export const MAX_ONBOARDING = 50
 export const MAX_AGENT_ICONS = 500
+export const MAX_RUN_IMAGE_RUNS = 300
 export const emptyQuickPrefs = (): QuickPrefs => ({ selection: null, conversations: {} })
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
@@ -121,6 +124,16 @@ function parseAgentIcons(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(value).filter(([key, icon]) => key.length <= 400 && isAgentIcon(icon)).slice(-MAX_AGENT_ICONS)) as Record<string, string>
 }
 
+function parseRunImageNames(value: unknown): Record<string, string[]> {
+  if (!isRecord(value)) return {}
+  const entries = Object.entries(value).flatMap(([runId, names]): Array<[string, string[]]> => {
+    if (runId.length > 128 || !OPAQUE_ID.test(runId) || !Array.isArray(names)) return []
+    const list = names.filter((name): name is string => typeof name === "string" && name.length > 0 && name.length <= 255 && !/[\u0000-\u001f\u007f]/u.test(name)).slice(0, 8)
+    return list.length === 0 ? [] : [[runId, list]]
+  })
+  return Object.fromEntries(entries.slice(-MAX_RUN_IMAGE_RUNS))
+}
+
 function parseCollabGrant(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
 }
@@ -154,7 +167,7 @@ export function parseSettings(text: string | null): Settings {
       }
     }
   }
-  const out: Settings = { servers: parseServers(record.servers), sshAgentCards, bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons) }
+  const out: Settings = { servers: parseServers(record.servers), sshAgentCards, bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
   const collabGrantAt = parseCollabGrant(record.collabGrantAt)
   if (collabGrantAt !== undefined) out.collabGrantAt = collabGrantAt
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()

@@ -456,11 +456,13 @@ export type RunStartView = RunViewModel & {
   /** Main attached the setup-interview note to this run (the conversation is in setup mode and the run asks for management). */
   onboarding: boolean
   /** The pictures main sent with this run, for the user's bubble (a preview handle each; the engine does not return them later). */
-  images?: Array<{ name: string; previewHandle?: string }>
+  images?: RunImageView[]
 }
 
 export interface ChatProgressNote { id: string; at: number; text: string }
-export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[]; steers?: ChatProgressNote[] }
+/** A picture sent with a run: its name, and a preview handle while this window still holds it (the engine does not return pictures: later, only the name is known). */
+export interface RunImageView { name: string; previewHandle?: string }
+export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[] }
 
 export interface AgentExchangeView {
   id: string

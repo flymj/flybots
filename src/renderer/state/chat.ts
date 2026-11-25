@@ -1,5 +1,5 @@
 // State of one conversation's chat and its transitions, as pure functions (tested without a DOM).
-import type { IpcError, LoggedRunEvent, RunActivityView, RunViewModel, TurnView } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, RunActivityView, RunImageView, RunViewModel, TurnView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
 import { applyActivityPage, markUnreadable, noActivity, type TurnActivity } from "./activity.ts"
 import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, visibleCommits, type AnswerState, type CommittedBlock, type PendingBody } from "./answer-stream.ts"
@@ -29,6 +29,8 @@ export interface Turn {
   key: string
   runId: string | null
   input: string
+  /** Pictures sent with this message (their previews while this window holds them, else only their names: the engine does not return them). */
+  images?: readonly RunImageView[]
   answer: AnswerState
   status: TurnStatus
   /** A quiet one-line phase ("Writing the reply…"), shown while the run is working. */
@@ -57,7 +59,7 @@ export const emptyChat: ChatState = { turns: [], notice: null }
 
 export type ChatAction =
   | { type: "history"; turns: readonly TurnView[] }
-  | { type: "sending"; key: string; input: string }
+  | { type: "sending"; key: string; input: string; images?: readonly RunImageView[] }
   | { type: "started"; key: string; run: RunViewModel }
   | { type: "send_failed"; key: string; error: IpcError }
   | { type: "event"; runId: string; event: LoggedRunEvent }
@@ -98,6 +100,7 @@ function fromView(turn: TurnView): Turn {
   const answer = isTerminalTurn(status) && turn.run.resultText ? applyCommit(progress, "result", turn.run.resultText, false, turn.run.completedAt) : progress
   return {
     ...blank(`run:${turn.run.runId}`, turn.input), runId: turn.run.runId, answer, status, run: turn.run,
+    ...(turn.images === undefined || turn.images.length === 0 ? {} : { images: turn.images }),
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
     failure: status === "failed" ? { code: "failed" } : null,
     streamEnded: isTerminalTurn(status),
@@ -219,7 +222,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       })
       return { notice: state.notice, turns: [...loaded, ...local] }
     }
-    case "sending": return { ...state, notice: null, turns: [...state.turns, blank(action.key, action.input)] }
+    case "sending": return { ...state, notice: null, turns: [...state.turns, { ...blank(action.key, action.input), ...(action.images === undefined || action.images.length === 0 ? {} : { images: action.images }) }] }
     case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId }, action.run))
     case "continued": {
       const closed = chatReducer(state, { type: "reconciled", run: action.previous })

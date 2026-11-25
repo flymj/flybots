@@ -540,3 +540,11 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .usage-fill { height: 100%; background: var(--accent); min-width: 2px; }
 .usage-fill.nearly-full { background: var(--warn); }
 .usage-words { margin: 3px 0 0; font-size: 12.5px; }
+
+/* ---- pictures sent with a message in an Agent's own conversation */
+.main { position: relative; }
+.turn-images { align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 85%; margin-left: auto; }
+.turn-images-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.turn-image { display: block; width: 120px; height: 120px; border-radius: 8px; overflow: hidden; background: var(--user); }
+.turn-image-name { margin: 0; padding: 2px 8px; font-size: 12.5px; overflow-wrap: anywhere; }
+.turn-images-note { margin: 0; font-size: 12px; text-align: right; }
