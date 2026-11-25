@@ -17,7 +17,9 @@ model, the IPC surface or how credentials are held.
   with `fields`): a secret the user types there exists in that page until
   submit, goes to the main process once over the one submit channel only that
   window is served, and is never stored, logged, echoed or sent to any other
-  window.
+  window. A field of kind `file` (a credential
+  file) may instead be filled from a file the user picks in a native dialog: the main process reads it (at most 64 KiB, UTF-8 text only), holds
+  it in that one pending request under the same lifetime and rules, and tells the page only its name and size.
 - The app never embeds or imports VoxLoom source. It starts the `voxloom`
   binary (`voxloom up --exit-with-parent --json`) and stops only a sidecar it started itself. The VoxLoom bundled in
   the package is always the one in use: it is started in Flybots' own data directory (`<userData>/voxloom`, unless the

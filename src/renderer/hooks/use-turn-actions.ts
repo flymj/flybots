@@ -1,5 +1,5 @@
 import { useState } from "react"
-import type { IpcError, Result } from "../../shared/model.ts"
+import type { IpcError, PlacedView, Result } from "../../shared/model.ts"
 import type { TurnActions } from "../components/Chat.tsx"
 import type { ChatAction, ChatState, Turn } from "../state/chat.ts"
 import { isTerminalTurn } from "../state/chat.ts"
@@ -12,6 +12,8 @@ export function useTurnActions(options: {
   reload?(): void
   /** Quick ask has no approval card: it hands the conversation to the chat window instead. */
   openInFlybots?(): void
+  /** "Create on <machine>" created an Agent on another machine: the app selects it and opens its setup conversation. */
+  onPlaced?(placed: PlacedView): void
 }): { actions: TurnActions; busyKeys: ReadonlySet<string>; cancel(chat: ChatState): void; refuse(error: IpcError): void } {
   const { botId, conversationId, dispatchChat } = options
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set())
@@ -40,13 +42,13 @@ export function useTurnActions(options: {
       return true
     }),
     loadApprovals: (turn) => { void fresh(turn) },
-    decide: (turn, approvalId, decision) => withBusy(turn, async () => {
+    decide: (turn, approvalId, decision, where) => withBusy(turn, async () => {
       const view = await fresh(turn)
       if (view === null || !view.ok || botId === null) return { consoleOnly: false }
       // A host approval (the Agent's own configuration, a held write-tier tool) carries its own CAS revision; the others use the run's.
       const item = view.value.approvals.find((candidate) => candidate.approvalId === approvalId)
-      const r = await window.flybots.approve(botId, view.value.runId, approvalId, { expectedRevision: item?.revision ?? view.value.revision, decision })
-      if (r.ok) { dispatchChat({ type: "run", run: r.value }); return { consoleOnly: false } }
+      const r = await window.flybots.approve(botId, view.value.runId, approvalId, { expectedRevision: item?.revision ?? view.value.revision, decision, ...(where === undefined ? {} : { where }) })
+      if (r.ok) { dispatchChat({ type: "run", run: r.value }); if (r.value.placed !== undefined) options.onPlaced?.(r.value.placed); return { consoleOnly: false } }
       if (r.error.code === "confirmation_required") return { consoleOnly: true }
       refuse(r.error)
       return { consoleOnly: false }

@@ -442,3 +442,8 @@ span.header-icon { border: 1px solid transparent; }
 button.danger-quiet { color: var(--bad); background: none; border-color: transparent; }
 .group-timeline > .group-notice { margin: -3px 0; line-height: 1.35; }
 @media (max-width: 860px) { .group-routing { display: none; } .group-members-toggle { margin-left: auto; } }
+
+/* The secure-input window's credential file field (design F5/file): monospace, optionally masked, never spell-checked. */
+.field textarea.secret-file-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; white-space: pre; resize: vertical; min-height: 7em; }
+.field textarea.secret-file-text.masked { -webkit-text-security: disc; }
+.file-loaded { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

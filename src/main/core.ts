@@ -10,6 +10,7 @@ import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.t
 import { GroupsService, type GroupsOptions } from "./groups.ts"
 import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
+import { machinesOf, resolvePlacement } from "./placement.ts"
 import { ServersService } from "./servers.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
@@ -42,6 +43,8 @@ export interface CoreOptions {
   a2aFiles?: A2aFiles
   bundles?: Pick<BundleServiceOptions, "clock" | "ttlMs" | "maxBytes" | "newHandle">
   desktop?: DesktopHooks
+  /** The native open dialog (over the secure-input window) and bounded read for `file` fields; absent: such a field is filled by pasting only. */
+  secureFiles?: Pick<BundleFiles, "chooseOpenPath" | "read">
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
   imeAssetsDir?: string
   /** Default A2A sharing state when unset in settings.json (packaged builds default true). */
@@ -98,6 +101,8 @@ export function createCore(options: CoreOptions): Core {
   const runs = new Runs(registry, options.runs)
   const store = new SettingsStore(options.settingsIo ?? memorySettingsIo())
   const grants = collabGrants(store)
+  // How a proposed Agent's `placement` name reads: against the machines Flybots runs bots on (this computer, and the servers the user added).
+  registry.placements = (onBotId, raw) => resolvePlacement(raw, onBotId, machinesOf(store.read().servers))
   const keyStore = options.keyStore ?? new BotKeyStore("/nonexistent/bot-keys.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("unavailable") }, decryptString: () => { throw new Error("unavailable") } })
   const desktop = options.desktop ?? noDesktop
   const a2a = options.a2a ?? {}
@@ -127,6 +132,7 @@ export function createCore(options: CoreOptions): Core {
     registry, ...(options.log === undefined ? {} : { log: options.log }),
     shell: { show: () => desktop.showSecureInput(), close: () => desktop.closeSecureInput(), ended: (view) => desktop.secureEnded(view) },
     afterModelAdded: (botId) => models.afterApplied(botId),
+    ...(options.secureFiles === undefined ? {} : { files: options.secureFiles }),
   })
   const a2aTransfer = new A2aTransferService({
     registry, sidecar, keys, bots, clipboard,

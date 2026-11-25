@@ -55,10 +55,10 @@ class ModelBackend extends FakeCreationBackend {
   }
 }
 
-function setup(backend: ModelBackend = new ModelBackend(), sidecarOptions: Parameters<typeof fakeSidecar>[0] = {}, opts: { logs?: string[] } = {}) {
+function setup(backend: ModelBackend = new ModelBackend(), sidecarOptions: Parameters<typeof fakeSidecar>[0] = {}, opts: { logs?: string[]; files?: NonNullable<Parameters<typeof secureDeps>[2]>["files"]; clock?: NonNullable<Parameters<typeof secureDeps>[2]>["clock"] } = {}) {
   const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
   const sidecar = fakeSidecar(sidecarOptions)
-  const deps = secureDeps(registry, sidecar, { log: (message, error) => { opts.logs?.push(`${message} ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`) } })
+  const deps = secureDeps(registry, sidecar, { log: (message, error) => { opts.logs?.push(`${message} ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`) }, ...(opts.files === undefined ? {} : { files: opts.files }), ...(opts.clock === undefined ? {} : { clock: opts.clock }) })
   const store = new SettingsStore(memorySettingsIo())
   const runs = new Runs(registry)
   const keyStore = new BotKeyStore("/nonexistent/k.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("x") }, decryptString: () => { throw new Error("x") } })
@@ -75,18 +75,18 @@ const ADD = { botId: "voxloom", values: { providerId: "local", label: "Local", b
 
 describe("validators and per-window channel lists", () => {
   test("the secure-input channels are served to the secure window only; the others cannot reach them", () => {
-    for (const channel of [CHANNELS.secureRequest, CHANNELS.secureSubmit, CHANNELS.secureCancel]) expect(CHANNEL_SURFACES[channel]).toEqual(["secure"])
+    for (const channel of [CHANNELS.secureRequest, CHANNELS.secureSubmit, CHANNELS.secureCancel, CHANNELS.secureChooseFile, CHANNELS.secureClearFile]) expect(CHANNEL_SURFACES[channel]).toEqual(["secure"])
     for (const channel of [CHANNELS.modelsSpec, CHANNELS.modelsAdd, CHANNELS.secureOpen]) expect(CHANNEL_SURFACES[channel]).toEqual(["main"])
     // The secure window gets nothing else, and no other channel is served to it.
     const served = (Object.values(CHANNELS) as InvokeChannel[]).filter((channel) => CHANNEL_SURFACES[channel].includes("secure"))
-    expect(served.sort()).toEqual([CHANNELS.secureCancel, CHANNELS.secureRequest, CHANNELS.secureSubmit].sort())
+    expect(served.sort()).toEqual([CHANNELS.secureCancel, CHANNELS.secureChooseFile, CHANNELS.secureClearFile, CHANNELS.secureRequest, CHANNELS.secureSubmit].sort())
     for (const channel of served) { expect(CHANNEL_SURFACES[channel]).not.toContain("main"); expect(CHANNEL_SURFACES[channel]).not.toContain("quick") }
   })
   test("the handlers refuse the secure channels from the chat and quick-ask windows, and the chat channels from the secure window", async () => {
     const s = setup()
     const id = "a".repeat(32)
     for (const surface of ["main", "quick"] as Surface[]) {
-      for (const [channel, payload] of [[CHANNELS.secureSubmit, { requestId: id, values: { apiKey: SECRET } }], [CHANNELS.secureRequest, undefined], [CHANNELS.secureCancel, { requestId: id }]] as const) {
+      for (const [channel, payload] of [[CHANNELS.secureSubmit, { requestId: id, values: { apiKey: SECRET } }], [CHANNELS.secureRequest, undefined], [CHANNELS.secureCancel, { requestId: id }], [CHANNELS.secureChooseFile, { requestId: id, field: "file:key" }], [CHANNELS.secureClearFile, { requestId: id, field: "file:key" }]] as const) {
         expect(failure(await s.call(channel, payload, surface)).code).toBe("not_granted")
       }
     }
@@ -99,7 +99,7 @@ describe("validators and per-window channel lists", () => {
   test("secure.submit validates ids and values, and its errors never contain a value", () => {
     const id = "b".repeat(32)
     expect(parsers[CHANNELS.secureSubmit]({ requestId: id, values: { apiKey: SECRET } })).toEqual({ requestId: id, values: { apiKey: SECRET } })
-    for (const bad of [{ requestId: "x", values: { apiKey: SECRET } }, { requestId: id, values: {} }, { requestId: id, values: { apiKey: "" } }, { requestId: id, values: { apiKey: "   " } }, { requestId: id, values: { apiKey: 5 } }, { requestId: id, values: { "bad name": SECRET } }, { requestId: id, values: { apiKey: SECRET.repeat(SECRET_VALUE_MAX) } }, { requestId: id, values: { apiKey: SECRET }, extra: 1 }]) {
+    for (const bad of [{ requestId: "x", values: { apiKey: SECRET } }, { requestId: id, values: { apiKey: "" } }, { requestId: id, values: { apiKey: "   " } }, { requestId: id, values: { apiKey: 5 } }, { requestId: id, values: { "bad name": SECRET } }, { requestId: id, values: { apiKey: SECRET.repeat(SECRET_VALUE_MAX) } }, { requestId: id, values: { apiKey: SECRET }, extra: 1 }]) {
       let message = ""
       try { parsers[CHANNELS.secureSubmit](bad) } catch (error) { expect(error).toBeInstanceOf(IpcValidationError); message = (error as Error).message }
       expect(message).not.toBe("")
@@ -439,5 +439,253 @@ describe("multi-field dynamic secret inputs (env:* and header:*, up to 8 fields)
     for (const badName of ["__proto__", "constructor", "bad name", "env:", "header:", "env:bad-name"]) {
       expect(() => parsers[CHANNELS.secureSubmit]({ requestId: "a".repeat(32), values: { [badName]: "secret-123" } })).toThrow(IpcValidationError)
     }
+  })
+})
+
+// ---------------------------------------------------------------- file fields (a credential file read by the MAIN process)
+
+describe("file fields: validators and channel lists", () => {
+  const id = "c".repeat(32)
+  test("file: field names are valid; values are limited by BYTES for a file field and by characters for the others; an empty values object is allowed", () => {
+    const parse = (values: unknown) => parsers[CHANNELS.secureSubmit]({ requestId: id, values })
+    expect(parse({})).toEqual({ requestId: id, values: {} })
+    expect(parse({ "file:cert.pem": "-----BEGIN-----\nabc\n-----END-----\n" })).toBeTruthy()
+    // 20 000 characters of 3 bytes each = 60 000 bytes (fits); 22 000 = 66 000 bytes (over 64 KiB) although far under no character limit.
+    expect(() => parse({ "file:k": "中".repeat(20_000) })).not.toThrow()
+    expect(() => parse({ "file:k": "中".repeat(22_000) })).toThrow(IpcValidationError)
+    expect(() => parse({ "file:k": "a".repeat(65_536) })).not.toThrow()
+    expect(() => parse({ "file:k": "a".repeat(65_537) })).toThrow(IpcValidationError)
+    expect(() => parse({ apiKey: "a".repeat(SECRET_VALUE_MAX + 1) })).toThrow(IpcValidationError)
+    expect(() => parse({ "file:k": `a\0b` })).toThrow(IpcValidationError)
+    for (const name of ["file:", "file:a b", "file:../x", `file:${"a".repeat(65)}`]) expect(() => parse({ [name]: "x" })).toThrow(IpcValidationError)
+    let message = ""
+    try { parse({ "file:k": `${SECRET}\0` }) } catch (error) { message = (error as Error).message }
+    expect(message).not.toBe("")
+    expect(message).not.toContain(SECRET)
+  })
+  test("secure.chooseFile and secure.clearFile name one request and one file: field, nothing else", () => {
+    for (const channel of [CHANNELS.secureChooseFile, CHANNELS.secureClearFile] as const) {
+      expect(parsers[channel]({ requestId: id, field: "file:cert" })).toEqual({ requestId: id, field: "file:cert" })
+      for (const bad of [{ requestId: id, field: "apiKey" }, { requestId: id, field: "env:X" }, { requestId: id }, { requestId: "x", field: "file:a" }, { requestId: id, field: "file:a", path: "/etc/passwd" }]) expect(() => parsers[channel](bad)).toThrow(IpcValidationError)
+    }
+  })
+})
+
+describe("file fields: the secure-input service with a fake file dialog", () => {
+  const CERT = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC-CANARY-LINE-ONE\nsecond-CANARY-line-two-xyz\n-----END PRIVATE KEY-----\n"
+  const FILE_FIELD = { name: "file:cert", label: "密钥文件 cert", secret: true as const, kind: "file" as const }
+  const fileChange = (partial: Partial<ChangeInfo> = {}): ChangeInfo => changeInfo({
+    changeId: "f1", origin: "model", tool: "add_stdio_mcp_server", summary: "Add MCP server tool-x", digest: "df1",
+    items: [{ key: "serverId", field: "serverId", label: "Server", action: "add", before: "", after: "tool-x" }],
+    fields: [FILE_FIELD, { name: "env:TOKEN", label: "环境变量 TOKEN", secret: true }], expiresAt: Date.now() + 600_000, ...partial,
+  })
+  /** A fake dialog: the next `choose()` answers with what the test scripted. */
+  function dialog(script: { path: string | null; read?: ReturnType<typeof readOk> | { ok: false; reason: "too_large"; size: number } | { ok: false; reason: "not_a_file" } }[]) {
+    const state = { choose: 0, reads: [] as Array<{ path: string; max: number }> }
+    return { state, files: {
+      chooseOpenPath: async () => script[state.choose++]?.path ?? null,
+      read: (path: string, max: number) => { state.reads.push({ path, max }); return (script[state.choose - 1]?.read ?? readOk(CERT)) as never },
+    } }
+  }
+  const readOk = (text: string | Uint8Array) => ({ ok: true as const, bytes: typeof text === "string" ? new TextEncoder().encode(text) : text })
+  async function opened(files: ReturnType<typeof dialog>["files"], extra: Parameters<typeof setup>[2] = {}) {
+    const s = setup(new ModelBackend(), {}, { files, ...extra })
+    s.backend.add(fileChange())
+    expect(value<unknown>(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "f1" }))).toEqual({ status: "opened" })
+    return { s, id: s.secure.view()!.requestId }
+  }
+  const choose = (s: Awaited<ReturnType<typeof opened>>["s"], id: string, field = "file:cert") => s.call(CHANNELS.secureChooseFile, { requestId: id, field }, SECURE)
+
+  test("the chat window sees a file field's name, label and kind, never content; the secure window's view marks it loaded by name and size only", async () => {
+    const d = dialog([{ path: "/home/me/secrets/cert.pem" }])
+    const { s, id } = await opened(d.files)
+    const chatView = value<ChangeView>(await s.call(CHANNELS.changesGet, { botId: "voxloom", changeId: "f1" }))
+    expect(chatView.fields).toEqual([{ name: "file:cert", label: "密钥文件 cert", secret: true, kind: "file" }, { name: "env:TOKEN", label: "环境变量 TOKEN", secret: true }])
+    const first = value<SecureRequestView>(await s.call(CHANNELS.secureRequest, undefined, SECURE))
+    expect(first.fields[0]).toMatchObject({ name: "file:cert", kind: "file" })
+    expect(first.loaded).toBeUndefined()
+    const outcome = value<{ status: string; name: string; bytes: number }>(await choose(s, id))
+    expect(outcome).toEqual({ status: "loaded", name: "cert.pem", bytes: new TextEncoder().encode(CERT).length })
+    expect(d.state.reads).toEqual([{ path: "/home/me/secrets/cert.pem", max: 65_536 }])
+    const after = value<SecureRequestView>(await s.call(CHANNELS.secureRequest, undefined, SECURE))
+    expect(after.loaded).toEqual({ "file:cert": { name: "cert.pem", bytes: outcome.bytes } })
+    const shown = JSON.stringify([outcome, after, chatView])
+    expect(shown).not.toContain("CANARY")
+    expect(shown).not.toContain("/home/me")
+  })
+  test("submit merges the main-held content with the typed values; one value per field; the content is dropped afterwards", async () => {
+    const { s, id } = await opened(dialog([{ path: "/x/cert.pem" }]).files)
+    await choose(s, id)
+    expect(value<unknown>(await s.call(CHANNELS.secureSubmit, { requestId: id, values: { "env:TOKEN": "tok-1" } }, SECURE))).toEqual({ status: "done" })
+    expect(s.backend.decidedFields).toEqual([{ "env:TOKEN": "tok-1", "file:cert": CERT }])
+    expect(s.secure.view()).toBeNull()
+    // A new request for the same Change starts empty: nothing was kept.
+    s.backend.add(fileChange({ changeId: "f2", digest: "df2" }))
+    value(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "f2" }))
+    expect(s.secure.view()!.loaded).toBeUndefined()
+  })
+  test("text pasted into a file field works as before; pasting AND loading a file for the same field is refused by name; a file field left empty is named", async () => {
+    const { s, id } = await opened(dialog([{ path: "/x/cert.pem" }]).files)
+    expect(failure(await s.call(CHANNELS.secureSubmit, { requestId: id, values: { "env:TOKEN": "t" } }, SECURE)).message).toBe("Fill in: file:cert.")
+    expect(failure(await s.call(CHANNELS.secureSubmit, { requestId: id, values: {} }, SECURE)).message).toBe("Fill in: file:cert, env:TOKEN.")
+    await choose(s, id)
+    const both = failure(await s.call(CHANNELS.secureSubmit, { requestId: id, values: { "env:TOKEN": "t", "file:cert": "pasted\nlines\n" } }, SECURE))
+    expect(both.message).toBe("file:cert: use either the pasted text or the chosen file, not both.")
+    expect(s.backend.decidedFields).toEqual([])
+    value(await s.call(CHANNELS.secureClearFile, { requestId: id, field: "file:cert" }, SECURE))
+    expect(s.secure.view()!.loaded).toBeUndefined()
+    expect(value<unknown>(await s.call(CHANNELS.secureSubmit, { requestId: id, values: { "env:TOKEN": "t", "file:cert": "pasted\nlines\n" } }, SECURE))).toEqual({ status: "done" })
+    expect(s.backend.decidedFields).toEqual([{ "env:TOKEN": "t", "file:cert": "pasted\nlines\n" }])
+  })
+  test("a file that is cancelled, too large, binary, not UTF-8, empty or unreadable loads nothing and says why", async () => {
+    const d = dialog([
+      { path: null },
+      { path: "/x/big", read: { ok: false, reason: "too_large", size: 70_000 } },
+      { path: "/x/bin", read: readOk(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1, 2])) },
+      { path: "/x/latin1", read: readOk(new Uint8Array([0x63, 0xe9, 0x72, 0x74])) },
+      { path: "/x/blank", read: readOk("  \n\n") },
+      { path: "/x/dir", read: { ok: false, reason: "not_a_file" } },
+      { path: "/x/over", read: readOk("a".repeat(65_537)) },
+    ])
+    const { s, id } = await opened(d.files)
+    const statuses: string[] = []
+    for (let i = 0; i < 7; i++) { const r = value<{ status: string; message?: string }>(await choose(s, id)); statuses.push(r.status); if (r.status !== "cancelled") expect(r.message).toBeTruthy() }
+    expect(statuses).toEqual(["cancelled", "too_large", "not_text", "not_text", "not_text", "unreadable", "too_large"])
+    expect(s.secure.view()!.loaded).toBeUndefined()
+    expect(failure(await s.call(CHANNELS.secureSubmit, { requestId: id, values: { "env:TOKEN": "t" } }, SECURE)).message).toBe("Fill in: file:cert.")
+  })
+  test("only a declared file field can be chosen; the chat window cannot; a stale request id is refused", async () => {
+    const { s, id } = await opened(dialog([{ path: "/x/cert.pem" }]).files)
+    expect(failure(await choose(s, id, "file:other")).message).toContain("not a file field")
+    expect(failure(await choose(s, "d".repeat(32))).code).toBe("not_found")
+    expect(failure(await s.call(CHANNELS.secureChooseFile, { requestId: id, field: "file:cert" }, "main")).code).toBe("not_granted")
+    expect(failure(await s.call(CHANNELS.secureClearFile, { requestId: id, field: "file:cert" }, "quick")).code).toBe("not_granted")
+    // An ordinary secret field is not a file field even if the page asks (the validator already refuses a non-file: name).
+    expect(failure(await s.call(CHANNELS.secureChooseFile, { requestId: id, field: "env:TOKEN" }, SECURE)).code).toBe("invalid_request")
+  })
+  test("the held content is dropped on cancel, window close, expiry and a settled Change; a file chosen while the request ends is never kept", async () => {
+    // cancel
+    let { s, id } = await opened(dialog([{ path: "/x/cert.pem" }]).files)
+    await choose(s, id)
+    value(await s.call(CHANNELS.secureCancel, { requestId: id }, SECURE))
+    expect(failure(await choose(s, id)).code).toBe("not_found")
+    // window closed
+    ;({ s, id } = await opened(dialog([{ path: "/x/cert.pem" }]).files))
+    await choose(s, id)
+    s.secure.windowClosed()
+    expect(s.secure.view()).toBeNull()
+    // a new request for the same Change shows nothing loaded
+    value(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "f1" }))
+    expect(s.secure.view()!.loaded).toBeUndefined()
+    // settled elsewhere: the Change is rejected on the server, the submit sees it moved on and ends not_applied
+    ;({ s, id } = await opened(dialog([{ path: "/x/cert.pem" }]).files))
+    await choose(s, id)
+    s.backend.add({ ...fileChange(), state: "rejected", digest: "df1-moved" })
+    s.backend.failures.decideChange = [new AgentApiError("confirmation_mismatch", "moved", 409)]
+    expect(value<{ status: string }>(await s.call(CHANNELS.secureSubmit, { requestId: id, values: { "env:TOKEN": "t" } }, SECURE)).status).toBe("not_applied")
+    expect(s.secure.view()).toBeNull()
+    // the request ends while the dialog is still open: what was read is not stored, and the page is told the request is gone
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slow = { chooseOpenPath: async () => { await gate; return "/x/late.pem" }, read: () => readOk(CERT) as never }
+    ;({ s, id } = await opened(slow))
+    const pending = choose(s, id)
+    s.secure.windowClosed()
+    release!()
+    expect(failure(await pending).code).toBe("not_found")
+    expect(s.secure.view()).toBeNull()
+  })
+  test("expiry drops the held content and a late submit is refused", async () => {
+    let now = 1_000
+    const timers: Array<() => void> = []
+    const backend = new ModelBackend()
+    const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
+    const d = dialog([{ path: "/x/cert.pem" }])
+    const deps = secureDeps(registry, fakeSidecar(), { files: d.files, clock: { now: () => now, setTimeout: (h) => { timers.push(h); return timers.length }, clearTimeout: () => undefined } })
+    deps.secure.open("voxloom", backend.add(fileChange({ expiresAt: 5_000 })), "other")
+    const id = deps.secure.view()!.requestId
+    expect((await deps.secure.chooseFile(id, "file:cert")).status).toBe("loaded")
+    now = 6_000
+    timers.forEach((t) => t())
+    expect(deps.shell.ended[0]).toMatchObject({ status: "expired" })
+    await expect(deps.secure.submit(id, { "env:TOKEN": "t" })).rejects.toThrow()
+    await expect(deps.secure.chooseFile(id, "file:cert")).rejects.toThrow()
+    expect(backend.decidedFields).toEqual([])
+  })
+  test("a server that does not call a field a file, or calls a non-file: field a file, is refused (never guessed)", async () => {
+    for (const field of [{ name: "file:cert", label: "x", secret: true as const }, { name: "env:CERT", label: "x", secret: true as const, kind: "file" as const }, { name: "env:CERT", label: "x", secret: true as const, kind: "blob" as never }]) {
+      const s = setup()
+      s.backend.add(fileChange({ fields: [field as never] }))
+      expect(failure(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "f1" })).message).toContain("does not ask for a value")
+    }
+  })
+  test("without a file dialog (a build that has none) the field is filled by pasting, and the reason is said", async () => {
+    const s = setup()
+    s.backend.add(fileChange())
+    value(await s.call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "f1" }))
+    expect(failure(await s.call(CHANNELS.secureChooseFile, { requestId: s.secure.view()!.requestId, field: "file:cert" }, SECURE)).message).toContain("Paste the content")
+  })
+  test("while the dialog is open a second dialog and a submit are refused as busy", async () => {
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const { s, id } = await opened({ chooseOpenPath: async () => { await gate; return null }, read: () => readOk(CERT) as never })
+    const first = choose(s, id)
+    expect(failure(await choose(s, id)).code).toBe("conversation_busy")
+    expect(failure(await s.call(CHANNELS.secureSubmit, { requestId: id, values: { "file:cert": "x", "env:TOKEN": "t" } }, SECURE)).code).toBe("conversation_busy")
+    release!()
+    expect(value<{ status: string }>(await first).status).toBe("cancelled")
+  })
+  test("scrub covers a multi-line value line by line", () => {
+    const text = `boom: second-CANARY-line-two-xyz and ${CERT.trim()}`
+    const clean = scrub(text, { "file:cert": CERT })
+    expect(clean).not.toContain("CANARY")
+    expect(scrub("short", { a: "a\nb" })).toBe("short")
+  })
+})
+
+describe("CANARY: a credential file's content goes to the server call and nowhere else", () => {
+  const CONTENT = "-----BEGIN-----\nCANARY-FILE-LINE-aaaaaaaaaa\nCANARY-FILE-LINE-bbbbbbbbbb\n-----END-----\n"
+  const FILE_FIELD = { name: "file:cert", label: "cert", secret: true as const, kind: "file" as const }
+  async function runCanary(leak?: (where: { logs: string[]; events: unknown[] }) => void) {
+    const logs: string[] = []
+    const captured: string[] = []
+    const spies = (["log", "error", "warn", "info", "debug"] as const).map((name) => { const original = console[name]; console[name] = (...args: unknown[]) => { captured.push(args.map((a) => (a instanceof Error ? `${a.name}: ${a.message}` : typeof a === "string" ? a : JSON.stringify(a))).join(" ")) }; return () => { console[name] = original } })
+    const replies: unknown[] = []
+    const thrown: string[] = []
+    try {
+      const backend = new ModelBackend()
+      const s = setup(backend, {}, { logs, files: { chooseOpenPath: async () => "/secret/dir/id_key", read: () => ({ ok: true, bytes: new TextEncoder().encode(CONTENT) }) } })
+      const persist = s.store.read()
+      const call = async (channel: InvokeChannel, payload: unknown, surface: Surface = "main") => { try { const r = await s.call(channel, payload, surface); replies.push(r); return r } catch (error) { thrown.push((error as Error).message); throw error } }
+      backend.add(changeInfo({ changeId: "f9", origin: "app", tool: "add_stdio_mcp_server", summary: "Add MCP server", digest: "d9", fields: [FILE_FIELD], expiresAt: Date.now() + 600_000 }))
+      await call(CHANNELS.secureOpen, { botId: "voxloom", changeId: "f9" })
+      const id = s.secure.view()!.requestId
+      await call(CHANNELS.secureRequest, undefined, SECURE)
+      await call(CHANNELS.secureChooseFile, { requestId: id, field: "file:cert" }, SECURE)
+      await call(CHANNELS.secureRequest, undefined, SECURE)
+      // The server echoes what it was given: the worst case, with the whole file and with one line of it.
+      backend.failures.decideChange = [new AgentApiError("internal_error", `upstream rejected ${CONTENT}`, 500), new AgentApiError("invalid_request", "bad line CANARY-FILE-LINE-bbbbbbbbbb", 400), new Error(`boom ${CONTENT}`)]
+      await call(CHANNELS.secureSubmit, { requestId: id, values: {} }, SECURE)
+      await call(CHANNELS.secureSubmit, { requestId: id, values: {} }, SECURE)
+      await call(CHANNELS.secureSubmit, { requestId: id, values: {} }, SECURE)
+      await call(CHANNELS.secureSubmit, { requestId: id, values: {} }, SECURE)
+      await s.secure.whenIdle()
+      await call(CHANNELS.changesGet, { botId: "voxloom", changeId: "f9" })
+      expect(backend.decidedFields.filter((f) => f?.["file:cert"] === CONTENT).length).toBeGreaterThan(0) // it did reach the one place it belongs
+      if (leak !== undefined) leak({ logs, events: s.shell.ended })
+      return { replies, events: s.shell.ended, settings: JSON.stringify(s.store.read()) + JSON.stringify(persist), logs, captured, thrown, views: [JSON.stringify(s.secure.view())] }
+    } finally { spies.forEach((restore) => restore()) }
+  }
+  const everywhere = (r: Awaited<ReturnType<typeof runCanary>>): string => JSON.stringify([r.replies, r.events, r.settings, r.logs, r.captured, r.thrown, r.views])
+  test("no reply, setting, event, log, console line, thrown message or view contains the content, one of its lines, or the file's path", async () => {
+    const result = await runCanary()
+    expect(result.replies.length).toBeGreaterThan(6)
+    const all = everywhere(result)
+    expect(all).not.toContain("CANARY")
+    expect(all).not.toContain("/secret/dir")
+  })
+  test("the canary is not vacuous: leaking one line in one place makes it fail", async () => {
+    expect(everywhere(await runCanary(({ events }) => { events.push({ message: "CANARY-FILE-LINE-bbbbbbbbbb" }) }))).toContain("CANARY")
+    expect(everywhere(await runCanary(({ logs }) => { logs.push(`oops ${CONTENT}`) }))).toContain("CANARY")
   })
 })

@@ -276,6 +276,8 @@ export interface ApprovalView {
   /** The server marked this kind standing-eligible (design D5); the scope says exactly what "always" would cover. Absent: no standing offer. */
   standingEligible?: true
   standingScope?: StandingScopeView
+  /** An Agent's own proposal to create an Agent on a named machine (`agentPlacement`): see PlacementView. */
+  placement?: PlacementView
 }
 
 // ---------------------------------------------------------------- standing approvals (design D5)
@@ -351,7 +353,8 @@ export const CHANGE_STATES: readonly ChangeStateName[] = ["pending", "approved",
 
 export interface ChangeItemView { label: string; action: "set" | "add" | "change" | "remove"; before: string; after: string; /** The full value where `after` was clipped. */ text?: string }
 /** What only the owner can supply: collected in the secure-input window, never in the chat window. */
-export interface ChangeFieldView { name: string; label: string; secret: boolean }
+/** `kind: "file"`: the value is the content of a credential file (multi-line, up to 64 KiB). Only the name, label and kind cross; never a value. */
+export interface ChangeFieldView { name: string; label: string; secret: boolean; kind?: "file" }
 
 /** A Change as the card needs it: host-written fields only, whitelisted and bounded. It carries no tool name and no arguments. */
 export interface ChangeView {
@@ -383,11 +386,34 @@ export interface ChangeView {
   /** The server marked this kind standing-eligible (design D5); the scope says exactly what "always" would cover. Absent: no standing offer. */
   standingEligible?: true
   standingScope?: StandingScopeView
+  /** A proposal to create an Agent on a named machine (`agentPlacement`), resolved in the main process: see PlacementView. Absent: the Change names no machine. */
+  placement?: PlacementView
+}
+
+/**
+ * The machine a proposed new Agent is meant for. `name` is what the proposer wrote (data: one line, at most 80 characters).
+ * `target` is decided in the main process from the machines Flybots runs bots on (this computer is "desktop"; a server is named as the
+ * user named it; case does not matter): `here` is the machine the proposal already lives on, `{ botId, name }` another machine Flybots knows
+ * (`name` is the user's name for it), `unknown` a name no machine of Flybots has.
+ */
+export interface PlacementView { name: string; target: "here" | { botId: string; name: string } | "unknown" }
+
+/** An Agent created on another machine for a placed proposal, and what became of the proposal on the engine it was made on. */
+export interface PlacedView {
+  /** The bot (machine) the Agent now lives on, and its name for the user. */
+  botId: string
+  machine: string
+  agent: NewAgentRef
+  /** The proposal on the proposing engine was rejected (the Agent exists only there). False: the Agent exists, the rejection failed; `message` says what to do. */
+  rejected: boolean
+  message?: string
 }
 
 /** What a decision or an undo did. `refreshed`: the server refused it because the Change had moved on; here is its current state, nothing was applied. */
 export type ChangeActionOutcome =
   | { status: "done"; change: ChangeView; /** Present only for `approve_always`: what creating the standing rule did. */ standing?: StandingSetOutcome }
+  /** "Create on <machine>": the Agent was created on the other machine and the proposal here was rejected (see PlacedView). `change` is the proposal as it stands now. */
+  | { status: "placed"; placed: PlacedView; change: ChangeView }
   | { status: "refreshed"; reason: "confirmation_mismatch" | "revision_conflict"; change: ChangeView }
 
 // ---------------------------------------------------------------- management
@@ -413,6 +439,8 @@ export interface RunViewModel {
   completedAt?: number
   /** Present after an `approve_always` decision: what creating the standing rule did (design D5). */
   standing?: StandingSetOutcome
+  /** Present after "Create on <machine>" decided an approval: where the Agent was created (see PlacedView). */
+  placed?: PlacedView
 }
 
 /** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */
@@ -543,7 +571,21 @@ export interface OnboardingState { conversations: string[] }
  * What the secure-input window shows for the one Change it was opened for: host-written facts only (the Change's summary and items,
  * the field labels). No chat content, no tool name, no arguments, no secret. `requestId` is minted by the main process.
  */
-export interface SecureRequestView { requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat" }
+export interface SecureRequestView {
+  requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat"
+  /** File fields whose content the main process holds (read from a file the user chose): the file's name and size only. */
+  loaded?: Record<string, LoadedFileView>
+}
+/** What the page may know of a file main read: its base name (no path) and its size in bytes. */
+export interface LoadedFileView { name: string; bytes: number }
+
+/** What choosing a file for a `file` field did. The content stays in the main process. */
+export type SecureChooseFileOutcome =
+  | { status: "loaded"; name: string; bytes: number }
+  | { status: "cancelled" }
+  | { status: "too_large"; message: string }
+  | { status: "not_text"; message: string }
+  | { status: "unreadable"; message: string }
 
 /**
  * What a submit did, when the call itself succeeded. `done`: applied (the window clears and closes). `changed`: the Change was re-frozen

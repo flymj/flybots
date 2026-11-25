@@ -11,7 +11,7 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settin
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
   readonly code = "invalid_request"
@@ -60,10 +60,15 @@ export const CHANGE_DIGEST = /^[A-Za-z0-9._:+/=-]{1,256}$/u
 /** A secure-input request id: 128 random bits as hex, minted by the main process for one Change. */
 export const SECURE_REQUEST_ID = /^[0-9a-f]{32}$/u
 /** An owner field's name as the server declares it (`apiKey`), and the most that one secret value may hold (Agent API: 1-8192 characters). */
-export const FIELD_NAME = /^(?:[A-Za-z][A-Za-z0-9_]{0,63}|env:[A-Za-z_][A-Za-z0-9_]{0,63}|header:[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64})$/u
+export const FIELD_NAME = /^(?:[A-Za-z][A-Za-z0-9_]{0,63}|env:[A-Za-z_][A-Za-z0-9_]{0,63}|file:[A-Za-z0-9._-]{1,64}|header:[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64})$/u
 const FORBIDDEN_FIELD_NAMES = new Set(["__proto__", "constructor", "prototype"])
 export const isSafeFieldName = (name: string): boolean => FIELD_NAME.test(name) && !FORBIDDEN_FIELD_NAMES.has(name)
 export const SECRET_VALUE_MAX = 8_192
+/** A field of kind `file` (`file:<name>`) holds the content of a credential file: UTF-8 text, at most this many BYTES (Agent API `fileValueMaxBytes`). */
+export const FILE_VALUE_MAX_BYTES = 65_536
+export const isFileFieldName = (name: string): boolean => name.startsWith("file:")
+/** The bytes of a string as UTF-8 (the page has no Buffer). */
+export const utf8Bytes = (value: string): number => new TextEncoder().encode(value).length
 export const MAX_SECURE_FIELDS = 8
 /** The Add a model dialog's argument names (the schema's property names) and its bounds. */
 export const MODEL_ARG_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/u
@@ -160,6 +165,8 @@ export const CHANNELS = {
   secureRequest: "flybots:secure.request",
   secureSubmit: "flybots:secure.submit",
   secureCancel: "flybots:secure.cancel",
+  secureChooseFile: "flybots:secure.chooseFile",
+  secureClearFile: "flybots:secure.clearFile",
   imeAsset: "flybots:ime.asset",
   groupsList: "flybots:groups.list",
   groupsGet: "flybots:groups.get",
@@ -257,7 +264,8 @@ export interface Payloads {
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
   [CHANNELS.runsSteer]: { botId: string; runId: string; inputId: string; message: string }
-  [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: ApprovalDecision }
+  /** `where` (only with `approve`, only for an Agent's proposal to create an Agent on a named machine): `there` creates it on that machine and rejects the proposal here; `here` creates it on the machine it was proposed on. */
+  [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: ApprovalDecision; where?: PlaceChoice }
   [CHANNELS.runsCancel]: { botId: string; runId: string }
   /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
@@ -302,7 +310,8 @@ export interface Payloads {
   [CHANNELS.bundlesImportCancel]: { handle: string }
   [CHANNELS.changesList]: { botId: string; state?: ChangeStateName }
   [CHANNELS.changesGet]: { botId: string; changeId: string }
-  [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: ApprovalDecision; digest: string }
+  /** `where`: see runs.approve. Only with `approve`. */
+  [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: ApprovalDecision; digest: string; where?: PlaceChoice }
   [CHANNELS.changesUndo]: { botId: string; changeId: string }
   /** Standing approvals (design D5). The page names a bot and an approval id, never a control tool; main forwards to VoxLoom. */
   [CHANNELS.standingList]: { botId: string }
@@ -349,6 +358,10 @@ export interface Payloads {
   /** Secure-input window only: the typed values, once, to the main process. Never echoed, stored or logged. */
   [CHANNELS.secureSubmit]: { requestId: string; values: Record<string, string> }
   [CHANNELS.secureCancel]: { requestId: string }
+  /** Secure-input window only: opens a native file dialog in the main process for one `file` field; main reads and holds the content, the page gets a name and a size. */
+  [CHANNELS.secureChooseFile]: { requestId: string; field: string }
+  /** Secure-input window only: drops the file content main holds for that field. */
+  [CHANNELS.secureClearFile]: { requestId: string; field: string }
   [CHANNELS.imeAsset]: { name: ImeAssetName }
   /** Group chat (design 2026-11-25-group-chat.md, G1). The page names a group by the id the list gave it and an Agent by the ref the member list gave it. */
   [CHANNELS.groupsList]: { botId: string }
@@ -455,6 +468,8 @@ export interface Responses {
   [CHANNELS.secureRequest]: SecureRequestView | null
   [CHANNELS.secureSubmit]: SecureSubmitOutcome
   [CHANNELS.secureCancel]: null
+  [CHANNELS.secureChooseFile]: SecureChooseFileOutcome
+  [CHANNELS.secureClearFile]: null
   [CHANNELS.imeAsset]: ImeAssetView
   [CHANNELS.groupsList]: GroupSummaryView[]
   [CHANNELS.groupsGet]: GroupDetailView
@@ -507,6 +522,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.modelsConnectTOne]: MAIN,
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
+  // A credential file is chosen in a native dialog and read by the main process; only this window can ask for it, and the page gets a name and a size back.
+  [CHANNELS.secureChooseFile]: SECURE, [CHANNELS.secureClearFile]: SECURE,
   // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
   [CHANNELS.imeAsset]: BOTH,
   // Group chat belongs to the chat window: the quick-ask window is one Agent's own conversation and neither reads nor posts to a group.
@@ -664,22 +681,43 @@ function modelValues(raw: unknown): ModelAddValues {
 }
 
 /**
- * The values a secure-input submit carries: field name to secret, each a string of 1 to 8192 characters. Every error here names a
+ * The values a secure-input submit carries: field name to secret, each a string of 1 to 8192 characters (a `file:` field: 1 to 65536 BYTES, no NUL).
+ * It may be empty: a field whose content the main process read from a file is not sent by the page. Every error here names a
  * field or a limit and never a value: the page's typed secret must not come back in a message.
  */
 function secretValues(raw: unknown): Record<string, string> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new IpcValidationError("values: an object is required")
   const entries = Object.entries(raw as Rec)
-  if (entries.length === 0 || entries.length > MAX_SECURE_FIELDS) throw new IpcValidationError(`values: between 1 and ${MAX_SECURE_FIELDS} fields are required`)
+  if (entries.length > MAX_SECURE_FIELDS) throw new IpcValidationError(`values: at most ${MAX_SECURE_FIELDS} fields`)
   const out: Record<string, string> = {}
   for (const [name, value] of entries) {
     if (!isSafeFieldName(name)) throw new IpcValidationError("values: a field name is not valid")
     if (typeof value !== "string") throw new IpcValidationError(`${name} must be a string`)
     if (value.trim() === "") throw new IpcValidationError(`${name} must not be empty`)
-    if (Array.from(value).length > SECRET_VALUE_MAX) throw new IpcValidationError(`${name} is too long (at most ${SECRET_VALUE_MAX} characters)`)
+    if (isFileFieldName(name)) {
+      if (utf8Bytes(value) > FILE_VALUE_MAX_BYTES) throw new IpcValidationError(`${name} is too long (at most ${FILE_VALUE_MAX_BYTES} bytes)`)
+      if (value.includes("\0")) throw new IpcValidationError(`${name} must be text`)
+    } else if (Array.from(value).length > SECRET_VALUE_MAX) throw new IpcValidationError(`${name} is too long (at most ${SECRET_VALUE_MAX} characters)`)
     Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true })
   }
   return out
+}
+
+/** Where a placed Agent is created when the owner decides: on the other machine, or on the one the proposal lives on. Only an `approve` carries it. */
+export type PlaceChoice = "there" | "here"
+function placeChoice(raw: unknown, decision: string): PlaceChoice | undefined {
+  if (raw === undefined) return undefined
+  if (raw !== "there" && raw !== "here") throw new IpcValidationError("where must be there or here")
+  if (decision !== "approve") throw new IpcValidationError("where can only go with approve")
+  return raw
+}
+
+/** `{ requestId, field }` of a file field: the name must be a `file:` field name. */
+function fileField(raw: unknown, what: string): { requestId: string; field: string } {
+  const r = record(raw, what, ["requestId", "field"])
+  const field = typeof r.field === "string" ? r.field : ""
+  if (!isSafeFieldName(field) || !isFileFieldName(field)) throw new IpcValidationError("field must be a file field")
+  return { requestId: pattern(r.requestId, "requestId", SECURE_REQUEST_ID), field }
 }
 
 // ---- group chat validators
@@ -758,9 +796,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), expectedRevision: revision(r.expectedRevision), message: text(r.message, "message", LIMITS.reply) }
   },
   [CHANNELS.runsApprove]: (raw) => {
-    const r = record(raw, "runs.approve", ["botId", "runId", "approvalId", "expectedRevision", "decision"])
+    const r = record(raw, "runs.approve", ["botId", "runId", "approvalId", "expectedRevision", "decision", "where"])
     if (r.decision !== "approve" && r.decision !== "reject" && r.decision !== "approve_always") throw new IpcValidationError("decision must be approve, reject or approve_always")
-    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), approvalId: opaque(r.approvalId, "approvalId"), expectedRevision: revision(r.expectedRevision), decision: r.decision }
+    const where = placeChoice(r.where, r.decision)
+    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), approvalId: opaque(r.approvalId, "approvalId"), expectedRevision: revision(r.expectedRevision), decision: r.decision, ...(where === undefined ? {} : { where }) }
   },
   [CHANNELS.runsCancel]: (raw) => { const r = record(raw, "runs.cancel", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
   [CHANNELS.runsActivity]: (raw) => {
@@ -933,9 +972,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.changesGet]: (raw) => { const r = record(raw, "changes.get", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.changesDecide]: (raw) => {
-    const r = record(raw, "changes.decide", ["botId", "changeId", "decision", "digest"])
+    const r = record(raw, "changes.decide", ["botId", "changeId", "decision", "digest", "where"])
     if (r.decision !== "approve" && r.decision !== "reject" && r.decision !== "approve_always") throw new IpcValidationError("decision must be approve, reject or approve_always")
-    return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId"), decision: r.decision, digest: pattern(r.digest, "digest", CHANGE_DIGEST) }
+    const where = placeChoice(r.where, r.decision)
+    return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId"), decision: r.decision, digest: pattern(r.digest, "digest", CHANGE_DIGEST), ...(where === undefined ? {} : { where }) }
   },
   [CHANNELS.changesUndo]: (raw) => { const r = record(raw, "changes.undo", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.standingList]: (raw) => { const r = record(raw, "standing.list", ["botId"]); return { botId: opaque(r.botId, "botId") } },
@@ -1061,6 +1101,8 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.secureRequest]: nothing,
   [CHANNELS.secureSubmit]: (raw) => { const r = record(raw, "secure.submit", ["requestId", "values"]); return { requestId: pattern(r.requestId, "requestId", SECURE_REQUEST_ID), values: secretValues(r.values) } },
   [CHANNELS.secureCancel]: (raw) => ({ requestId: pattern(record(raw, "secure.cancel", ["requestId"]).requestId, "requestId", SECURE_REQUEST_ID) }),
+  [CHANNELS.secureChooseFile]: (raw) => fileField(raw, "secure.chooseFile"),
+  [CHANNELS.secureClearFile]: (raw) => fileField(raw, "secure.clearFile"),
   [CHANNELS.imeAsset]: (raw) => {
     const name = record(raw, "ime.asset", ["name"]).name
     if (typeof name !== "string" || !(IME_ASSET_NAMES as readonly string[]).includes(name)) throw new IpcValidationError(`name must be ${IME_ASSET_NAMES.join(", ")}`)
@@ -1131,7 +1173,7 @@ export interface FlybotsApi {
   attachRun(botId: string, runId: string): Promise<Result<null>>
   reply(botId: string, runId: string, input: { expectedRevision: number; message: string }): Promise<Result<RunViewModel>>
   steer(botId: string, runId: string, input: { inputId: string; message: string }): Promise<Result<Responses[typeof CHANNELS.runsSteer]>>
-  approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: ApprovalDecision }): Promise<Result<RunViewModel>>
+  approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: ApprovalDecision; where?: PlaceChoice }): Promise<Result<RunViewModel>>
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
@@ -1182,7 +1224,7 @@ export interface FlybotsApi {
   changes(botId: string, state?: ChangeStateName): Promise<Result<ChangeView[]>>
   change(botId: string, changeId: string): Promise<Result<ChangeView>>
   /** `digest` is the one the card showed; the server refuses a decision on anything else (the outcome then carries the current Change). `approve_always` also asks for a standing approval of the shown scope (design D5). */
-  decideChange(botId: string, changeId: string, input: { decision: ApprovalDecision; digest: string }): Promise<Result<ChangeActionOutcome>>
+  decideChange(botId: string, changeId: string, input: { decision: ApprovalDecision; digest: string; where?: PlaceChoice }): Promise<Result<ChangeActionOutcome>>
   undoChange(botId: string, changeId: string): Promise<Result<ChangeActionOutcome>>
   /** Standing approvals of a VoxLoom bot (design D5): listed, revoked and given an expiry in Settings. The page never names a control tool. */
   listStandingApprovals(botId: string): Promise<Result<StandingListOutcome>>
@@ -1228,6 +1270,9 @@ export interface FlybotsApi {
   secureRequest(): Promise<Result<SecureRequestView | null>>
   secureSubmit(requestId: string, values: Record<string, string>): Promise<Result<SecureSubmitOutcome>>
   secureCancel(requestId: string): Promise<Result<null>>
+  /** Secure-input window only: the main process opens a native file dialog and reads the file; the page learns its name and size, never its path or bytes. */
+  secureChooseFile(requestId: string, field: string): Promise<Result<SecureChooseFileOutcome>>
+  secureClearFile(requestId: string, field: string): Promise<Result<null>>
   /** The built-in input method's data files (both chat pages): names are validated here, the bytes come from the main process. */
   imeAsset(name: ImeAssetName): Promise<Result<ImeAssetView>>
   /** Group chat (chat window only; design 2026-11-25-group-chat.md, G1). */

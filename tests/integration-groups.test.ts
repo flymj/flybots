@@ -70,19 +70,6 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       const A = { ownerAccountId: alpha.agent.ownerAccountId, agentId: alpha.agent.agentId }
       const B = { ownerAccountId: beta.agent.ownerAccountId, agentId: beta.agent.agentId }
 
-      // In some runs the engine's executor never starts a run after a model was added (its run fails at once and the model endpoint sees no request:
-      // the same flake as tests/integration-real-model-plumbing.test.ts, another agent's to diagnose). One direct run first says which kind of run this is, so the
-      // group's turn below is judged for what it can show: with a working executor the Agent's reply, without one the honest `failed` end of the turn.
-      let executorWorks = false
-      for (let attempt = 1; attempt <= 3 && !executorWorks; attempt++) {
-        const started = ok<{ runId: string }>(await main(CHANNELS.runsStart, { botId: "voxloom", agent: A, input: "Say hi.", conversation: `warm-up-${attempt}` }))
-        let status = "running"
-        await waitFor(() => { void main(CHANNELS.runsGet, { botId: "voxloom", runId: started.runId }).then((r) => { status = (r as { value?: { status: string } }).value?.status ?? status }); return status === "completed" || status === "failed" }, 60_000, "the warm-up run")
-        executorWorks = status === "completed"
-        if (!executorWorks) await new Promise((resolve) => setTimeout(resolve, 2_000))
-      }
-      if (!executorWorks) console.warn("[integration-groups] this run's executor never started a run (model requests: " + model.requests + "): the Agent's reply is NOT verified here; the turn is checked to end `failed`")
-
       // Create the group through the app's path: the owner comes in because they own the Agents.
       hints.length = 0
       const created = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, { botId: "voxloom", name: "Release crew", agents: [A, B] }))
@@ -115,16 +102,12 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       const endedEvent = received.flatMap((m) => (m.type === "event" && m.event.type === "turn.ended" ? [m.event] : []))[0]!
       // The order of what happened in the group, after the opening: my message, the grant, the Agent's message (when the executor works), the end.
       const after = received.flatMap((m) => (m.type === "event" && m.event.seq > posted.event.seq - 1 ? [m.event] : []))
-      if (executorWorks) {
-        expect(endedEvent).toMatchObject({ outcome: "replied" })
-        expect(after.map((e) => e.type)).toEqual(["message.posted", "turn.granted", "message.posted", "turn.ended"])
-        expect(after[2]).toMatchObject({ type: "message.posted", author: { kind: "agent", agent: A } })
-        expect((after[2] as { text: string }).text.length).toBeGreaterThan(0)
-        expect(after[3]).toMatchObject({ type: "turn.ended", agent: A, outcome: "replied", grantSeq: after[1]!.seq })
-      } else {
-        expect(after.map((e) => e.type)).toEqual(["message.posted", "turn.granted", "turn.ended"])
-        expect(after[2]).toMatchObject({ type: "turn.ended", agent: A, outcome: "failed", grantSeq: after[1]!.seq })
-      }
+      // The engine now holds a run admitted while its executor reloads models, so the Agent's reply is asserted every time.
+      expect(endedEvent).toMatchObject({ outcome: "replied" })
+      expect(after.map((e) => e.type)).toEqual(["message.posted", "turn.granted", "message.posted", "turn.ended"])
+      expect(after[2]).toMatchObject({ type: "message.posted", author: { kind: "agent", agent: A } })
+      expect((after[2] as { text: string }).text.length).toBeGreaterThan(0)
+      expect(after[3]).toMatchObject({ type: "turn.ended", agent: A, outcome: "replied", grantSeq: after[1]!.seq })
       expect(after[0]).toMatchObject({ author: { kind: "you" }, seq: posted.event.seq })
       expect(after[1]).toMatchObject({ type: "turn.granted", agent: A, reason: "mention" })
       expect(after.every((e, i) => i === 0 || e.seq === after[i - 1]!.seq + 1)).toBe(true)
@@ -135,10 +118,8 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
 
       // An unread message from an Agent counts until the group is read.
       const listed = ok<GroupSummaryView[]>(await main(CHANNELS.groupsList, { botId: "voxloom" }))[0]!
-      if (executorWorks) {
-        expect(listed.unread).toBeGreaterThanOrEqual(1)
-        expect(listed.lastMessage).toMatchObject({ author: { kind: "agent", agent: A } })
-      }
+      expect(listed.unread).toBeGreaterThanOrEqual(1)
+      expect(listed.lastMessage).toMatchObject({ author: { kind: "agent", agent: A } })
       const read = ok<GroupReadView>(await main(CHANNELS.groupsRead, { botId: "voxloom", groupId: gid, seq: listed.headSeq }))
       expect(read).toEqual({ readSeq: listed.headSeq, unread: 0 })
 

@@ -150,6 +150,9 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
             {capabilities.onQuickFill !== undefined && (
               <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Add an MCP server for this Agent: ") }}>Add an MCP server…</button>
             )}
+            {capabilities.onQuickFill !== undefined && (capabilities.mcpServers ?? []).slice(0, 12).map((server) => (
+              <button key={`rotate:${server}`} type="button" className="quiet" title="Ask the Agent to rotate this server's credentials; you enter the new ones in the secure window" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.(`Rotate credentials for ${server}: `) }}>Rotate credentials for {server}…</button>
+            ))}
             {capabilities.oauthServers !== undefined && capabilities.oauthServers.length > 0 && capabilities.onAuthorizeOAuth !== undefined && (
               <ul className="cap-schedules">
                 {capabilities.oauthServers.map(({ serverId, entry }) => {

@@ -4,7 +4,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, GROUP_TURN_OUTCOMES, GROUP_ID, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -55,7 +55,7 @@ const AGENT_LIST_TOOLS: ReadonlySet<string> = new Set([
  * those are the only things the app matches on. `legacyLabels` is for a server that has `changes` but not `changeFields` (VoxLoom before V4),
  * whose items have only host wording: there, and only there, an instructions row is recognised by its label.
  */
-export interface ItemReading { legacyLabels?: boolean }
+export interface ItemReading { legacyLabels?: boolean; /** How a Change's `placement` reads on the bot it lives on (the registry gives it only where the server has `agentPlacement`). */ placementOf?: (raw: unknown) => PlacementView | undefined }
 
 const isInstructionsItem = (item: unknown, reading: ItemReading): boolean => {
   const raw = (item ?? {}) as { field?: unknown; label?: unknown }
@@ -133,7 +133,7 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
   const fields = (Array.isArray(raw.fields) ? raw.fields : []).slice(0, 20).flatMap((field: unknown): ChangeFieldView[] => {
     const f = (typeof field === "object" && field !== null ? field : {}) as Record<string, unknown>
     const name = str(f.name, 128)
-    return name === undefined ? [] : [{ name, label: text(f.label, 200) || name, secret: f.secret === true }]
+    return name === undefined ? [] : [{ name, label: text(f.label, 200) || name, secret: f.secret === true, ...(f.kind === "file" ? { kind: "file" as const } : {}) }]
   })
   // A server that sent fields we could not read still means "needs input": never drop that to look simpler.
   const needsInput = Array.isArray(raw.fields) && raw.fields.length > 0 && fields.length === 0
@@ -141,6 +141,7 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
   const runId = str(raw.runId, 128)
   const outcome = str(raw.outcome, 2_000)
   const oauthServerId = oauthServerIdOf(raw)
+  const placement = reading.placementOf?.(raw.placement)
   return {
     changeId: text(raw.changeId, 128),
     affects: affectsOf(raw, reading),
@@ -157,10 +158,11 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
     outcome: outcome ?? null,
     ...(failure === undefined ? {} : { failureCode: failure }),
     ...(oauthServerId === undefined ? {} : { oauthServerId }),
+    ...(placement === undefined ? {} : { placement }),
   }
 }
 
-export interface ProjectionFeatures { hostApprovals?: boolean; changeFields?: boolean }
+export interface ProjectionFeatures { hostApprovals?: boolean; changeFields?: boolean; placementOf?: ((raw: unknown) => PlacementView | undefined) | undefined }
 
 /** Typed detail of a host approval, from the SDK's typed infos; null when the item does not carry the fields. */
 function detailOf(item: ApprovalInfo): ApprovalDetail | undefined {
@@ -177,7 +179,7 @@ function detailOf(item: ApprovalInfo): ApprovalDetail | undefined {
 }
 
 /** `host`: the Agent's own configuration and write-tier MCP calls; decidable here only when the server advertises `hostApprovals`. */
-function approvals(items: readonly ApprovalInfo[] | undefined, consoleOnly: boolean, host: boolean): ApprovalView[] {
+function approvals(items: readonly ApprovalInfo[] | undefined, consoleOnly: boolean, host: boolean, placementOf?: ProjectionFeatures["placementOf"]): ApprovalView[] {
   // The typed detail and the item's own revision are for deciding here; older servers that omit `hostApprovals` cannot take decisions over Agent API.
   const typed = host && !consoleOnly
   return (Array.isArray(items) ? items : []).filter(pending).flatMap((item) => {
@@ -187,10 +189,12 @@ function approvals(items: readonly ApprovalInfo[] | undefined, consoleOnly: bool
     const effect = str(item.effectSummary)
     const detail = typed ? detailOf(item) : undefined
     const rev = (item as unknown as { revision?: unknown }).revision
+    const placement = typed && detail?.kind === "agent_create" ? placementOf?.((item as unknown as { placement?: unknown }).placement) : undefined
     return [{
       approvalId, ...(target === undefined ? {} : { target }), ...(effect === undefined ? {} : { effect }), consoleOnly,
       ...(typed && typeof rev === "number" && Number.isSafeInteger(rev) && rev >= 0 ? { revision: rev } : {}),
       ...(detail === undefined ? {} : { detail }),
+      ...(placement === undefined ? {} : { placement }),
     }]
   })
 }
@@ -213,12 +217,12 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     input: userInput(String(run.input ?? "")),
     question: typeof run.question === "string" ? run.question : null,
     resultText: typeof run.result?.text === "string" ? run.result.text : null,
-    approvals: [...approvals(run.approvals, false, false), ...approvals(run.selfApprovals, consoleOnly, true), ...approvals(run.mcpApprovals, consoleOnly, true)],
+    approvals: [...approvals(run.approvals, false, false), ...approvals(run.selfApprovals, consoleOnly, true, features.placementOf), ...approvals(run.mcpApprovals, consoleOnly, true)],
     cancellationRequested: run.cancellationRequested === true,
     conversation: typeof run.conversation === "string" ? run.conversation : null,
     createdAt: Number(run.createdAt) || 0,
     ...(typeof run.result?.completedAt === "number" && Number.isFinite(run.result.completedAt) ? { completedAt: run.result.completedAt } : {}),
-    changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true })),
+    changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true, ...(features.placementOf === undefined ? {} : { placementOf: features.placementOf }) })),
   }
 }
 

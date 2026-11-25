@@ -116,10 +116,14 @@ export class FakeChangesBackend extends FakeBackend {
   }
   /** The `fields` a decision carried, per call: what a test of the secure-input path asserts on (and what the canary test must never find elsewhere). */
   decidedFields: Array<Record<string, string> | undefined> = []
-  async decideChange(id: string, input: { decision: "approve" | "reject"; digest: string; fields?: Record<string, string> }): Promise<ChangeInfo> {
-    this.calls.push("decideChange"); this.fail("decideChange"); this.decisions.push({ id, decision: input.decision, digest: input.digest }); this.decidedFields.push(input.fields)
+  /** The `placement` each decision carried, per call (`agentPlacement`). */
+  decidedPlacements: Array<"here" | undefined> = []
+  async decideChange(id: string, input: { decision: "approve" | "reject"; digest: string; fields?: Record<string, string>; placement?: "here" }): Promise<ChangeInfo> {
+    this.calls.push("decideChange"); this.fail("decideChange"); this.decisions.push({ id, decision: input.decision, digest: input.digest }); this.decidedFields.push(input.fields); this.decidedPlacements.push(input.placement)
     const change = await this.getChange(id)
     if (input.digest !== change.digest) throw new AgentApiError("confirmation_mismatch", "The Change is not what you were shown.", 409)
+    // The engine never creates a placed Agent on the engine it was proposed on unless the decision says `placement: "here"`.
+    if (change.placement !== undefined && input.decision === "approve" && input.placement !== "here") throw new AgentApiError("placement_elsewhere", "This Agent was proposed for another machine.", 409)
     const next = { ...change, state: input.decision === "approve" ? "applied" as const : "rejected" as const, undoable: input.decision === "approve", outcome: input.decision === "approve" ? "Applied." : "Rejected." }
     this.changes.set(id, next)
     return next
@@ -242,13 +246,14 @@ export function fakeSidecar(partial: { state?: string; executor?: string; hasChi
 }
 
 /** The secure-input service and Add a model flow the handlers need, over `registry`, with a shell that records what the window would be told. */
-export function secureDeps(registry: BackendRegistry, sidecar: ReturnType<typeof fakeSidecar> = fakeSidecar(), options: { clock?: { now(): number; setTimeout(handler: () => void, ms: number): unknown; clearTimeout(handle: unknown): void }; log?: (message: string, error: unknown) => void } = {}) {
+export function secureDeps(registry: BackendRegistry, sidecar: ReturnType<typeof fakeSidecar> = fakeSidecar(), options: { clock?: { now(): number; setTimeout(handler: () => void, ms: number): unknown; clearTimeout(handle: unknown): void }; log?: (message: string, error: unknown) => void; files?: ConstructorParameters<typeof SecureInput>[0]["files"] } = {}) {
   const ended: SecureEndedView[] = []
   const shell = { shown: 0, closed: 0, ended }
   let models: ModelSetup
   const secure = new SecureInput({
     registry, shell: { show: () => { shell.shown += 1 }, close: () => { shell.closed += 1 }, ended: (view) => { ended.push(view) } },
     afterModelAdded: () => models.afterApplied(), ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.log === undefined ? {} : { log: options.log }),
+    ...(options.files === undefined ? {} : { files: options.files }),
   })
   models = new ModelSetup({ registry, secure, sidecar: sidecar as never })
   return { secure, models, shell, sidecar }

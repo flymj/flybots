@@ -1,8 +1,8 @@
 // Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
-import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsModels, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsGroups, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { BotView, HostEnvironmentToolView, HostEnvironmentView } from "../shared/model.ts"
+import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsModels, supportsPlacement, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsGroups, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { BotView, HostEnvironmentToolView, HostEnvironmentView, PlacementView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
 
@@ -18,14 +18,22 @@ export interface Bot {
 }
 
 /** The Agent API revision 4 capabilities the app's gates follow (design D11). */
-export interface Features { management: boolean; changes: boolean; hostApprovals: boolean; librarySkills: boolean; changeFields: boolean; activity: boolean; groups: boolean }
-export const NO_FEATURES: Features = { management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, groups: false }
-export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta) })
+export interface Features {
+  management: boolean; changes: boolean; hostApprovals: boolean; librarySkills: boolean; changeFields: boolean; activity: boolean; groups: boolean
+  /** `agentPlacement`: a pending new-Agent Change may name a machine, and a decision may say `placement: "here"`. */
+  placement: boolean
+  /** Only on what `features()` returns, and only where `placement` is true and the registry knows the machines: how a Change's `placement` string reads on this bot. */
+  placementOf?: (raw: unknown) => PlacementView | undefined
+}
+export const NO_FEATURES: Features = { management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, groups: false, placement: false }
+export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta), placement: supportsPlacement(meta) })
 const FEATURE_TTL_MS = 30_000
 
 export class BackendRegistry {
   readonly #bots = new Map<string, Bot>()
   readonly #features = new Map<string, { at: number; features: Features }>()
+  /** Set by the core once it knows the machines Flybots runs bots on: how a `placement` name resolves for a Change living on a bot. */
+  placements: ((onBotId: string, raw: unknown) => PlacementView | undefined) | null = null
 
   constructor(bots: readonly Bot[]) { for (const bot of bots) this.#bots.set(bot.id, bot) }
 
@@ -46,6 +54,12 @@ export class BackendRegistry {
    * An A2A bot, or one that cannot be asked, has none.
    */
   async features(botId: string, options: { fresh?: boolean } = {}): Promise<Features> {
+    const base = await this.#features0(botId, options)
+    const resolve = this.placements
+    return base.placement && resolve !== null ? { ...base, placementOf: (raw) => resolve(botId, raw) } : base
+  }
+
+  async #features0(botId: string, options: { fresh?: boolean }): Promise<Features> {
     const bot = this.#require(botId)
     if (bot.kind !== "voxloom") return NO_FEATURES
     const cached = this.#features.get(botId)

@@ -74,7 +74,9 @@ const listChangedCode = (error: unknown): boolean => error instanceof AgentApiEr
 
 /** `model`: an id the caller already checked against the server's list (model-catalog.ts); absent: VoxLoom's default model.
  * `thinkingEffort`: a level the caller already checked against that model's reasoning profile; absent or null: the model default. */
-export interface CreateInput { botId: string; submission: string; name: string; purpose?: string; skills: string[]; model?: string; thinkingEffort?: string | null }
+export interface CreateInput { botId: string; submission: string; name: string; purpose?: string; skills: string[]; model?: string; thinkingEffort?: string | null
+  /** Full instructions to create the Agent with (a placed proposal that exposes them); absent: the starter persona. */
+  instructions?: string }
 export interface AttachInput { botId: string; ref: string; skills: string[] }
 
 export class AgentCreation {
@@ -99,7 +101,7 @@ export class AgentCreation {
     const agent = await this.#registry.call(input.botId, async (backend): Promise<NewAgentRef> => {
       if (backend.createChange === undefined) throw new AgentApiError("unsupported", NEEDS_NEWER_CREATE, 0)
       try {
-        const { result } = await backend.createChange({ tool: "create_agent", args: { name, ...(input.model === undefined ? {} : { model: input.model }), ...(input.thinkingEffort === undefined ? {} : { thinkingEffort: input.thinkingEffort }), instructions: starterPersona(name, input.purpose), idempotencyKey: `${IDEMPOTENCY_PREFIX}${input.submission}` } })
+        const { result } = await backend.createChange({ tool: "create_agent", args: { name, ...(input.model === undefined ? {} : { model: input.model }), ...(input.thinkingEffort === undefined ? {} : { thinkingEffort: input.thinkingEffort }), instructions: input.instructions ?? starterPersona(name, input.purpose), idempotencyKey: `${IDEMPOTENCY_PREFIX}${input.submission}` } })
         return refOf(result, name)
       } catch (error) {
         if (isNoModel(error, legacyLabels)) throw new AgentApiError(NO_MODEL_CODE, NO_MODEL_MESSAGE, 0)

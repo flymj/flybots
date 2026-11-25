@@ -1,6 +1,6 @@
 // The Change card's state and the inbox, as pure functions (tested without a DOM). A Change is shown from its structured
 // fields only (design D9); the reducer holds what the server last said about each one and what the user is doing to it.
-import type { ApprovalView, ChangeActionOutcome, ChangeView, IpcError, StandingScopeView } from "../../shared/model.ts"
+import type { ApprovalView, ChangeActionOutcome, ChangeView, IpcError, PlacementView, StandingScopeView } from "../../shared/model.ts"
 import { standingClassDenied } from "../../shared/model.ts"
 import type { ChatState, Turn } from "./chat.ts"
 
@@ -77,10 +77,33 @@ export const standingCreatedText = (scope: StandingScopeView): string =>
 export const standingFailedText = (message: string): string =>
   `This one was approved, but the always-allow rule was not created: ${message} Approve each one for now, or try again.`
 
+// ---------------------------------------------------------------- placement (a proposal to create an Agent on a named machine)
+
+/**
+ * What the card offers for a proposal that names a machine. `there`: another machine Flybots runs (primary "Create on <machine>", and
+ * "Create here instead"). `unknown`: no such machine ("Create here instead" and Reject). null: no machine is named, or it is this one:
+ * the card is the ordinary one.
+ */
+export type PlacementChoice = { kind: "there"; machine: string } | { kind: "unknown"; name: string }
+export function placementChoice(placement: PlacementView | undefined): PlacementChoice | null {
+  if (placement === undefined || placement.target === "here") return null
+  return placement.target === "unknown" ? { kind: "unknown", name: placement.name } : { kind: "there", machine: placement.target.name }
+}
+/** What the card says about it, in words (the Agent's name is the proposer's, when the card knows it). */
+export function placementSentence(choice: PlacementChoice, agentName?: string): string {
+  const who = agentName === undefined || agentName === "" ? "The Agent" : agentName
+  return choice.kind === "there"
+    ? `${who} asked to create this Agent on ${choice.machine}.`
+    : `${who} asked to create this Agent on “${choice.name}”, but Flybots runs no machine by that name. You can create it here instead, or reject it.`
+}
+/** After "Create on <machine>": where the Agent is, and what is left to do. */
+export const placedText = (machine: string, rejected: boolean, message?: string): string =>
+  rejected ? `Created on ${machine}. It is in that machine's Agent list; its setup conversation is open.` : (message ?? `Created on ${machine}, but the request here is still waiting; reject it.`)
+
 // ---------------------------------------------------------------- state
 
 export type ChangeBusy = "approve" | "reject" | "approve_always" | "undo"
-export type ChangeNotice = { kind: "digest_changed" | "moved" | "error" | "standing" | "standing_failed"; text: string }
+export type ChangeNotice = { kind: "digest_changed" | "moved" | "error" | "standing" | "standing_failed" | "placed" | "placed_incomplete"; text: string }
 export interface ChangeEntry { change: ChangeView; busy: ChangeBusy | null; notice: ChangeNotice | null }
 
 export interface ChangesState {
@@ -169,6 +192,11 @@ export function changesReducer(state: ChangesState, action: ChangesAction): Chan
         notice = outcome.standing.status === "created"
           ? { kind: "standing", text: standingCreatedText(outcome.standing.scope) }
           : { kind: "standing_failed", text: standingFailedText(outcome.standing.message) }
+      }
+      if (outcome.status === "placed") {
+        notice = outcome.placed.rejected
+          ? { kind: "placed", text: placedText(outcome.placed.machine, true) }
+          : { kind: "placed_incomplete", text: placedText(outcome.placed.machine, false, outcome.placed.message) }
       }
       // The server's answer replaces what was shown, whatever its state: this is what it says now.
       const entries = { ...state.entries, [action.id]: { change: outcome.change, busy: null, notice } }

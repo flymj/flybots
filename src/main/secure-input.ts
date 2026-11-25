@@ -6,10 +6,17 @@
 // Choice for a second request while one is open: it is REFUSED with `busy` and the open window is brought forward. A queue would let a
 // secret prompt appear later, on its own, for a Change the user has forgotten; the refused Change stays in the inbox and can be opened
 // again once the window is closed.
+//
+// A field of kind `file` (a credential file, multi-line, up to 64 KiB) may also be filled from a file: the MAIN process opens the native
+// dialog, reads at most 64 KiB, refuses anything that is not UTF-8 text, and holds the content in the pending request (this process's
+// memory) under the same lifetime as typed values: it is dropped when the request ends (submit, cancel, expiry, window close, a settled
+// Change). The page is told the file's base name and size only. A field has one source: typed text or the file, never both.
 import { randomBytes } from "node:crypto"
 import { AgentApiError, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { isSafeFieldName, MAX_SECURE_FIELDS } from "../shared/ipc.ts"
-import type { ChangeFieldView, ModelAddedView, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome } from "../shared/model.ts"
+import { FILE_VALUE_MAX_BYTES, isFileFieldName, isSafeFieldName, MAX_SECURE_FIELDS, utf8Bytes } from "../shared/ipc.ts"
+import type { ChangeFieldView, LoadedFileView, ModelAddedView, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome } from "../shared/model.ts"
+import type { ReadResult } from "./bundle-files.ts"
+import { checkSecretFile, displayFileName, FILE_EMPTY, FILE_NOT_TEXT, FILE_TOO_LARGE, FILE_UNREADABLE } from "./secret-file.ts"
 import { toChangeView, type ItemReading } from "./project.ts"
 import type { BackendRegistry } from "./backends.ts"
 
@@ -37,6 +44,8 @@ export interface SecureInputDeps {
   shell: SecureShell
   /** What to do after an Add a model Change applied; its answer is said in the chat window. */
   afterModelAdded(botId: string): Promise<ModelAddedView>
+  /** A native open dialog (over the secure window) and a bounded read, for `file` fields. Absent: no file can be chosen. */
+  files?: { chooseOpenPath(): Promise<string | null>; read(path: string, maxBytes: number): ReadResult }
   clock?: { now(): number; setTimeout(handler: () => void, ms: number): unknown; clearTimeout(handle: unknown): void }
   /** Failures with a name only; never a value. */
   log?: (message: string, error: unknown) => void
@@ -56,6 +65,10 @@ interface Open {
   expiresAt: number
   timer: unknown
   submitting: boolean
+  /** A file dialog is open for this request. */
+  choosing: boolean
+  /** The content of `file` fields read by this process, by field name. Never leaves it except to `decideChange`. */
+  files: Map<string, { name: string; content: string; bytes: number }>
   qoder?: { validate(value: string): Promise<void>; store(value: string): void }
 }
 
@@ -67,6 +80,9 @@ export const MESSAGES = {
   busy: "Another secure-input window is already open. Finish or cancel it first; this Change waits in Changes.",
   submitting: "The values are being sent. Wait a moment.",
   needsFields: (names: string[]) => `Fill in: ${names.join(", ")}.`,
+  notAFileField: (name: string) => `${name} is not a file field of this Change.`,
+  bothSources: (name: string) => `${name}: use either the pasted text or the chosen file, not both.`,
+  noFileDialog: "This app cannot open a file dialog here. Paste the content into the box instead.",
   settled: (state: string) => `VoxLoom did not apply this Change (state: ${state}). Nothing was changed.`,
 } as const
 
@@ -77,6 +93,8 @@ export function scrub(text: string, values: Record<string, string>): string {
     if (value.length > 0) needles.add(value)
     const trimmed = value.trim()
     if (trimmed !== "") needles.add(trimmed)
+    // A multi-line value (a credential file) is also covered line by line: an error that quotes one line of it must not leak it.
+    if (value.includes("\n")) for (const line of value.split(/\r?\n/u)) if (line.trim().length >= 8) needles.add(line.trim())
   }
   let out = text
   for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
@@ -84,6 +102,10 @@ export function scrub(text: string, values: Record<string, string>): string {
   }
   return out
 }
+
+/** Everything secret about a request: what the page typed and what this process read from files. */
+const secretsOf = (open: Open, values: Record<string, string>): Record<string, string> =>
+  ({ ...values, ...Object.fromEntries([...open.files].map(([name, file]) => [`\u0000file:${name}`, file.content])) })
 
 /** An error that is safe to show: an AgentApiError keeps its code and its (scrubbed) sentence; anything else becomes a generic one. */
 function clean(error: unknown, values: Record<string, string>): AgentApiError {
@@ -108,7 +130,15 @@ export class SecureInput {
     const open = this.#open
     if (open === null) return null
     if (this.#clock.now() >= open.expiresAt) { this.#finish(open, "expired", MESSAGES.expired, { close: true }); return null }
-    return open.view
+    return this.#viewOf(open)
+  }
+
+  /** The request as the window shows it: the file fields that hold a file are marked with the file's name and size, nothing more. */
+  #viewOf(open: Open): SecureRequestView {
+    if (open.files.size === 0) return open.view
+    const loaded: Record<string, LoadedFileView> = {}
+    for (const [name, file] of open.files) loaded[name] = { name: file.name, bytes: file.bytes }
+    return { ...open.view, loaded }
   }
 
   get isOpen(): boolean { return this.#open !== null }
@@ -144,7 +174,7 @@ export class SecureInput {
     const next: Open = {
       requestId, botId, changeId: change.changeId, digest: change.digest, kind, reading, fields,
       ...(qoder && { qoder }),
-      view: { requestId, summary: view.summary, items: view.items, fields, expiresAt, ...(qoder && { purpose: "qoder_pat" }) }, expiresAt, timer: null, submitting: false,
+      view: { requestId, summary: view.summary, items: view.items, fields, expiresAt, ...(qoder && { purpose: "qoder_pat" }) }, expiresAt, timer: null, submitting: false, choosing: false, files: new Map(),
     }
     next.timer = this.#clock.setTimeout(() => { if (this.#open === next) this.#finish(next, "expired", MESSAGES.expired, { close: true }) }, Math.max(0, expiresAt - this.#clock.now()))
     this.#open = next
@@ -158,13 +188,24 @@ export class SecureInput {
     if (open === null || open.requestId !== requestId) throw new AgentApiError("not_found", MESSAGES.noRequest, 404)
     if (this.#clock.now() >= open.expiresAt) { this.#finish(open, "expired", MESSAGES.expired, { close: true }); return { status: "expired", message: MESSAGES.expired } }
     if (open.submitting) throw new AgentApiError("conversation_busy", MESSAGES.submitting, 0)
+    if (open.choosing) throw new AgentApiError("conversation_busy", MESSAGES.submitting, 0)
     const declared = open.fields.map((field) => field.name)
     const given = Object.keys(values)
-    const missing = declared.filter((name) => !Object.hasOwn(values, name) || typeof values[name] !== "string" || values[name].trim() === "")
+    const typed = (name: string): boolean => Object.hasOwn(values, name) && typeof values[name] === "string" && values[name].trim() !== ""
+    const missing = declared.filter((name) => !typed(name) && !open.files.has(name))
     const unknown = given.filter((name) => !declared.includes(name))
+    const both = declared.filter((name) => typed(name) && open.files.has(name))
     // Names only, never a value.
     if (missing.length > 0) throw new AgentApiError("invalid_request", MESSAGES.needsFields(missing), 0)
     if (unknown.length > 0) throw new AgentApiError("invalid_request", `${unknown.slice(0, 3).join(", ")} is not asked for by this Change.`, 0)
+    if (both.length > 0) throw new AgentApiError("invalid_request", MESSAGES.bothSources(both[0]!), 0)
+    for (const field of open.fields) {
+      const value = values[field.name]
+      if (value !== undefined && field.kind === "file" && (utf8Bytes(value) > FILE_VALUE_MAX_BYTES || value.includes("\0"))) throw new AgentApiError("invalid_request", `${field.name} must be text of at most ${FILE_VALUE_MAX_BYTES} bytes.`, 0)
+    }
+    // One value per field: typed text, or the content this process read from the chosen file. This object lives for this call only.
+    const merged: Record<string, string> = { ...values }
+    for (const [name, file] of open.files) merged[name] = file.content
     open.submitting = true
     if (open.qoder) {
       try {
@@ -174,14 +215,14 @@ export class SecureInput {
         open.qoder.store(pat)
         this.#finish(open, "applied", "Qoder account connected.", { close: true })
         return { status: "done" }
-      } catch (error) { throw clean(error, values) }
+      } catch (error) { throw clean(error, secretsOf(open, values)) }
       finally { open.submitting = false }
     }
     let decided: ChangeInfo
     try {
       decided = await this.#deps.registry.call(open.botId, async (backend) => {
         if (backend.decideChange === undefined) throw new AgentApiError("unsupported", "This bot cannot decide Changes.", 0)
-        return await backend.decideChange(open.changeId, { decision: "approve", digest: open.digest, fields: values })
+        return await backend.decideChange(open.changeId, { decision: "approve", digest: open.digest, fields: merged })
       })
     } catch (error) {
       open.submitting = false
@@ -212,6 +253,40 @@ export class SecureInput {
     this.#finish(open, "cancelled", MESSAGES.cancelled, { close: true })
   }
 
+  /**
+   * Opens the native file dialog for one `file` field and reads the chosen file HERE. Returns its name and size; the content stays in
+   * this process. A file that is too large, binary or empty is refused and nothing is held. If the request ends while the dialog is
+   * open, what was read is dropped.
+   */
+  async chooseFile(requestId: string, field: string): Promise<SecureChooseFileOutcome> {
+    const open = this.#open
+    if (open === null || open.requestId !== requestId) throw new AgentApiError("not_found", MESSAGES.noRequest, 404)
+    if (this.#clock.now() >= open.expiresAt) { this.#finish(open, "expired", MESSAGES.expired, { close: true }); throw new AgentApiError("invalid_request", MESSAGES.expired, 0) }
+    if (!open.fields.some((candidate) => candidate.name === field && candidate.kind === "file")) throw new AgentApiError("invalid_request", MESSAGES.notAFileField(field), 0)
+    if (open.submitting || open.choosing) throw new AgentApiError("conversation_busy", MESSAGES.submitting, 0)
+    const files = this.#deps.files
+    if (files === undefined) throw new AgentApiError("unavailable", MESSAGES.noFileDialog, 0)
+    open.choosing = true
+    try {
+      const path = await files.chooseOpenPath()
+      if (path === null) return { status: "cancelled" }
+      const read = files.read(path, FILE_VALUE_MAX_BYTES)
+      if (this.#open !== open || this.#clock.now() >= open.expiresAt) throw new AgentApiError("not_found", MESSAGES.noRequest, 404)
+      if (!read.ok) return read.reason === "too_large" ? { status: "too_large", message: FILE_TOO_LARGE } : { status: "unreadable", message: FILE_UNREADABLE }
+      const checked = checkSecretFile(read.bytes)
+      if (!checked.ok) return checked.reason === "too_large" ? { status: "too_large", message: FILE_TOO_LARGE } : { status: "not_text", message: checked.reason === "empty" ? FILE_EMPTY : FILE_NOT_TEXT }
+      const name = displayFileName(path)
+      open.files.set(field, { name, content: checked.content, bytes: checked.bytes })
+      return { status: "loaded", name, bytes: checked.bytes }
+    } finally { open.choosing = false }
+  }
+
+  /** The "Clear" button of a loaded file: the content is dropped. */
+  clearFile(requestId: string, field: string): void {
+    const open = this.#open
+    if (open !== null && open.requestId === requestId && !open.submitting) open.files.delete(field)
+  }
+
   /** The window was closed by the user (or the system) without answering. */
   windowClosed(): void {
     const open = this.#open
@@ -230,20 +305,22 @@ export class SecureInput {
           const view = toChangeView(current, open.reading)
           open.digest = current.digest
           open.fields = next
+          // A file read for a field that is no longer a file field is dropped.
+          for (const name of [...open.files.keys()]) if (!next.some((field) => field.name === name && field.kind === "file")) open.files.delete(name)
           open.view = { requestId: open.requestId, summary: view.summary, items: view.items, fields: next, expiresAt: open.expiresAt }
-          return { status: "changed", request: open.view }
+          return { status: "changed", request: this.#viewOf(open) }
         }
         const message = typeof current.outcome === "string" && current.outcome !== "" ? `${MESSAGES.settled(current.state)} VoxLoom says: ${current.outcome}` : MESSAGES.settled(current.state)
         this.#finish(open, "not_applied", message, { close: false })
         return { status: "not_applied", state: toChangeView(current, open.reading).state, message }
       } catch (inner) {
         if (inner instanceof AgentApiError && inner.code === "not_found") return this.#gone(open)
-        throw clean(inner, values)
+        throw clean(inner, secretsOf(open, values))
       }
     }
     if (code === "not_found") return this.#gone(open)
-    this.#deps.log?.("secure submit failed", clean(error, values))
-    throw clean(error, values)
+    this.#deps.log?.("secure submit failed", clean(error, secretsOf(open, values)))
+    throw clean(error, secretsOf(open, values))
   }
 
   #gone(open: Open): never {
@@ -254,6 +331,7 @@ export class SecureInput {
   #finish(open: Open, status: SecureEndedView["status"], message: string, options: { close: boolean }): void {
     if (this.#open !== open) return
     this.#open = null
+    open.files.clear()
     this.#finishedId = options.close ? null : open.requestId
     this.#clock.clearTimeout(open.timer)
     if (options.close) this.#deps.shell.close()
@@ -281,10 +359,13 @@ function fieldsOf(change: ChangeInfo): ChangeFieldView[] | null {
   const out: ChangeFieldView[] = []
   const seen = new Set<string>()
   for (const entry of raw) {
-    const field = (typeof entry === "object" && entry !== null ? entry : {}) as { name?: unknown; label?: unknown }
+    const field = (typeof entry === "object" && entry !== null ? entry : {}) as { name?: unknown; label?: unknown; kind?: unknown }
     if (typeof field.name !== "string" || !isSafeFieldName(field.name) || seen.has(field.name)) return null
+    // A file field is named `file:<name>`; a kind this version does not know, or a file kind under another name, is unreadable (never guessed).
+    if (field.kind !== undefined && field.kind !== "file") return null
+    if ((field.kind === "file") !== isFileFieldName(field.name)) return null
     seen.add(field.name)
-    out.push({ name: field.name, label: typeof field.label === "string" && field.label !== "" ? field.label.slice(0, 200) : field.name, secret: true })
+    out.push({ name: field.name, label: typeof field.label === "string" && field.label !== "" ? field.label.slice(0, 200) : field.name, secret: true, ...(field.kind === "file" ? { kind: "file" as const } : {}) })
   }
   return out
 }

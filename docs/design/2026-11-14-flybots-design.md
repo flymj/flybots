@@ -474,6 +474,81 @@ the account stream). The process model and the credential rule are unchanged: th
   vendored commit and a scripted model: two Agents, a group, open, an `@` post, the events in order, the hint, unread and read, history, members,
   delete), and a headless Electron run with the real engine (screenshots at 720 and 1100 px; see the task report). Not verified: a real model's
   answers in a group, approvals in a group (refused by the engine), two machines, a server over ssh, keyboard behaviour of a system input method
-  (only the built-in one was driven), the packaged build. When the engine's executor never starts a run after a model was added (a flake that
-  `tests/integration-real-model-plumbing.test.ts` shares), the integration test says so on stderr and checks that the turn ends `failed` instead
-  of checking the Agent's reply.
+  (only the built-in one was driven), the packaged build. Since the engine (SDK 1.4.17) holds a run admitted while its executor reloads models,
+  the integration test asserts the Agent's reply every time (the earlier warm-up fallback is gone).
+
+## Implementation notes (credential file fields, placement of new Agents)
+
+Two engine features (VoxLoom `d3c6a654`, SDK 1.4.16; vendored again at SDK 1.4.17) and what Flybots does with them.
+
+### Credential files in the secure-input window (`kind: "file"`)
+
+- **The field.** A Change field may carry `kind: "file"` (`add_stdio_mcp_server` with `secretFiles: [{ name, env }]` gives `file:<name>`;
+  `rotate_mcp_server_credentials` gives slots `bearerToken`, `header:<n>`, `env:<n>`, `file:<n>`). Its value is multi-line text of up to 64 KiB
+  (`AGENT_API_CHANGES.fileValueMaxBytes`; ordinary fields keep 8192 characters). The host stores it in a private file; the model only knows the name.
+  `ChangeFieldView.kind` crosses to the chat window too (name, label, kind: the card says "(a file)"), never a value. A file kind under a name without
+  the `file:` prefix, or a kind this version does not know, makes the Change unreadable (`fieldsOf` returns null: never guessed).
+- **Two ways to fill it.** The window draws a masked monospace textarea (Show/Hide, no spell check, no autocomplete, byte counter against 64 KiB) and a
+  "Choose file..." button. The file is chosen in a native open dialog (modal over the secure window) and read by the MAIN process
+  (`secure-input.ts#chooseFile`, `secret-file.ts`): at most 64 KiB (`readBundleFile`'s bounded read), strict UTF-8 (a NUL, invalid UTF-8, a blank file or
+  a larger one is refused with a sentence: `too_large | not_text | unreadable`). Main holds the content in the pending request, the page is told the
+  file's base name and size (`SecureRequestView.loaded`, "cert.pem - 2.1 KB loaded" with a Clear button). The page never has the path or the bytes
+  unless the user pastes them. A field has one source: loading a file clears typed text, typing is off while a file is loaded, and submitting both for
+  one field is refused by name.
+- **Lifetime.** The content is dropped when the request ends (submit that settles, cancel, expiry, window close, a settled or vanished Change), when
+  the user clears it, and when a re-frozen Change no longer has that file field. A failed call keeps it (like typed values) so the user can retry;
+  a file chosen while the request ends is never stored. On submit main merges the held content with the typed values for the one `decideChange` call.
+  Error scrubbing covers the content and each line of it (lines of 8+ characters), so an engine error that echoes one line cannot leak it.
+- **IPC.** New channels `secure.chooseFile { requestId, field }` -> `{ status: "loaded", name, bytes } | cancelled | too_large | not_text | unreadable`
+  and `secure.clearFile { requestId, field }`, both served to the secure window only. The validators accept `file:<name>` field names
+  (`[A-Za-z0-9._-]{1,64}`), limit a `file:` value by bytes (64 KiB, no NUL) and the others by characters, and let `values` be empty (a field whose
+  content main holds is not sent by the page). The dialog and the bounded read are injected (`SecureInputDeps.files`, `createCore({ secureFiles })`), so
+  the service is tested without Electron.
+- **Rotate credentials.** The capabilities drawer lists each MCP server with a "Rotate credentials for <server>" quick-fill. No other UI.
+- **Verified:** `tests/secure-input.test.ts` (validators, per-window lists, the service with a fake dialog, the canary for file content and its lines),
+  `tests/secure-file-field.test.tsx` (reducer, projection, strict check, markup), `tests/integration-secret-file.test.ts` (a real `voxloom up` at the
+  vendored commit: a stdio server added with one secret file and then rotated through the Change and the secure-input service; the engine lists the
+  file as `configured: true`; the content, the chosen path and the directory appear in nothing Flybots projected; a binary file is refused before
+  the engine). **Not verified:** the native open dialog and main-to-page IPC under Electron. The built secure page (`dist/renderer/secure.html`) was rendered in real
+  Electron under xvfb with a stub `window.flybots` and screenshotted with a file field empty and loaded ("client-cert.pem - 2.1 KB loaded" with Clear);
+  that checks the markup and styles only.
+
+### Placement of new Agents (`agentPlacement`)
+
+- **What the engine does.** A pending `agent_create` Change (and the same approval on the run door) may carry `placement`: an opaque machine name
+  the app listed in its machines note (`shared/house-rules.ts#machinesNote`: this computer is "desktop", a server by `ServerRecord.name`). Approving it on
+  the engine it was proposed on is refused with `placement_elsewhere` (409) unless the decision carries `placement: "here"`. The run-approval door
+  (`POST /runs/:id/approvals/:id`) accepts only `expectedRevision` and `decision`, so it cannot carry the override.
+- **Resolution (main).** `placement.ts#resolvePlacement` reads the string as data (one line, 80 characters, control characters and backticks removed),
+  compares it case-insensitively with the machines Flybots runs (`machinesOf`: "desktop", then each server), and says `here` when that machine is the
+  one the Change lives on, `{ botId, name }` for another machine, `unknown` otherwise. `BackendRegistry.placements` (set in `core.ts`) gives it to
+  `features(botId).placementOf` only where the server advertises `agentPlacement`; `ChangeView.placement` and `ApprovalView.placement` (agent_create
+  self approvals) are projected from it. A server without the capability, and an A2A bot, have none and nothing changes.
+- **Cards.** Another machine: the text "<Agent> asked to create this Agent on <machine>.", primary "Create on <machine>", secondary "Create here
+  instead", Reject, and no "always allow". Unknown machine: the sentence says Flybots runs no machine by that name; "Create here instead" and Reject.
+  `here` or no placement: the ordinary card. ChangeCard (compact and full), the Changes inbox, and ApprovalCard share `PlacementButtons`.
+- **`changes.decide` / `runs.approve` gain `where: "there" | "here"`** (only with `approve`; the validators refuse it with anything else).
+  Without `where`, a Change whose placement resolves here is decided with `placement: "here"`; one for another machine is not overridden, and the
+  engine's refusal comes back as a sentence naming both choices.
+- **The "there" flow** (`placed-agents.ts`, `ipc-handlers.ts#placeFromChange` / `decidePlaced`): (1) read the Change from the proposing engine
+  (run door: the run, and the self approval whose revision must equal the one the card showed); (2) it must be pending, an `agent_create` proposal
+  with a `placement`, and carry the digest the card showed, else the card is refreshed and nothing is created; (3) the placement must resolve to another
+  machine Flybots has, which must be connected (else "Connect <machine> first", nothing created); (4) create the Agent on the TARGET engine through
+  `AgentCreation.create` with only machine fields: the name (item with field `displayName`/`name`), instructions only if an item with field
+  `instructions` exposes the full `text` (<= 20 000 characters), never a model id (the target's default is used) and no limits; otherwise the starter
+  persona, so the setup conversation runs as after New Agent; (5) ONLY after that succeeded reject the original (`decideChange(reject, digest)` /
+  `approve(reject)`); (6) the outcome `{ status: "placed", placed: { botId, machine, agent, rejected, message? }, change }` (run door: `RunViewModel.placed`)
+  makes the renderer run the New Agent `onCreated` flow (select that machine's bot and the new Agent, open its setup conversation). A creation failure
+  leaves the Change pending and throws a sentence ("Could not create the Agent on <machine>: ... still waiting"; no model there says to add one). A rejection
+  failure after creation keeps the Agent and says to reject the request. **Idempotency:** the submission id is `placed-` + a hash of the Change id and the
+  target (`placedSubmission`), so a retry replays the same `create_agent` on the target.
+- **"here" at the run door** cannot carry the override, so main decides the same proposal through its Change (model-origin Change id = approval id),
+  after checking the Change is pending, carries the same placement and the same items as the approval the card showed.
+- **Deviations.** The engine's reject carries no reason, so the original is rejected without one and the card says why. `machinesNote` still tells the
+  model it cannot name a machine; teaching it `placement` is a separate change of the house rules (and should follow the capability).
+- **Verified:** `tests/placement.test.ts` (resolution, projection, validators, the "there" flow with two fake engines: order, target failure, offline,
+  unknown, digest mismatch, retry idempotency, instructions carried only when exposed, model never; the override; the run door),
+  `tests/placement-ui.test.tsx` (cards, inbox, approval card, reducer), `tests/integration-placement.test.ts` (one real engine, the "here" path only: the
+  proposal's placement is projected, a plain approve for another machine is refused in words, "Create here instead" and a placement that resolves here
+  create the Agent through the run door and the Change door). **Not verified:** the "there" path against two real engines (this machine runs one; it is
+  covered with fakes), a real model proposing a placement, a server over ssh, the cards under Electron.

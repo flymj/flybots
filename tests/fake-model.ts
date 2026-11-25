@@ -48,6 +48,14 @@ export function startFakeModel(options: { selfName: string; log?: string }): Fak
       const called = trail.some((m) => m.tool_calls?.some((c) => c.function.name === target))
       return called ? done("Done.") : { call: { name: target, args: args(row) } }
     }
+    const proposal = /propose creating an Agent named "([^"]+)" on "([^"]+)"/u.exec(ask)
+    if (proposal !== null) {
+      // The Agent's own proposal to create an Agent, naming a machine (`agentPlacement`): whichever tool of the run is the self door's propose_create_agent.
+      const target = request.tools?.map((t) => t.function.name).find((n) => /propose_create_agent/u.test(n))
+      if (target === undefined) return done(`no propose_create_agent tool among: ${(request.tools ?? []).map((t) => t.function.name).join(", ")}`)
+      const called = trail.some((m) => m.tool_calls?.some((c) => c.function.name === target))
+      return called ? done("Proposed.") : { call: { name: target, args: { name: proposal[1], placement: proposal[2] } } }
+    }
     const rename = /rename yourself to "([^"]+)"/u.exec(ask)
     const removal = /delete the Agent named "([^"]+)"/u.exec(ask)
     if (/get to know me/u.test(ask)) return done("Nice to meet you. What is your name, and how should I address you?")

@@ -17,16 +17,17 @@ import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import { AgentCreation } from "./agent-creation.ts"
+import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
 import { readConnection } from "./a2a-connection.ts"
 import { A2aTransferService } from "./a2a-transfer.ts"
-import type { BackendRegistry } from "./backends.ts"
+import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
 import { MAX_AGENT_ICONS, MAX_ONBOARDING } from "./settings.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
-import { changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView } from "./project.ts"
+import { bareToolName, changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import { withStanding } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
@@ -168,6 +169,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     return here === undefined ? { here: null, others } : { here: here.name, others: [{ name: "desktop", connected: sidecar.view.state === "running" || sidecar.view.state === "attached" }, ...others] }
   }
   const creation = new AgentCreation(registry)
+  const placed = new PlacedAgents({
+    creation,
+    state: (id) => {
+      const bot = registry.get(id)
+      if (bot === undefined || bot.kind !== "voxloom") return "missing"
+      if (id === LOCAL_VOXLOOM_ID) return sidecar.view.state === "running" || sidecar.view.state === "attached" ? "connected" : "offline"
+      return (deps.servers?.statuses() ?? {})[id]?.sidecar.state === "running" ? "connected" : "offline"
+    },
+  })
   const catalog = new ModelCatalog(registry)
   const a2aTransfer = deps.a2aTransfer ?? new A2aTransferService({
     registry, sidecar, keys: deps.keys, bots: deps.bots, clipboard: deps.clipboard, secure: deps.secure, store: deps.store, getSharing: () => desktop.a2aSharing,
@@ -206,7 +216,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     if (!features.changes) throw new AgentApiError("unsupported", NEEDS_NEWER, 0)
     return await registry.call(botId, async (backend) => {
       if (backend.listChanges === undefined || backend.getChange === undefined || backend.decideChange === undefined || backend.undoChange === undefined) throw new AgentApiError("unsupported", NO_CHANGES, 0)
-      return await fn(backend as ChangesBackend, { legacyLabels: !features.changeFields })
+      return await fn(backend as ChangesBackend, { legacyLabels: !features.changeFields, ...(features.placementOf === undefined ? {} : { placementOf: features.placementOf }) })
     })
   }
   /** A Change the server no longer holds (decided and aged out, or VoxLoom restarted): said plainly, with what to do. */
@@ -218,6 +228,73 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     ({ status: "refreshed", reason, change: changeViewOf(await backend.getChange(changeId), reading) })
   const moved = (error: unknown): "confirmation_mismatch" | "revision_conflict" | null =>
     error instanceof AgentApiError && (error.code === "confirmation_mismatch" || error.code === "revision_conflict") ? error.code : null
+
+  /**
+   * "Create on <machine>" for a pending proposal of an Agent (`raw`, just read from the engine it lives on). The Agent is created on the
+   * other machine FIRST; only when that succeeded is the proposal rejected here. A failure to create leaves the proposal pending and
+   * is reported (the thrown error says what to do); a failure to reject leaves the new Agent in place and says so in the outcome.
+   */
+  const placeFromChange = async (backend: ChangesBackend, raw: ChangeInfo, digest: string, reading: ItemReading): Promise<ChangeActionOutcome> => {
+    if (raw.state !== "pending") throw new AgentApiError("invalid_request", `This Change is ${raw.state}; there is nothing to place.`, 0)
+    if (bareToolName(raw.tool) !== "create_agent" || typeof raw.placement !== "string") throw new AgentApiError("invalid_request", "This is not a proposal to create an Agent on another machine.", 0)
+    // The digest is the one the card showed: if the proposal moved, show what it is now and create nothing.
+    if (raw.digest !== digest) return { status: "refreshed", reason: "confirmation_mismatch", change: changeViewOf(raw, reading) }
+    const made = await placed.create(raw.changeId, reading.placementOf?.(raw.placement), raw.items)
+    try {
+      const decided = await backend.decideChange(raw.changeId, { decision: "reject", digest })
+      return { status: "placed", placed: { botId: made.botId, machine: made.machine, agent: made.agent, rejected: decided.state === "rejected" }, change: changeViewOf(decided, reading) }
+    } catch (error) {
+      const current = await backend.getChange(raw.changeId).catch(() => raw)
+      const why = error instanceof AgentApiError ? error.message : "Something went wrong inside the app."
+      return { status: "placed", placed: { botId: made.botId, machine: made.machine, agent: made.agent, rejected: false, message: `The Agent was created on ${made.machine}, but the request here could not be rejected: ${why} Reject it in Changes so it does not wait.` }, change: changeViewOf(current, reading) }
+    }
+  }
+
+  /**
+   * The run-approval door for an Agent's own proposal to create an Agent on a named machine. Returns null when the approval is not one
+   * (the ordinary approve goes ahead). `there`: create on the other machine, then reject the approval here. `here` (or a placement that
+   * resolves to this machine): this door cannot carry the override, so the same proposal is decided through its Change (its id is the
+   * approval's), after checking that the Change is exactly the approval the card showed. Any other placement without a choice is left to
+   * the engine, which refuses it (`placement_elsewhere`) with the sentence the card shows.
+   */
+  const decidePlaced = async (botId: string, runId: string, approvalId: string, expectedRevision: number, where: "there" | "here" | undefined): Promise<RunViewModel | null> => {
+    const features = await registry.features(botId)
+    if (features.placementOf === undefined || !features.hostApprovals) return null
+    const before = await registry.call(botId, (backend) => backend.getRun(runId))
+    const raw = (before.selfApprovals ?? []).find((item) => item.approvalId === approvalId)
+    const rawPlacement = (raw as unknown as { placement?: unknown } | undefined)?.placement
+    if (raw === undefined || raw.kind !== "agent_create" || typeof rawPlacement !== "string") return null
+    const view = (run: RunView): RunViewModel => withStanding(toRunView(run, features), run)
+    const resolved = features.placementOf(rawPlacement)
+    if (where === "there") {
+      if (raw.state !== "pending" || raw.revision !== expectedRevision) throw new AgentApiError("revision_conflict", "This approval changed since you opened it, so nothing was created. Read it again.", 409)
+      const made = await placed.create(approvalId, resolved, raw.items)
+      try {
+        const run = await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision: "reject" }))
+        return { ...view(run), placed: { botId: made.botId, machine: made.machine, agent: made.agent, rejected: true } }
+      } catch (error) {
+        const current = await registry.call(botId, (backend) => backend.getRun(runId)).catch(() => before)
+        const why = error instanceof AgentApiError ? error.message : "Something went wrong inside the app."
+        return { ...view(current), placed: { botId: made.botId, machine: made.machine, agent: made.agent, rejected: false, message: `The Agent was created on ${made.machine}, but the request here could not be rejected: ${why} Reject it so it does not wait.` } }
+      }
+    }
+    if (where !== "here" && resolved?.target !== "here") return null
+    if (raw.state !== "pending" || raw.revision !== expectedRevision) throw new AgentApiError("revision_conflict", "This approval changed since you opened it, so nothing was approved. Read it again.", 409)
+    const change = await registry.call(botId, async (backend) => backend.getChange === undefined ? null : await backend.getChange(approvalId).catch((error: unknown) => { throw goneIfMissing(error) }))
+    if (change === null) throw new AgentApiError("unsupported", "This VoxLoom cannot decide this approval from Flybots (it needs a newer version; voxloom update).", 0)
+    const key = (item: { key?: unknown; after?: unknown }): string => `${String(item.key)}\u0000${String(item.after)}`
+    const shown = raw.items.map(key).sort().join("\u0001")
+    const now = (change.items ?? []).filter((item) => item.key !== "placement").map(key).sort().join("\u0001")
+    const shownWithoutPlacement = raw.items.filter((item) => item.key !== "placement").map(key).sort().join("\u0001")
+    if (change.state !== "pending" || change.placement !== rawPlacement || (shown !== now && shownWithoutPlacement !== now)) {
+      throw new AgentApiError("confirmation_mismatch", "This request is not exactly what you were shown any more, so nothing was created. Read it again.", 409)
+    }
+    try { await registry.call(botId, (backend) => backend.decideChange!(change.changeId, { decision: "approve", digest: change.digest, placement: "here" })) } catch (error) {
+      if (error instanceof AgentApiError && error.code === "placement_elsewhere") throw new AgentApiError("placement_elsewhere", PLACEMENT_ELSEWHERE_MESSAGE, 409)
+      throw goneIfMissing(error)
+    }
+    return view(await registry.call(botId, (backend) => backend.getRun(runId)))
+  }
 
   // ---------------------------------------------------------------- standing approvals (design D5)
   // Integration point: VoxLoom implements these three control tools; Flybots reaches them through the generic
@@ -420,9 +497,14 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (backend.steer === undefined || capabilities.steer !== true) return "unsupported" as const
       return await backend.steer(runId, { inputId, message })
     })),
-    [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision }) => {
+    [CHANNELS.runsApprove]: handler(CHANNELS.runsApprove, async ({ botId, runId, approvalId, expectedRevision, decision, where }) => {
       const NO_APPROVE = "This bot's approvals are decided on the bot's own side; Flybots cannot decide them."
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_APPROVE, 0)
+      // An Agent's proposal to create an Agent on a named machine (`agentPlacement`) has its own door: see decidePlaced.
+      if (decision === "approve") {
+        const handled = await decidePlaced(botId, runId, approvalId, expectedRevision, where)
+        if (handled !== null) return handled
+      }
       // approve_always: the scope must be one the server marked eligible on this very approval, checked before anything is decided.
       let scope: StandingScopeView | null = null
       if (decision === "approve_always") {
@@ -432,7 +514,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (scope === null) throw new AgentApiError("invalid_request", "This approval cannot be approved for always; approve or reject this one.", 0)
       }
       let run: RunView
-      try { run = await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision: decision === "approve_always" ? "approve" : decision })) } catch (error) { throw honest(error, NO_APPROVE) }
+      try { run = await registry.call(botId, (backend) => backend.approve(runId, approvalId, { expectedRevision, decision: decision === "approve_always" ? "approve" : decision })) } catch (error) {
+        if (error instanceof AgentApiError && error.code === "placement_elsewhere") throw new AgentApiError("placement_elsewhere", PLACEMENT_ELSEWHERE_MESSAGE, 409)
+        throw honest(error, NO_APPROVE)
+      }
       const view = withStanding(toRunView(run, await registry.features(botId)), run)
       if (decision !== "approve_always" || scope === null) return view
       return { ...view, standing: await createStanding(botId, scope) }
@@ -524,7 +609,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       withChanges(botId, async (backend, reading) => (await backend.listChanges({ state: state ?? "pending", limit: 100 }).catch((error: unknown) => { throw goneIfMissing(error) })).map((change) => changeViewOf(change, reading)))),
     [CHANNELS.changesGet]: handler(CHANNELS.changesGet, ({ botId, changeId }) =>
       withChanges(botId, async (backend, reading) => changeViewOf(await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) }), reading))),
-    [CHANNELS.changesDecide]: handler(CHANNELS.changesDecide, ({ botId, changeId, decision, digest }) => withChanges(botId, async (backend, reading): Promise<ChangeActionOutcome> => {
+    [CHANNELS.changesDecide]: handler(CHANNELS.changesDecide, ({ botId, changeId, decision, digest, where }) => withChanges(botId, async (backend, reading): Promise<ChangeActionOutcome> => {
       // approve_always (design D5): the scope must be one the server marked eligible on the Change as it stands now, checked before anything is decided.
       let scope: StandingScopeView | null = null
       if (decision === "approve_always") {
@@ -534,7 +619,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         if (scope === null && raw.digest === digest) throw new AgentApiError("invalid_request", "This kind of Change cannot be approved for always; approve or reject this one.", 0)
       }
       try {
-        const decided = await backend.decideChange(changeId, { decision: decision === "approve_always" ? "approve" : decision, digest })
+        // A proposal to create an Agent on a named machine (`agentPlacement`): "there" creates it on that machine first; otherwise, when it
+        // resolves to this machine (or the owner chose "Create here instead"), the decision says `placement: "here"`. Anything else is not overridden.
+        let override: "here" | undefined
+        if (decision === "approve" && reading.placementOf !== undefined) {
+          const raw = await backend.getChange(changeId).catch((error: unknown) => { throw goneIfMissing(error) })
+          if (typeof raw.placement === "string") {
+            if (where === "there") return await placeFromChange(backend, raw, digest, reading)
+            if (where === "here" || reading.placementOf(raw.placement)?.target === "here") override = "here"
+          } else if (where === "there") throw new AgentApiError("invalid_request", "This Change does not name a machine; approve it to apply it.", 0)
+        } else if (where === "there") throw new AgentApiError("unsupported", "This VoxLoom cannot place Agents on other machines (it needs a newer version; voxloom update).", 0)
+        const decided = await backend.decideChange(changeId, { decision: decision === "approve_always" ? "approve" : decision, digest, ...(override === undefined ? {} : { placement: override }) })
         const change = changeViewOf(decided, reading)
         await endSetupAfter(botId, decided, change, reading)
         if (decision !== "approve_always" || scope === null) return { status: "done", change }
@@ -543,6 +638,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         // The Change was re-frozen since the card was drawn (or the Agent moved): show what it is now and let the user decide again.
         const reason = moved(error)
         if (reason !== null) return await refreshed(backend, changeId, reason, reading)
+        if (error instanceof AgentApiError && error.code === "placement_elsewhere") throw new AgentApiError("placement_elsewhere", PLACEMENT_ELSEWHERE_MESSAGE, 409)
         throw goneIfMissing(error)
       }
     })),
@@ -694,6 +790,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.secureRequest]: handler(CHANNELS.secureRequest, async () => deps.secure.view()),
     [CHANNELS.secureSubmit]: handler(CHANNELS.secureSubmit, ({ requestId, values }) => deps.secure.submit(requestId, values)),
     [CHANNELS.secureCancel]: handler(CHANNELS.secureCancel, async ({ requestId }) => { deps.secure.cancel(requestId); return null }),
+    // The file is chosen and read here; the page is told its name and size.
+    [CHANNELS.secureChooseFile]: handler(CHANNELS.secureChooseFile, ({ requestId, field }) => deps.secure.chooseFile(requestId, field)),
+    [CHANNELS.secureClearFile]: handler(CHANNELS.secureClearFile, async ({ requestId, field }) => { deps.secure.clearFile(requestId, field); return null }),
     // ---- group chat (chat window only). Every answer is projected in groups.ts; the live events go to this window's sink on EVENT_GROUP.
     [CHANNELS.groupsList]: handler(CHANNELS.groupsList, ({ botId }) => groups().list(botId)),
     [CHANNELS.groupsGet]: handler(CHANNELS.groupsGet, ({ botId, groupId }) => groups().get(botId, groupId)),
