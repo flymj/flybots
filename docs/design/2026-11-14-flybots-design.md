@@ -374,3 +374,27 @@ See `2026-11-25-review-and-fixes.md` for causes and what VoxLoom still owes. Wha
   machine's side, `remoteA2aCommand` no longer makes the engine depend on `openssl`.
 - **Settings → Engine** (`state/engine-view.ts`) and a header toggle that always names Skills, MCP and Routines.
 - **Thinking** is always offered for an owned Agent; a model without levels says why.
+
+## Implementation notes (2026-11-25): account events
+
+VoxLoom's Agent API offers an account event stream (`capabilities.accountEvents`, `GET /api/agent/v1/events`; SDK `supportsAccountEvents`,
+`subscribeAccountEvents`). Hints only: *an Agent changed*, *the model list changed*, *a Change is pending or settled*, *read everything*.
+
+- **Main process** (`main/account-events.ts`, Electron-free, injectable): one subscription per VoxLoom-kind bot (the local engine and each
+  server engine) whose engine is up and whose `meta()` offers the capability. Never for an A2A bot, never for an engine without it
+  (asked once per engine start). `core.ts` calls `reconcile()` on every status, login and server-list change, so a subscription starts when an
+  engine is ready, is replaced when its key changes (the local key rotates on every engine start) and ends when the engine stops or the bot is
+  removed. A final error restarts it with backoff (1 s doubling to 30 s; one credential refresh after `unauthorized`), resuming with the last
+  `seq`; a server without the route, or a key it refuses, ends the attempts until the engine restarts. The cursor stays in the service.
+- **To the page**: one event, `EVENT_ACCOUNT_CHANGED`, to the chat window only (`EVENT_SURFACES`), payload `{ botId, kind: "agents" | "models" |
+  "changes" | "reset" }` (`AccountHint`, rebuilt by `parseAccountHint` in the preload: any other shape is dropped). No account id, Agent id, token,
+  origin or sequence number. Coalesced per bot and kind: the first hint goes at once, then at most one more per 300 ms if anything arrived.
+  A `ready` after the first one (a gap) and a server `reset` both become `reset`.
+- **Renderer** (`state/account-refresh.ts`, `app.tsx`): `agents` reads that bot's Agent list; `models` reads the model lists once (and the
+  Agent list, status and bots); `changes` reads the inbox of the selected bot; `reset` does all of it. `BotCapabilities.accountEvents` selects
+  the poll: 120 s safety net with the stream, 15 s without (rail and selected bot). The timed 0.8/2/5/12 s model settle is used only on an engine
+  without the stream. Quick ask does not take the event (it reads when shown).
+- **Thinking errors**: `invalid_arguments` (VoxLoom's save-time refusal, naming the offered levels) is shown in the server's sentence, and after
+  a refused effort the model list is read again.
+- Verified: `tests/account-events.test.ts` (fake backend), `tests/integration-account-events.test.ts` (a rename on a real engine at the
+  vendored commit yields the `agents` hint). Not verified: the UI under Electron, key rotation across a real engine restart, a server over ssh.
