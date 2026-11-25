@@ -798,7 +798,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.secureChooseFile]: handler(CHANNELS.secureChooseFile, ({ requestId, field }) => deps.secure.chooseFile(requestId, field)),
     [CHANNELS.secureClearFile]: handler(CHANNELS.secureClearFile, async ({ requestId, field }) => { deps.secure.clearFile(requestId, field); return null }),
     // ---- group chat (chat window only). Every answer is projected in groups.ts; the live events go to this window's sink on EVENT_GROUP.
-    [CHANNELS.groupsList]: handler(CHANNELS.groupsList, ({ botId }) => groups().list(botId)),
+    [CHANNELS.groupsList]: handler(CHANNELS.groupsList, () => groups().list()),
     [CHANNELS.groupsGet]: handler(CHANNELS.groupsGet, ({ botId, groupId }) => groups().get(botId, groupId)),
     [CHANNELS.groupsCreate]: handler(CHANNELS.groupsCreate, ({ botId, ...input }) => groups().create(botId, input)),
     [CHANNELS.groupsUpdate]: handler(CHANNELS.groupsUpdate, ({ botId, groupId, ...patch }) => groups().update(botId, groupId, patch)),
@@ -813,6 +813,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     // The Qoder Cloud Agents of this Flybots that can be added to a group on this computer's VoxLoom (and why one cannot).
     [CHANNELS.groupsQcaTargets]: handler(CHANNELS.groupsQcaTargets, async () => deps.qcaTargets?.() ?? []),
     // A turn parked for its owner: the page names the wait; main maps it to the run (the run id never crosses) and checks it still waits.
+    // Machines and links (phase G2): the machines a group can live on and how each is linked; moving the home; taking it over (the native
+    // confirmation is shown by the group links service, never by the page); taking back a post that waits for the home.
+    [CHANNELS.groupsLinks]: handler(CHANNELS.groupsLinks, async () => { const links = groups().links; if (!links.settled()) void links.sync().catch(() => undefined); return await links.view() }),
+    [CHANNELS.groupsMove]: handler(CHANNELS.groupsMove, ({ groupId, to }) => groups().move(groupId, to)),
+    [CHANNELS.groupsTakeover]: handler(CHANNELS.groupsTakeover, ({ groupId, to }) => groups().takeover(groupId, to)),
+    [CHANNELS.groupsWithdraw]: handler(CHANNELS.groupsWithdraw, ({ botId, groupId, eventId }) => groups().withdraw(botId, groupId, eventId)),
     [CHANNELS.groupsWaitingGet]: handler(CHANNELS.groupsWaitingGet, ({ botId, groupId, agent, grantSeq }) => groups().waitingGet(botId, groupId, agent, grantSeq)),
     [CHANNELS.groupsWaitingDecide]: handler(CHANNELS.groupsWaitingDecide, ({ botId, groupId, agent, grantSeq, ...decision }) => groups().waitingDecide(botId, groupId, agent, grantSeq, decision)),
     [CHANNELS.groupsWaitingReply]: handler(CHANNELS.groupsWaitingReply, ({ botId, groupId, agent, grantSeq, ...reply }) => groups().waitingReply(botId, groupId, agent, grantSeq, reply)),

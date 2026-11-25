@@ -222,6 +222,13 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmTakeover({ group, machine, cost }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "warning" as const, buttons: ["Take the group over", "Cancel"], defaultId: 1, cancelId: 1, title: "Take a group over", message: `Make ${machine} the home of “${group}”?`,
+      detail: `The machine the group lives on cannot be reached.\n\n${machine} will continue the group from its own copy. Posts the old home had logged but ${machine} never received are lost from the group; when the old home returns it is pointed at ${machine} and sends again what its own people wrote there.\n\n${cost}` }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   launchAtLogin: () => autostart.state(),
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
   get a2aSharing() {

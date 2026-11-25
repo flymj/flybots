@@ -702,3 +702,83 @@ Two engine features (VoxLoom `d3c6a654`, SDK 1.4.16; vendored again at SDK 1.4.1
   proposal's placement is projected, a plain approve for another machine is refused in words, "Create here instead" and a placement that resolves here
   create the Agent through the run door and the Change door). **Not verified:** the "there" path against two real engines (this machine runs one; it is
   covered with fakes), a real model proposing a placement, a server over ssh, the cards under Electron.
+
+## Implementation notes (group chat G2: one person's groups across machines)
+
+Engine side (VoxLoom `243978a3`, SDK 1.4.19, `docs/group-links-client-wiring.md` there): capability `groupLinks`, `meta.engine { id, publicKey, fingerprint, link? }`,
+person links, a home that sequences each group and replicas on every member engine, an outbox for posts made while the home is away, presence, hand-over
+and forced takeover of the home. This is the desktop side. Design: `2026-11-25-group-chat.md` sections 1, 2, 3 (Presence) and 7.
+
+- **Groups belong to the person, not to a bot.** `groups.list` takes no payload and answers ONE row per `groupId` across every connected engine
+  (`GroupsService.list`); the rail no longer follows the selected bot, and choosing a group no longer switches the bot (`select_group` leaves
+  `selectedBotId` alone). Page state files a group's detail and timeline under its id alone (`groupKey` ignores the bot); `botId` on a row, a detail or a
+  stream message is where the app read the group LAST, a hint the page sends back and the main process ignores in favour of its own index of where
+  each group lives (`#places`, rebuilt by every list). `GroupSummaryView` gained `botId` and `place` (`GroupPlaceView`: home machine name and bot,
+  `viaHome`, `away`, `reason`, `since`, `legacy`); `GroupDetailView` gained `queued` (the posts the engine holds for the home); agent members gained `machine`
+  and `presence`. Nothing else crosses: no engine id, public key, fingerprint, token, origin or certificate pin (tests assert it on the views, the
+  machine list and the event channel).
+- **Routing** (`groups.ts`): reads, posts, history and the live stream go through the HOME when its engine is connected, otherwise through a connected
+  copy (`#readBot`/`#routeOf`); management (rename, routing, wait time, add, remove, delete, move) always goes to the home, and when the home is not
+  connected the reason is "This group lives on <machine>, which is not connected". A post through a copy comes back as `queued` (HTTP 202,
+  `event.seq` 0): `GroupPostView.queued`. `groups.withdraw { botId, groupId, eventId }` takes it back from the copy's outbox (`already_delivered` and
+  `in_flight` are said in words). Waiting turns are decided through the engine that runs the Agent (the owner account of the Agent names it), and the detail
+  unions the `waiting` lists of every engine.
+- **The live stream follows the home** (`#retarget`, called by `reconcile()` on every engine change and after a move): one subscription per open
+  group, keyed by group id; when the home's engine goes the stream reads through a copy and goes back when the home returns. The cursor is a seq and
+  the log has no holes, so a switch neither repeats nor drops an event; a copy that has not reached the cursor yet is waited for ("This copy of the group
+  is catching up") instead of failing, and the page's fold is idempotent by seq and `eventId` besides.
+- **Person link** (`group-links.ts`, `GroupLinks.sync`): one statement `{ personId, accounts }` over the local engine and every connected engine with
+  `groupLinks`; each engine signs for its own account (`signPersonLink`), then each stores it (`putPersonLink`). `personId` (`fb-` + 24 hex) is made once and
+  kept in settings.json (`personId`); signatures and keys are never kept. Idempotent: when every engine already holds a statement that names all of them,
+  nothing is signed. An engine that cannot sign, store or be read is that engine's state in `groups.links` (`link: "failed"`, with the reason) and the others
+  are linked without it; it is tried again every 15 s and on every engine change (`core.ts#linkSoon`). Offline engines are not touched (the statement is not
+  shrunk because a server blinked); a removal re-signs without the removed account or, when one engine is left, deletes the link.
+- **Adding an Agent of another machine** (`GroupLinks.addRemote`, called by `create` and `addAgents` for every Agent whose owner account is another engine's):
+  (1) `attestGroupAgent` on the member's engine; (2) `addRemoteGroupAgents` on the home (it returns a token ONCE per member engine that had none); (3)
+  `putGroupLink` on the member's engine. The token lives in main memory for those calls: never logged, never returned, never stored. Partial failures:
+  the put is tried 3 times with the same token; then the home mints a new one (`mintGroupLinkToken`) and the put is tried 3 times again; if it still cannot
+  be completed the member is taken out again on the home (`removeGroupAgent`) and the message says so; if even that fails the message says the Agent is in the
+  group and cannot connect, and to remove it in Members. A creation that fails after the group exists says the group was created and what was not added.
+  `create` makes the group on the machine it will live on with that machine's Agents (at least one is required) and adds the others through the links.
+- **Reachability** (the answer to "what origin does each engine advertise"): the local engine is started with `VOXLOOM_PERSONAL_SSH_A2A_ORIGIN=https://127.0.0.1:47823`
+  (main.ts `sshA2aIdentity`; 47823, or a free port when that one is taken) and its own certificate, each server's engine with `https://127.0.0.1:<collaborationPort>`
+  (47824 + n, `remoteA2aCommand`, certificate generated on the server); `meta.engine.link` is exactly that origin with the SHA-256 of that certificate (verified
+  against two real engines started with those variables: `tests/integration-groups-links.test.ts`). The forwards (`remoteA2aForwards`) make each engine's origin
+  reachable from this computer's engine and the reverse at the same address, but a server's forwards go to THIS computer only: **two servers do not reach each
+  other**. So a server's Agents cannot join a group that lives on another server, and a group cannot move between servers; both are refused before anything is asked,
+  with that sentence. An engine started without the SSH A2A variables (a build without a2a, a server without `openssl`, collaboration turned off) advertises no `link`:
+  it can be a member but not a home, and the dialogs say "This VoxLoom does not say where other machines can reach it, so it cannot host a group other machines join".
+  A group made before G2 (`settings.home` null: `place.legacy`) takes no Agents of other machines and says why.
+- **Home choice and move** (`GroupLinks.move`/`takeover`): New group asks "Lives on" (this computer by default) with the honest line "Others can post while it is
+  running...". Members: "Move this group to <machine>" = `handoffGroupHome` on the old home, wait until the target is home, then for every other engine of the group
+  `mintGroupLinkToken` on the new home and `putGroupLink` on that engine (an engine that cannot be pointed now is named in the error and healed later). When the home
+  is unreachable the panel offers "Take this group over here...": `takeoverGroupHome({ force: false })` on the copy (the engine says what forcing costs), the desktop
+  hook `confirmTakeover` shows a NATIVE confirmation with that text, and only then `force: true` is sent. The page cannot say `force`: `groups.takeover { groupId, to }`
+  has no such field. `home_reachable` answers "use Move this group instead".
+- **Healing and cleanup** (`GroupLinks.heal`, stateless): for every group homed on a connected engine, a member engine whose Agents are in the group but which holds no
+  link (a token was minted and the app stopped) or follows an old home (it was away when the home moved, or the old home of a takeover returning) is pointed at the
+  home (rate-limited to once per 30 s per group and engine); a link on an engine that has no Agent in the group any more is removed. Removing a server
+  (`ServersService.remove` -> `groupLinks.removing` while its engine still answers): its Agents leave the groups homed elsewhere (the home revokes its token), its own
+  group links go, then the person link is re-signed without it (or deleted when one engine is left). **The card sync and the group links are independent**: the 5 s
+  Agent Card sync (`sshAgentCards`) is untouched and still purged on removal; a group member on another engine needs no card and a card needs no group.
+- **Presence** (`#presenceOf`): an Agent's presence is its owner engine's: `connected` when it is the engine read through, `offline` when that engine is one the app runs and is
+  not connected, otherwise what the home reports (`connected | offline`), and `unknown` when the app only sees a copy whose own link to the home is down. The page
+  shows a dot with the word as its label (never colour alone) and the machine chip when the person has more than one machine.
+- **Page**: rail (one section, chip with the machine for a group that lives on a server, "away" mark), header ("lives on <machine>", "home is away"), a banner while the home is
+  away, queued posts as "Waiting for <machine>: it is sent when it is back." with Withdraw (reconciled when the logged event with the same id arrives: `post_queued`,
+  `seed_queued`), turn outcomes for `engine_offline` and `replica_behind`, New group with "Lives on" and every machine's Agents (each with its machine chip), the Members panel
+  with presence, machine chips, Agents of every machine, Move, take over and the pre-G2 line. The new channels `groups.links`, `groups.move`, `groups.takeover`,
+  `groups.withdraw` are chat-window only.
+- **Known engine limits, stated in the UI where they matter**: a group made before G2 cannot take Agents of other machines; there is no owner online/away presence yet (the app
+  shows the engine's state, not the person's); a replica cannot leave or remove members (they go to the home, and the panel is disabled with the machine named while it is away).
+- **Deviations.** (1) Cleanup of a server that is offline when it is removed cannot reach its engine: the Agents are removed from the home's side when the app knows its account
+  (it was connected in this session), its own links are cleaned when it is added again (`heal` removes a link whose engine has no Agent there); otherwise a note in the log and
+  the Agents show "another computer" in Members, removable there. (2) `groups.list` has no per-engine errors in its answer: an engine that cannot be read is absent from the
+  merge and its state is in `groups.links`. (3) A group's `legacy` flag is known on the detail only (the list lacks `settings`).
+- **Verified:** `tests/group-links.test.ts` and `tests/groups-merged.test.ts` (scripted engines in `tests/fake-links.ts`: person link incl. a failing engine, idempotence, removal;
+  the add sequence and each partial failure; move incl. a machine that cannot be pointed; forced takeover needs the confirmation; heal; merged rows, routing, queued posts, withdraw,
+  presence, the stream switching engines without repeating or dropping), `tests/groups-g2.test.tsx` (pending reconciliation, one timeline across engines, chips, dots, banner, panel,
+  dialog, validators), `tests/integration-groups-links.test.ts` (TWO real engines at the vendored commit, driven through `GroupLinks` + `GroupsService`: person link, create on A, add B's
+  Agent, a mention of B's Agent answered and seen through the merged view, A stopped: group readable through B and a post queued, A restarted: delivered once), `scripts/e2e-smoke.mts` (the
+  Groups rail with an A2A bot selected). **Not verified:** the ssh forwards themselves (both engines ran on loopback), a server added over a real ssh, two servers at once against real engines,
+  the forced takeover and the graceful move against real engines (covered by the engine's own two-engine test and by fakes here), the native dialogs under Electron.

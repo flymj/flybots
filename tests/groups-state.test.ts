@@ -155,24 +155,24 @@ describe("words", () => {
 
 // ---------------------------------------------------------------- the slice and the selection model
 
-const summary = (groupId: string, partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId, name: "Crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 3, ...partial })
+const summary = (groupId: string, partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId, botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }, name: "Crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 3, ...partial })
 const members: GroupMemberView[] = [
   { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false },
   { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
   { kind: "agent", agent: A2, name: "Code Reviewer", handle: "Code Reviewer", role: "member" },
 ]
-const detail = (groupId = G): GroupDetailView => ({ ...summary(groupId), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waitSeconds: 1800, members, activeTurns: [], waiting: [] })
+const detail = (groupId = G): GroupDetailView => ({ ...summary(groupId), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [] })
 const bot = (id: string, groups: boolean): BotView => ({ id, kind: "voxloom", name: id, removable: false, hasKey: false, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true, ...(groups ? { groups: true } : {}) } })
 const run = (state: AppState, ...actions: AppAction[]): AppState => actions.reduce(appReducer, state)
-const base = run(initialState, { type: "bots", bots: [bot("voxloom", true), bot("srv", true)] }, { type: "groups", action: { type: "list", botId: "voxloom", rows: [summary(G), summary("G0000000000000000000000002", { unread: 0 })] } })
+const base = run(initialState, { type: "bots", bots: [bot("voxloom", true), bot("srv", true)] }, { type: "groups", action: { type: "list", rows: [summary(G), summary("G0000000000000000000000002", { unread: 0 })] } })
 
 describe("the groups slice and the one selection", () => {
   test("list, detail and read update the rows; a detail brings its row up to date", () => {
-    expect(base.groups.lists.voxloom!.rows).toHaveLength(2)
+    expect(base.groups.list.rows).toHaveLength(2)
     let groups = groupsReducer(base.groups, { type: "detail", botId: "voxloom", detail: { ...detail(), name: "Renamed", headSeq: 12 } })
-    expect(groups.lists.voxloom!.rows.find((row) => row.groupId === G)).toMatchObject({ name: "Renamed", headSeq: 12 })
+    expect(groups.list.rows.find((row) => row.groupId === G)).toMatchObject({ name: "Renamed", headSeq: 12 })
     groups = groupsReducer(groups, { type: "read", botId: "voxloom", groupId: G, readSeq: 12, unread: 0 })
-    expect(groups.lists.voxloom!.rows.find((row) => row.groupId === G)).toMatchObject({ readSeq: 12, unread: 0 })
+    expect(groups.list.rows.find((row) => row.groupId === G)).toMatchObject({ readSeq: 12, unread: 0 })
     expect(unreadShown(summary(G), G)).toBe(0)
     expect(unreadShown(summary(G), "other")).toBe(3)
   })
@@ -194,15 +194,15 @@ describe("the groups slice and the one selection", () => {
     expect(run(grouped, { type: "agents", agents: withAgent.agents }).groups.selected).toBe(G)
   })
 
-  test("selecting a group of another bot switches the bot; selecting another bot leaves the group; a removed bot forgets its groups", () => {
-    const other = run(base, { type: "groups", action: { type: "list", botId: "srv", rows: [summary("G0000000000000000000000009")] } }, { type: "select_group", botId: "srv", groupId: "G0000000000000000000000009" })
-    expect(other.selectedBotId).toBe("srv")
+  test("selecting a group does not change the selected bot (groups belong to the person); selecting another bot leaves the group", () => {
+    const other = run(base, { type: "groups", action: { type: "list", rows: [summary("G0000000000000000000000009")] } }, { type: "select_group", botId: "srv", groupId: "G0000000000000000000000009" })
+    expect(other.selectedBotId).toBe("voxloom")
     expect(other.groups.selected).toBe("G0000000000000000000000009")
-    expect(run(other, { type: "select_bot", id: "voxloom" }).groups.selected).toBeNull()
+    expect(run(other, { type: "select_bot", id: "srv" }).groups.selected).toBeNull()
     const removed = run(other, { type: "bots", bots: [bot("voxloom", true)] })
     expect(removed.selectedBotId).toBe("voxloom")
-    expect(removed.groups.lists.srv).toBeUndefined()
-    expect(removed.groups.selected).toBeNull()
+    // Groups are the person's: a removed bot does not take them away (the merged list is read again and drops what no engine holds).
+    expect(removed.groups.selected).toBe("G0000000000000000000000009")
   })
 
   test("timelines and details are per bot and group; forgetting a deleted group drops all of it and the selection", () => {
@@ -212,7 +212,7 @@ describe("the groups slice and the one selection", () => {
     state = run(state, { type: "groups", action: { type: "forget", botId: "voxloom", groupId: G } })
     expect(state.groups.selected).toBeNull()
     expect(state.groups.timelines[groupKey("voxloom", G)]).toBeUndefined()
-    expect(state.groups.lists.voxloom!.rows.map((row) => row.groupId)).toEqual(["G0000000000000000000000002"])
+    expect(state.groups.list.rows.map((row) => row.groupId)).toEqual(["G0000000000000000000000002"])
   })
 
   test("which reads a hint asks for", () => {

@@ -5,7 +5,7 @@
 import { checkAccelerator } from "./accelerator.ts"
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
-import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
+import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -186,6 +186,11 @@ export const CHANNELS = {
   groupsWaitingGet: "flybots:groups.waiting.get",
   groupsWaitingDecide: "flybots:groups.waiting.decide",
   groupsWaitingReply: "flybots:groups.waiting.reply",
+  /** Group chat across machines (phase G2): the machines groups can live on and how each is linked; move the home; take it over; take back a post that waits for the home. */
+  groupsLinks: "flybots:groups.links",
+  groupsMove: "flybots:groups.move",
+  groupsTakeover: "flybots:groups.takeover",
+  groupsWithdraw: "flybots:groups.withdraw",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -370,7 +375,8 @@ export interface Payloads {
   [CHANNELS.secureClearFile]: { requestId: string; field: string }
   [CHANNELS.imeAsset]: { name: ImeAssetName }
   /** Group chat (design 2026-11-25-group-chat.md, G1). The page names a group by the id the list gave it and an Agent by the ref the member list gave it. */
-  [CHANNELS.groupsList]: { botId: string }
+  /** Every group of every connected engine, one row each (de-duplicated by `groupId`): groups belong to the person, not to the selected bot. */
+  [CHANNELS.groupsList]: undefined
   [CHANNELS.groupsGet]: { botId: string; groupId: string }
   [CHANNELS.groupsCreate]: { botId: string; name: string; agents: AgentTarget[]; routing?: GroupRoutingView }
   /** `waitSeconds`: how long a turn that needs you waits (60 to 86,400). */
@@ -391,6 +397,13 @@ export interface Payloads {
   /** `expectedRevision`: the approval's own revision when it has one, else the run's, as `groups.waiting.get` answered. Only approve or reject: a group has no "always allow". */
   [CHANNELS.groupsWaitingDecide]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number; approvalId: string; expectedRevision: number; decision: "approve" | "reject" }
   [CHANNELS.groupsWaitingReply]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number; expectedRevision: number; message: string }
+  [CHANNELS.groupsLinks]: undefined
+  /** Moves the group's home to the machine `to` (a bot id the machine list gave). The old home must answer; the other engines are pointed at the new one. */
+  [CHANNELS.groupsMove]: { groupId: string; to: string }
+  /** The home cannot be reached: the machine `to` (which holds a copy) takes the group over. The native confirmation is shown by the main process, never by the page. */
+  [CHANNELS.groupsTakeover]: { groupId: string; to: string }
+  /** Takes back a post that is waiting for the home (answered with the group as it is now). */
+  [CHANNELS.groupsWithdraw]: { botId: string; groupId: string; eventId: string }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -499,6 +512,10 @@ export interface Responses {
   [CHANNELS.groupsWaitingGet]: GroupWaitingView
   [CHANNELS.groupsWaitingDecide]: GroupWaitingView
   [CHANNELS.groupsWaitingReply]: GroupWaitingView
+  [CHANNELS.groupsLinks]: GroupLinksView
+  [CHANNELS.groupsMove]: GroupDetailView
+  [CHANNELS.groupsTakeover]: GroupDetailView
+  [CHANNELS.groupsWithdraw]: GroupDetailView
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -547,6 +564,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsMembersAdd]: MAIN, [CHANNELS.groupsMembersRemove]: MAIN, [CHANNELS.groupsPost]: MAIN, [CHANNELS.groupsHistory]: MAIN, [CHANNELS.groupsRead]: MAIN,
   [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
   [CHANNELS.groupsQcaTargets]: MAIN, [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
+  [CHANNELS.groupsLinks]: MAIN, [CHANNELS.groupsMove]: MAIN, [CHANNELS.groupsTakeover]: MAIN, [CHANNELS.groupsWithdraw]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -1130,7 +1148,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (typeof name !== "string" || !(IME_ASSET_NAMES as readonly string[]).includes(name)) throw new IpcValidationError(`name must be ${IME_ASSET_NAMES.join(", ")}`)
     return { name: name as ImeAssetName }
   },
-  [CHANNELS.groupsList]: (raw) => ({ botId: opaque(record(raw, "groups.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.groupsList]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.list takes no payload"); return undefined },
   [CHANNELS.groupsGet]: (raw) => { const r = record(raw, "groups.get", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
   [CHANNELS.groupsCreate]: (raw) => {
     const r = record(raw, "groups.create", ["botId", "name", "agents", "routing"])
@@ -1175,6 +1193,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.after === undefined ? {} : { after: seqNumber(r.after, "after") }) }
   },
   [CHANNELS.groupsClose]: (raw) => { const r = record(raw, "groups.close", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsLinks]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.links takes no payload"); return undefined },
+  [CHANNELS.groupsMove]: (raw) => { const r = record(raw, "groups.move", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
+  [CHANNELS.groupsTakeover]: (raw) => { const r = record(raw, "groups.takeover", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
+  [CHANNELS.groupsWithdraw]: (raw) => { const r = record(raw, "groups.withdraw", ["botId", "groupId", "eventId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID) } },
   [CHANNELS.groupsQcaTargets]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.qcaTargets takes no payload"); return undefined },
   [CHANNELS.groupsWaitingGet]: (raw) => { const r = record(raw, "groups.waiting.get", ["botId", "groupId", "agent", "grantSeq"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: grantSeq(r.grantSeq) } },
   [CHANNELS.groupsWaitingDecide]: (raw) => {
@@ -1311,7 +1333,11 @@ export interface FlybotsApi {
   /** The built-in input method's data files (both chat pages): names are validated here, the bytes come from the main process. */
   imeAsset(name: ImeAssetName): Promise<Result<ImeAssetView>>
   /** Group chat (chat window only; design 2026-11-25-group-chat.md, G1). */
-  listGroups(botId: string): Promise<Result<GroupSummaryView[]>>
+  listGroups(): Promise<Result<GroupSummaryView[]>>
+  groupLinks(): Promise<Result<GroupLinksView>>
+  moveGroup(groupId: string, to: string): Promise<Result<GroupDetailView>>
+  takeOverGroup(groupId: string, to: string): Promise<Result<GroupDetailView>>
+  withdrawGroupPost(botId: string, groupId: string, eventId: string): Promise<Result<GroupDetailView>>
   getGroup(botId: string, groupId: string): Promise<Result<GroupDetailView>>
   createGroup(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>
   updateGroup(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number }): Promise<Result<GroupDetailView>>

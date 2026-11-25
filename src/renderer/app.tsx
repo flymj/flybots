@@ -44,8 +44,9 @@ import { agentPollMs, readsForHint } from "./state/account-refresh.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
-import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupDetail, selectedTimeline, showsGroup, unreadAgentsOf, viewingEarlier, type View } from "./state/app-state.ts"
-import { agentChoices, createPayload, newGroupDialog, newGroupReducer, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
+import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, unreadAgentsOf, viewingEarlier, type View } from "./state/app-state.ts"
+import { agentChoices, createPayload, hostAgentProblem, machinesFrom, newGroupDialog, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
+import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
 import { agentThreadId, isAgentThread } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, emptyChat, type ChatAction } from "./state/chat.ts"
@@ -90,6 +91,16 @@ export function App() {
   const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
+  // The machines a group can live on (and how each is linked), and YOUR Agents on every one of them: the New group dialog picks across machines.
+  const groupLinks = useGroupLinks(newGroup !== null)
+  const hostMachines = machinesFrom(state.bots, groupLinks)
+  const newGroupChoices = (dialog: NewGroupDialog): AgentChoice[] => {
+    const host = hostMachines.find((machine) => machine.botId === dialog.botId)
+    return [
+      ...agentChoices(state.railGroups[dialog.botId]?.agents ?? [], state.bots, dialog.botId, qcaTargets ?? [], dialog.botId === LOCAL_ENGINE_ID, host?.name),
+      ...remoteAgentChoices((id) => state.railGroups[id]?.agents, hostMachines, dialog.botId),
+    ]
+  }
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
 
   // ---- status: initial value, then pushes from the main process
@@ -545,9 +556,16 @@ export function App() {
               else if (result.value.status === "ready") setA2aShare(result.value)
             }).finally(() => { sharingInProgress.current = false })
           }} />
-        <GroupRail bots={state.bots} selectedBotId={botId} lists={state.groups.lists} selectedGroupId={state.groups.selected}
+        <GroupRail bots={state.bots} list={state.groups.list} selectedGroupId={state.groups.selected}
           onSelect={(id, groupId) => { dispatch({ type: "select_group", botId: id, groupId }) }}
-          onNew={(host) => { setNewGroup(newGroupDialog(host.id)); void readAgents(host.id) }} />
+          onNew={() => {
+            // The group lives on this computer by default; every connected machine's Agents are read so they can be picked.
+            const capable = state.bots.filter((candidate) => candidate.kind === "voxloom" && candidate.capabilities?.groups === true)
+            const host = capable.find((candidate) => candidate.id === LOCAL_ENGINE_ID) ?? capable[0]
+            if (host === undefined) return
+            setNewGroup(newGroupDialog(host.id))
+            for (const candidate of capable) void readAgents(candidate.id)
+          }} />
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation">⋯{pendingCount(state.changes, now) > 0 && <span className="badge">{pendingCount(state.changes, now)}</span>}</summary>
@@ -571,7 +589,7 @@ export function App() {
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
-        {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null || botId === null ? null : state.groups.detailErrors[groupKey(botId, state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} botId={botId} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: chat.turns.length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: chat.turns.length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
             onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
             onModelEnabled={reloadAfterModel} />
@@ -641,15 +659,15 @@ export function App() {
         }} />
       <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
-        choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : agentChoices(state.railGroups[newGroup.botId]!.agents, state.bots, newGroup.botId, qcaTargets, newGroup.botId === LOCAL_ENGINE_ID)}
+        choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
-        hosts={state.bots.filter((candidate) => candidate.kind === "voxloom" && candidate.capabilities?.groups === true)}
+        hosts={hostMachines}
         onHost={(id) => { setNewGroup((current) => (current === null ? current : { ...current, botId: id, picked: [], facilitator: null })); void readAgents(id) }}
         onClose={() => setNewGroup(null)}
         onCreate={() => {
-          const choices = agentChoices(state.railGroups[newGroup.botId]?.agents ?? [], state.bots, newGroup.botId, qcaTargets ?? [], newGroup.botId === LOCAL_ENGINE_ID)
+          const choices = newGroupChoices(newGroup)
           const payload = createPayload(newGroup, choices)
-          if (payload === null) return
+          if (payload === null || hostAgentProblem(newGroup.picked, choices, newGroup.botId, hostMachines.find((machine) => machine.botId === newGroup.botId)?.name ?? "this machine") !== null) return
           dispatchNewGroup({ type: "creating" })
           void groups.create(newGroup.botId, payload).then((result) => { if (result.ok) setNewGroup(null); else dispatchNewGroup({ type: "failed", message: result.error.message }) })
         }} />}

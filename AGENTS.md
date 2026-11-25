@@ -34,6 +34,9 @@ model, the IPC surface or how credentials are held.
   local binary, is always one this app started (never attached to) and always stopped with it. The destination passes
   `shared/remote-host.ts`; nothing else typed in the page reaches ssh's arguments or the remote shell, and a server is added
   only after a native confirmation.
+- Group links (`src/main/group-links.ts`): the person link is signed by each engine for its own account and stored on each; the token a home mints for a
+  member engine passes through main-process memory only (never logged, never returned to the page, never in settings); the page sees machine names, booleans and
+  sentences, never an engine id, key, origin or certificate pin. A forced takeover of a group's home needs the native confirmation (`confirmTakeover`), which the page cannot give.
 - Files never pass through the page: bundle export/import and every other file read or write happen in the main process
   behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes.
 - `vendor/voxloom-agent-client/` is a verbatim copy of VoxLoom's

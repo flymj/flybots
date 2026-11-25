@@ -9,6 +9,7 @@ import { GROUP_LIMITS, NO_GROUPS, NOT_VOXLOOM_GROUPS, type GroupStreamView } fro
 import { EVENT_GROUP } from "../src/shared/ipc.ts"
 import { sleep, waitFor } from "./helpers.ts"
 import { FakeA2aBackend, FakeBackend, FakeBot, FakeGroupsBackend, groupIdOf, OWNER } from "./fakes.ts"
+const AT = { botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false } } as const
 
 function setup(options: { generation?: () => string | null } = {}) {
   const backend = new FakeGroupsBackend()
@@ -32,10 +33,10 @@ describe("groups service: calls and projection", () => {
     const you = created.members[0]!
     expect(you).toMatchObject({ kind: "you", role: "admin", via: both })
     expect(JSON.stringify(created)).not.toMatch(/"accountId"|token|origin|sig/u)
-    const listed = await groups.list("voxloom")
+    const listed = await groups.list()
     expect(listed).toHaveLength(1)
     expect(listed[0]).toMatchObject({ groupId: created.groupId, name: "Release crew", unread: 0 })
-    expect(Object.keys(listed[0]!).sort()).toEqual(["agentCount", "groupId", "headSeq", "lastActivityAt", "lastMessage", "memberCount", "name", "readSeq", "routing", "unread"])
+    expect(Object.keys(listed[0]!).sort()).toEqual(["agentCount", "botId", "groupId", "headSeq", "lastActivityAt", "lastMessage", "memberCount", "name", "place", "readSeq", "routing", "unread"])
     expect((await groups.get("voxloom", created.groupId)).members).toHaveLength(3)
   })
 
@@ -55,15 +56,15 @@ describe("groups service: calls and projection", () => {
   test("a bot without the capability, and a bot that is not a VoxLoom, answer unsupported in the app's words", async () => {
     const { groups, backend } = setup()
     backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, groups: false } }
-    await expect(groups.list("voxloom")).rejects.toMatchObject({ code: "unsupported", message: NO_GROUPS })
+    await expect(groups.list()).rejects.toMatchObject({ code: "unsupported", message: NO_GROUPS })
     const a2a = new FakeBot("peer", new FakeA2aBackend())
     ;(a2a as { kind: string }).kind = "a2a"
     const registry = new BackendRegistry([a2a])
     const service = new GroupsService({ registry, ownAccount: () => null, engines: () => [] })
-    await expect(service.list("peer")).rejects.toMatchObject({ code: "unsupported", message: NOT_VOXLOOM_GROUPS })
+    await expect(service.list()).rejects.toMatchObject({ code: "unsupported", message: NOT_VOXLOOM_GROUPS })
     // A VoxLoom whose SDK object has no group methods says the same, not "undefined is not a function".
     const bare = new BackendRegistry([new FakeBot("voxloom", Object.assign(new FakeBackend(), { metaValue: { backend: "agent-api", product: "voxloom", version: "1", api: {}, capabilities: { groups: true } } }))])
-    await expect(new GroupsService({ registry: bare, ownAccount: () => null, engines: () => [] }).list("voxloom")).rejects.toMatchObject({ code: "unsupported", message: NO_GROUPS })
+    await expect(new GroupsService({ registry: bare, ownAccount: () => null, engines: () => [{ botId: "voxloom", generation: "g" }] }).list()).rejects.toMatchObject({ code: "unsupported", message: NO_GROUPS })
   })
 
   test("post: the mentions are checked against the current members; a stale ref never reaches the engine; the same eventId is idempotent", async () => {
@@ -85,7 +86,7 @@ describe("groups service: calls and projection", () => {
     await groups.post("voxloom", group.groupId, { eventId: "evt-00000003", text: "hello @Builder", mentions: [] })
     expect(await groups.read("voxloom", group.groupId, 99)).toEqual({ readSeq: expect.any(Number), unread: 0 })
     await groups.delete("voxloom", group.groupId)
-    expect(await groups.list("voxloom")).toEqual([])
+    expect(await groups.list()).toEqual([])
     await expect(groups.get("voxloom", group.groupId)).rejects.toMatchObject({ code: "not_found" })
   })
 
@@ -231,15 +232,15 @@ describe("group projections whitelist and bound every field", () => {
   })
 
   test("summaries and details: bad ids are dropped, member and turn lists are bounded, names are one line", () => {
-    expect(toGroupSummaryView({ groupId: "not-a-group-id" } as never, OWNER)).toBeNull()
+    expect(toGroupSummaryView({ groupId: "not-a-group-id" } as never, OWNER, AT)).toBeNull()
     const members = Array.from({ length: 150 }, (_, i) => ({ ref: { kind: "agent", ownerAccountId: OWNER, agentId: `a${i}` }, handle: `A${i}`, displayName: `Agent\n${i}`, role: "member", via: [], own: false, joinedSeq: 1 }))
-    const detail = toGroupDetailView({ groupId: groupIdOf(1), name: "Line\none", routing: { policy: "facilitator", facilitator: { ownerAccountId: OWNER, agentId: "a1" } }, memberCount: 150, agentCount: 150, headSeq: 3, createdAt: 1, lastActivityAt: 2, lastMessage: null, readSeq: 0, unread: 0, settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 } }, members, activeTurns: [{ agent: { ownerAccountId: OWNER, agentId: "a1" }, grantSeq: 2 }, { agent: { ownerAccountId: "bad id", agentId: "a1" }, grantSeq: 2 }] } as never, OWNER)!
+    const detail = toGroupDetailView({ groupId: groupIdOf(1), name: "Line\none", routing: { policy: "facilitator", facilitator: { ownerAccountId: OWNER, agentId: "a1" } }, memberCount: 150, agentCount: 150, headSeq: 3, createdAt: 1, lastActivityAt: 2, lastMessage: null, readSeq: 0, unread: 0, settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 } }, members, activeTurns: [{ agent: { ownerAccountId: OWNER, agentId: "a1" }, grantSeq: 2 }, { agent: { ownerAccountId: "bad id", agentId: "a1" }, grantSeq: 2 }] } as never, OWNER, AT)!
     expect(detail.members).toHaveLength(GROUP_LIMITS.members)
     expect(detail.name).toBe("Line one")
     expect(detail.members[0]).toMatchObject({ name: "Agent 0" })
     expect(detail.activeTurns).toHaveLength(1)
     expect(detail.routing).toEqual({ policy: "facilitator", facilitator: { ownerAccountId: OWNER, agentId: "a1" } })
     // A facilitator that is not a valid ref falls back to a policy without one, not to an invented Agent.
-    expect(toGroupSummaryView({ groupId: groupIdOf(1), name: "n", routing: { policy: "facilitator", facilitator: { agentId: 5 } } } as never, OWNER)!.routing).toEqual({ policy: "facilitator" })
+    expect(toGroupSummaryView({ groupId: groupIdOf(1), name: "n", routing: { policy: "facilitator", facilitator: { agentId: 5 } } } as never, OWNER, AT)!.routing).toEqual({ policy: "facilitator" })
   })
 })

@@ -34,6 +34,8 @@ export interface ServersDeps {
   keys?: Pick<KeyHolderOptions, "timeoutMs" | "execFile">
   /** A server's engine or login state changed. */
   onChange(): void
+  /** The group links of the person's engines (src/main/group-links.ts): `removing` runs while the server's engine still answers; `removed` after it is gone. */
+  groupLinks?: { removing(botId: string): Promise<void>; removed(): void }
 }
 
 /** How Agents of the computer Flybots runs on are named on a server (`<name> @desktop`). */
@@ -123,6 +125,8 @@ export class ServersService {
     this.#entries.delete(botId)
     await this.#syncs.get(entry)
     if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
+    // Its Agents leave the groups homed elsewhere and its group links go (best effort: an engine that is offline is cleaned when it is added again).
+    await this.#deps.groupLinks?.removing(botId).catch(() => undefined)
     await this.#purge(botId)
     registry.remove(botId)
     runs.stopBot(botId)
@@ -136,6 +140,7 @@ export class ServersService {
     })
     await entry.sidecar.stop()
     entry.keys.clear()
+    this.#deps.groupLinks?.removed()
     this.#deps.onChange()
   }
 

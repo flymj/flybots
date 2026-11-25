@@ -12,7 +12,11 @@ import { agentKey, GROUP_LIMITS, sameAgent, type GroupWaitKind, type GroupWaitVi
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import type { IpcError } from "../../shared/model.ts"
 
-export const groupKey = (botId: string, groupId: string): string => `${botId}\0${groupId}`
+/**
+ * What a group is filed under: its id alone. Groups belong to the person, not to a bot: the same group read through the home and later through a copy
+ * (the engine the main process reads through changes) is ONE timeline, and a `botId` the page holds is only a hint of where it was read.
+ */
+export const groupKey = (_botId: string, groupId: string): string => groupId
 
 // ---------------------------------------------------------------- the timeline
 
@@ -34,7 +38,8 @@ export interface WaitingTurn { agent: AgentTarget; grantSeq: number; kind: Group
 export interface ActiveTurn { grantSeq: number; agent: AgentTarget; reason?: GroupGrantReason }
 /** The text of a reply being written (it may be empty: "is typing"). One per Agent. */
 export interface LiveText { agent: AgentTarget; grantSeq: number; text: string }
-export interface PendingPost { eventId: string; text: string; mentions: AgentTarget[]; at: number; status: "sending" | "failed"; error?: IpcError }
+/** `queued`: the engine took the post into its outbox while the group's home is away; it is delivered when the home returns, and the logged event with the same id replaces this. */
+export interface PendingPost { eventId: string; text: string; mentions: AgentTarget[]; at: number; status: "sending" | "failed" | "queued"; error?: IpcError }
 
 export interface GroupTimeline {
   items: TimelineItem[]
@@ -75,6 +80,12 @@ export type TimelineAction =
   | { type: "post_failed"; eventId: string; error: IpcError }
   | { type: "post_retry"; eventId: string }
   | { type: "post_drop"; eventId: string }
+  /** The engine accepted the post into its outbox (202): it waits for the home. */
+  | { type: "post_queued"; eventId: string }
+  /** The posts the engine holds for the home (`GroupDetailView.queued`): what is not there any more was delivered or withdrawn. */
+  | { type: "seed_queued"; posts: ReadonlyArray<{ eventId: string; text: string; at: number }> }
+  /** A note on a waiting post (the withdraw was refused). */
+  | { type: "post_note"; eventId: string; error: IpcError }
 
 const hasEarlier = (tl: GroupTimeline): boolean => tl.lowest !== null && tl.lowest > 1
 export const timelineHasEarlier = hasEarlier
@@ -173,6 +184,18 @@ export function timelineReducer(tl: GroupTimeline, action: TimelineAction): Grou
     case "post_failed": return { ...tl, pending: tl.pending.map((post) => (post.eventId === action.eventId ? { ...post, status: "failed" as const, error: action.error } : post)) }
     case "post_retry": return { ...tl, pending: tl.pending.map((post) => { if (post.eventId !== action.eventId) return post; const { error: _error, ...rest } = post; return { ...rest, status: "sending" as const } }) }
     case "post_drop": return { ...tl, pending: tl.pending.filter((post) => post.eventId !== action.eventId) }
+    case "post_queued": return { ...tl, pending: tl.pending.map((post) => { if (post.eventId !== action.eventId || tl.items.some((item) => item.kind === "message" && item.eventId === action.eventId)) return post; const { error: _error, ...rest } = post; return { ...rest, status: "queued" as const } }) }
+    case "post_note": return { ...tl, pending: tl.pending.map((post) => (post.eventId === action.eventId ? { ...post, error: action.error } : post)) }
+    case "seed_queued": {
+      const held = new Set(action.posts.map((post) => post.eventId))
+      const logged = new Set(tl.items.flatMap((item) => (item.kind === "message" ? [item.eventId] : [])))
+      // What the engine no longer holds was delivered (the log shows it) or withdrawn; a post still being sent is the page's own.
+      const kept = tl.pending.filter((post) => post.status !== "queued" || held.has(post.eventId))
+        .map((post) => (held.has(post.eventId) && post.status !== "queued" ? (() => { const { error: _error, ...rest } = post; return { ...rest, status: "queued" as const } })() : post))
+      const fresh = action.posts.filter((post) => !logged.has(post.eventId) && !kept.some((known) => known.eventId === post.eventId))
+        .map((post): PendingPost => ({ eventId: post.eventId, text: post.text, mentions: [], at: post.at, status: "queued" }))
+      return fresh.length === 0 && kept.length === tl.pending.length && kept.every((post, index) => post === tl.pending[index]) ? tl : { ...tl, pending: [...kept, ...fresh] }
+    }
   }
 }
 
@@ -216,21 +239,21 @@ export interface GroupListState { status: "idle" | "loading" | "ok" | "unsupport
 export const emptyList: GroupListState = { status: "idle", rows: [], error: null }
 
 export interface GroupsState {
-  /** The group list of each bot (by bot id). */
-  lists: Record<string, GroupListState>
+  /** The groups of the person: one row each across every engine (the main process merges them). */
+  list: GroupListState
   details: Record<string, GroupDetailView>
   detailErrors: Record<string, IpcError>
   timelines: Record<string, GroupTimeline>
-  /** The selected group's id; its bot is the window's selected bot. At most one thing is selected in the rail: this and the selected Agent exclude each other. */
+  /** The selected group's id. At most one thing is selected in the rail: this and the selected Agent exclude each other. */
   selected: string | null
 }
-export const initialGroups: GroupsState = { lists: {}, details: {}, detailErrors: {}, timelines: {}, selected: null }
+export const initialGroups: GroupsState = { list: emptyList, details: {}, detailErrors: {}, timelines: {}, selected: null }
 
 export type GroupsAction =
-  | { type: "list_loading"; botId: string }
-  | { type: "list"; botId: string; rows: GroupSummaryView[] }
-  | { type: "list_failed"; botId: string; error: IpcError }
-  | { type: "list_unsupported"; botId: string }
+  | { type: "list_loading" }
+  | { type: "list"; rows: GroupSummaryView[] }
+  | { type: "list_failed"; error: IpcError }
+  | { type: "list_unsupported" }
   | { type: "detail"; botId: string; detail: GroupDetailView }
   | { type: "detail_failed"; botId: string; groupId: string; error: IpcError }
   | { type: "timeline"; botId: string; groupId: string; action: TimelineAction }
@@ -238,39 +261,31 @@ export type GroupsAction =
   /** The timeline is older than what a new subscription replays: start it again (what the owner is posting stays). */
   | { type: "reset_timeline"; botId: string; groupId: string }
   | { type: "forget"; botId: string; groupId: string }
-  | { type: "forget_bot"; botId: string }
 
 const upsertRow = (rows: GroupSummaryView[], row: GroupSummaryView): GroupSummaryView[] => [row, ...rows.filter((existing) => existing.groupId !== row.groupId)].sort((a, b) => b.lastActivityAt - a.lastActivityAt)
 
 export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsState {
   switch (action.type) {
-    case "list_loading": {
-      const current = state.lists[action.botId] ?? emptyList
-      return current.status === "idle" ? { ...state, lists: { ...state.lists, [action.botId]: { ...current, status: "loading" } } } : state
-    }
-    case "list": return { ...state, lists: { ...state.lists, [action.botId]: { status: "ok", rows: action.rows.slice(0, GROUP_LIMITS.groups), error: null } } }
-    case "list_failed": return { ...state, lists: { ...state.lists, [action.botId]: { status: "failed", rows: (state.lists[action.botId] ?? emptyList).rows, error: action.error } } }
-    case "list_unsupported": return { ...state, lists: { ...state.lists, [action.botId]: { status: "unsupported", rows: [], error: null } } }
+    case "list_loading": return state.list.status === "idle" ? { ...state, list: { ...state.list, status: "loading" } } : state
+    case "list": return { ...state, list: { status: "ok", rows: action.rows.slice(0, GROUP_LIMITS.groups), error: null } }
+    case "list_failed": return { ...state, list: { status: "failed", rows: state.list.rows, error: action.error } }
+    case "list_unsupported": return { ...state, list: { status: "unsupported", rows: [], error: null } }
     case "detail": {
       const key = groupKey(action.botId, action.detail.groupId)
       const { [key]: _gone, ...detailErrors } = state.detailErrors
-      const list = state.lists[action.botId] ?? emptyList
-      const { members: _members, activeTurns: _turns, chain: _chain, waiting: _waiting, waitSeconds: _wait, ...summary } = action.detail
+      const { members: _members, activeTurns: _turns, chain: _chain, waiting: _waiting, waitSeconds: _wait, queued: _queued, ...summary } = action.detail
       // The group's own list of turns waiting for the owner is the truth: a window that missed `turn.waiting` (or the end of a wait) learns it here.
+      // So is the list of posts the engine holds for the home.
       const known = state.timelines[key]
-      const timelines = known === undefined ? state.timelines : { ...state.timelines, [key]: timelineReducer(known, { type: "seed_waits", waits: action.detail.waiting, headSeq: action.detail.headSeq }) }
-      return { ...state, timelines, details: { ...state.details, [key]: action.detail }, detailErrors, lists: { ...state.lists, [action.botId]: { ...list, rows: upsertRow(list.rows, summary) } } }
+      const timelines = known === undefined ? state.timelines : { ...state.timelines, [key]: timelineReducer(timelineReducer(known, { type: "seed_waits", waits: action.detail.waiting, headSeq: action.detail.headSeq }), { type: "seed_queued", posts: action.detail.queued }) }
+      return { ...state, timelines, details: { ...state.details, [key]: action.detail }, detailErrors, list: { ...state.list, rows: upsertRow(state.list.rows, summary) } }
     }
     case "detail_failed": return { ...state, detailErrors: { ...state.detailErrors, [groupKey(action.botId, action.groupId)]: action.error } }
     case "timeline": {
       const key = groupKey(action.botId, action.groupId)
       return { ...state, timelines: { ...state.timelines, [key]: timelineReducer(state.timelines[key] ?? emptyTimeline, action.action) } }
     }
-    case "read": {
-      const list = state.lists[action.botId]
-      if (list === undefined) return state
-      return { ...state, lists: { ...state.lists, [action.botId]: { ...list, rows: list.rows.map((row) => (row.groupId === action.groupId ? { ...row, readSeq: action.readSeq, unread: action.unread } : row)) } } }
-    }
+    case "read": return { ...state, list: { ...state.list, rows: state.list.rows.map((row) => (row.groupId === action.groupId ? { ...row, readSeq: action.readSeq, unread: action.unread } : row)) } }
     case "reset_timeline": {
       const key = groupKey(action.botId, action.groupId)
       const old = state.timelines[key]
@@ -281,18 +296,11 @@ export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsS
       const { [key]: _detail, ...details } = state.details
       const { [key]: _timeline, ...timelines } = state.timelines
       const { [key]: _error, ...detailErrors } = state.detailErrors
-      const list = state.lists[action.botId]
       return {
         ...state, details, timelines, detailErrors,
         selected: state.selected === action.groupId ? null : state.selected,
-        lists: list === undefined ? state.lists : { ...state.lists, [action.botId]: { ...list, rows: list.rows.filter((row) => row.groupId !== action.groupId) } },
+        list: { ...state.list, rows: state.list.rows.filter((row) => row.groupId !== action.groupId) },
       }
-    }
-    case "forget_bot": {
-      const keep = (key: string): boolean => !key.startsWith(`${action.botId}\0`)
-      const filtered = <T>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([key]) => keep(key)))
-      const { [action.botId]: _list, ...lists } = state.lists
-      return { ...state, lists, details: filtered(state.details), timelines: filtered(state.timelines), detailErrors: filtered(state.detailErrors) }
     }
   }
 }

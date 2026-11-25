@@ -21,13 +21,14 @@ const A2 = { ownerAccountId: O, agentId: "a2" }
 const G = "G0000000000000000000000001"
 const noop = () => undefined
 const bot = (groups: boolean, extra: Partial<BotView> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true, ...(groups ? { groups: true } : {}) }, ...extra })
-const row = (partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId: G, name: "Release crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 0, ...partial })
+const here = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+const row = (partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId: G, botId: "voxloom", place: here, name: "Release crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 0, ...partial })
 const members: GroupMemberView[] = [
   { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false },
   { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
   { kind: "agent", agent: A2, name: "Reviewer", handle: "Reviewer", role: "member" },
 ]
-const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, waitSeconds: 1800, activeTurns: [], waiting: [], ...partial })
+const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, waitSeconds: 1800, activeTurns: [], waiting: [], queued: [], ...partial })
 const agent = (id: string, extra: Partial<AgentView> = {}): AgentView => ({ ref: `${O}/${id}`, ownerAccountId: O, agentId: id, name: id === "a1" ? "Builder" : id === "a2" ? "Reviewer" : id, enabled: true, owned: true, callable: true, kind: "local", ...extra })
 let n = 0
 const at = (seq: number) => ({ seq, at: 1_700_000_000_000 + seq * 1000, eventId: `evt-${String(seq).padStart(8, "0")}-${++n}` })
@@ -37,8 +38,8 @@ const iconOf = () => "indigo-orbit" as const
 const buttons = (html: string): string[] => [...html.matchAll(/<button[^>]*>(.*?)<\/button>/gu)].map((m) => m[1]!.replace(/<[^>]+>/gu, ""))
 
 describe("rail: Groups section", () => {
-  const lists = { voxloom: { status: "ok" as const, rows: [row({ unread: 3 }), row({ groupId: "G0000000000000000000000002", name: "Reading club", unread: 0 })], error: null } }
-  const rail = (props: Partial<Parameters<typeof GroupRail>[0]> = {}) => renderToStaticMarkup(createElement(GroupRail, { bots: [bot(true)], selectedBotId: "voxloom", lists, selectedGroupId: null, onSelect: noop, onNew: noop, ...props }))
+  const list = { status: "ok" as const, rows: [row({ unread: 3 }), row({ groupId: "G0000000000000000000000002", name: "Reading club", unread: 0 })], error: null }
+  const rail = (props: Partial<Parameters<typeof GroupRail>[0]> = {}) => renderToStaticMarkup(createElement(GroupRail, { bots: [bot(true)], list, selectedGroupId: null, onSelect: noop, onNew: noop, ...props }))
 
   test("names every group with its unread count, and a + that opens New group", () => {
     const html = rail()
@@ -57,7 +58,7 @@ describe("rail: Groups section", () => {
   })
 
   test("where the engine lacks groups the + is disabled and the reason is on the page and in its title", () => {
-    const html = rail({ bots: [bot(false)], lists: {} })
+    const html = rail({ bots: [bot(false)], list: { status: "idle", rows: [], error: null } })
     expect(html).toMatch(/aria-label="New group" disabled=""/u)
     expect(html).toContain("This engine has no group chat yet")
     expect(html).toContain('title="This engine has no group chat yet')
@@ -65,9 +66,9 @@ describe("rail: Groups section", () => {
   })
 
   test("an engine that is not up says why, an empty list says what to do, a failed read says what happened", () => {
-    expect(rail({ bots: [bot(false, { capabilities: null, problem: "VoxLoom is not running." })], lists: {} })).toContain("VoxLoom is not running.")
-    expect(rail({ lists: { voxloom: { status: "ok", rows: [], error: null } } })).toContain("No groups yet. Press + to start one")
-    expect(rail({ lists: { voxloom: { status: "failed", rows: [], error: { code: "unavailable", message: "VoxLoom did not answer." } } } })).toContain("VoxLoom did not answer.")
+    expect(rail({ bots: [bot(false, { capabilities: null, problem: "VoxLoom is not running." })], list: { status: "idle", rows: [], error: null } })).toContain("VoxLoom is not running.")
+    expect(rail({ list: { status: "ok", rows: [], error: null } })).toContain("No groups yet. Press + to start one")
+    expect(rail({ list: { status: "failed", rows: [], error: { code: "unavailable", message: "VoxLoom did not answer." } } })).toContain("VoxLoom did not answer.")
   })
 
   test("counts fit the rail", () => { expect(countLabel(7)).toBe("7"); expect(countLabel(250)).toBe("99+") })

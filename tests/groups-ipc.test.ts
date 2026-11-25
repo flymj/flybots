@@ -31,7 +31,7 @@ describe("group channels: lists per window", () => {
 
 describe("group validators", () => {
   test("accept the documented shapes and trim the name", () => {
-    expect(parsers[CHANNELS.groupsList]({ botId: "voxloom" })).toEqual({ botId: "voxloom" })
+    expect(parsers[CHANNELS.groupsList](undefined)).toBeUndefined()
     expect(parsers[CHANNELS.groupsCreate]({ botId: "voxloom", name: "  Crew ", agents: [A1] })).toEqual({ botId: "voxloom", name: "Crew", agents: [A1] })
     expect(parsers[CHANNELS.groupsCreate]({ botId: "voxloom", name: "Crew", agents: [A1, A2], routing: { policy: "facilitator", facilitator: A2 } })).toMatchObject({ routing: { policy: "facilitator", facilitator: A2 } })
     expect(parsers[CHANNELS.groupsPost]({ botId: "voxloom", groupId: G, eventId: "evt-12345678", text: "hi\nthere\t!", mentions: [A1] })).toMatchObject({ text: "hi\nthere\t!", mentions: [A1] })
@@ -45,7 +45,7 @@ describe("group validators", () => {
     reject(CHANNELS.groupsGet, { botId: "voxloom", groupId: `${G}x` })
     reject(CHANNELS.groupsGet, { botId: "voxloom", groupId: "../../etc/passwd/xxxxxxxx" })
     reject(CHANNELS.groupsGet, { botId: "voxloom", groupId: G, extra: 1 })
-    reject(CHANNELS.groupsList, undefined)
+    reject(CHANNELS.groupsList, { botId: "voxloom" })
     reject(CHANNELS.groupsDelete, { botId: 1, groupId: G })
   })
 
@@ -147,7 +147,7 @@ describe("group handlers over a fake engine", () => {
     const { call } = setup()
     const created = value<{ groupId: string; members: unknown[] }>(await call(CHANNELS.groupsCreate, { botId: "voxloom", name: "Crew", agents: [A1] }))
     expect(created.groupId).toBe(G)
-    expect(value<unknown[]>(await call(CHANNELS.groupsList, { botId: "voxloom" }))).toHaveLength(1)
+    expect(value<unknown[]>(await call(CHANNELS.groupsList))).toHaveLength(1)
     const posted = value<{ event: { seq: number; type: string }; replayed: boolean }>(await call(CHANNELS.groupsPost, { botId: "voxloom", groupId: G, eventId: "evt-12345678", text: "hello @Builder", mentions: [A1] }))
     expect(posted).toMatchObject({ replayed: false, event: { type: "message.posted" } })
     expect(value<{ events: unknown[] }>(await call(CHANNELS.groupsHistory, { botId: "voxloom", groupId: G, limit: 10 })).events.length).toBeGreaterThanOrEqual(3)
@@ -164,7 +164,7 @@ describe("group handlers over a fake engine", () => {
   test("an engine without groups answers unsupported in the app's words, with the update hint worded for the engine in use", async () => {
     const { call, backend } = setup()
     backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, groups: false } }
-    const answer = await call(CHANNELS.groupsList, { botId: "voxloom" }) as { ok: false; error: { code: string; message: string } }
+    const answer = await call(CHANNELS.groupsList) as { ok: false; error: { code: string; message: string } }
     expect(answer.ok).toBe(false)
     expect(answer.error.code).toBe("unsupported")
     // The sidecar of this test is neither bundled nor remote: a system VoxLoom, whose own command is named.

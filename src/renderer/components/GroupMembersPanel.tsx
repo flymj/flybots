@@ -1,10 +1,10 @@
 import { useState } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
-import { QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, waitWords, type GroupDetailView, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, livesOnText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView } from "../../shared/model.ts"
-import { addableRows, atMemberLimit, deleteWarning, qcaAddableRows, youExplanation } from "../state/group-members.ts"
+import { addableAcross, addableRows, atMemberLimit, deleteWarning, managementProblem, moveTargets, qcaAddableRows, youExplanation, type AddableRow } from "../state/group-members.ts"
 import { agentNamer, routingWords } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 
@@ -15,6 +15,14 @@ interface Props {
   /** The Qoder Cloud Agents of this Flybots (null while being read) and whether this group lives on this computer's VoxLoom, where they are registered. */
   qca?: readonly QcaGroupTargetView[] | null
   local?: boolean
+  /** The machines of this person and how each is linked (null while being read): YOUR Agents on every one of them can be added, and the group can move between them. */
+  machines?: readonly GroupMachineView[] | null
+  /** The Agents of a machine (by bot id), for the add list. */
+  agentsOf?(botId: string): readonly AgentView[] | undefined
+  /** The bot this app reads the group through (a copy, when the home is away): the machine that would take the group over. */
+  readBotId?: string | null
+  onMove?(to: string): Promise<string | null>
+  onTakeOver?(to: string): Promise<string | null>
   iconOf(agent: AgentTarget): BuiltinAgentIcon
   /** Each answers the error to show, or null when it worked. */
   onRename(name: string): Promise<string | null>
@@ -28,7 +36,12 @@ interface Props {
 }
 
 /** Who is in the group and why, rename, routing, add and remove your Agents, and delete (after a confirmation). */
-export function GroupMembersPanel({ detail, agents, qca = null, local = true, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, onClose }: Props) {
+/** A presence dot: connected, offline or unknown (the word is its label too, so colour is never the only sign). */
+export function PresenceDot({ state }: { state: GroupPresenceState }) {
+  return <span className={`presence presence-${state}`} role="img" aria-label={GROUP_PRESENCE_WORDS[state]} title={GROUP_PRESENCE_WORDS[state]}>●</span>
+}
+
+export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -36,7 +49,10 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ic
   const nameOf = agentNamer(detail)
   const members = detail.members
   const agentCount = members.filter((member) => member.kind === "agent").length
-  const rows = addableRows(agents, detail)
+  const spans = machines !== null && machines.length > 1
+  const rows: Array<AddableRow & { machine?: string }> = machines !== null && agentsOf !== undefined ? addableAcross(agentsOf, machines, detail) : addableRows(agents, detail)
+  const blocked = managementProblem(detail)
+  const [takeoverAsk, setTakeoverAsk] = useState(false)
   const qcaRows = qcaAddableRows(qca ?? [], detail, local)
   const limit = atMemberLimit(detail)
   const routing = detail.routing
@@ -55,16 +71,23 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ic
         <h2>Members</h2>
         <button className="quiet" onClick={onClose} aria-label="Close members">Close</button>
       </div>
+      <p className="group-place" role="status">
+        <strong>{livesOnText(detail.place.homeName ?? "a machine this Flybots does not run")}</strong>
+        {detail.place.away && <span className="note warn group-home-away"> {detail.place.reason ?? `${detail.place.homeName ?? "Its home"} is away.`}</span>}
+        {!detail.place.away && spans && <span className="muted"> {LIVES_ON_LINE}</span>}
+      </p>
+      {blocked !== null && <p className="note warn" role="status">{blocked}. You can read the group and post here; changes to members and settings wait for that machine.</p>}
+      {detail.place.legacy && spans && <p className="note quiet" role="status">{LEGACY_GROUP_TEXT}</p>}
       <form className="group-rename" onSubmit={(event) => { event.preventDefault(); if (name.trim() !== "" && name.trim() !== detail.name) void run(() => onRename(name)) }}>
-        <label className="field"><span>Name</span><input type="text" value={name} maxLength={120} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
-        <button disabled={busy || name.trim() === "" || name.trim() === detail.name}>Rename</button>
+        <label className="field"><span>Name</span><input type="text" value={name} maxLength={120} disabled={busy || blocked !== null} onChange={(event) => setName(event.target.value)} /></label>
+        <button disabled={busy || blocked !== null || name.trim() === "" || name.trim() === detail.name}>Rename</button>
       </form>
       <ul className="member-list">
         {members.map((member, index) => member.kind === "agent" ? (
           <li key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} className="member-row">
             <AgentAvatar icon={iconOf(member.agent)} />
-            <span className="member-name">{member.name}{member.agentKind === "qca" ? <> <span className="chip qoder-chip">Qoder</span><span className="muted"> — {QCA_LINE}</span></> : <span className="muted"> — your Agent</span>}</span>
-            <button className="quiet" disabled={busy} aria-label={`Remove ${member.name}`} onClick={() => void run(() => onRemove(member.agent))}>Remove</button>
+            <span className="member-name">{member.presence !== undefined && spans && <><PresenceDot state={member.presence} />{" "}</>}{member.name}{member.machine !== undefined && spans && <> <span className="chip group-machine">{member.machine}</span></>}{member.agentKind === "qca" ? <> <span className="chip qoder-chip">Qoder</span><span className="muted"> — {QCA_LINE}</span></> : <span className="muted"> — your Agent</span>}</span>
+            <button className="quiet" disabled={busy || blocked !== null} aria-label={`Remove ${member.name}`} onClick={() => void run(() => onRemove(member.agent))}>Remove</button>
           </li>
         ) : (
           <li key={`h${index}`} className="member-row">
@@ -75,13 +98,13 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ic
       </ul>
       <h3 className="card-title">Add one of your Agents</h3>
       {limit && <p className="note warn">This group has the most members VoxLoom allows (32).</p>}
-      {!limit && rows.length === 0 && qcaRows.length === 0 && <p className="muted">All your Agents on this engine are already here.</p>}
+      {!limit && rows.length === 0 && qcaRows.length === 0 && <p className="muted">All your Agents {spans ? "on your machines" : "on this engine"} are already here.</p>}
       <ul className="member-list">
         {rows.map((row) => (
-          <li key={row.agent.ref} className="member-row">
+          <li key={`${row.agent.ref}`} className="member-row">
             <AgentAvatar icon={iconOf(row.target)} />
-            <span className="member-name">{row.agent.name}{row.disabled !== null && <span className="muted"> — {row.disabled}</span>}</span>
-            <button className="quiet" disabled={busy || limit || row.disabled !== null} aria-label={`Add ${row.agent.name}`} onClick={() => void run(() => onAdd(row.target))}>Add</button>
+            <span className="member-name">{row.agent.name}{row.machine !== undefined && spans && <> <span className="chip group-machine">{row.machine}</span></>}{row.disabled !== null && <span className="muted"> — {row.disabled}</span>}</span>
+            <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`Add ${row.agent.name}`} onClick={() => void run(() => onAdd(row.target))}>Add</button>
           </li>
         ))}
       </ul>
@@ -93,15 +116,37 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ic
               <li key={row.botId} className="member-row">
                 <span className="group-glyph" aria-hidden="true">Q</span>
                 <span className="member-name">{row.name} <span className="chip qoder-chip">Qoder</span><span className="muted"> — {row.line}</span>{row.disabled !== null && <span className="muted"> — {engineWords(row.disabled)}</span>}</span>
-                <button className="quiet" disabled={busy || limit || row.disabled !== null} aria-label={`Add ${row.name}`} onClick={() => void run(() => onAdd(row.target))}>Add</button>
+                <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`Add ${row.name}`} onClick={() => void run(() => onAdd(row.target))}>Add</button>
               </li>
             ))}
           </ul>
         </>
       )}
+      {spans && machines !== null && (
+        <>
+          <h3 className="card-title">Where the group lives</h3>
+          {moveTargets(machines, detail).map(({ machine, disabled }) => (
+            <p key={machine.botId} className="member-row group-move">
+              <span className="member-name">{machine.name}{disabled !== null && <span className="muted"> — {disabled}</span>}</span>
+              <button className="quiet" disabled={busy || blocked !== null || disabled !== null || onMove === undefined} onClick={() => void run(() => onMove!(machine.botId))}>Move this group to {machine.name}</button>
+            </p>
+          ))}
+          {detail.place.away && !detail.place.viaHome && readBotId !== null && onTakeOver !== undefined && (
+            takeoverAsk ? (
+              <div role="alertdialog" aria-label="Take the group over" className="note warn">
+                <p>{detail.place.homeName ?? "The home"} cannot be reached. Taking the group over makes the machine you are reading it from the home: posts the old home logged but never sent here are lost from the group, and when it returns it is pointed at this one. Flybots asks you once more before it does it.</p>
+                <div className="choices">
+                  <button className="danger" disabled={busy} onClick={() => void run(async () => { setTakeoverAsk(false); return await onTakeOver(readBotId) })}>Take the group over…</button>
+                  <button disabled={busy} onClick={() => setTakeoverAsk(false)}>Not now</button>
+                </div>
+              </div>
+            ) : <button className="quiet" disabled={busy} onClick={() => setTakeoverAsk(true)}>Take this group over here…</button>
+          )}
+        </>
+      )}
       <h3 className="card-title">Who answers a message with no @mention</h3>
       {agentCount < 2 ? <p className="muted">{routing.policy === "single" || agentCount === 1 ? "The one Agent answers every message." : "With no Agent, nobody answers."} With two or more Agents you choose here.</p> : (
-        <fieldset className="choice-group" disabled={busy}>
+        <fieldset className="choice-group" disabled={busy || blocked !== null}>
           {(["mention_only", "facilitator"] as const).map((value) => (
             <label key={value} className="choice">
               <input type="radio" name="members-routing" checked={policy === value} onChange={() => setPolicy(value)} />
@@ -120,7 +165,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ic
       <h3 className="card-title">When an Agent needs you</h3>
       <label className="field group-wait-setting">
         <span>Wait for me up to</span>
-        <select aria-label="Wait for me up to" value={detail.waitSeconds} disabled={busy} onChange={(event) => void run(() => onWaitSeconds(Number(event.target.value)))}>
+        <select aria-label="Wait for me up to" value={detail.waitSeconds} disabled={busy || blocked !== null} onChange={(event) => void run(() => onWaitSeconds(Number(event.target.value)))}>
           {!WAIT_CHOICES.some((choice) => choice.seconds === detail.waitSeconds) && <option value={detail.waitSeconds}>{waitWords(detail.waitSeconds)}</option>}
           {WAIT_CHOICES.map((choice) => <option key={choice.seconds} value={choice.seconds}>{choice.label}</option>)}
         </select>
@@ -128,7 +173,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ic
       <p className="muted">A turn that needs your approval or your answer stays open this long. After that it ends and the Agent says so; you can ask again.</p>
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       <div className="group-delete">
-        {!confirming ? <button className="danger-quiet" disabled={busy} onClick={() => setConfirming(true)}>Delete group…</button> : (
+        {!confirming ? <button className="danger-quiet" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>Delete group…</button> : (
           <div role="alertdialog" aria-label="Delete group" className="note warn">
             <p>{deleteWarning(detail.name)}</p>
             <div className="choices">

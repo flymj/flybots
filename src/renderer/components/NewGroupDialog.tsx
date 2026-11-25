@@ -1,19 +1,19 @@
 import { engineWords } from "../../shared/engine-words.ts"
-import { ROUTING_LABELS } from "../../shared/groups.ts"
+import { LIVES_ON_LINE, ROUTING_LABELS, type GroupMachineView } from "../../shared/groups.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
-import type { BotView, IpcError } from "../../shared/model.ts"
-import { canCreate, facilitatorOf, nameProblem, NAME_MAX, ownerRowText, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
+import type { IpcError } from "../../shared/model.ts"
+import { canCreate, facilitatorOf, hostAgentProblem, nameProblem, NAME_MAX, ownerRowText, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
 
 interface Props {
   dialog: NewGroupDialog
   dispatch(action: NewGroupAction): void
-  /** The Agents of the engine the group will live on, or null while they are being read. */
+  /** YOUR Agents on every connected machine (each with its machine), or null while they are being read. */
   choices: AgentChoice[] | null
   agentsError: IpcError | null
-  /** The engines that can hold a group; the choice is shown when there is more than one. */
-  hosts: BotView[]
+  /** The machines a group can live on; the choice is shown when there is more than one. */
+  hosts: GroupMachineView[]
   onHost(botId: string): void
   onCreate(): void
   onClose(): void
@@ -25,6 +25,8 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
   const problem = nameProblem(dialog.name)
   const usable = (choices ?? []).filter((choice) => choice.target !== null && choice.disabled === null)
   const picked = (choices ?? []).filter((choice) => dialog.picked.includes(choice.key))
+  const host = hosts.find((candidate) => candidate.botId === dialog.botId)
+  const hostProblem = host === undefined ? null : hostAgentProblem(dialog.picked, choices ?? [], host.botId, host.name)
   return (
     <Modal title="New group" busy={working} onClose={onClose}>
       <label className="field">
@@ -38,8 +40,9 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
         <label className="field">
           <span>Lives on</span>
           <select aria-label="Lives on" value={dialog.botId} disabled={working} onChange={(event) => onHost(event.target.value)}>
-            {hosts.map((host) => <option key={host.id} value={host.id}>{host.name}</option>)}
+            {hosts.map((candidate) => <option key={candidate.botId} value={candidate.botId}>{candidate.name}</option>)}
           </select>
+          <span className="muted group-lives-on">{LIVES_ON_LINE}</span>
         </label>
       )}
       <fieldset className="choice-group" disabled={working}>
@@ -52,7 +55,7 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
             <input type="checkbox" checked={dialog.picked.includes(choice.key)} disabled={choice.disabled !== null || choice.target === null} onChange={(event) => dispatch({ type: "toggle", key: choice.key, on: event.target.checked })} />
             <AgentAvatar icon={builtinAgentIcon(choice.icon, choice.key)} />
             <span>
-              <strong>{choice.name}</strong>{choice.qca !== undefined && <> <span className="chip qoder-chip">Qoder</span></>}
+              <strong>{choice.name}</strong>{choice.machine !== undefined && hosts.length > 1 && <> <span className="chip group-machine">{choice.machine}</span></>}{choice.qca !== undefined && <> <span className="chip qoder-chip">Qoder</span></>}
               {choice.qca !== undefined && <span className="muted group-qca-line"> — {choice.qca.line}</span>}
               {choice.disabled !== null && <span className="muted"> — {engineWords(choice.disabled)}</span>}
             </span>
@@ -79,12 +82,13 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
           )}
         </fieldset>
       )}
+      {hostProblem !== null && <p className="note warn" role="alert">{hostProblem}</p>}
       {picked.length === 1 && <p className="muted">With one Agent, every message goes to it. Add more Agents later in Members.</p>}
       <p className="muted">If an Agent needs your approval or has a question, it waits for you in the group.</p>
       {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
       {working && <p role="status">Creating the group…</p>}
       <div className="choices">
-        <button className="primary" disabled={!canCreate(dialog)} onClick={onCreate}>{working ? "Creating…" : "Create"}</button>
+        <button className="primary" disabled={!canCreate(dialog) || hostProblem !== null} onClick={onCreate}>{working ? "Creating…" : "Create"}</button>
         <button disabled={working} onClick={onClose}>Cancel</button>
       </div>
     </Modal>

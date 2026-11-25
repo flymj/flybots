@@ -2,7 +2,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
+import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
@@ -446,17 +446,19 @@ function agentTarget(raw: unknown): AgentTarget | null {
   return typeof r.ownerAccountId === "string" && typeof r.agentId === "string" && AGENT_PART.test(r.ownerAccountId) && AGENT_PART.test(r.agentId) ? { ownerAccountId: r.ownerAccountId, agentId: r.agentId } : null
 }
 
-/** A human member is "you" when it is the engine's signed-in account (or when that is not known yet: in this version the group has one person). */
-const isYou = (accountId: unknown, own: string | null): boolean => own === null || accountId === own
+/** The account(s) that are "you": the signed-in account of the engine read through, or (several engines of one person) the accounts of every engine linked to it. */
+export type Own = string | readonly string[] | null
+/** A human member is "you" when it is one of your accounts (or when that is not known yet: the group has one person). */
+const isYou = (accountId: unknown, own: Own): boolean => own === null || (typeof own === "string" ? accountId === own : own.length === 0 || own.includes(accountId as string))
 
-function memberRef(raw: unknown, own: string | null): GroupMemberRefView | null {
+function memberRef(raw: unknown, own: Own): GroupMemberRefView | null {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
   if (r.kind === "human") return isYou(r.accountId, own) ? { kind: "you" } : { kind: "person" }
   if (r.kind === "agent") { const agent = agentTarget(r); return agent === null ? null : { kind: "agent", agent } }
   return null
 }
 
-function authorView(raw: unknown, own: string | null): GroupAuthorView {
+function authorView(raw: unknown, own: Own): GroupAuthorView {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
   if (r.kind === "system") return { kind: "system" }
   const ref = memberRef(raw, own)
@@ -470,11 +472,13 @@ function routingView(raw: unknown): GroupRoutingView {
   return facilitator === null ? { policy } : { policy, facilitator }
 }
 
-export function toGroupSummaryView(raw: GroupSummary, own: string | null): GroupSummaryView | null {
+/** Where the app read a group from: the bot, and what it knows of the group's home (decided by the service, which knows the machines). */
+export interface GroupRead { botId: string; place: GroupPlaceView }
+export function toGroupSummaryView(raw: GroupSummary, own: Own, at: GroupRead): GroupSummaryView | null {
   if (typeof raw?.groupId !== "string" || !GROUP_ID.test(raw.groupId)) return null
   const last = raw.lastMessage
   return {
-    groupId: raw.groupId,
+    groupId: raw.groupId, botId: at.botId, place: at.place,
     name: line(raw.name, GROUP_LIMITS.name, "Group"),
     routing: routingView(raw.routing),
     memberCount: seqOf(raw.memberCount), agentCount: seqOf(raw.agentCount), headSeq: seqOf(raw.headSeq),
@@ -484,7 +488,7 @@ export function toGroupSummaryView(raw: GroupSummary, own: string | null): Group
   }
 }
 
-function memberView(raw: unknown, own: string | null): GroupMemberView | null {
+function memberView(raw: unknown, own: Own): GroupMemberView | null {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
   const ref = memberRef(r.ref, own)
   if (ref === null) return null
@@ -497,8 +501,8 @@ function memberView(raw: unknown, own: string | null): GroupMemberView | null {
   return { kind: "you", name, handle, role, via, own: r.own === true }
 }
 
-export function toGroupDetailView(raw: GroupView, own: string | null): GroupDetailView | null {
-  const summary = toGroupSummaryView(raw, own)
+export function toGroupDetailView(raw: GroupView, own: Own, at: GroupRead): GroupDetailView | null {
+  const summary = toGroupSummaryView(raw, own, at)
   if (summary === null) return null
   const chain = raw.settings?.chain
   const members = (Array.isArray(raw.members) ? raw.members : []).slice(0, GROUP_LIMITS.members).flatMap((member) => { const view = memberView(member, own); return view === null ? [] : [view] })
@@ -513,7 +517,9 @@ export function toGroupDetailView(raw: GroupView, own: string | null): GroupDeta
   })
   const seconds = raw.settings?.waiting?.ownerTimeoutSeconds
   const waitSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds >= WAIT_SECONDS.min && seconds <= WAIT_SECONDS.max ? seconds : WAIT_SECONDS.default
-  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting }
+  const queued = (Array.isArray(raw.pending) ? raw.pending : []).slice(0, GROUP_LIMITS.groups).flatMap((post): GroupQueuedPostView[] =>
+    typeof post?.eventId === "string" && GROUP_EVENT_ID.test(post.eventId) ? [{ eventId: post.eventId, text: body(post.text, GROUP_LIMITS.message), at: seqOf(post.at) }] : [])
+  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued }
 }
 
 const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
@@ -522,7 +528,7 @@ const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single",
 const LOGGED_EVENT_ID = /^[^\s\u0000-\u001f\u007f]{1,200}$/u
 
 /** A logged event, or null when it is not one (no id, no seq, a bad id). An event type this app does not draw is `other`: it keeps its place in the order. */
-export function toGroupEventView(raw: GroupEvent, own: string | null): GroupEventView | null {
+export function toGroupEventView(raw: GroupEvent, own: Own): GroupEventView | null {
   const seq = seqOf(raw?.seq)
   if (seq < 1 || typeof raw.eventId !== "string" || !LOGGED_EVENT_ID.test(raw.eventId)) return null
   const base = { seq, at: seqOf(raw.at), eventId: raw.eventId }
@@ -577,7 +583,7 @@ export function toGroupEventView(raw: GroupEvent, own: string | null): GroupEven
 }
 
 /** A live-only frame (typing, a streamed delta), or null for anything else. */
-export function toGroupLiveView(raw: GroupStreamMessage, _own: string | null): GroupLiveView | null {
+export function toGroupLiveView(raw: GroupStreamMessage, _own: Own): GroupLiveView | null {
   const r = raw as Record<string, unknown>
   const agent = agentTarget(r.agent)
   if (agent === null || seqOf(r.grantSeq) < 1) return null

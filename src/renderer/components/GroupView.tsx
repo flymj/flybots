@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
-import { LOCAL_ENGINE_ID, sameAgent, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
+import { LOCAL_ENGINE_ID, livesOnText, sameAgent, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import type { AgentView, IpcError } from "../../shared/model.ts"
+import type { AgentView, BotView, IpcError } from "../../shared/model.ts"
 import { composerGate, emptyTimeline, routingWords, agentNamer, streamNote, type GroupTimeline as Timeline } from "../state/groups.ts"
 import { agentMembers } from "../state/mentions.ts"
 import type { GroupsApi } from "../hooks/use-groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupComposer } from "./GroupComposer.tsx"
+import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
 import { GroupWaitingDock } from "./GroupWaitingDock.tsx"
 import { useGroupWaiting } from "../hooks/use-group-waiting.ts"
@@ -21,13 +22,16 @@ interface Props {
   detailError: IpcError | null
   timeline: Timeline | undefined
   agents: readonly AgentView[]
-  /** The engine the group lives on (waiting turns are read and decided through it). */
+  /** The Agents of every bot (the rail's lists): YOUR Agents on every machine can be added to the group. */
+  agentsByBot?: Readonly<Record<string, { agents: AgentView[] } | undefined>>
+  bots?: readonly BotView[]
+  /** The bot the group was last read through (a hint: the main process routes by group id; waiting turns are decided through the engine that runs the Agent). */
   botId?: string | null
-  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup">
+  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "withdraw" | "moveGroup" | "takeOverGroup">>
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
-export function GroupView({ summary, detail, detailError, timeline, agents, api, botId = null }: Props) {
+export function GroupView({ summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null }: Props) {
   const [showMembers, setShowMembers] = useState(false)
   const tl = timeline ?? emptyTimeline
   const iconOf = useMemo(() => {
@@ -43,6 +47,8 @@ export function GroupView({ summary, detail, detailError, timeline, agents, api,
   const gate = composerGate(timeline, detail)
   const nameOf = agentNamer(detail)
   const qca = useQcaGroupTargets(showMembers)
+  const links = useGroupLinks(showMembers)
+  const place = view?.place
   const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, tl.waits)
   if (view === null && detailError !== null) return <p className="empty" role="alert">{detailError.message}</p>
   return (
@@ -53,18 +59,26 @@ export function GroupView({ summary, detail, detailError, timeline, agents, api,
         <span className="group-avatars" aria-label={`${members.length} Agents`}>
           {members.slice(0, 5).map((member) => <AgentAvatar key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} icon={iconOf(member.agent)} />)}
         </span>
+        {place !== undefined && place.homeName !== null && <span className="chip group-machine group-lives-on" title={livesOnText(place.homeName)}>{livesOnText(place.homeName).toLowerCase()}</span>}
+        {place !== undefined && place.away && <span className="chip group-away" role="status">home is away</span>}
         <span className="muted group-routing">{detail === undefined ? "" : routingWords(detail.routing, nameOf)}</span>
         <button type="button" className="header-cap-toggle group-members-toggle" aria-expanded={showMembers} disabled={detail === undefined} onClick={() => setShowMembers(!showMembers)}>Members{detail === undefined ? "" : ` ${detail.memberCount}`}</button>
       </header>
       {showMembers && detail !== undefined && (
-        <GroupMembersPanel detail={detail} agents={agents} qca={qca} local={botId === LOCAL_ENGINE_ID} iconOf={iconOf} onClose={() => setShowMembers(false)}
+        <GroupMembersPanel detail={detail} agents={agents} qca={qca} local={detail.place.homeBotId === LOCAL_ENGINE_ID} machines={links?.machines.filter((machine) => machine.state === "ready") ?? null} agentsOf={(id) => agentsByBot?.[id]?.agents} readBotId={detail.botId} iconOf={iconOf}
+          onMove={async (to) => (await api.moveGroup?.(to))?.message ?? null} onTakeOver={async (to) => (await api.takeOverGroup?.(to))?.message ?? null} onClose={() => setShowMembers(false)}
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
           onAdd={async (agent) => (await api.addAgent(agent))?.message ?? null} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
           onDelete={async () => { const error = await api.deleteGroup(); if (error === null) setShowMembers(false); return error?.message ?? null }} />
       )}
+      {place !== undefined && place.away && (
+        <p className="note warn group-home-banner" role="status">
+          {place.homeName ?? "The machine this group lives on"} is away{place.since !== null && place.since > 0 ? ` since ${new Date(place.since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}. {place.reason ?? ""} You can read the group here; what you post waits for {place.homeName ?? "it"} and is sent when it returns.
+        </p>
+      )}
       {detailError !== null && detail === undefined && <p className="note warn" role="alert">{detailError.message}</p>}
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
-      <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() } }} />
+      <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} />
       <GroupWaitingDock rows={waiting.rows} nameOf={nameOf} onDecide={waiting.decide} onReply={(wait, message) => { void waiting.reply(wait, message) }} />
       <GroupComposer key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null} reason={gate.reason}
         iconOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.icon} iconSeedOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.ref ?? `${agent.ownerAccountId}/${agent.agentId}`}
