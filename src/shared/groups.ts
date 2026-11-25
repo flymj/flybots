@@ -279,7 +279,7 @@ export function turnOutcomeText(name: string, outcome: GroupTurnOutcome, reason?
   switch (outcome) {
     case "replied": return null
     case "silent": return `${name} had nothing to add.`
-    case "cancelled": return `${name}'s turn was cancelled.`
+    case "cancelled": return reason === "draft_rejected" ? `${name}'s owner did not send the drafted reply.` : reason === "removed" ? `${name} was removed from the group, so its turn ended.` : `${name}'s turn was cancelled.`
     case "failed":
     case "unavailable": return `${name} ${reasonText(outcome, reason)}`
   }
@@ -298,6 +298,10 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "waiting_for_approval": return "needed your approval, and this VoxLoom cannot ask for it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation."
     case "waiting_for_input": return "had a question for you, and this VoxLoom cannot ask it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation."
     case "owner_timeout": return "stopped waiting for you: nobody decided in time, so its turn was cancelled. Ask again; \"Wait for me up to\" in Members sets how long it waits."
+    case "owner_offline": return "did not run: its owner is offline, so nothing ran on their model. Ask again when they are back."
+    case "muted": return "did not run: its owner muted it in this group."
+    case "budget_used_up": return "did not run: its owner's daily limit for this group is used up. It starts again tomorrow (UTC)."
+    case "engine_offline": return "cannot be reached: its owner's computer is not connected to the group."
     case "chain_runs": return "was not asked: this reply chain reached its limit of runs."
     case "chain_agent_runs": return "was not asked again: it reached its limit of runs in this reply chain."
     case "conversation_busy": return "is still busy with an earlier turn in this group. Try again in a moment."

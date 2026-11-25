@@ -8,6 +8,7 @@ import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
 import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSetting, type DreamDecisionInput, GROUP_MEMORY_POLICIES, PROMOTE_SETTINGS, ON_LEAVE_SETTINGS, type DreamDecisionView, type DreamReportView, type ForgetView, type GroupMemoryOverview } from "./group-memory.ts"
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
+import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -193,6 +194,25 @@ export const CHANNELS = {
   groupsMove: "flybots:groups.move",
   groupsTakeover: "flybots:groups.takeover",
   groupsWithdraw: "flybots:groups.withdraw",
+  /** Groups with other people (phase G5): invitations (the code stays in the main process: a handle and a fingerprint cross, and main copies it), joining, people and roles, leaving, one's own Agents, the owner's controls, drafts. */
+  groupsInvite: "flybots:groups.invite",
+  groupsInviteCopy: "flybots:groups.invite.copy",
+  groupsInviteDiscard: "flybots:groups.invite.discard",
+  groupsInvitations: "flybots:groups.invitations",
+  groupsInvitationRevoke: "flybots:groups.invitations.revoke",
+  groupsJoinPreview: "flybots:groups.join.preview",
+  groupsJoinAccept: "flybots:groups.join.accept",
+  groupsJoinDecline: "flybots:groups.join.decline",
+  groupsPeople: "flybots:groups.people",
+  groupsPeopleRole: "flybots:groups.people.role",
+  groupsPeopleRemove: "flybots:groups.people.remove",
+  groupsLeave: "flybots:groups.leave",
+  groupsMyAgentsAdd: "flybots:groups.myAgents.add",
+  groupsMyAgentsRemove: "flybots:groups.myAgents.remove",
+  groupsControlsGet: "flybots:groups.controls.get",
+  groupsControlsSet: "flybots:groups.controls.set",
+  groupsDraftsList: "flybots:groups.drafts.list",
+  groupsDraftsDecide: "flybots:groups.drafts.decide",
   /** Group memory (phase G3): confirm or reject an Agent's pin proposal, remove a pin; the group's memory policy and YOUR Agents' per-group settings; forget what an Agent learnt in a group (a native confirmation when its promoted entries go too). */
   groupsPinsDecide: "flybots:groups.pins.decide",
   groupsPinsRemove: "flybots:groups.pins.remove",
@@ -453,6 +473,25 @@ export interface Payloads {
   [CHANNELS.groupsTakeover]: { groupId: string; to: string }
   /** Takes back a post that is waiting for the home (answered with the group as it is now). */
   [CHANNELS.groupsWithdraw]: { botId: string; groupId: string; eventId: string }
+  [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number }
+  [CHANNELS.groupsInviteCopy]: { handle: string }
+  [CHANNELS.groupsInviteDiscard]: { handle: string }
+  [CHANNELS.groupsInvitations]: { botId: string; groupId: string }
+  [CHANNELS.groupsInvitationRevoke]: { botId: string; groupId: string; invitationId: string }
+  /** `clipboard`: main reads the clipboard on this press. `text`: a code the person typed or pasted into the field. `botId`: the computer that will hold the copy (absent: this computer). */
+  [CHANNELS.groupsJoinPreview]: { source: { mode: "clipboard" } | { mode: "text"; code: string }; botId?: string; allowPrivate?: boolean }
+  [CHANNELS.groupsJoinAccept]: { handle: string; botId: string; agents: AgentTarget[]; asHumanOnly: boolean }
+  [CHANNELS.groupsJoinDecline]: { handle: string }
+  [CHANNELS.groupsPeople]: { botId: string; groupId: string }
+  [CHANNELS.groupsPeopleRole]: { botId: string; groupId: string; person: string; role: PersonRole }
+  [CHANNELS.groupsPeopleRemove]: { botId: string; groupId: string; person: string }
+  [CHANNELS.groupsLeave]: { botId: string; groupId: string }
+  [CHANNELS.groupsMyAgentsAdd]: { botId: string; groupId: string; agents: AgentTarget[] }
+  [CHANNELS.groupsMyAgentsRemove]: { botId: string; groupId: string; agent: AgentTarget }
+  [CHANNELS.groupsControlsGet]: { botId: string; groupId: string; agent: AgentTarget }
+  [CHANNELS.groupsControlsSet]: { botId: string; groupId: string; agent: AgentTarget; controls: AgentControlsView }
+  [CHANNELS.groupsDraftsList]: { botId: string; groupId: string; agent: AgentTarget }
+  [CHANNELS.groupsDraftsDecide]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number; decision: "approve" | "reject" }
   /** Confirms or rejects an Agent's pin proposal (a person's decision; it goes to the group's home). */
   [CHANNELS.groupsPinsDecide]: { botId: string; groupId: string; pinId: string; decision: "confirm" | "reject" }
   [CHANNELS.groupsPinsRemove]: { botId: string; groupId: string; pinId: string }
@@ -587,6 +626,24 @@ export interface Responses {
   [CHANNELS.groupsMove]: GroupDetailView
   [CHANNELS.groupsTakeover]: GroupDetailView
   [CHANNELS.groupsWithdraw]: GroupDetailView
+  [CHANNELS.groupsInvite]: InviteOutcome
+  [CHANNELS.groupsInviteCopy]: null
+  [CHANNELS.groupsInviteDiscard]: null
+  [CHANNELS.groupsInvitations]: InvitationsView
+  [CHANNELS.groupsInvitationRevoke]: InvitationsView
+  [CHANNELS.groupsJoinPreview]: JoinPreviewOutcome
+  [CHANNELS.groupsJoinAccept]: JoinResult
+  [CHANNELS.groupsJoinDecline]: null
+  [CHANNELS.groupsPeople]: GroupPersonView[]
+  [CHANNELS.groupsPeopleRole]: GroupPersonView[]
+  [CHANNELS.groupsPeopleRemove]: { people: GroupPersonView[]; note: string }
+  [CHANNELS.groupsLeave]: { state: "left" | "pending" }
+  [CHANNELS.groupsMyAgentsAdd]: { state: "added" | "pending"; people: GroupPersonView[] }
+  [CHANNELS.groupsMyAgentsRemove]: { state: "removed" | "pending"; people: GroupPersonView[] }
+  [CHANNELS.groupsControlsGet]: AgentControlsState
+  [CHANNELS.groupsControlsSet]: AgentControlsState
+  [CHANNELS.groupsDraftsList]: GroupDraftView[]
+  [CHANNELS.groupsDraftsDecide]: { state: "approved" | "rejected" }
   [CHANNELS.groupsPinsDecide]: GroupDetailView
   [CHANNELS.groupsPinsRemove]: GroupDetailView
   [CHANNELS.groupsMemoryGet]: GroupMemoryOverview
@@ -655,6 +712,11 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
   [CHANNELS.groupsQcaTargets]: MAIN, [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
   [CHANNELS.groupsLinks]: MAIN, [CHANNELS.groupsMove]: MAIN, [CHANNELS.groupsTakeover]: MAIN, [CHANNELS.groupsWithdraw]: MAIN,
+  // Groups with other people: the chat window's. The invitation code never reaches any page; quick ask has none of this.
+  [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
+  [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
+  [CHANNELS.groupsPeople]: MAIN, [CHANNELS.groupsPeopleRole]: MAIN, [CHANNELS.groupsPeopleRemove]: MAIN, [CHANNELS.groupsLeave]: MAIN, [CHANNELS.groupsMyAgentsAdd]: MAIN, [CHANNELS.groupsMyAgentsRemove]: MAIN,
+  [CHANNELS.groupsControlsGet]: MAIN, [CHANNELS.groupsControlsSet]: MAIN, [CHANNELS.groupsDraftsList]: MAIN, [CHANNELS.groupsDraftsDecide]: MAIN,
   // Group memory: the chat window's, like the group itself; the quick-ask window never reads or decides what an Agent keeps from groups.
   [CHANNELS.groupsPinsDecide]: MAIN, [CHANNELS.groupsPinsRemove]: MAIN, [CHANNELS.groupsMemoryGet]: MAIN, [CHANNELS.groupsMemorySet]: MAIN, [CHANNELS.groupsMemoryForget]: MAIN,
   [CHANNELS.dreamReportGet]: MAIN, [CHANNELS.dreamReportDecide]: MAIN, [CHANNELS.memoryShareableSet]: MAIN,
@@ -1331,6 +1393,67 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.groupsMove]: (raw) => { const r = record(raw, "groups.move", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
   [CHANNELS.groupsTakeover]: (raw) => { const r = record(raw, "groups.takeover", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
   [CHANNELS.groupsWithdraw]: (raw) => { const r = record(raw, "groups.withdraw", ["botId", "groupId", "eventId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID) } },
+  [CHANNELS.groupsInvite]: (raw) => {
+    const r = record(raw, "groups.invite", ["botId", "groupId", "note", "expiresInDays"])
+    if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < INVITE_DAYS.min || r.expiresInDays > INVITE_DAYS.max)) throw new IpcValidationError(`expiresInDays must be a whole number from ${INVITE_DAYS.min} to ${INVITE_DAYS.max}`)
+    let note: string | undefined
+    if (r.note !== undefined) { note = text(r.note, "note", 200, { empty: true }).trim(); // eslint-disable-next-line no-control-regex
+      if (/[\u0000-\u001f\u007f]/u.test(note)) throw new IpcValidationError("note must be one line of text") }
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(note === undefined || note === "" ? {} : { note }), ...(r.expiresInDays === undefined ? {} : { expiresInDays: r.expiresInDays as number }) }
+  },
+  [CHANNELS.groupsInviteCopy]: (raw) => ({ handle: pattern(record(raw, "groups.invite.copy", ["handle"]).handle, "handle", INVITE_HANDLE) }),
+  [CHANNELS.groupsInviteDiscard]: (raw) => ({ handle: pattern(record(raw, "groups.invite.discard", ["handle"]).handle, "handle", INVITE_HANDLE) }),
+  [CHANNELS.groupsInvitations]: (raw) => { const r = record(raw, "groups.invitations", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsInvitationRevoke]: (raw) => { const r = record(raw, "groups.invitations.revoke", ["botId", "groupId", "invitationId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), invitationId: pattern(r.invitationId, "invitationId", INVITATION_ID) } },
+  [CHANNELS.groupsJoinPreview]: (raw) => {
+    const r = record(raw, "groups.join.preview", ["source", "botId", "allowPrivate"])
+    const s = record(r.source, "source", ["mode", "code"])
+    let source: Payloads[typeof CHANNELS.groupsJoinPreview]["source"]
+    if (s.mode === "clipboard") { if (s.code !== undefined) throw new IpcValidationError("source: a clipboard read takes no code"); source = { mode: "clipboard" } }
+    else if (s.mode === "text") { const code = text(s.code, "code", 8_200).replace(/\s+/gu, ""); if (!INVITATION_CODE.test(code)) throw new IpcValidationError("That is not an invitation code: it looks damaged or cut short. Copy it again, whole."); source = { mode: "text", code } }
+    else throw new IpcValidationError("source.mode must be clipboard or text")
+    if (r.allowPrivate !== undefined && typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
+    return { source, ...(r.botId === undefined ? {} : { botId: opaque(r.botId, "botId") }), ...(r.allowPrivate === undefined ? {} : { allowPrivate: r.allowPrivate }) }
+  },
+  [CHANNELS.groupsJoinAccept]: (raw) => {
+    const r = record(raw, "groups.join.accept", ["handle", "botId", "agents", "asHumanOnly"])
+    if (typeof r.asHumanOnly !== "boolean") throw new IpcValidationError("asHumanOnly must be true or false")
+    const agents = agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest, 0)
+    if (agents.length === 0 && !r.asHumanOnly) throw new IpcValidationError("Choose at least one of your Agents, or choose “Just me”.")
+    if (agents.length > 0 && r.asHumanOnly) throw new IpcValidationError("asHumanOnly is for joining without an Agent")
+    return { handle: pattern(r.handle, "handle", INVITE_HANDLE), botId: opaque(r.botId, "botId"), agents, asHumanOnly: r.asHumanOnly }
+  },
+  [CHANNELS.groupsJoinDecline]: (raw) => ({ handle: pattern(record(raw, "groups.join.decline", ["handle"]).handle, "handle", INVITE_HANDLE) }),
+  [CHANNELS.groupsPeople]: (raw) => { const r = record(raw, "groups.people", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsPeopleRole]: (raw) => {
+    const r = record(raw, "groups.people.role", ["botId", "groupId", "person", "role"])
+    if (r.role !== "admin" && r.role !== "member") throw new IpcValidationError("role must be admin or member")
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), person: pattern(r.person, "person", PERSON_HANDLE), role: r.role }
+  },
+  [CHANNELS.groupsPeopleRemove]: (raw) => { const r = record(raw, "groups.people.remove", ["botId", "groupId", "person"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), person: pattern(r.person, "person", PERSON_HANDLE) } },
+  [CHANNELS.groupsLeave]: (raw) => { const r = record(raw, "groups.leave", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsMyAgentsAdd]: (raw) => { const r = record(raw, "groups.myAgents.add", ["botId", "groupId", "agents"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agents: agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest) } },
+  [CHANNELS.groupsMyAgentsRemove]: (raw) => { const r = record(raw, "groups.myAgents.remove", ["botId", "groupId", "agent"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent") } },
+  [CHANNELS.groupsControlsGet]: (raw) => { const r = record(raw, "groups.controls.get", ["botId", "groupId", "agent"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent") } },
+  [CHANNELS.groupsControlsSet]: (raw) => {
+    const r = record(raw, "groups.controls.set", ["botId", "groupId", "agent", "controls"])
+    const c = record(r.controls, "controls", ["reply", "muted", "dailyRuns", "dailyRunsFromOthers", "files"])
+    if (c.reply !== "automatic" && c.reply !== "ask_me") throw new IpcValidationError("reply must be automatic or ask_me")
+    if (typeof c.muted !== "boolean") throw new IpcValidationError("muted must be true or false")
+    if (c.files !== "all" && c.files !== "images_only" && c.files !== "none") throw new IpcValidationError("files must be all, images_only or none")
+    const budget = (value: unknown, field: string): number | null => {
+      if (value === null) return null
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > CONTROL_LIMITS.maxRuns) throw new IpcValidationError(`${field} must be a whole number from 0 to ${CONTROL_LIMITS.maxRuns}, or no limit`)
+      return value
+    }
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), controls: { reply: c.reply, muted: c.muted, dailyRuns: budget(c.dailyRuns, "dailyRuns"), dailyRunsFromOthers: budget(c.dailyRunsFromOthers, "dailyRunsFromOthers"), files: c.files } }
+  },
+  [CHANNELS.groupsDraftsList]: (raw) => { const r = record(raw, "groups.drafts.list", ["botId", "groupId", "agent"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent") } },
+  [CHANNELS.groupsDraftsDecide]: (raw) => {
+    const r = record(raw, "groups.drafts.decide", ["botId", "groupId", "agent", "grantSeq", "decision"])
+    if (r.decision !== "approve" && r.decision !== "reject") throw new IpcValidationError("decision must be approve or reject")
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: seqNumber(r.grantSeq, "grantSeq"), decision: r.decision }
+  },
   [CHANNELS.groupsPinsDecide]: (raw) => {
     const r = record(raw, "groups.pins.decide", ["botId", "groupId", "pinId", "decision"])
     if (r.decision !== "confirm" && r.decision !== "reject") throw new IpcValidationError("decision must be confirm or reject")
@@ -1535,6 +1658,24 @@ export interface FlybotsApi {
   moveGroup(groupId: string, to: string): Promise<Result<GroupDetailView>>
   takeOverGroup(groupId: string, to: string): Promise<Result<GroupDetailView>>
   withdrawGroupPost(botId: string, groupId: string, eventId: string): Promise<Result<GroupDetailView>>
+  inviteToGroup(botId: string, groupId: string, input: { note?: string; expiresInDays?: number }): Promise<Result<InviteOutcome>>
+  copyGroupInvite(handle: string): Promise<Result<null>>
+  discardGroupInvite(handle: string): Promise<Result<null>>
+  groupInvitations(botId: string, groupId: string): Promise<Result<InvitationsView>>
+  revokeGroupInvitation(botId: string, groupId: string, invitationId: string): Promise<Result<InvitationsView>>
+  previewGroupInvitation(input: Payloads[typeof CHANNELS.groupsJoinPreview]): Promise<Result<JoinPreviewOutcome>>
+  acceptGroupInvitation(input: Payloads[typeof CHANNELS.groupsJoinAccept]): Promise<Result<JoinResult>>
+  declineGroupInvitation(handle: string): Promise<Result<null>>
+  groupPeople(botId: string, groupId: string): Promise<Result<GroupPersonView[]>>
+  setGroupPersonRole(botId: string, groupId: string, person: string, role: PersonRole): Promise<Result<GroupPersonView[]>>
+  removeGroupPerson(botId: string, groupId: string, person: string): Promise<Result<{ people: GroupPersonView[]; note: string }>>
+  leaveGroup(botId: string, groupId: string): Promise<Result<{ state: "left" | "pending" }>>
+  addMyGroupAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<Result<{ state: "added" | "pending"; people: GroupPersonView[] }>>
+  removeMyGroupAgent(botId: string, groupId: string, agent: AgentTarget): Promise<Result<{ state: "removed" | "pending"; people: GroupPersonView[] }>>
+  groupAgentControls(botId: string, groupId: string, agent: AgentTarget): Promise<Result<AgentControlsState>>
+  setGroupAgentControls(botId: string, groupId: string, agent: AgentTarget, controls: AgentControlsView): Promise<Result<AgentControlsState>>
+  groupDrafts(botId: string, groupId: string, agent: AgentTarget): Promise<Result<GroupDraftView[]>>
+  decideGroupDraft(botId: string, groupId: string, agent: AgentTarget, grantSeq: number, decision: "approve" | "reject"): Promise<Result<{ state: "approved" | "rejected" }>>
   getGroup(botId: string, groupId: string): Promise<Result<GroupDetailView>>
   createGroup(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>
   updateGroup(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number; files?: GroupFilesPatch }): Promise<Result<GroupDetailView>>

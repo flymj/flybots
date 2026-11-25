@@ -12,6 +12,7 @@ import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.t
 import { Attachments, type AttachmentFiles, type ImageCodec } from "./attachments.ts"
 import { BlobCache, BlobHandles } from "./blob-handles.ts"
 import { GroupMemoryService } from "./group-memory.ts"
+import { GroupPeople } from "./group-people.ts"
 import { GroupLinks } from "./group-links.ts"
 import { PresenceService } from "./presence.ts"
 import { GroupsService, type GroupsOptions } from "./groups.ts"
@@ -93,6 +94,8 @@ export interface Core {
   secure: SecureInput
   /** Group chat: calls and live subscriptions of the groups the chat window has open. */
   groups: GroupsService
+  /** Groups with other people: invitations, joining, people, the owner's controls, drafts. */
+  groupPeople: GroupPeople
   /** The owner's presence, reported to every engine that offers groups with other people. */
   presence: PresenceService
   /** Files and pictures: staging, upload, save, open, remove, and the handles the image protocol serves. */
@@ -233,10 +236,15 @@ export function createCore(options: CoreOptions): Core {
     registry, routes: groups,
     ...(desktop.confirmForget === undefined ? {} : { confirmForget: (input) => desktop.confirmForget!(input) }),
   })
+  const groupPeople = new GroupPeople({
+    registry, groups, links, clipboard, localBotId: LOCAL_VOXLOOM_ID,
+    confirm: { ...(desktop.confirmRemovePerson === undefined ? {} : { removePerson: (input: { person: string; group: string; note: string }) => desktop.confirmRemovePerson!(input) }), ...(desktop.confirmLeaveGroup === undefined ? {} : { leaveGroup: (input: { group: string }) => desktop.confirmLeaveGroup!(input) }) },
+    ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
+  })
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -280,13 +288,13 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, presence, attachments,
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, presence, attachments,
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
     onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { servers.startAll(); presence.start(); await sidecar.start() },
-    async stop() { presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }
