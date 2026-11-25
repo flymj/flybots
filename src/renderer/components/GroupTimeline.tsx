@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
-import { turnOutcomeText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
+import { engineWords } from "../../shared/engine-words.ts"
+import { sameAgent, turnDetailText, turnOutcomeText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { activityOf, agentNamer, noticeText, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
@@ -18,8 +19,8 @@ interface Props {
 
 const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
 
-function Author({ name, at }: { name: string; at: number }) {
-  return <span className="group-author">{name}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
+function Author({ name, at, qca = false }: { name: string; at: number; qca?: boolean }) {
+  return <span className="group-author">{name}{qca && <> <span className="chip qoder-chip" title="Runs in Qoder's cloud on your Qoder account">Qoder</span></>}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
 }
 
 function PendingBubble({ post, actions }: { post: PendingPost; actions: TimelineActions }) {
@@ -48,6 +49,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions }: Props) {
   const activity = activityOf(timeline)
   // Follow the stream only while the reader is at the bottom.
   useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [timeline.items.length, timeline.pending.length, activity.length, timeline.live])
+  const isQca = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "qca" && sameAgent(member.agent, agent))
   const author = (who: GroupAuthorView): { name: string; icon: BuiltinAgentIcon | null } => who.kind === "agent" ? { name: nameOf(who.agent), icon: iconOf(who.agent) } : { name: who.kind === "you" ? "You" : who.kind === "person" ? "Someone" : "Group", icon: null }
   const empty = timeline.loaded && timeline.items.filter((item) => item.kind === "message").length === 0 && timeline.pending.length === 0
   return (
@@ -59,14 +61,19 @@ export function GroupTimeline({ timeline, detail, iconOf, actions }: Props) {
           if (item.kind === "notice") return <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf)}</p>
           if (item.kind === "outcome") {
             const text = turnOutcomeText(nameOf(item.agent), item.outcome, item.reason)
-            return text === null ? null : <p key={item.seq} className={`group-outcome ${item.outcome}`} role="status" data-outcome={item.outcome}>{text}</p>
+            const detail = turnDetailText(item.detail)
+            return text === null ? null : <p key={item.seq} className={`group-outcome ${item.outcome}`} role="status" data-outcome={item.outcome}>{engineWords(text)}{detail !== null && <> <q className="group-detail">{detail}</q></>}</p>
+          }
+          if (item.kind === "waiting") {
+            const active = timeline.waits.some((wait) => wait.grantSeq === item.grantSeq)
+            return <p key={item.seq} className={`group-outcome group-waiting ${active ? "active" : "past"}`} role="status" data-waiting={item.waitKind}>{waitingText(nameOf(item.agent), item.waitKind, active)}</p>
           }
           const who = author(item.author)
           if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}><div className="bubble user">{item.text}</div></article>
           return (
             <div key={item.seq} className="agent-message group-msg" role="group" aria-label={who.name} data-seq={item.seq}>
               {who.icon !== null && <AgentAvatar icon={who.icon} />}
-              <div className="agent-message-content"><Author name={who.name} at={item.at} /><div className="bubble agent"><Markdown text={item.text} /></div></div>
+              <div className="agent-message-content"><Author name={who.name} at={item.at} qca={item.author.kind === "agent" && isQca(item.author.agent)} /><div className="bubble agent"><Markdown text={item.text} /></div></div>
             </div>
           )
         })}
@@ -75,7 +82,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions }: Props) {
           <div key={`${entry.agent.agentId}/${entry.grantSeq}`} className="agent-message group-msg group-live" role="group" aria-label={nameOf(entry.agent)} data-live={entry.grantSeq}>
             <AgentAvatar icon={iconOf(entry.agent)} />
             <div className="agent-message-content">
-              <Author name={nameOf(entry.agent)} at={0} />
+              <Author name={nameOf(entry.agent)} at={0} qca={isQca(entry.agent)} />
               {entry.text === "" ? <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is thinking…</p> : <div className="bubble agent streaming"><Markdown text={entry.text} /></div>}
             </div>
           </div>

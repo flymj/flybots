@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView } from "../src/shared/groups.ts"
+import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView, QcaGroupTargetView } from "../src/shared/groups.ts"
 import type { AgentView, BotView } from "../src/shared/model.ts"
 import { GroupRail, countLabel } from "../src/renderer/components/GroupRail.tsx"
 import { GroupMembersPanel } from "../src/renderer/components/GroupMembersPanel.tsx"
@@ -27,7 +27,7 @@ const members: GroupMemberView[] = [
   { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
   { kind: "agent", agent: A2, name: "Reviewer", handle: "Reviewer", role: "member" },
 ]
-const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, activeTurns: [], ...partial })
+const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, waitSeconds: 1800, activeTurns: [], waiting: [], ...partial })
 const agent = (id: string, extra: Partial<AgentView> = {}): AgentView => ({ ref: `${O}/${id}`, ownerAccountId: O, agentId: id, name: id === "a1" ? "Builder" : id === "a2" ? "Reviewer" : id, enabled: true, owned: true, callable: true, kind: "local", ...extra })
 let n = 0
 const at = (seq: number) => ({ seq, at: 1_700_000_000_000 + seq * 1000, eventId: `evt-${String(seq).padStart(8, "0")}-${++n}` })
@@ -80,13 +80,13 @@ describe("New group dialog", () => {
   const dialog = (...actions: Parameters<typeof newGroupReducer>[1][]) => actions.reduce(newGroupReducer, newGroupDialog("voxloom"))
   const view = (d: ReturnType<typeof dialog>, extra: Partial<Parameters<typeof NewGroupDialogView>[0]> = {}) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: d, dispatch: noop, choices, agentsError: null, hosts: [bot(true)], onHost: noop, onCreate: noop, onClose: noop, ...extra }))
 
-  test("lists your Agents to pick; an imported or Qoder Agent is shown disabled with its reason; Create waits for a name and an Agent", () => {
+  test("lists your Agents to pick; an imported Agent is shown disabled with its reason; Create waits for a name and an Agent", () => {
     const html = view(dialog())
     expect(html).toContain("New group")
     expect(html).toContain("Builder")
     expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*\/><[^>]*><span>[^]*?Imported<\/strong><span class="muted"> — Only its owner can add this Agent/u)
     expect(html).toContain("Only its owner can add this Agent")
-    expect(html).toContain("Not supported in groups yet")
+    expect(html).not.toContain("Not supported in groups yet")
     expect(html).toContain("Disabled")
     expect(html).toMatch(/<button class="primary" disabled="">Create<\/button>/u)
   })
@@ -162,7 +162,8 @@ describe("group timeline", () => {
   test("a turn that ended without a message is one quiet line with the reason in words", () => {
     const end = (seq: number, outcome: "silent" | "failed" | "unavailable" | "cancelled", reason?: string, agent = A1): GroupEventView => ({ ...at(seq), type: "turn.ended", agent, outcome, grantSeq: null, triggerSeq: 1, ...(reason === undefined ? {} : { reason }) })
     const html = draw(apply(events([end(2, "failed", "waiting_for_approval"), end(3, "silent", undefined, A2), end(4, "unavailable", "chain_runs"), end(5, "cancelled")])))
-    expect(html).toContain("Builder needs your approval, which groups do not support yet — ask it in its own conversation.")
+    expect(html).toContain("Builder needed your approval, and this VoxLoom cannot ask for it inside a group.")
+    expect(html).not.toContain("do not support")
     expect(html).toContain("Reviewer had nothing to add.")
     expect(html).toContain("limit of runs")
     expect(html).toContain("Builder&#x27;s turn was cancelled.")
@@ -272,5 +273,144 @@ describe("the group view", () => {
     expect(view(undefined, undefined)).toContain("Release crew")
     const html = renderToStaticMarkup(createElement(GroupView, { summary: null, detail: undefined, detailError: { code: "not_found", message: "Group not found." }, timeline: undefined, agents: [], api }))
     expect(html).toContain("Group not found.")
+  })
+})
+
+// ---------------------------------------------------------------- waiting turns
+
+import { ApprovalCard } from "../src/renderer/components/ApprovalCard.tsx"
+import { GroupWaitingDock } from "../src/renderer/components/GroupWaitingDock.tsx"
+import { dockRows, waitReducer, type WaitEntries } from "../src/renderer/state/group-waiting.ts"
+
+describe("waiting turns in the group view", () => {
+  const wait = { agent: A1, grantSeq: 2, kind: "approval" as const, sinceSeq: 3 }
+  const approvalView = { agent: A1, grantSeq: 2, kind: "approval" as const, revision: 3, status: "waiting_for_approval", question: null, approvals: [{ approvalId: "ap-1", target: "Run `rm -rf build`", effect: "Deletes the build folder", consoleOnly: false }] }
+  const dock = (waits: typeof wait[], entries: WaitEntries) => renderToStaticMarkup(createElement(GroupWaitingDock, { rows: dockRows(waits, entries), nameOf: (a) => (a.agentId === "a1" ? "Builder" : "Reviewer"), onDecide: async () => ({ consoleOnly: false }), onReply: noop }))
+  const ready = (view: object, extra: Record<string, unknown> = {}): WaitEntries => ({ ...waitReducer({}, { type: "view", grantSeq: 2, view: view as never }), ...extra })
+
+  test("the timeline says who is waiting for you, and says it in the past once the wait is over", () => {
+    const log = events([{ ...at(2), type: "turn.granted", agent: A1, reason: "mention", triggerSeq: 1 }, { ...at(3), type: "turn.waiting", agent: A1, grantSeq: 2, kind: "approval" }, { ...at(4), type: "turn.waiting", agent: A2, grantSeq: 3, kind: "input" }])
+    const tl = apply(log)
+    const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: tl, detail: detail(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
+    expect(html).toContain("Builder is waiting for you")
+    expect(html).toContain("Reviewer asked you a question")
+    expect(html).not.toContain("is thinking")
+    const after = apply(log, events([{ ...at(5), type: "turn.ended", agent: A1, outcome: "replied", grantSeq: 2, triggerSeq: 1 }]))
+    expect(renderToStaticMarkup(createElement(GroupTimeline, { timeline: after, detail: detail(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))).toContain("Builder waited for your approval")
+  })
+
+  test("an approval is the compact approval line of an Agent's conversation: Approve and Reject, Details; no Always allow", () => {
+    const html = dock([wait], ready(approvalView))
+    expect(html).toContain("Needs your approval")
+    expect(html).toContain("rm -rf build")
+    expect(buttons(html)).toEqual(["Approve", "Reject"])
+    expect(html).not.toMatch(/always/iu)
+    expect(html).toContain("Builder is waiting for you")
+    expect(html).toContain("<summary>Details</summary>")
+  })
+
+  test("an approval that carries a standing offer still shows none here: the card is told a group has no \"always allow\"", () => {
+    const standing = { ...approvalView.approvals[0]!, standingEligible: true as const, standingScope: { ownerAccountId: O, agentId: "a1", agentName: "Builder", toolClass: "shell", label: "Shell" } }
+    const html = dock([wait], ready({ ...approvalView, approvals: [standing] }))
+    expect(buttons(html)).toEqual(["Approve", "Reject"])
+    expect(html).not.toMatch(/always/iu)
+    // The same view in an Agent's own conversation (no noStanding) does offer it: the difference is the prop, not the data.
+    const own = renderToStaticMarkup(createElement(ApprovalCard, { compact: true, run: { approvals: [standing] }, busy: false, onNeedView: noop, onDecide: async () => ({ consoleOnly: false }) }))
+    expect(buttons(own)).toContain("Always allow")
+  })
+
+  test("a question is the question card, with a reply box", () => {
+    const html = dock([{ ...wait, kind: "input" }], ready({ ...approvalView, kind: "input", approvals: [], question: "Which branch should I use?" }))
+    expect(html).toContain("Builder asked you a question")
+    expect(html).toContain("Which branch should I use?")
+    expect(html).toContain('aria-label="Your answer"')
+    expect(buttons(html)).toEqual(["Reply"])
+  })
+
+  test("loading, sent and a read that failed are said in words; a refused decision keeps its sentence under the card", () => {
+    expect(dock([wait], {})).toContain("Reading what Builder is waiting for…")
+    expect(dock([wait], ready({ ...approvalView, approvals: [] }))).toContain("Sent. Waiting for Builder to carry on…")
+    expect(dock([wait], waitReducer({}, { type: "failed", grantSeq: 2, error: { code: "not_found", message: "This Agent is not waiting for you any more: the turn ended, or was decided somewhere else." } }))).toContain("not waiting for you any more")
+    expect(dock([wait], waitReducer(ready(approvalView), { type: "refused", grantSeq: 2, error: { code: "conflict", message: "The approval changed." } }))).toContain("The approval changed.")
+    expect(dock([], {})).toBe("")
+  })
+
+  test("the members panel offers 'Wait for me up to' with the engine's value selected, and the New group dialog no longer says approvals are unsupported", () => {
+    const panel = (d: GroupDetailView) => renderToStaticMarkup(createElement(GroupMembersPanel, { detail: d, agents: [], iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
+    const html = panel(detail({ waitSeconds: 7_200 }))
+    expect(html).toContain("Wait for me up to")
+    for (const label of ["5 minutes", "30 minutes", "2 hours", "24 hours"]) expect(html).toContain(`>${label}</option>`)
+    expect(html).toMatch(/<option value="7200" selected="">2 hours<\/option>/u)
+    expect(panel(detail({ waitSeconds: 600 }))).toContain('<option value="600" selected="">10 minutes</option>')
+    const dialog = renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: newGroupDialog("voxloom"), dispatch: noop, choices: [], agentsError: null, hosts: [], onHost: noop, onCreate: noop, onClose: noop }))
+    expect(dialog).not.toMatch(/cannot take approvals|not supported|do not support/iu)
+    expect(dialog).toContain("waits for you in the group")
+  })
+
+  test("a turn that ended 'owner_timeout' is one line in words", () => {
+    const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: apply(events([{ ...at(3), type: "turn.ended", agent: A1, outcome: "failed", grantSeq: 2, triggerSeq: 1, reason: "owner_timeout" }])), detail: detail(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
+    expect(html).toContain("Builder stopped waiting for you")
+  })
+})
+
+// ---------------------------------------------------------------- Qoder Cloud Agents as members
+
+describe("Qoder Cloud Agents in groups", () => {
+  const REF = { ownerAccountId: O, agentId: "qoder" }
+  const qcaBots = [bot(true), { id: "qoder", kind: "a2a" as const, name: "Qoder helper", host: "api.qoder.com", capabilities: null, removable: true, hasKey: true }]
+  const target = (state: QcaGroupTargetView["state"]): QcaGroupTargetView => ({ botId: "qoder", name: "Qoder helper", state, agent: state === "ready" ? REF : null })
+  const dialogWith = (state: QcaGroupTargetView["state"], local = true) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: newGroupDialog("voxloom"), dispatch: noop, choices: agentChoices([agent("a1")], qcaBots, "voxloom", [target(state)], local), agentsError: null, hosts: [bot(true)], onHost: noop, onCreate: noop, onClose: noop }))
+  const qcaMember: GroupMemberView = { kind: "agent", agent: REF, name: "Qoder helper", handle: "Qoder helper", role: "member", agentKind: "qca" }
+  const withQca = (): GroupDetailView => detail({ members: [...members, qcaMember], memberCount: 4, agentCount: 3 })
+
+  test("New group: a registered Qoder Agent is a pickable row with the Qoder chip and its line", () => {
+    const html = dialogWith("ready")
+    expect(html).toContain('<span class="chip qoder-chip">Qoder</span>')
+    expect(html).toContain("Runs in Qoder&#x27;s cloud on your Qoder account")
+    expect(html).toMatch(/<input type="checkbox"\/>[^]*Qoder helper/u)
+  })
+
+  test("New group: a Qoder Agent that cannot join is disabled with the precise reason, for every missing piece", () => {
+    expect(dialogWith("not_registered")).toContain("Not registered with VoxLoom yet")
+    expect(dialogWith("worker_not_running")).toContain("Qoder connection to VoxLoom is not running")
+    expect(dialogWith("engine_too_old")).toContain("too old for Qoder Agents in groups")
+    expect(dialogWith("not_managed")).toContain("Connected without collaboration")
+    expect(dialogWith("ready", false)).toContain("groups that live on this computer")
+    for (const html of [dialogWith("not_registered"), dialogWith("engine_too_old")]) expect(html).toMatch(/<input type="checkbox" disabled=""\/>[^]*Qoder helper/u)
+  })
+
+  test("the members panel marks a Qoder member, and offers the Qoder Agents that are not in the group yet", () => {
+    const panel = (d: GroupDetailView, qca: QcaGroupTargetView[] | null, local = true) => renderToStaticMarkup(createElement(GroupMembersPanel, { detail: d, agents: [], qca, local, iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
+    const member = panel(withQca(), [target("ready")])
+    expect(member).toContain("Qoder helper")
+    expect(member).toContain("Runs in Qoder&#x27;s cloud on your Qoder account")
+    expect(member).not.toContain("Add a Qoder Cloud Agent")
+    const offer = panel(detail(), [target("ready")])
+    expect(offer).toContain("Add a Qoder Cloud Agent")
+    expect(offer).toMatch(/aria-label="Add Qoder helper"/u)
+    expect(offer).not.toMatch(/disabled="" aria-label="Add Qoder helper"/u)
+    expect(panel(detail(), [target("engine_too_old")])).toMatch(/disabled="" aria-label="Add Qoder helper"/u)
+    expect(panel(detail(), [target("ready")], false)).toContain("groups that live on this computer")
+    expect(panel(detail(), null)).not.toContain("Qoder Cloud Agent")
+  })
+
+  test("the timeline marks a Qoder member's messages and turns with the chip", () => {
+    const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: apply(events([{ ...at(2), type: "message.posted", author: { kind: "agent", agent: REF }, text: "Summary done", mentions: [] }, { ...at(3), type: "message.posted", author: { kind: "agent", agent: A1 }, text: "Local reply", mentions: [] }])), detail: withQca(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
+    expect(html.match(/qoder-chip/gu)).toHaveLength(1)
+    expect(html).toMatch(/Qoder helper[^]*qoder-chip[^]*Summary done/u)
+  })
+
+  test("every qca_* ending is a sentence in words; the engine's detail is shown as quoted, bounded text and never as markup", () => {
+    const end = (seq: number, reason: string, detail?: string, outcome: "failed" | "unavailable" = "failed"): GroupEventView => ({ ...at(seq), type: "turn.ended", agent: REF, outcome, grantSeq: null, triggerSeq: 1, reason, ...(detail === undefined ? {} : { detail }) })
+    const reasons = ["qca_offline", "qca_failed", "qca_egress_denied", "qca_timeout", "qca_needs_input", "qca_start_failed", "qca_unknown_outcome"]
+    const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: apply(events(reasons.map((reason, i) => end(i + 2, reason, reason === "qca_needs_input" ? "The Qoder Cloud Agent asked a question instead of answering: Which <b>branch</b>?" : undefined, reason === "qca_offline" ? "unavailable" : "failed")))), detail: withQca(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
+    expect(html.match(/class="group-outcome/gu)).toHaveLength(7)
+    expect(html).toContain("Qoder helper is offline")
+    expect(html).toContain("Qoder reported a failure")
+    expect(html).toContain("did not authorise sending this group")
+    expect(html).toContain("asked a question instead of answering")
+    expect(html).toContain('<q class="group-detail">The Qoder Cloud Agent asked a question instead of answering: Which &lt;b&gt;branch&lt;/b&gt;?</q>')
+    expect(html).not.toContain("<b>branch</b>")
+    expect(html.match(/<q /gu)).toHaveLength(1)
   })
 })

@@ -447,7 +447,7 @@ the account stream). The process model and the credential rule are unchanged: th
 - **UI**: a Groups section in the rail under Agents (`GroupRail.tsx`; unread count; the + is disabled, with the reason as its title and a note, where
   the selected engine lacks `groups`). New group (`NewGroupDialog.tsx`, `state/new-group.ts`): a name and at least one of YOUR Agents on that engine;
   imported A2A Agents and Agents someone else owns are shown disabled with "Only its owner can add this Agent", Qoder cloud Agents with "Not supported
-  in groups yet"; the owner's row reads "You - added because you own <Agent>"; with two or more Agents the routing is "Only when mentioned"
+  in groups yet" (**superseded: see "Qoder Cloud Agents in groups" below**); the owner's row reads "You - added because you own <Agent>"; with two or more Agents the routing is "Only when mentioned"
   (default) or "One Agent answers unaddressed messages" with a picker. The group view (`GroupView.tsx`) reuses the bubble and Markdown components:
   an author on every message (an Agent with its avatar and the icon setting, you on the right), "X is thinking...", streamed text, one quiet line
   for a turn that ended `silent | failed | unavailable | cancelled` with the reason in words (`turnOutcomeText`; a turn that needs an approval or a
@@ -461,13 +461,13 @@ the account stream). The process model and the credential rule are unchanged: th
   (`GroupMembersPanel.tsx`) names who is in the group and why, renames, sets the routing, adds and removes your Agents (those that cannot be added
   are listed with the reason) and deletes after a confirmation that says what stays on the engine.
 - **Limits surfaced, not hidden**: one engine and one person (an A2A or imported Agent cannot be added; Qoder cloud Agents cannot be added yet);
-  a turn that needs an approval or a question ends `failed` with `waiting_for_approval` / `waiting_for_input`; no attachments, edit, delete of a
+  a turn that needs an approval or a question ends `failed` with `waiting_for_approval` / `waiting_for_input` (**superseded for engines with SDK 1.4.18: the turn waits for the owner, see "waiting turns in groups" below**); no attachments, edit, delete of a
   message, invitations or presence. Quick ask neither shows nor posts to a group.
 - **Deviations from the design**: (1) unread is the engine's count re-read on a hint, not counted in the main process from `groupSeq` (a sequence
   number would have to cross, or be kept per group in main, for no gain). (2) The engine's event ids for the events it writes itself (a turn's grant
   is named after the message and the Agent) are longer and use more characters than the ids a client may choose; the projection accepts any
   printable id of up to 200 characters. (3) `groups.history` is built on the event stream (there is no read-before route). (4) A QCA Agent row in
-  New group is recognised by its host (`api.qoder.com[.cn]`), because a bot view carries no marker.
+  New group is recognised by its host (`api.qoder.com[.cn]`), because a bot view carries no marker (superseded: `main/qca-group.ts` says which connections are Qoder's).
 - Verified: `tests/groups-main.test.ts` (service and projections against a scripted engine), `tests/groups-ipc.test.ts` (validators, channel lists,
   handlers), `tests/account-events.test.ts` (the `groups` hint), `tests/groups-state.test.ts` (timeline, slice, selection, mentions, dialog),
   `tests/groups-ui.test.tsx` (rail, dialog, timeline, mention list, members panel, view), `tests/integration-groups.test.ts` (a real `voxloom up` at the
@@ -476,6 +476,156 @@ the account stream). The process model and the credential rule are unchanged: th
   answers in a group, approvals in a group (refused by the engine), two machines, a server over ssh, keyboard behaviour of a system input method
   (only the built-in one was driven), the packaged build. Since the engine (SDK 1.4.17) holds a run admitted while its executor reloads models,
   the integration test asserts the Agent's reply every time (the earlier warm-up fallback is gone).
+
+## Implementation notes (waiting turns in groups)
+
+Engine side (VoxLoom `a7e8ae99`, SDK 1.4.18): a group turn whose run needs its Agent's owner is parked, not failed. The log gets
+`turn.waiting { agent, chainId, grantSeq, kind: "approval" | "input" }` (no run id); the owner-only `GET /groups/:id` carries `waiting: [{ agent,
+grantSeq, runId, kind, sinceSeq }]`; the owner decides through the ordinary run routes (`approve`, `reply`); `turn.ended` follows (replied, failed,
+cancelled, or `failed` / `owner_timeout` after `settings.waiting.ownerTimeoutSeconds`, default 1800, 60 to 86,400). A group run takes no standing approval.
+
+- **The run id stays in main.** `GroupDetailView.waiting` is `[{ agent, grantSeq, kind, sinceSeq }]` (`project.ts#toGroupDetailView`); the page
+  addresses a wait by `{ botId, groupId, agent, grantSeq }`. `GroupsService.waitingGet / waitingDecide / waitingReply` read the group's own `waiting`
+  list again for every call (a stale or invented grant, another Agent's grant or another group is `not_found`: "This Agent is not waiting for you any
+  more"), take the run id from the entry, and call `getRun`, `approve` and `reply`. A question cannot be approved and an approval cannot be replied to
+  (`invalid_request`). The answer is `GroupWaitingView` (`toGroupWaitingView`): the run as `toRunView` projects it (approvals exactly as for an
+  ordinary run, each with its own revision) without run id, conversation, Changes, `standingEligible` / `standingScope` or `placement`.
+- **IPC** (chat window only): `groups.waiting.get { botId, groupId, agent, grantSeq }`, `groups.waiting.decide { ..., approvalId, expectedRevision,
+  decision: "approve" | "reject" }` (no `approve_always`, no `where`: the validator refuses both), `groups.waiting.reply { ..., expectedRevision,
+  message }`, and `groups.update` gains `waitSeconds` (60 to 86,400). The expected revision is the approval's own when it has one, else the run's, as the
+  Agent conversation does it; the engine's CAS refusal comes back with its code and the dock reads the wait again.
+- **Timeline** (`state/groups.ts`): `turn.waiting` is a timeline line ("Builder is waiting for you" / "Reviewer asked you a question"; past tense once
+  the wait is over) and a `waits` entry until `turn.ended` for that grant or the live `turn.typing` / delta frame of the resumed turn (the log shows
+  nothing between the decision and `turn.ended`). The group view's `waiting` list seeds and prunes `waits` (a window that was away); a wait the log
+  showed after the list was read is kept. A parked turn is not drawn as "thinking". `owner_timeout` and the old `waiting_for_*` endings are in words
+  (the latter now says the engine is too old to ask inside a group, instead of "groups do not support this").
+- **Dock** (`GroupWaitingDock.tsx`, `use-group-waiting.ts`, `state/group-waiting.ts`): the same compact `ApprovalCard` and `QuestionCard` as an
+  Agent's conversation, above the composer, one block per waiting turn. `ApprovalCard` gets `noStanding`: "Always allow" is never offered (and the
+  projection carries no offer). After a decision the dock says "Sent. Waiting for <Agent> to carry on..." until the log's `turn.ended`; a refusal
+  keeps its sentence under the card.
+- **Members panel**: "Wait for me up to" (5 minutes, 30 minutes, 2 hours, 24 hours; another value the engine holds is shown as it is).
+- **Verified**: `tests/group-waiting.test.ts` (projection, service against `FakeGroupsBackend.parkTurn`, validators and channel lists, timeline fold,
+  dock state, words), `tests/groups-ui.test.tsx` (dock, timeline lines, members setting, dialog sentence), and `tests/integration-groups.test.ts`
+  against a real `voxloom up` at the vendored commit: a scripted model asks a question, the wait is read and answered through the new calls, the
+  Agent's answer and `turn.ended` follow, no run id appears in anything the window received. **Not verified**: an approval wait against a real engine
+  (the scripted model has no tool that needs one), `owner_timeout` against a real engine (the minimum is a minute), the dock under Electron.
+
+## Implementation notes (Qoder Cloud Agents in groups)
+
+Engine side (VoxLoom `a7e8ae99`, SDK 1.4.18): a Qoder Cloud Agent (QCA) that this desktop registered with the engine (`POST /qca-outbound/register`,
+`qca_outbound_targets`, capability `qcaOutbound`) can be added to a group by the account it is registered under, like a local Agent; the member carries
+`agentKind: "qca"` (on `member.joined` and in the group view). A mention queues a delivery that the desktop's worker reviews, claims and reports; the
+turn's failures end it with `qca_offline | qca_failed | qca_egress_denied | qca_timeout | qca_needs_input | qca_start_failed | qca_unknown_outcome` and
+`turn.ended.detail` (the reason in words, at most 300 characters).
+
+- **Which ref is a QCA.** `qcaGroupTarget(userId, ref)` accepts `ref.ownerAccountId === userId` and `ref.agentId` equal to a registered target's
+  `agentId`. `QcaOutboundWorker` registers each MANAGED Qoder connection (`BotRecord.managedQca`) with the local engine as `agentId = the Flybots bot id`,
+  every 15 s. So the ref is `{ ownerAccountId: <the account the local engine is signed in as>, agentId: <bot id> }` and nothing else: no card address
+  or template id crosses. `main/qca-group.ts#qcaGroupTargets` (pure) projects it as `QcaGroupTargetView { botId, name, state, agent }`.
+- **When it can be added** (`state`): `ready` only when the connection is managed, the worker runs, the engine is ready and signed in, the engine
+  reports `qcaOutbound` and the worker registered it in the last 45 s (`REGISTERED_FRESH_MS`). Otherwise the state is the precise reason shown in words
+  (`QCA_REASONS`): `not_managed` (connected without collaboration, so never registered: connect it again with collaboration on), `worker_not_running`,
+  `engine_not_ready`, `engine_too_old` (no `qcaOutbound`: update VoxLoom), `not_registered` (a few seconds after connecting). `QcaOutboundWorker.groupState()`
+  gives the worker's side (running, capability seen, when each connection was registered). A group that lives on a SERVER's engine cannot take one
+  (`not_local`): the connections are registered with this computer's VoxLoom only. Imported A2A Agents stay disabled ("Only its owner can add this Agent").
+- **IPC.** `groups.qcaTargets` (chat window only, no payload) answers the list. The New group dialog and the members panel read it while open (every 4 s,
+  because a connection is registered a moment after it is made).
+- **UI.** A QCA row has the "Qoder" chip and the line "Runs in Qoder's cloud on your Qoder account"; in the members panel a QCA member is marked the same
+  way, and "Add a Qoder Cloud Agent" lists the connections not in the group yet. In the timeline a QCA member's messages and typing line carry the chip.
+  The `qca_*` endings are sentences in words ("Qoder helper is offline: Qoder Agents are reached through this computer's Flybots ..."), and the turn's
+  `detail` is shown beside it as quoted, one-line text of at most 300 characters (`turnDetailText`: control characters removed, rendered as a text node, never
+  markup). The projection keeps `detail` bounded too.
+- **The review dialog (`desktop.confirmCloud`, `main/qca-review.ts`).** `QcaOutboundWorker` asks the owner before the first delivery, once per standing
+  grant (`collab-grants`): a granted standing authorization covers every later delivery, an Agent's call or a group mention, without asking. The first time
+  a QCA is mentioned in a group and no grant exists, the owner sees a native confirmation. Its old text (Chinese only) said "local assistants can send
+  messages to a QCA connection" and listed the message as "the message to be sent": misleading for a group, where what is sent is the group's transcript
+  excerpt as the engine renders it for any member's turn (the recent messages of the group, oldest first, including what the other members and other
+  Agents wrote). The worker now recognises that delivery by the engine's own opening line of a turn (`You are "<Agent>", a member of the group chat
+  "<group>". Members: ...`: the review carries no marker, so this is a recognition of the text, with the old wording as the fallback for anything else) and
+  asks, in Chinese and English: "Send this group's messages to Qoder?" with the group's name, the sentence that the transcript including what other members wrote goes to Qoder's
+  cloud and runs on the owner's Qoder account, that the authorization is standing and shared with QCA collaboration (kept after a restart; a mention of
+  any Qoder Agent in any group is sent without asking again), and the whole text that will be sent; the button reads "Allow and send". A refusal is
+  `approve: false`, the engine ends the turn `failed / qca_egress_denied`, and the page says Flybots did not authorise sending the group's messages to Qoder.
+  **Deviation to know about:** the standing grant is deliberately the same one as for Agent calls (a group delivery does not ask again after it); a stricter
+  per-group consent is a separate decision.
+- **Verified:** `tests/qca-group.test.ts` (refs and states, review text, projection, channel, service), `tests/qca-outbound-worker.test.ts` (group
+  mention asks in the group's words and then rides the grant; a refusal keeps no grant; `groupState`), `tests/groups-state.test.ts` and
+  `tests/groups-ui.test.tsx` (rows, reasons, chip, members panel, timeline, every `qca_*` sentence, detail rendered as text), and
+  `tests/integration-groups.test.ts` against a real `voxloom up`: a QCA registered with the engine joins a group as `agentKind: "qca"`, a mention is
+  reviewed (the review text is recognised as a group delivery), claimed and reported by the test in the desktop's place, the answer and `turn.ended`
+  arrive, and a denied review ends the turn `qca_egress_denied` with the engine's detail. **Not verified:** a real Qoder account or cloud agent, the native confirmation dialog under Electron, the worker registering and
+  the dialog listing it end to end in the running app, `qca_offline` against a real engine (heartbeat expiry).
+
+## Implementation notes (follow-ups of 2026-11-25: models honesty, house rules, e2e smoke, collaboration port)
+
+### Models honesty (`executorCurrent`)
+
+- **What the engine says.** With the `modelExecutorState` capability `GET /models` also carries `executorCurrent`: whether the executor that runs Agents has
+  read the model configuration that is current now. A model just added or chosen is listed at once; a run admitted before the flag is true waits for the
+  executor to be replaced, or, when running work holds it, is refused with the retryable reason `executor_model_pending` (a terminal event's `reasonCode`).
+  `models.changed` is published again when the flag flips.
+- **Main.** `ModelCatalog.list` reads `modelsState()` where the capability exists (one read: the list and the flag) and puts `executorCurrent` on
+  `ModelListOutcome` (`models.list`) only as a boolean; an engine without the capability, a host that does not supervise the executor (`null`) and an SDK
+  without the call leave it out.
+- **Page.** `state/models-loading.ts`. While the flag is `false` the status line adds "VoxLoom is loading the new model…" (its title says what that means)
+  and the Models page a note; both read it from the lists the page already reads, and those are read again on the `models` hint (`models.changed`), so
+  nothing polls: an engine with the account stream flips it on the event, one without keeps the existing settle reads (0.8 / 2 / 5 / 12 s) after a change.
+  A run that ended `executor_model_pending` shows "The engine is still loading the new model. Send again in a moment." instead of a generic failure
+  (`failure.ts`; the composer notice for a refusal carrying that code says the same); a group turn with that reason says it in words too.
+- **Verified:** `tests/models-honesty.test.tsx`, and `tests/integration-models.test.ts` against a real `voxloom up` (the flag is a boolean after a model is
+  added and turns true on its own). **Not verified:** the line under Electron, and the refusal itself against a real engine (it needs a run admitted
+  while a replacement waits for running work).
+
+### House rules and `placement`
+
+`shared/house-rules.ts#machinesNote` takes `placement`: true only when the engine THE RUN IS ON reports `agentPlacement` (`runs.start` reads `features(botId, { fresh: true })`,
+already read for the setup note). With it the note says: `create_agent` creates on the Agent's own machine; to create on another listed machine call
+`propose_create_agent` with that machine's name, exactly as written between 「」 in the note, as `placement` (this computer is "desktop"); only a listed name,
+never an invented one or the Agent's own machine; the owner sees "Create on <machine>" (the machine must be connected, else the owner is asked to connect it
+first) and the Agent is created there when it is approved; and still: no local Agent that merely knows the address, no remote-command tool in its place. Without the
+capability the earlier wording stays word for word (no `placement` argument is mentioned; the owner is sent to New Agent → "Runs on"). The note has its own size pin
+(`MACHINES_MAX`, 2,000 characters, for this computer and eight servers with 80-character names); the house rules keep `HOUSE_RULES_MAX`.
+**Verified:** `tests/machines.test.ts` (both texts, the pin, and a started run's context through the real handlers for an engine with and without the capability).
+**Not verified:** a real model proposing a placement after reading the note (the scripted model of `tests/fake-model.ts` proposes one by instruction, in
+`tests/integration-placement.test.ts`, as before).
+
+### Collaboration over ssh is optional (`#spawnRemote`, `remote.ts`)
+
+Before: one ssh process carried the engine's forward and both A2A forwards under `ExitOnForwardFailure=yes`, so a busy collaboration port on either side
+(another Flybots using the same server and the same local A2A port is the usual cause) failed the whole server start.
+Now the engine's connection carries only `-L <engine port>` and keeps `ExitOnForwardFailure=yes`: no engine forward, no engine. The A2A forwards are a **second
+ssh process** (`SidecarManager#connectCollaboration`), started when the engine reports ready, with its own `ExitOnForwardFailure=yes`, the same `BatchMode` options,
+`-L <remote A2A port>` and `-R <local A2A port>` (loopback, numbers only, `remoteA2aForwards`) and the fixed remote command `echo flybots-collaboration-ready; exec cat
+>/dev/null`. The line proves both forwards exist (the server answers a remote forward before it starts the command, and ssh ends first when a forward failed); `cat`
+on stdin is the lifeline, so closing the app, killing it, or `stop()` ends the process and its forwards, as for the engine. A ControlMaster with `ssh -O forward`
+was not chosen: it could not be tried here (no sshd on this machine) and whether a refused multiplexed forward leaves the master alive is OpenSSH behaviour this change
+would then depend on; a separate process uses only options the app already relies on, at the price of a second authenticated connection (key or agent, never a prompt).
+Nothing typed in the page reaches either process: the destination passes `shared/remote-host.ts`, the commands are fixed words, ports and a checksum.
+- **When the forwards cannot be set up** the engine keeps running; `ServerStatus.collaborationProblem` (from `SidecarManager.collaborationProblem`, shown on the Network
+  page) names the busy port and its side ("Port 47824 on this computer is already in use ..." / "Port 47822 on <server> is already in use ...") or ssh's own last line and
+  the `AllowTcpForwarding` hint, and says that Flybots tries again by itself: after 5, 15, 30, 60, 120 s and then every 300 s while the engine runs. A connection that was up and
+  drops says so and reconnects. The Agent Card sync waits for `collaborationReady` instead of failing with its own generic problem.
+- **The server's own listener.** If the engine on the server cannot take its A2A listener (it exits before ready with an address-in-use message while started with the A2A
+  environment), it is started again once without collaboration and the problem says which port; collaboration then returns when Flybots is started again. This path is
+  tested with a fake engine; what a real VoxLoom does with a busy A2A port was not checked.
+- **Verified:** `tests/remote-collab.test.ts` (fake ssh refusing the local or the remote forward as OpenSSH words it; the engine runs and later connects when the port frees;
+  a dropped connection comes back without touching the engine; stop ends both processes; the arguments). **Not verified:** a real sshd and real port conflicts, macOS ssh,
+  a real VoxLoom's reaction to a busy A2A port.
+
+### The e2e smoke script
+
+- **The bridge check.** `scripts/e2e-bridge.mts` (shared with `tests/e2e-bridge.test.ts`). The old check matched `/origin|token|key/` on the names of the
+  bridge's members and failed in quick ask on `rotateProviderKey` (the chat window's check already excepted it by name). Now every member must be a plain method
+  (a value or a getter on the bridge could carry an origin, token or key) and a method with one of the words in its name must be on a reviewed allowlist, each
+  with its reason (`rotateProviderKey`: it takes a key the user typed, it returns the provider list). A new method with such a name fails until it is read and added.
+  It cannot see a method with an innocent name that returns a credential: that is held by the typed IPC surface, where every answer is a projection.
+- **Cases that moved with the UI** (all updated to the new behaviour, none dropped): the views are in the "⋯ Navigation" menu (a closed `<details>`); the
+  Bots view is the Network page (the external A2A form is its folded "advanced" section, label "Add an A2A Agent"); "Import Agent…" opens a dialog whose
+  "Local .vxagent copy" tab leads to the native chooser; every Agent row carries its actions menu as a hidden `role=dialog` popover, so dialogs are counted as
+  `:visible`; there are two `+` buttons (Agents and Groups); the built-in input method's hint overlays part of the New Agent dialog, so the icon radio is
+  activated by its click event; the management switch was removed (the script asserts its absence). Added: the capability toggle reads "Skills n · MCP n ·
+  Routines n", the status line has no trailing "· Agent:", no approval dock while nothing waits, the Settings Engine card, the Groups rail with New group. **Not
+  covered by the script:** an approval in the dock (it needs a model that asks for one; unit-tested in `tests/approval-dock.test.tsx`).
 
 ## Implementation notes (credential file fields, placement of new Agents)
 
@@ -544,8 +694,8 @@ Two engine features (VoxLoom `d3c6a654`, SDK 1.4.16; vendored again at SDK 1.4.1
   target (`placedSubmission`), so a retry replays the same `create_agent` on the target.
 - **"here" at the run door** cannot carry the override, so main decides the same proposal through its Change (model-origin Change id = approval id),
   after checking the Change is pending, carries the same placement and the same items as the approval the card showed.
-- **Deviations.** The engine's reject carries no reason, so the original is rejected without one and the card says why. `machinesNote` still tells the
-  model it cannot name a machine; teaching it `placement` is a separate change of the house rules (and should follow the capability).
+- **Deviations.** The engine's reject carries no reason, so the original is rejected without one and the card says why. `machinesNote` told the
+  model it cannot name a machine at first; it now does follow the capability (see "house rules and `placement`" below).
 - **Verified:** `tests/placement.test.ts` (resolution, projection, validators, the "there" flow with two fake engines: order, target failure, offline,
   unknown, digest mismatch, retry idempotency, instructions carried only when exposed, model never; the override; the run door),
   `tests/placement-ui.test.tsx` (cards, inbox, approval card, reducer), `tests/integration-placement.test.ts` (one real engine, the "here" path only: the

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { MODEL_LOADING_DETAIL, MODEL_LOADING_TEXT, modelsLoading } from "../state/models-loading.ts"
 import type { AppStatus, BotView, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" } as const
@@ -35,6 +36,8 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     models: string[]
     discovered: ProviderDiscoveryOutcome | null
   } | null>(null)
+  /** The engine says its executor has not read the current model configuration yet. */
+  const [executorLoading, setExecutorLoading] = useState(false)
   const [providerBusyId, setProviderBusyId] = useState<string | null>(null)
 
   const botId = bot?.kind === "voxloom" ? bot.id : null
@@ -51,6 +54,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     if (!mRes.ok) { setError(`${mRes.error.message} (${mRes.error.code})`); return null }
     if (mRes.value.status === "unsupported") { setUnsupported(mRes.value.reason); setModels([]); listedModels = [] }
     else { setUnsupported(null); setModels(mRes.value.models); listedModels = mRes.value.models }
+    setExecutorLoading(modelsLoading(mRes.value))
 
     if (pRes.ok) {
       if (pRes.value.status === "unsupported") { setProvidersUnsupported(pRes.value.reason); setProviders(null) }
@@ -192,6 +196,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       <h1>Models</h1>
       <p className="muted">Models configured in {bot.name}. New Agents and Agents set to Default use the default model.</p>
       {error !== null && <p className="note warn" role="alert">{error}</p>}
+      {executorLoading && <p className="note" role="status" data-models-loading="">{MODEL_LOADING_TEXT} {MODEL_LOADING_DETAIL}</p>}
       {notice !== null && <p className="note" role="status">{notice}</p>}
       {unsupported !== null && <p className="note warn" role="status">{unsupported}</p>}
 

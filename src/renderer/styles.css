@@ -421,6 +421,11 @@ span.header-icon { border: 1px solid transparent; }
 .group-thinking { margin: 4px 2px; }
 .group-outcome, .group-notice { margin: 0; text-align: center; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .group-outcome.failed, .group-outcome.unavailable { color: var(--warn); }
+.group-outcome.group-waiting.active { color: var(--warn); }
+.group-detail { display: block; margin: 2px auto 0; max-width: 60ch; font-style: italic; overflow-wrap: anywhere; }
+.group-wait-dock .group-wait-item + .group-wait-item { margin-top: 6px; }
+.qoder-chip { font-weight: 600; }
+.group-wait-setting select { max-width: 14em; }
 .group-earlier { margin: 0; text-align: center; }
 .group-empty { margin: 48px 12px; }
 .group-composer { position: relative; }

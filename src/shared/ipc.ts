@@ -5,7 +5,7 @@
 import { checkAccelerator } from "./accelerator.ts"
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
-import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
+import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -180,6 +180,12 @@ export const CHANNELS = {
   groupsRead: "flybots:groups.read",
   groupsOpen: "flybots:groups.open",
   groupsClose: "flybots:groups.close",
+  /** A turn parked for its owner (design group-chat, "waiting turns"): the page names `{ groupId, agent, grantSeq }`; the run id never leaves the main process. */
+  /** The Qoder Cloud Agents this Flybots manages and whether each can join a group on this computer's VoxLoom (and if not, why). */
+  groupsQcaTargets: "flybots:groups.qcaTargets",
+  groupsWaitingGet: "flybots:groups.waiting.get",
+  groupsWaitingDecide: "flybots:groups.waiting.decide",
+  groupsWaitingReply: "flybots:groups.waiting.reply",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -367,7 +373,8 @@ export interface Payloads {
   [CHANNELS.groupsList]: { botId: string }
   [CHANNELS.groupsGet]: { botId: string; groupId: string }
   [CHANNELS.groupsCreate]: { botId: string; name: string; agents: AgentTarget[]; routing?: GroupRoutingView }
-  [CHANNELS.groupsUpdate]: { botId: string; groupId: string; name?: string; routing?: GroupRoutingView }
+  /** `waitSeconds`: how long a turn that needs you waits (60 to 86,400). */
+  [CHANNELS.groupsUpdate]: { botId: string; groupId: string; name?: string; routing?: GroupRoutingView; waitSeconds?: number }
   [CHANNELS.groupsDelete]: { botId: string; groupId: string }
   [CHANNELS.groupsMembersAdd]: { botId: string; groupId: string; agents: AgentTarget[] }
   [CHANNELS.groupsMembersRemove]: { botId: string; groupId: string; agent: AgentTarget }
@@ -379,6 +386,11 @@ export interface Payloads {
   /** Starts the live subscription of one group for this window (events arrive on `EVENT_GROUP`), replaying after `after` (absent: the newest events). */
   [CHANNELS.groupsOpen]: { botId: string; groupId: string; after?: number }
   [CHANNELS.groupsClose]: { botId: string; groupId: string }
+  [CHANNELS.groupsQcaTargets]: undefined
+  [CHANNELS.groupsWaitingGet]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number }
+  /** `expectedRevision`: the approval's own revision when it has one, else the run's, as `groups.waiting.get` answered. Only approve or reject: a group has no "always allow". */
+  [CHANNELS.groupsWaitingDecide]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number; approvalId: string; expectedRevision: number; decision: "approve" | "reject" }
+  [CHANNELS.groupsWaitingReply]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number; expectedRevision: number; message: string }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -483,6 +495,10 @@ export interface Responses {
   [CHANNELS.groupsRead]: GroupReadView
   [CHANNELS.groupsOpen]: null
   [CHANNELS.groupsClose]: null
+  [CHANNELS.groupsQcaTargets]: QcaGroupTargetView[]
+  [CHANNELS.groupsWaitingGet]: GroupWaitingView
+  [CHANNELS.groupsWaitingDecide]: GroupWaitingView
+  [CHANNELS.groupsWaitingReply]: GroupWaitingView
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -530,6 +546,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsList]: MAIN, [CHANNELS.groupsGet]: MAIN, [CHANNELS.groupsCreate]: MAIN, [CHANNELS.groupsUpdate]: MAIN, [CHANNELS.groupsDelete]: MAIN,
   [CHANNELS.groupsMembersAdd]: MAIN, [CHANNELS.groupsMembersRemove]: MAIN, [CHANNELS.groupsPost]: MAIN, [CHANNELS.groupsHistory]: MAIN, [CHANNELS.groupsRead]: MAIN,
   [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
+  [CHANNELS.groupsQcaTargets]: MAIN, [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -757,6 +774,11 @@ function groupText(value: unknown): string {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body) || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u.test(body)) throw new IpcValidationError("text must not contain control characters")
   return body
+}
+/** The seq of a `turn.granted` event: a whole number from 1. */
+const grantSeq = (value: unknown): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) throw new IpcValidationError("grantSeq must be a positive whole number")
+  return value
 }
 const seqNumber = (value: unknown, field: string): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new IpcValidationError(`${field} must be a non-negative integer`)
@@ -1115,9 +1137,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), name: groupName(r.name), agents: agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }) }
   },
   [CHANNELS.groupsUpdate]: (raw) => {
-    const r = record(raw, "groups.update", ["botId", "groupId", "name", "routing"])
-    if (r.name === undefined && r.routing === undefined) throw new IpcValidationError("groups.update: nothing to change")
-    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.name === undefined ? {} : { name: groupName(r.name) }), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }) }
+    const r = record(raw, "groups.update", ["botId", "groupId", "name", "routing", "waitSeconds"])
+    if (r.name === undefined && r.routing === undefined && r.waitSeconds === undefined) throw new IpcValidationError("groups.update: nothing to change")
+    if (r.waitSeconds !== undefined && (typeof r.waitSeconds !== "number" || !Number.isSafeInteger(r.waitSeconds) || r.waitSeconds < WAIT_SECONDS.min || r.waitSeconds > WAIT_SECONDS.max)) throw new IpcValidationError(`waitSeconds must be a whole number from ${WAIT_SECONDS.min} to ${WAIT_SECONDS.max}`)
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.name === undefined ? {} : { name: groupName(r.name) }), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }), ...(r.waitSeconds === undefined ? {} : { waitSeconds: r.waitSeconds as number }) }
   },
   [CHANNELS.groupsDelete]: (raw) => { const r = record(raw, "groups.delete", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
   [CHANNELS.groupsMembersAdd]: (raw) => {
@@ -1152,6 +1175,18 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.after === undefined ? {} : { after: seqNumber(r.after, "after") }) }
   },
   [CHANNELS.groupsClose]: (raw) => { const r = record(raw, "groups.close", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsQcaTargets]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.qcaTargets takes no payload"); return undefined },
+  [CHANNELS.groupsWaitingGet]: (raw) => { const r = record(raw, "groups.waiting.get", ["botId", "groupId", "agent", "grantSeq"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: grantSeq(r.grantSeq) } },
+  [CHANNELS.groupsWaitingDecide]: (raw) => {
+    const r = record(raw, "groups.waiting.decide", ["botId", "groupId", "agent", "grantSeq", "approvalId", "expectedRevision", "decision"])
+    // A group has no standing approvals: "approve_always" is not a decision here.
+    if (r.decision !== "approve" && r.decision !== "reject") throw new IpcValidationError("decision must be approve or reject")
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: grantSeq(r.grantSeq), approvalId: opaque(r.approvalId, "approvalId"), expectedRevision: revision(r.expectedRevision), decision: r.decision }
+  },
+  [CHANNELS.groupsWaitingReply]: (raw) => {
+    const r = record(raw, "groups.waiting.reply", ["botId", "groupId", "agent", "grantSeq", "expectedRevision", "message"])
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: grantSeq(r.grantSeq), expectedRevision: revision(r.expectedRevision), message: text(r.message, "message", LIMITS.reply) }
+  },
   [CHANNELS.quickOpen]: (raw) => {
     const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -1279,7 +1314,7 @@ export interface FlybotsApi {
   listGroups(botId: string): Promise<Result<GroupSummaryView[]>>
   getGroup(botId: string, groupId: string): Promise<Result<GroupDetailView>>
   createGroup(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>
-  updateGroup(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>
+  updateGroup(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number }): Promise<Result<GroupDetailView>>
   deleteGroup(botId: string, groupId: string): Promise<Result<null>>
   addGroupAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<Result<GroupDetailView>>
   removeGroupAgent(botId: string, groupId: string, agent: AgentTarget): Promise<Result<GroupDetailView>>
@@ -1289,6 +1324,11 @@ export interface FlybotsApi {
   /** Subscribe with `onGroupEvent` first, then open: the main process replays the newest events (or those after `after`) and goes on live. */
   openGroup(botId: string, groupId: string, after?: number): Promise<Result<null>>
   closeGroup(botId: string, groupId: string): Promise<Result<null>>
+  /** The run of a turn waiting for you, as an ordinary run view without its id; `not_found` when the turn is no longer waiting. */
+  qcaGroupTargets(): Promise<Result<QcaGroupTargetView[]>>
+  getGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }): Promise<Result<GroupWaitingView>>
+  decideGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }, input: { approvalId: string; expectedRevision: number; decision: "approve" | "reject" }): Promise<Result<GroupWaitingView>>
+  replyGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }, input: { expectedRevision: number; message: string }): Promise<Result<GroupWaitingView>>
   onGroupEvent(listener: (message: GroupStreamView) => void): () => void
   onSecureRequested(listener: () => void): () => void
   onSecureEnded(listener: (ended: SecureEndedView) => void): () => void

@@ -79,7 +79,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     if (message.type === "event") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "events", events: [message.event] } } })
       const t = message.event.type
-      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed") refreshDetailSoon(botId, groupId)
+      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed" || t === "turn.waiting") refreshDetailSoon(botId, groupId)
     } else if (message.type === "live") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "live", frame: message.frame } } })
     } else {
@@ -104,6 +104,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
       if (known !== undefined && known.applied > 0 && known.applied < tailStart) send({ type: "groups", action: { type: "reset_timeline", botId, groupId } })
       const after = known !== undefined && known.applied >= tailStart ? known.applied : tailStart
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "seed_turns", turns: detail.activeTurns } } })
+      send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "seed_waits", waits: detail.waiting, headSeq: detail.headSeq } } })
       const opened = await window.flybots.openGroup(botId, groupId, after)
       if (!live) return
       if (!opened.ok) send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "stream", state: "closed", closed: "failed", message: opened.error.message } } })
@@ -202,6 +203,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   }, [send])
   const rename = useCallback((name: string) => change((b, g) => window.flybots.updateGroup(b, g, { name })), [change])
   const setRouting = useCallback((routing: GroupRoutingView) => change((b, g) => window.flybots.updateGroup(b, g, { routing })), [change])
+  const setWaitSeconds = useCallback((waitSeconds: number) => change((b, g) => window.flybots.updateGroup(b, g, { waitSeconds })), [change])
   const addAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.addGroupAgents(b, g, [agent])), [change])
   const removeAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.removeGroupAgent(b, g, agent)), [change])
   const deleteGroup = useCallback(async (): Promise<IpcError | null> => {
@@ -215,7 +217,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     return null
   }, [send])
 
-  return { onHint, readList, post, retry, dismiss, loadEarlier, create, rename, setRouting, addAgent, removeAgent, deleteGroup }
+  return { onHint, readList, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup }
 }
 
 export type GroupsApi = ReturnType<typeof useGroups>

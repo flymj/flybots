@@ -2,7 +2,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, GROUP_TURN_OUTCOMES, GROUP_ID, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
+import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
@@ -491,7 +491,7 @@ function memberView(raw: unknown, own: string | null): GroupMemberView | null {
   const role = r.role === "admin" ? "admin" : "member"
   const name = line(r.displayName, GROUP_LIMITS.handle, "Member")
   const handle = line(r.handle, GROUP_LIMITS.handle, name)
-  if (ref.kind === "agent") return { kind: "agent", agent: ref.agent, name, handle, role }
+  if (ref.kind === "agent") return { kind: "agent", agent: ref.agent, name, handle, role, ...(r.agentKind === "qca" ? { agentKind: "qca" as const } : {}) }
   if (ref.kind === "person") return { kind: "person", name, handle, role }
   const via = (Array.isArray(r.via) ? r.via : []).slice(0, GROUP_LIMITS.agentsPerRequest).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
   return { kind: "you", name, handle, role, via, own: r.own === true }
@@ -506,7 +506,14 @@ export function toGroupDetailView(raw: GroupView, own: string | null): GroupDeta
     const agent = agentTarget(turn?.agent)
     return agent === null || seqOf(turn.grantSeq) < 1 ? [] : [{ agent, grantSeq: seqOf(turn.grantSeq) }]
   })
-  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, members, activeTurns }
+  const waiting = (Array.isArray(raw.waiting) ? raw.waiting : []).slice(0, GROUP_LIMITS.members).flatMap((turn): GroupWaitView[] => {
+    const agent = agentTarget(turn?.agent)
+    const kind = (GROUP_WAIT_KINDS as readonly unknown[]).includes(turn?.kind) ? turn.kind : null
+    return agent === null || kind === null || seqOf(turn.grantSeq) < 1 ? [] : [{ agent, grantSeq: seqOf(turn.grantSeq), kind, sinceSeq: seqOf(turn.sinceSeq) }]
+  })
+  const seconds = raw.settings?.waiting?.ownerTimeoutSeconds
+  const waitSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds >= WAIT_SECONDS.min && seconds <= WAIT_SECONDS.max ? seconds : WAIT_SECONDS.default
+  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting }
 }
 
 const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
@@ -551,13 +558,19 @@ export function toGroupEventView(raw: GroupEvent, own: string | null): GroupEven
       const agent = agentTarget(b.agent)
       return agent === null ? { ...base, type: "other" } : { ...base, type: "turn.granted", agent, reason: (GRANT_REASONS.includes(b.reason) ? b.reason : "mention") as GroupGrantReason, triggerSeq: seqOf(b.triggerSeq) }
     }
+    case "turn.waiting": {
+      const agent = agentTarget(b.agent)
+      const grantSeq = seqOf(b.grantSeq)
+      return agent === null || grantSeq < 1 || !(GROUP_WAIT_KINDS as readonly unknown[]).includes(b.kind) ? { ...base, type: "other" } : { ...base, type: "turn.waiting", agent, grantSeq, kind: b.kind as GroupWaitKind }
+    }
     case "turn.ended": {
       const agent = agentTarget(b.agent)
       if (agent === null) return { ...base, type: "other" }
       const outcome: GroupTurnOutcome = (GROUP_TURN_OUTCOMES as readonly unknown[]).includes(b.outcome) ? b.outcome as GroupTurnOutcome : "failed"
       const reason = typeof b.reason === "string" && /^[a-z_]{1,64}$/u.test(b.reason) ? b.reason : undefined
       const messageSeq = seqOf(b.messageSeq)
-      return { ...base, type: "turn.ended", agent, outcome, grantSeq: seqOf(b.grantSeq) < 1 ? null : seqOf(b.grantSeq), triggerSeq: seqOf(b.triggerSeq), ...(reason === undefined ? {} : { reason }), ...(messageSeq < 1 ? {} : { messageSeq }) }
+      const detail = turnDetailText(typeof b.detail === "string" ? b.detail.slice(0, GROUP_LIMITS.detail * 4) : undefined)
+      return { ...base, type: "turn.ended", agent, outcome, grantSeq: seqOf(b.grantSeq) < 1 ? null : seqOf(b.grantSeq), triggerSeq: seqOf(b.triggerSeq), ...(reason === undefined ? {} : { reason }), ...(detail === null ? {} : { detail }), ...(messageSeq < 1 ? {} : { messageSeq }) }
     }
     default: return { ...base, type: "other" }
   }
@@ -571,4 +584,17 @@ export function toGroupLiveView(raw: GroupStreamMessage, _own: string | null): G
   if (r.type === "turn.typing") return { type: "turn.typing", agent, grantSeq: seqOf(r.grantSeq) }
   if (r.type === "message.delta" && typeof r.delta === "string") return { type: "message.delta", agent, grantSeq: seqOf(r.grantSeq), delta: body(r.delta, GROUP_LIMITS.delta) }
   return null
+}
+
+/**
+ * One waiting turn as the page sees it: the run as `toRunView` projects it (approvals exactly as for an ordinary run), minus everything that
+ * is not the page's business here. The run id, the Changes and the run's text stay out; so does a standing-approval offer (`toRunView` makes
+ * none: only `withStanding` does, and a group run never takes a standing approval) and a placement choice (a group turn proposes none).
+ */
+export function toGroupWaitingView(run: RunView, wait: { agent: AgentTarget; grantSeq: number; kind: GroupWaitKind }, features: ProjectionFeatures = {}): GroupWaitingView {
+  const view = toRunView(run, { ...features, placementOf: undefined })
+  return {
+    agent: wait.agent, grantSeq: wait.grantSeq, kind: wait.kind, revision: view.revision, status: view.status.slice(0, 64), question: view.question === null ? null : body(view.question, 4_000),
+    approvals: view.approvals.map(({ standingEligible: _e, standingScope: _s, placement: _p, ...item }) => item),
+  }
 }

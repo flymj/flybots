@@ -290,6 +290,14 @@ export class FakeGroupsBackend extends FakeBackend {
   /** Opened streams: the `after` of each, for resume assertions. */
   streamAfters: number[] = []
   posts: PostGroupMessageInput[] = []
+  /** Turns parked for the owner (`parkTurn`), by group id; `runs` holds each one's run. */
+  waits = new Map<string, Array<{ agent: AgentRef; grantSeq: number; runId: string; kind: "approval" | "input"; sinceSeq: number }>>()
+  runs = new Map<string, RunView>()
+  /** What the owner decided or answered through the run routes, in order. */
+  decided: Array<{ runId: string; approvalId: string; expectedRevision: number; decision: string }> = []
+  replied: Array<{ runId: string; expectedRevision: number; message: string }> = []
+  /** The `settings.waiting.ownerTimeoutSeconds` of each group (default 1800). */
+  waitSeconds = new Map<string, number>()
   #n = 0
   #wakers = new Set<() => void>()
   #live: GroupStreamMessage[] = []
@@ -329,7 +337,8 @@ export class FakeGroupsBackend extends FakeBackend {
       headSeq: group.events.length, createdAt: group.createdAt, lastActivityAt: group.events.at(-1)?.at ?? group.createdAt,
       lastMessage: last === undefined ? null : { seq: last.seq, at: last.at, author: last.author, text: (last.body as { text: string }).text },
       readSeq: group.readSeq, unread: messages.filter((m) => m.seq > group.readSeq && m.author.kind !== "human").length,
-      settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, home: null, history: "all" }, creator: { kind: "human", accountId: OWNER },
+      settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waiting: { ownerTimeoutSeconds: this.waitSeconds.get(group.id) ?? 1800 }, home: null, history: "all" }, creator: { kind: "human", accountId: OWNER },
+      waiting: (this.waits.get(group.id) ?? []).filter((wait) => !ended.has(wait.grantSeq)),
       members: group.members, activeTurns: granted.filter((g) => !ended.has(g.seq)).map((g) => ({ agent: (g.body as { agent: AgentRef }).agent, grantSeq: g.seq, chainId: "c", triggerSeq: 1 })),
     }
   }
@@ -367,7 +376,12 @@ export class FakeGroupsBackend extends FakeBackend {
     const group = this.#group(id)
     if (patch.name !== undefined) group.name = patch.name
     if (patch.routing !== undefined) group.routing = patch.routing
-    this.#append(group, { kind: "human", accountId: OWNER }, "settings.changed", { ...(patch.name === undefined ? {} : { name: patch.name }), ...(patch.routing === undefined ? {} : { routing: patch.routing }) })
+    const seconds = patch.settings?.waiting?.ownerTimeoutSeconds
+    if (seconds !== undefined) {
+      if (!Number.isSafeInteger(seconds) || seconds < 60 || seconds > 86_400) throw new AgentApiError("invalid_request", "settings.waiting.ownerTimeoutSeconds must be an integer from 60 to 86400.", 400)
+      this.waitSeconds.set(id, seconds)
+    }
+    this.#append(group, { kind: "human", accountId: OWNER }, "settings.changed", { ...(patch.name === undefined ? {} : { name: patch.name }), ...(patch.routing === undefined ? {} : { routing: patch.routing }), ...(seconds === undefined ? {} : { settings: { waiting: { ownerTimeoutSeconds: seconds } } }) })
     return this.#view(group)
   }
   async deleteGroup(id: string): Promise<void> {
@@ -423,6 +437,43 @@ export class FakeGroupsBackend extends FakeBackend {
     const group = this.#group(id)
     const grant = [...group.events].reverse().find((event) => event.type === "turn.granted" && (event.body as { agent: AgentRef }).agent.agentId === agentId)!
     this.#append(group, { kind: "system" }, "turn.ended", { agent: (grant.body as { agent: AgentRef }).agent, outcome, chainId: "chain-1", grantSeq: grant.seq, triggerSeq: grant.seq, ...(reason === undefined ? {} : { reason }) })
+  }
+  /** The Agent's granted turn parks for its owner: `turn.waiting` in the log, and the run that decides it in the owner's `waiting` list. */
+  parkTurn(id: string, agentId: string, kind: "approval" | "input", run: Partial<RunView> = {}): { runId: string; seq: number } {
+    const group = this.#group(id)
+    const grant = [...group.events].reverse().find((event) => event.type === "turn.granted" && (event.body as { agent: AgentRef }).agent.agentId === agentId)!
+    const agent = (grant.body as { agent: AgentRef }).agent
+    const runId = `run-wait-${++this.#n}`
+    this.runs.set(runId, runView({ taskId: runId, status: kind === "approval" ? "waiting_for_approval" : "waiting_for_input", revision: 3, agent: { ref: `${agent.ownerAccountId}/${agent.agentId}`, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, revision: 1 }, ...run }))
+    const event = this.#append(group, { kind: "system" }, "turn.waiting", { agent, chainId: "chain-1", grantSeq: grant.seq, kind })
+    this.waits.set(id, [...(this.waits.get(id) ?? []), { agent, grantSeq: grant.seq, runId, kind, sinceSeq: event.seq }])
+    return { runId, seq: event.seq }
+  }
+  /** The decided turn goes on: it is no longer in the owner's `waiting` list (the log shows nothing until `turn.ended`). */
+  #resume(runId: string): void { for (const [group, list] of this.waits) this.waits.set(group, list.filter((wait) => wait.runId !== runId)) }
+  override async getRun(id?: string): Promise<RunView> {
+    this.calls.push("getRun"); this.fail("getRun")
+    return (id === undefined ? undefined : this.runs.get(id)) ?? this.run
+  }
+  override async approve(id?: string, approvalId?: string, input?: { expectedRevision: number; decision: "approve" | "reject" }): Promise<RunView> {
+    this.calls.push("approve"); this.fail("approve")
+    const run = this.runs.get(id ?? "")
+    if (run === undefined) return this.run
+    if (input !== undefined && approvalId !== undefined) this.decided.push({ runId: id!, approvalId, expectedRevision: input.expectedRevision, decision: input.decision })
+    const next = { ...run, status: "running", revision: run.revision + 1, approvals: [], selfApprovals: [], mcpApprovals: [] }
+    this.runs.set(id!, next)
+    this.#resume(id!)
+    return next
+  }
+  override async reply(id?: string, input?: { expectedRevision: number; message: string }): Promise<RunView> {
+    this.calls.push("reply"); this.fail("reply")
+    const run = this.runs.get(id ?? "")
+    if (run === undefined) return this.run
+    if (input !== undefined) this.replied.push({ runId: id!, ...input })
+    const next = { ...run, status: "running", revision: run.revision + 1, question: null }
+    this.runs.set(id!, next)
+    this.#resume(id!)
+    return next
   }
   /** A live-only frame (typing, a streamed delta) to the open streams. */
   live(frame: GroupStreamMessage): void { this.#live.push(frame); this.#wake() }

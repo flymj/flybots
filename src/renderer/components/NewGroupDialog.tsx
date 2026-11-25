@@ -1,3 +1,4 @@
+import { engineWords } from "../../shared/engine-words.ts"
 import { ROUTING_LABELS } from "../../shared/groups.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { BotView, IpcError } from "../../shared/model.ts"
@@ -50,7 +51,11 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
           <label key={choice.key} className={`choice group-agent ${choice.disabled === null ? "" : "disabled"}`}>
             <input type="checkbox" checked={dialog.picked.includes(choice.key)} disabled={choice.disabled !== null || choice.target === null} onChange={(event) => dispatch({ type: "toggle", key: choice.key, on: event.target.checked })} />
             <AgentAvatar icon={builtinAgentIcon(choice.icon, choice.key)} />
-            <span><strong>{choice.name}</strong>{choice.disabled !== null && <span className="muted"> — {choice.disabled}</span>}</span>
+            <span>
+              <strong>{choice.name}</strong>{choice.qca !== undefined && <> <span className="chip qoder-chip">Qoder</span></>}
+              {choice.qca !== undefined && <span className="muted group-qca-line"> — {choice.qca.line}</span>}
+              {choice.disabled !== null && <span className="muted"> — {engineWords(choice.disabled)}</span>}
+            </span>
           </label>
         ))}
       </fieldset>
@@ -75,7 +80,7 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
         </fieldset>
       )}
       {picked.length === 1 && <p className="muted">With one Agent, every message goes to it. Add more Agents later in Members.</p>}
-      <p className="muted">Groups cannot take approvals, questions or attachments yet: a turn that needs one ends with a note.</p>
+      <p className="muted">If an Agent needs your approval or has a question, it waits for you in the group.</p>
       {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
       {working && <p role="status">Creating the group…</p>}
       <div className="choices">

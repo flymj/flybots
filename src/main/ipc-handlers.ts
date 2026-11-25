@@ -16,6 +16,7 @@ import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
+import type { QcaGroupTargetView } from "../shared/groups.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
 import { readConnection } from "./a2a-connection.ts"
@@ -99,6 +100,8 @@ export interface HandlerDeps {
   servers?: ServersService
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
+  /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
+  qcaTargets?: () => QcaGroupTargetView[]
   settings: SettingsService
   bundles: BundleService
   a2aTransfer?: A2aTransferService
@@ -471,7 +474,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const style: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }] : []
       // The app's rules for skills, tools and credentials, and the machines it runs bots on (shared/house-rules.ts): its own sentences, to its own engines only.
       const house: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: HOUSE_RULES_LABEL, text: HOUSE_RULES_NOTE }] : []
-      const machines = botKind === "voxloom" ? machinesNote(machinesFor(botId)) : null
+      // The engine this run is on says whether `propose_create_agent` takes a `placement`; only then is the model told it may name a machine.
+      const machines = botKind === "voxloom" ? machinesNote({ ...machinesFor(botId), placement: features?.placement === true }) : null
       if (machines !== null) house.push({ kind: "note", label: MACHINES_LABEL, text: machines })
       const sent = [...context, ...(attached ? note : []), ...style, ...house]
       const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }) })
@@ -806,6 +810,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.groupsRead]: handler(CHANNELS.groupsRead, ({ botId, groupId, seq }) => groups().read(botId, groupId, seq)),
     [CHANNELS.groupsOpen]: handler(CHANNELS.groupsOpen, async ({ botId, groupId, after }, { sink }) => { await groups().openGroup(botId, groupId, groupSinkOf(sink), after); return null }),
     [CHANNELS.groupsClose]: handler(CHANNELS.groupsClose, async ({ botId, groupId }, { sink }) => { groups().closeGroup(botId, groupId, groupSinkOf(sink)); return null }),
+    // The Qoder Cloud Agents of this Flybots that can be added to a group on this computer's VoxLoom (and why one cannot).
+    [CHANNELS.groupsQcaTargets]: handler(CHANNELS.groupsQcaTargets, async () => deps.qcaTargets?.() ?? []),
+    // A turn parked for its owner: the page names the wait; main maps it to the run (the run id never crosses) and checks it still waits.
+    [CHANNELS.groupsWaitingGet]: handler(CHANNELS.groupsWaitingGet, ({ botId, groupId, agent, grantSeq }) => groups().waitingGet(botId, groupId, agent, grantSeq)),
+    [CHANNELS.groupsWaitingDecide]: handler(CHANNELS.groupsWaitingDecide, ({ botId, groupId, agent, grantSeq, ...decision }) => groups().waitingDecide(botId, groupId, agent, grantSeq, decision)),
+    [CHANNELS.groupsWaitingReply]: handler(CHANNELS.groupsWaitingReply, ({ botId, groupId, agent, grantSeq, ...reply }) => groups().waitingReply(botId, groupId, agent, grantSeq, reply)),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

@@ -17,6 +17,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { join, resolve } from "node:path"
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core"
 import { startFakeA2a } from "./e2e-fake-a2a.mts"
+import { bridgeProblems, describeBridge } from "./e2e-bridge.mts"
 
 const root = resolve(import.meta.dirname, "..")
 if (process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
@@ -63,6 +64,21 @@ async function until(what: string, test: () => Promise<boolean> | boolean, ms = 
   while (!(await test())) { if (Date.now() > deadline) throw new Error(`FAILED: timed out waiting for ${what}`); await new Promise((resolve) => setTimeout(resolve, 150)) }
 }
 
+/** "Import Agent…" opens a dialog with three tabs (remote A2A, Qoder, a local copy): the bundle import is the "Local .vxagent copy" tab, whose button closes the dialog and runs the native file chooser. */
+async function chooseBundleToImport(page: Page): Promise<void> {
+  await page.click("button.rail-import")
+  await page.getByRole("tab", { name: "Local .vxagent copy" }).click()
+  await page.getByRole("button", { name: "Choose .vxagent file…" }).click()
+}
+
+// Dialogs are counted by `[role=dialog]:visible`: every Agent row carries its actions menu as a (hidden) popover with role=dialog.
+/** The views ("Chat", "Network", "Settings", ...) are in the "⋯ Navigation" menu, a closed <details>: open it, then pick the view (the menu closes itself on a pick). */
+async function openView(page: Page, label: string): Promise<void> {
+  const menu = page.locator("details.views-menu")
+  if (!(await menu.evaluate((element) => (element as HTMLDetailsElement).open))) await menu.locator("summary").click()
+  await menu.locator("nav.views button", { hasText: label }).click()
+}
+
 function check(condition: boolean, what: string): void {
   if (!condition) throw new Error(`FAILED: ${what}`)
   console.log(`ok: ${what}`)
@@ -92,15 +108,15 @@ async function caseReal(): Promise<void> {
     const isolation = await page.evaluate(async () => ({
       require: typeof (window as unknown as { require?: unknown }).require,
       process: typeof (window as unknown as { process?: unknown }).process,
-      api: Object.keys((window as unknown as { flybots: object }).flybots).sort(),
       csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
       fetch: await fetch("http://127.0.0.1:9/").then(() => "allowed", () => "blocked"),
     }))
+    const members = await page.evaluate(describeBridge, await page.evaluateHandle(() => (window as unknown as { flybots: object }).flybots))
     check(isolation.require === "undefined" && isolation.process === "undefined", "renderer has no require/process (no Node integration)")
     check(isolation.fetch === "blocked", "renderer fetch is blocked by the CSP")
     check(isolation.csp.includes("default-src 'none'") && !isolation.csp.includes("unsafe-inline"), "strict CSP is in force")
-    // rotateProviderKey is a method that sends a key the user typed; it does not expose one.
-    check(!isolation.api.some((key) => key !== "rotateProviderKey" && /origin|token|key/iu.test(key)), `the bridge exposes no origin or key (${isolation.api.join(", ")})`)
+    // Every member is a method, and a method with origin, token or key in its name must be on the reviewed list (scripts/e2e-bridge.mts).
+    check(bridgeProblems(members).length === 0, `the bridge exposes no origin, token or key: only methods, and none with those words in its name beyond the reviewed ones (${bridgeProblems(members).join("; ") || members.length + " methods"})`)
 
     // The sidecar comes up (the real `voxloom up`).
     await page.waitForSelector(".status-text:has-text('VoxLoom is running')", { timeout: 60_000 })
@@ -108,6 +124,10 @@ async function caseReal(): Promise<void> {
     check((await page.locator("footer .command").innerText()).includes("provisions add-provider"), "no model: the status line shows the add-provider fix")
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 30_000 })
     check(true, "the default Agent is listed")
+    // The status line is about the engine only (the selected Agent is the conversation's header, not a trailing "· Agent: ..."), and nothing is waiting for the reader yet.
+    const statusLine = await page.locator("footer.status").innerText()
+    check(!statusLine.includes("· Agent:") && !/Agent: /u.test(statusLine), `the status line names the engine, not a trailing "· Agent: …" (${statusLine.replace(/\s+/gu, " ").slice(0, 120)})`)
+    check((await page.locator("section.approval-dock").count()) === 0, "no approval dock while nothing waits for the reader")
 
     // Selecting the Agent is talking to it: its one long-term conversation is open, there is no "New conversation".
     check((await page.locator("button:has-text('New conversation')").count()) === 0, "the Agent is the conversation: no New conversation button")
@@ -143,14 +163,14 @@ async function caseReal(): Promise<void> {
     // The same renderer isolation and strict CSP in the quick-ask window.
     const qIsolation = await quick.evaluate(async () => ({
       require: typeof (window as any).require, process: typeof (window as any).process,
-      api: Object.keys((window as any).flybots).sort(),
       csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",
       fetch: await fetch("http://127.0.0.1:9/").then(() => "allowed", () => "blocked"),
     }))
+    const qMembers = await quick.evaluate(describeBridge, await quick.evaluateHandle(() => (window as any).flybots))
     check(qIsolation.require === "undefined" && qIsolation.process === "undefined", "quick ask: no require/process")
     check(qIsolation.fetch === "blocked", "quick ask: fetch is blocked by the CSP")
     check(qIsolation.csp.includes("default-src 'none'") && !qIsolation.csp.includes("unsafe-inline"), "quick ask: strict CSP")
-    check(!qIsolation.api.some((key: string) => /origin|token|key/iu.test(key)), "quick ask: the bridge exposes no origin or key")
+    check(bridgeProblems(qMembers).length === 0, `quick ask: the bridge exposes no origin, token or key (${bridgeProblems(qMembers).join("; ") || qMembers.length + " methods"})`)
     const refused = await quick.evaluate(async () => ({
       add: await (window as any).flybots.addBot({ name: "x", agentUrl: "https://example.com/a" }),
       settings: await (window as any).flybots.getSettings(),
@@ -183,7 +203,7 @@ async function caseReal(): Promise<void> {
     const savedQuick = JSON.parse(readFileSync(join(userData, "settings.json"), "utf8")).quickAsk
     check(JSON.stringify(savedQuick).indexOf("hello") < 0 && Object.keys(savedQuick.conversations ?? {}).length === 0, "quick ask saves no conversation id (the Agent's conversation is derived) and no message text")
     // The chat window shows the same conversation: what quick ask added is there once the window is back in front.
-    await page.click("button.row:has-text('Chat')")
+    await openView(page, "Chat")
     await page.evaluate(() => window.dispatchEvent(new Event("focus")))
     await until("the chat window shows the quick-ask turns", async () => (await page.locator(".bubble.user").count()) === 3, 30_000)
     check(true, "the chat window shows the turns sent from quick ask (one conversation per Agent)")
@@ -214,27 +234,27 @@ async function caseReal(): Promise<void> {
     await until("hidden", async () => !(await hook(app, "quickVisible")))
 
     // ---------------------------------------------------------------- F2: the Bots view with an A2A bot
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Bots')")
-    check(await page.locator("section[aria-label='Create a bot'] button:has-text('Create a bot')").count() === 1, "the Bots view offers Create a bot without an address")
-    check(!(await page.locator("form[aria-label='Add a bot']").isVisible()), "the address form of a bot hosted elsewhere is folded away until asked for")
+    await openView(page, "Network")
+    // The old "Bots" view is the Network page now: the address form of an external A2A bot is its folded "advanced" section.
+    check((await page.locator("details.advanced > summary").innerText()).includes("external A2A"), "the Network page offers connecting an external A2A bot as an advanced section")
+    check(!(await page.locator("form[aria-label='Add an A2A Agent']").isVisible()), "the address form of a bot hosted elsewhere is folded away until asked for")
     await page.click("details.advanced > summary")
-    await page.waitForSelector("form[aria-label='Add a bot']")
+    await page.waitForSelector("form[aria-label='Add an A2A Agent']")
     const storageUsable: boolean = await hook(app, "keyStorage")
     await until("the key field to reflect safeStorage", async () => (await page.locator("input[type='password']").isDisabled()) === !storageUsable)
     const keyDisabled = !storageUsable
     check(true, `the key field is ${keyDisabled ? "disabled with the keyring explanation" : "enabled"} to match safeStorage`)
-    if (keyDisabled) check((await page.locator("form[aria-label='Add a bot']").innerText()).includes("no secure storage"), "without secure storage the form says why a key cannot be saved")
-    await page.fill("form[aria-label='Add a bot'] label:has-text('Name') input", "Fake")
-    await page.fill("form[aria-label='Add a bot'] label:has-text('Agent address') input", "http://example.com/a2a")
-    await page.click("form[aria-label='Add a bot'] button:has-text('Add bot')")
-    check((await page.locator("form[aria-label='Add a bot'] [role='alert']").innerText()).includes("https"), "a plain-http remote address is refused with the reason")
-    await page.fill("form[aria-label='Add a bot'] label:has-text('Agent address') input", fake.url)
+    if (keyDisabled) check((await page.locator("form[aria-label='Add an A2A Agent']").innerText()).includes("no secure storage"), "without secure storage the form says why a key cannot be saved")
+    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Name') input", "Fake")
+    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Agent address') input", "http://example.com/a2a")
+    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('Add bot')")
+    check((await page.locator("form[aria-label='Add an A2A Agent'] [role='alert']").innerText()).includes("https"), "a plain-http remote address is refused with the reason")
+    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Agent address') input", fake.url)
     if (!keyDisabled) await page.fill("input[type='password']", "e2e-secret-key-value")
-    await page.click("form[aria-label='Add a bot'] button:has-text('Test')")
-    await page.waitForSelector("form[aria-label='Add a bot'] [role='status']:has-text('Fake Agent')", { timeout: 15_000 })
+    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('Test')")
+    await page.waitForSelector("form[aria-label='Add an A2A Agent'] [role='status']:has-text('Fake Agent')", { timeout: 15_000 })
     check(true, "Test reads the agent card of the local fake agent")
-    await page.click("form[aria-label='Add a bot'] button:has-text('Add bot')")
+    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('Add bot')")
     await page.waitForSelector(".bot-list .card:has-text('Fake') .chip:has-text('Connected')", { timeout: 15_000 })
     check((await page.locator("input[type='password']").inputValue()) === "", "the key field is cleared after submit")
     const settingsText = readFileSync(join(userData, "settings.json"), "utf8")
@@ -248,11 +268,11 @@ async function caseReal(): Promise<void> {
     check((await page.locator(".bot-list .card:has-text('Fake')").innerText()).includes("whole messages"), "the bot's capabilities are described from its card: whole messages, no approvals")
 
     // Chat with it from the chat window.
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Chat')")
+    await openView(page, "Chat")
     await page.click(".agents button.agent:has-text('Fake')")
     await page.waitForSelector(".conversation-header:has-text('Fake Agent')", { timeout: 15_000 })
-    check((await page.locator("button[aria-label='New Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot shows no New Agent, no management switch and no setup hint")
+    // The rail's "+" is the engine's New Agent (it creates on the local VoxLoom whatever bot is selected); the A2A bot's own conversation has none.
+    check((await page.locator(".conversation-header button[aria-label='New Agent'], .conversation button[aria-label='New Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot's conversation shows no New Agent, no management switch and no setup hint")
     check((await page.locator("button.primary.new").count()) === 0, "an A2A bot's Agent is one conversation too: no New chat, no conversation list")
     check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
     await page.waitForSelector("textarea[aria-label='Message']:not([disabled])", { timeout: 15_000 })
@@ -284,19 +304,21 @@ async function caseReal(): Promise<void> {
     check(true, "Open in Flybots focuses the chat window on the quick-ask conversation (history read back through ListTasks)")
 
     // Removal needs a confirmation and removes the key and the settings entry.
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Bots')")
+    await openView(page, "Network")
     await page.click(".bot-list .card:has-text('Fake') button:has-text('Remove')")
     check((await page.locator(".bot-list .card:has-text('Fake')").count()) === 1, "Remove asks first")
     await page.click(".bot-list .card:has-text('Fake') button:has-text('Yes, remove')")
     await until("bot removed", async () => (await page.locator(".bot-list .card:has-text('Fake')").count()) === 0)
     check(!readFileSync(join(userData, "settings.json"), "utf8").includes(fake.url), "removing a bot removes it from settings.json")
-    check((await page.locator(".bot-list .card:has-text('VoxLoom') button:has-text('Remove')").count()) === 0, "the local VoxLoom has no Remove")
+    const listed = await page.evaluate(async () => (await (window as any).flybots.bots("voxloom")).value as Array<{ id: string; kind: string; removable: boolean }>)
+    check(listed.some((bot) => bot.kind === "voxloom" && bot.removable === false) && listed.every((bot) => bot.kind !== "a2a" || bot.removable), "the local VoxLoom cannot be removed; an added bot can")
 
     // ---------------------------------------------------------------- F2: the Settings view
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Settings')")
+    await openView(page, "Settings")
     await page.waitForSelector("form[aria-label='Quick-ask shortcut']")
+    // The Engine card says which VoxLoom this window talks to, where its data is, and what it can do.
+    const engineCard = await page.locator("section[aria-label='Engine']").innerText()
+    check(engineCard.includes("A VoxLoom binary you chose") && engineCard.includes("Data directory:") && engineCard.includes("Agent API") && engineCard.includes("Configuration by conversation (Changes)") && engineCard.includes("Approvals decided in Flybots"), "Settings has the Engine card: whose engine, its data directory, the versions and what it can do")
     await page.fill("form[aria-label='Quick-ask shortcut'] input", "oops")
     await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
     await page.waitForSelector(".page [role='alert']:has-text('modifiers and a key')", { timeout: 10_000 })
@@ -318,8 +340,7 @@ async function caseReal(): Promise<void> {
     await page.click("form[aria-label='VoxLoom'] button:has-text('Save')")
     await page.waitForSelector(".page [role='alert']", { timeout: 10_000 })
     check(true, "a relative data directory is refused")
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Chat')")
+    await openView(page, "Chat")
 
     // Navigation is denied in both windows (the chat window last: Playwright keeps waiting for a navigation that never commits).
     await hook(app, "toggleQuick")
@@ -349,11 +370,12 @@ async function caseReal(): Promise<void> {
     }
 
     // ---------------------------------------------------------------- F4b: New Agent without a model (real VoxLoom; no model is configured)
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Chat')")
+    await openView(page, "Chat")
     await page.click(".agents button.agent:has-text('Assistant')")
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 15_000 })
-    check((await page.locator(".rail button.rail-add").innerText()).trim() === "+", "New Agent is a small + above the agent list in the left panel")
+    check((await page.locator(".rail[aria-label='Agents'] button.rail-add").innerText()).trim() === "+", "New Agent is a small + above the agent list in the left panel")
+    // The Groups section sits under Agents with its own + (a VoxLoom with group chat): New group is available and says nothing is wrong.
+    check((await page.locator("section.rail-groups[aria-label='Groups'] button[aria-label='New group']").isEnabled()) && (await page.locator("section.rail-groups").count()) === 1, "the Groups rail is under the Agents with a New group +, enabled for this VoxLoom")
     await page.click("button[aria-label='New Agent']")
     await page.waitForSelector("[role=dialog] h2:has-text('New Agent')", { timeout: 10_000 })
     check((await page.locator("[role=dialog] input").count()) === 1 && (await page.locator("[role=dialog] [role=radiogroup][aria-label='Icon'] [role=radio]").count()) >= 8, "the dialog asks for a name and an icon, nothing else")
@@ -408,7 +430,7 @@ async function caseReal(): Promise<void> {
     await page.waitForSelector("[role=dialog] button.primary:has-text('Create'):not([disabled])", { timeout: 30_000 })
     check(true, "Create is enabled again once the added model is listed")
     await page.click("[role=dialog] button:has-text('Cancel')")
-    check((await page.locator("[role=dialog]").count()) === 0, "cancel closes the New Agent dialog")
+    check((await page.locator("[role=dialog]:visible").count()) === 0, `cancel closes the New Agent dialog (left: ${(await page.locator("[role=dialog]:visible").allInnerTexts()).join(" | ").slice(0, 400)})`)
 
     // ---------------------------------------------------------------- F3: Agent bundles and launch at login (real VoxLoom, native dialogs answered by the test)
     // Last of the functional checks: it adds a second Agent, which changes what the quick-ask selector shows.
@@ -431,7 +453,7 @@ async function caseReal(): Promise<void> {
     await actions.click()
     await agentMenu.getByRole("button", { name: "Export .vxagent…" }).click()
     await page.waitForSelector("[role=dialog] h2:has-text('Export')", { timeout: 10_000 })
-    const exportText = await page.locator("[role=dialog]").innerText()
+    const exportText = await page.locator("[role=dialog]:visible").innerText()
     check(exportText.includes("Nothing the Agent remembered leaves this machine.") && exportText.includes("Never in the file: credentials") && exportText.includes("not signed"), "the export dialog says what leaves the machine, what never does and that the file is unsigned")
     check(await page.locator("[role=dialog] input[name=Memory]").first().isChecked() && await page.locator("[role=dialog] input[name=Knowledge]").first().isChecked(), "memory and knowledge both default to none")
     await page.click("[role=dialog] label:has-text('This Agent') input")
@@ -441,16 +463,16 @@ async function caseReal(): Promise<void> {
     await page.waitForSelector("[role=dialog] [role=status]:has-text('Saved exported.vxagent')", { timeout: 30_000 })
     check(existsSync(bundleFile) && (statSync(bundleFile).mode & 0o777) === 0o600 && readFileSync(bundleFile).subarray(0, 2).toString() === "PK", "the file was written by the main process: a zip, mode 0600")
     await page.click("[role=dialog] button:has-text('Close')")
-    check((await page.locator("[role=dialog]").count()) === 0, "closing the export dialog")
+    check((await page.locator("[role=dialog]:visible").count()) === 0, "closing the export dialog")
 
-    await page.click("button:has-text('Import Agent')")
+    await chooseBundleToImport(page)
     await page.waitForSelector("[role=dialog] button:has-text('Import')", { timeout: 30_000 })
-    const planText = await page.locator("[role=dialog]").innerText()
+    const planText = await page.locator("[role=dialog]:visible").innerText()
     check(planText.includes("A new Agent named “Assistant” will be created") && planText.includes("No memory in this file.") && planText.includes("sha256-pinned, unsigned") && planText.includes("not signed"), "the import dialog shows the plan in plain language with the unsigned-integrity line")
     check(!planText.includes(dir), "the plan shows no file path")
     await page.click("[role=dialog] button:has-text('Cancel')")
-    check((await page.locator("[role=dialog]").count()) === 0, "cancel closes the import dialog (and drops the file in the main process)")
-    await page.click("button:has-text('Import Agent')")
+    check((await page.locator("[role=dialog]:visible").count()) === 0, "cancel closes the import dialog (and drops the file in the main process)")
+    await chooseBundleToImport(page)
     await page.waitForSelector("[role=dialog] button:has-text('Import')", { timeout: 30_000 })
     await page.click("[role=dialog] .choices button.primary")
     await page.waitForSelector("[role=dialog]:has-text('was created and selected')", { timeout: 60_000 })
@@ -458,17 +480,15 @@ async function caseReal(): Promise<void> {
     await until("a second Agent appears in the rail", async () => (await page.locator(".agents .row.agent").count()) === 2)
     check((await page.locator(".agents .row.agent.selected").count()) === 1, "the imported Agent is selected")
     await app.evaluate(({ dialog }) => { (dialog as any).showOpenDialog = async () => ({ canceled: true, filePaths: [] }) })
-    await page.click("button:has-text('Import Agent')")
+    await chooseBundleToImport(page)
     await page.waitForTimeout(500)
-    check((await page.locator("[role=dialog]").count()) === 0, "cancelling the native open dialog leaves nothing open")
+    check((await page.locator("[role=dialog]:visible").count()) === 0, "cancelling the native open dialog leaves nothing open")
 
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Settings')")
+    await openView(page, "Settings")
     const loginBox = page.locator("section[aria-label='Launch at login'] input[type=checkbox]")
     await loginBox.waitFor({ timeout: 10_000 })
     check(!(await loginBox.isEnabled()) && (await page.locator("section[aria-label='Launch at login']").innerText()).includes("not when Flybots runs from source"), "running from source: launch at login is disabled, with the reason")
-    await page.getByLabel("Navigation", { exact: true }).click()
-    await page.click("nav.views button:has-text('Chat')")
+    await openView(page, "Chat")
 
     // Last, because Playwright keeps waiting for a navigation that the app (correctly) never lets commit.
     const before = page.url()
@@ -520,7 +540,9 @@ async function caseModel(): Promise<void> {
     await page.click("button[aria-label='New Agent']")
     check((await page.locator("[role=dialog] label:has-text('pdf-reader')").count()) === 0, "the dialog does not list skills: they are given in conversation")
     await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
-    await page.getByRole("radio", { name: "mint kite" }).click()
+    // The built-in input method's hint (on by default on Linux, shown once a text field has focus) covers part of the dialog at this window size and
+    // takes the pointer: the radio is activated by its own click event instead of a mouse press at its coordinates.
+    await page.getByRole("radio", { name: "mint kite" }).dispatchEvent("click")
     // The model is chosen from what VoxLoom lists, the default picked; never typed.
     const modelSelect = page.locator("[role=dialog] label:has-text('Model') select")
     await modelSelect.waitFor({ timeout: 15_000 })
@@ -530,7 +552,7 @@ async function caseModel(): Promise<void> {
     await modelSelect.selectOption(pinnedId!)
     await page.click("[role=dialog] button.primary:has-text('Create')")
     await page.waitForSelector(".agents button:has-text('Scout')", { timeout: 60_000 })
-    check((await page.locator("[role=dialog]").count()) === 0, "the dialog closes when the Agent is complete")
+    check((await page.locator("[role=dialog]:visible").count()) === 0, "the dialog closes when the Agent is complete")
     check((await page.locator(".agents .row.agent.selected").innerText()).includes("Scout"), "the new Agent is in the rail and selected")
     check((await page.locator(".agents .row.agent.selected .agent-avatar").getAttribute("data-icon")) === "mint-kite" && (await page.locator(".conversation-header .agent-avatar").getAttribute("data-icon")) === "mint-kite", "the picked icon shows in the rail and the conversation header")
     const headerModel = page.locator(".conversation-header select[aria-label='Model']")
@@ -545,7 +567,10 @@ async function caseModel(): Promise<void> {
     await page.waitForSelector(".setup-hint:has-text('Scout is getting to know you')", { timeout: 15_000 })
     check((await page.locator(".bubble.user").count()) === 0, "nothing was sent automatically")
     check(await page.locator(".setup-start button:has-text('Start setup')").isEnabled(), "Start setup is offered as one click")
-    check((await page.locator(".management-switch").count()) === 1, "the management switch is shown for this VoxLoom")
+    // The management switch was removed end to end: configuration by conversation is always on, and the header's toggle names what it opens, with counts.
+    check((await page.locator(".management-switch").count()) === 0, "there is no management switch: configuration by conversation is always available")
+    const capToggle = (await page.locator(".conversation-header .header-cap-toggle").first().innerText()).trim()
+    check(/^Skills( \d+)? · MCP( \d+)? · Routines( \d+)?$/u.test(capToggle), `the capabilities toggle always reads "Skills n · MCP n · Routines n" (${capToggle})`)
     // Creating an Agent proposes nothing: no Change waits in the inbox.
     const pending = await page.evaluate(async () => ((await (window as any).flybots.changes("voxloom")).value as unknown[]).length)
     check(pending === 0, "creating the Agent left no Change pending")

@@ -32,7 +32,10 @@ import { useAgentEffort } from "./hooks/use-agent-effort.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useMcpOAuth } from "./hooks/use-mcp-oauth.ts"
+import { LOCAL_ENGINE_ID } from "../shared/groups.ts"
 import { useGroups } from "./hooks/use-groups.ts"
+import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./state/models-loading.ts"
+import { useQcaGroupTargets } from "./hooks/use-qca-group-targets.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
@@ -86,6 +89,7 @@ export function App() {
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
   const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
+  const qcaTargets = useQcaGroupTargets(newGroup !== null)
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
 
   // ---- status: initial value, then pushes from the main process
@@ -567,7 +571,7 @@ export function App() {
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
-        {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null || botId === null ? null : state.groups.detailErrors[groupKey(botId, state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: chat.turns.length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null || botId === null ? null : state.groups.detailErrors[groupKey(botId, state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} botId={botId} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: chat.turns.length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
             onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
             onModelEnabled={reloadAfterModel} />
@@ -637,20 +641,20 @@ export function App() {
         }} />
       <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
-        choices={state.railGroups[newGroup.botId] === undefined ? null : agentChoices(state.railGroups[newGroup.botId]!.agents, state.bots, newGroup.botId)}
+        choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : agentChoices(state.railGroups[newGroup.botId]!.agents, state.bots, newGroup.botId, qcaTargets, newGroup.botId === LOCAL_ENGINE_ID)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
         hosts={state.bots.filter((candidate) => candidate.kind === "voxloom" && candidate.capabilities?.groups === true)}
         onHost={(id) => { setNewGroup((current) => (current === null ? current : { ...current, botId: id, picked: [], facilitator: null })); void readAgents(id) }}
         onClose={() => setNewGroup(null)}
         onCreate={() => {
-          const choices = agentChoices(state.railGroups[newGroup.botId]?.agents ?? [], state.bots, newGroup.botId)
+          const choices = agentChoices(state.railGroups[newGroup.botId]?.agents ?? [], state.bots, newGroup.botId, qcaTargets ?? [], newGroup.botId === LOCAL_ENGINE_ID)
           const payload = createPayload(newGroup, choices)
           if (payload === null) return
           dispatchNewGroup({ type: "creating" })
           void groups.create(newGroup.botId, payload).then((result) => { if (result.ok) setNewGroup(null); else dispatchNewGroup({ type: "failed", message: result.error.message }) })
         }} />}
       <AddModelDialogView state={addModel} />
-      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
+      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} modelLoading={bot?.kind === "voxloom" && agentModel.executorLoading} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
       <BuiltinIme />
     </div>
   )
@@ -659,5 +663,6 @@ function noticeText(error: IpcError): string {
   if (error.code === "conversation_busy") return "The Agent is still answering an earlier message. Your draft is still here."
   if (error.code === "steer_not_accepted" || error.code === "run_not_ready") return error.message
   if (error.code === "revision_conflict") return "The run changed in the meantime; try again."
+  if (error.code === MODEL_PENDING_CODE) return MODEL_PENDING_TEXT
   return `${error.message} (${error.code})`
 }

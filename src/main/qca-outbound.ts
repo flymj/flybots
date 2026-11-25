@@ -4,6 +4,7 @@ import type { BackendRegistry } from "./backends.ts"
 import type { CollabGrants } from "./collab-grants.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import { qcaApi } from "./qca.ts"
+import { reviewText } from "./qca-review.ts"
 import { runQcaForwardTurn } from "./qca-forward-turn.ts"
 import type { SettingsStore } from "./settings.ts"
 
@@ -23,6 +24,17 @@ export class QcaOutboundWorker {
   #registrationAt = 0
   #supportedBackend: AgentBackend | undefined
   #reviewing = false
+  /** What the engine said about `qcaOutbound` at the last look (null: not asked yet), and when each managed connection was last registered with it. */
+  #capable: boolean | null = null
+  readonly #registered = new Map<string, number>()
+
+  /**
+   * What group chat needs to know of this worker: whether it runs, whether the local engine offers `qcaOutbound`, and which managed Qoder
+   * connections it has registered (id -> when). The engine's own record is what a group checks; this is the app's side of the same fact.
+   */
+  groupState(): { running: boolean; capable: boolean | null; registeredAt: ReadonlyMap<string, number> } {
+    return { running: this.#timer !== undefined, capable: this.#capable, registeredAt: this.#registered }
+  }
 
   constructor(private readonly deps: {
     registry: BackendRegistry; store: SettingsStore; keys: BotKeyStore
@@ -53,7 +65,9 @@ export class QcaOutboundWorker {
     try {
       const backend = await this.deps.registry.call("voxloom", async local => local)
       if (this.#supportedBackend !== backend) {
-        if (!backend.registerQcaOutbound || (await backend.meta()).capabilities.qcaOutbound !== true) return
+        const capable = backend.registerQcaOutbound !== undefined && (await backend.meta()).capabilities.qcaOutbound === true
+        this.#capable = capable
+        if (!capable) return
         this.#supportedBackend = backend
         this.#registrationAt = 0
       }
@@ -65,7 +79,9 @@ export class QcaOutboundWorker {
             templateId: card.pathname.split("/")[5]!, identityId: card.searchParams.get("identity_id")!,
             cardUrl: card.href, name: bot.name,
           })
+          this.#registered.set(bot.id, Date.now())
         }
+        for (const id of [...this.#registered.keys()]) if (!rows.some((row) => row.id === id)) this.#registered.delete(id)
         this.#registrationAt = Date.now()
       }
       if (!this.#reviewing) {
@@ -76,12 +92,8 @@ export class QcaOutboundWorker {
           const decide = async (): Promise<boolean> => {
             if (bot === undefined) return false
             if (this.deps.grants.has()) return true
-            const ok = await this.deps.confirm("授权 QCA ↔ VoxLoom 双向协作？",
-              `一次授权，长期有效（重启后不再询问），覆盖所有 QCA 连接与本机所有助手，不再逐条或逐助手询问：\n` +
-              `· 本机助手可向 QCA 连接发消息并接收其回复，QCA 也可调用本机助手。\n` +
-              `· 消息内容即助手能读到的内容，可能外发。可在 bot 管理页随时撤销。\n\n` +
-              `本次待发消息：\n${pending.message}`,
-              "授权协作")
+            const text = reviewText(pending)
+            const ok = await this.deps.confirm(text.title, text.detail, text.button)
             if (ok) this.deps.grants.remember()
             return ok
           }

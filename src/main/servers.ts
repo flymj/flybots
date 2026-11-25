@@ -79,7 +79,8 @@ export class ServersService {
     if (this.#entries.size === 0) return undefined
     return Object.fromEntries([...this.#entries].map(([id, { record, sidecar, keys, cardsRevision, collaborationProblem }]) => [id, {
       sidecar: sidecar.view, login: keys.login, collaboration: record.collaborationPort !== undefined, cardsRevision,
-      ...(collaborationProblem === undefined ? {} : { collaborationProblem }),
+      // The port problem of the connection comes first: while the forwards are down the cards cannot sync, and saying why is the useful part.
+      ...((sidecar.collaborationProblem ?? collaborationProblem) === undefined ? {} : { collaborationProblem: sidecar.collaborationProblem ?? collaborationProblem }),
     }]))
   }
 
@@ -196,7 +197,7 @@ export class ServersService {
     const localOrigin = sidecar.env.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN
     const remotePort = entry.record.collaborationPort
     if (collaboration === undefined || localOrigin === undefined || remotePort === undefined ||
-        collaboration.local.view.state !== "running" || entry.sidecar.view.state !== "running") return
+        collaboration.local.view.state !== "running" || entry.sidecar.view.state !== "running" || !entry.sidecar.collaborationReady) return
     const remoteOrigin = `https://127.0.0.1:${remotePort}`
     const sync = (sourceId: string, targetId: string, origin: string, sourceKeys: KeyHolder, targetKeys: KeyHolder, machine: string) =>
       registry.call(sourceId, source => registry.call(targetId, async target => {

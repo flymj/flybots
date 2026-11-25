@@ -111,6 +111,10 @@ const api: FlybotsApi = {
   readGroup: (botId, groupId, seq) => call(CHANNELS.groupsRead, { botId, groupId, seq }),
   openGroup: (botId, groupId, after) => call(CHANNELS.groupsOpen, { botId, groupId, ...(after === undefined ? {} : { after }) }),
   closeGroup: (botId, groupId) => call(CHANNELS.groupsClose, { botId, groupId }),
+  qcaGroupTargets: () => call(CHANNELS.groupsQcaTargets),
+  getGroupWaiting: (botId, groupId, wait) => call(CHANNELS.groupsWaitingGet, { botId, groupId, ...wait }),
+  decideGroupWaiting: (botId, groupId, wait, input) => call(CHANNELS.groupsWaitingDecide, { botId, groupId, ...wait, ...input }),
+  replyGroupWaiting: (botId, groupId, wait, input) => call(CHANNELS.groupsWaitingReply, { botId, groupId, ...wait, ...input }),
   onGroupEvent(listener) {
     // Only the projected shape passes; anything else on the channel is dropped.
     const wrapped = (_event: IpcRendererEvent, raw: unknown): void => { const message = parseGroupStreamView(raw); if (message !== null) listener(message) }

@@ -8,7 +8,7 @@
 //  - an older page (`history`) adds items only: it can never start or end a turn;
 //  - a post is shown at once, keyed by the `eventId` the page chose; the logged event with that id replaces it, a refusal marks it failed
 //    (and the same id is used again by a retry, which the engine treats as the same message).
-import { agentKey, GROUP_LIMITS, sameAgent, type GroupAuthorView, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupRoutingView, type GroupStreamState, type GroupSummaryView, type GroupTurnOutcome } from "../../shared/groups.ts"
+import { agentKey, GROUP_LIMITS, sameAgent, type GroupWaitKind, type GroupWaitView, type GroupAuthorView, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupRoutingView, type GroupStreamState, type GroupSummaryView, type GroupTurnOutcome } from "../../shared/groups.ts"
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import type { IpcError } from "../../shared/model.ts"
 
@@ -25,9 +25,12 @@ export type Notice =
 
 export type TimelineItem =
   | { kind: "message"; seq: number; at: number; eventId: string; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string }
-  | { kind: "outcome"; seq: number; at: number; agent: AgentTarget; outcome: Exclude<GroupTurnOutcome, "replied">; reason?: string }
+  | { kind: "outcome"; seq: number; at: number; agent: AgentTarget; outcome: Exclude<GroupTurnOutcome, "replied">; reason?: string; detail?: string }
+  /** The logged `turn.waiting`: the turn is parked for its owner. Stays in the log as the line "<Agent> is waiting for you". */
+  | { kind: "waiting"; seq: number; at: number; agent: AgentTarget; grantSeq: number; waitKind: GroupWaitKind }
   | { kind: "notice"; seq: number; at: number; notice: Notice }
 
+export interface WaitingTurn { agent: AgentTarget; grantSeq: number; kind: GroupWaitKind; sinceSeq: number }
 export interface ActiveTurn { grantSeq: number; agent: AgentTarget; reason?: GroupGrantReason }
 /** The text of a reply being written (it may be empty: "is typing"). One per Agent. */
 export interface LiveText { agent: AgentTarget; grantSeq: number; text: string }
@@ -40,6 +43,8 @@ export interface GroupTimeline {
   applied: number
   lowest: number | null
   turns: ActiveTurn[]
+  /** Turns parked for the owner, by grant (kept until the turn ends, or until that Agent's turn is seen working again). */
+  waits: WaitingTurn[]
   /** Grants whose turn ended: a late seed or live frame must not bring one back. */
   ended: Record<number, true>
   live: LiveText[]
@@ -51,7 +56,7 @@ export interface GroupTimeline {
   loaded: boolean
 }
 
-export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
+export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], waits: [], ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
 
 /** The limit of the text of one reply being streamed; the logged message replaces it. */
 const LIVE_TEXT_MAX = 64_000
@@ -62,6 +67,8 @@ export type TimelineAction =
   /** An older page: items only. `loaded` marks the first page of an opened group. */
   | { type: "history"; events: readonly GroupEventView[] }
   | { type: "seed_turns"; turns: ReadonlyArray<{ agent: AgentTarget; grantSeq: number }> }
+  /** The group's own list of turns waiting for the owner (`GroupDetailView.waiting`): the truth when the log's `turn.waiting` is older than what was replayed. */
+  | { type: "seed_waits"; waits: readonly GroupWaitView[]; /** The `headSeq` of the group view they come from: a wait the log showed after it is newer than this list and stays. */ headSeq: number }
   | { type: "live"; frame: GroupLiveView }
   | { type: "stream"; state: GroupStreamState; closed?: GroupClosedReason | undefined; message?: string | undefined }
   | { type: "post_start"; post: PendingPost }
@@ -76,7 +83,8 @@ function itemOf(event: GroupEventView): TimelineItem | null {
   const base = { seq: event.seq, at: event.at }
   switch (event.type) {
     case "message.posted": return { kind: "message", ...base, eventId: event.eventId, author: event.author, text: event.text, mentions: event.mentions, ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }) }
-    case "turn.ended": return event.outcome === "replied" ? null : { kind: "outcome", ...base, agent: event.agent, outcome: event.outcome, ...(event.reason === undefined ? {} : { reason: event.reason }) }
+    case "turn.waiting": return { kind: "waiting", ...base, agent: event.agent, grantSeq: event.grantSeq, waitKind: event.kind }
+    case "turn.ended": return event.outcome === "replied" ? null : { kind: "outcome", ...base, agent: event.agent, outcome: event.outcome, ...(event.reason === undefined ? {} : { reason: event.reason }), ...(event.detail === undefined ? {} : { detail: event.detail }) }
     case "group.created": return { kind: "notice", ...base, notice: { type: "created", name: event.name } }
     case "member.joined": return { kind: "notice", ...base, notice: { type: "joined", member: event.member, name: event.name } }
     case "member.left": return { kind: "notice", ...base, notice: { type: "left", member: event.member, reason: event.reason } }
@@ -110,9 +118,13 @@ function fold(tl: GroupTimeline, event: GroupEventView, history: boolean): Group
     case "turn.granted":
       if (next.ended[event.seq] !== true && !next.turns.some((turn) => turn.grantSeq === event.seq)) next = { ...next, turns: [...next.turns, { grantSeq: event.seq, agent: event.agent, reason: event.reason }].sort((a, b) => a.grantSeq - b.grantSeq) }
       break
+    case "turn.waiting":
+      if (next.ended[event.grantSeq] !== true && !next.waits.some((wait) => wait.grantSeq === event.grantSeq)) next = { ...next, waits: [...next.waits, { agent: event.agent, grantSeq: event.grantSeq, kind: event.kind, sinceSeq: event.seq }].sort((a, b) => a.grantSeq - b.grantSeq) }
+      break
     case "turn.ended":
       next = {
         ...next,
+        waits: next.waits.filter((wait) => (event.grantSeq === null ? !sameAgent(wait.agent, event.agent) : wait.grantSeq !== event.grantSeq)),
         ended: event.grantSeq === null ? next.ended : { ...next.ended, [event.grantSeq]: true },
         turns: next.turns.filter((turn) => (event.grantSeq === null ? !sameAgent(turn.agent, event.agent) : turn.grantSeq !== event.grantSeq)),
         live: withoutLive(next.live, event.agent, event.grantSeq),
@@ -139,13 +151,22 @@ export function timelineReducer(tl: GroupTimeline, action: TimelineAction): Grou
       const fresh = action.turns.filter((turn) => tl.ended[turn.grantSeq] !== true && !tl.turns.some((known) => known.grantSeq === turn.grantSeq))
       return fresh.length === 0 ? tl : { ...tl, turns: [...tl.turns, ...fresh].sort((a, b) => a.grantSeq - b.grantSeq) }
     }
+    case "seed_waits": {
+      const fresh = action.waits.filter((wait) => tl.ended[wait.grantSeq] !== true && !tl.waits.some((known) => known.grantSeq === wait.grantSeq))
+      // A wait the group no longer lists (decided, or ended while this window was away) is dropped, unless the log showed it after the list was read.
+      const kept = tl.waits.filter((known) => known.sinceSeq > action.headSeq || action.waits.some((wait) => wait.grantSeq === known.grantSeq))
+      if (fresh.length === 0 && kept.length === tl.waits.length) return tl
+      return { ...tl, waits: [...kept, ...fresh.map((wait) => ({ agent: wait.agent, grantSeq: wait.grantSeq, kind: wait.kind, sinceSeq: wait.sinceSeq }))].sort((a, b) => a.grantSeq - b.grantSeq) }
+    }
     case "live": {
       const { frame } = action
       if (tl.ended[frame.grantSeq] === true) return tl
       const known = tl.live.find((entry) => sameAgent(entry.agent, frame.agent))
       const base = known !== undefined && known.grantSeq === frame.grantSeq ? known : { agent: frame.agent, grantSeq: frame.grantSeq, text: "" }
       const entry: LiveText = frame.type === "message.delta" ? { ...base, text: (base.text + frame.delta).slice(0, LIVE_TEXT_MAX) } : base
-      return { ...tl, live: [...tl.live.filter((existing) => !sameAgent(existing.agent, frame.agent)), entry] }
+      // The engine says nothing in the log when a decided turn goes on; its live frame (typing, a delta) is the sign that the wait is over.
+      const waits = tl.waits.filter((wait) => wait.grantSeq !== frame.grantSeq)
+      return { ...tl, waits, live: [...tl.live.filter((existing) => !sameAgent(existing.agent, frame.agent)), entry] }
     }
     case "stream": return { ...tl, stream: action.state, closed: action.state === "closed" ? action.closed ?? "stopped" : null, streamMessage: action.message ?? null }
     case "post_start": return { ...tl, pending: [...tl.pending.filter((post) => post.eventId !== action.post.eventId), action.post] }
@@ -160,7 +181,8 @@ export interface TurnActivity { agent: AgentTarget; grantSeq: number; text: stri
 export function activityOf(tl: GroupTimeline): TurnActivity[] {
   const out: TurnActivity[] = tl.live.map((entry) => ({ agent: entry.agent, grantSeq: entry.grantSeq, text: entry.text }))
   for (const turn of tl.turns) if (!out.some((entry) => sameAgent(entry.agent, turn.agent))) out.push({ agent: turn.agent, grantSeq: turn.grantSeq, text: "" })
-  return out
+  // A turn parked for the owner is not "thinking": the timeline says it is waiting for you, and the dock offers the decision.
+  return out.filter((entry) => !tl.waits.some((wait) => wait.grantSeq === entry.grantSeq))
 }
 
 /** A Notice in words. `nameOf` resolves an Agent (the member list; a former member is "An Agent"). */
@@ -233,8 +255,11 @@ export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsS
       const key = groupKey(action.botId, action.detail.groupId)
       const { [key]: _gone, ...detailErrors } = state.detailErrors
       const list = state.lists[action.botId] ?? emptyList
-      const { members: _members, activeTurns: _turns, chain: _chain, ...summary } = action.detail
-      return { ...state, details: { ...state.details, [key]: action.detail }, detailErrors, lists: { ...state.lists, [action.botId]: { ...list, rows: upsertRow(list.rows, summary) } } }
+      const { members: _members, activeTurns: _turns, chain: _chain, waiting: _waiting, waitSeconds: _wait, ...summary } = action.detail
+      // The group's own list of turns waiting for the owner is the truth: a window that missed `turn.waiting` (or the end of a wait) learns it here.
+      const known = state.timelines[key]
+      const timelines = known === undefined ? state.timelines : { ...state.timelines, [key]: timelineReducer(known, { type: "seed_waits", waits: action.detail.waiting, headSeq: action.detail.headSeq }) }
+      return { ...state, timelines, details: { ...state.details, [key]: action.detail }, detailErrors, lists: { ...state.lists, [action.botId]: { ...list, rows: upsertRow(list.rows, summary) } } }
     }
     case "detail_failed": return { ...state, detailErrors: { ...state.detailErrors, [groupKey(action.botId, action.groupId)]: action.error } }
     case "timeline": {

@@ -49,7 +49,7 @@ function fixture(grants: ReturnType<typeof collabGrants>, confirm: (title: strin
     if (url.endsWith("/cancel")) return Response.json({ id: "sess_test" })
     return new Response(`Unexpected synthetic Qoder request: ${url}`, { status: 500 })
   }, { preconnect: globalThis.fetch.preconnect })
-  const propose = () => { pending = { deliveryId: `del-${deliverySeq + 1}`, digest: "d".repeat(64), message: "hello", target: { agentId: bot.id, cardUrl: bot.agentUrl, name: bot.name } }; approved = false; claimed = false; served = 0 }
+  const propose = (message = "hello") => { pending = { deliveryId: `del-${deliverySeq + 1}`, digest: "d".repeat(64), message, target: { agentId: bot.id, cardUrl: bot.agentUrl, name: bot.name } }; approved = false; claimed = false; served = 0 }
   const until = async (predicate: () => boolean) => { for (let i = 0; i < 100 && !predicate(); i++) await Bun.sleep(50) }
   return { worker, decisions, reports, propose, until, fetchImpl }
 }
@@ -74,4 +74,56 @@ test("the outbound bridge asks once per connection, then delivers silently until
     await f.until(() => f.reports.filter(state => state === "completed").length === 3)
     expect(titles.length).toBe(2)
   } finally { f.worker.stop(); globalThis.fetch = originalFetch }
+}, 20_000)
+const GROUP_TEXT = `You are "Qoder", a member of the group chat "Release crew". Members: You (person), Builder (Agent), Qoder (Agent, you).\nBelow is the recent transcript, oldest first.\n--- transcript ---\n#4 You: @Qoder summarise Builder's last answer\n--- end of transcript ---`
+
+test("a group mention asks in words that say the group's transcript goes to Qoder, and a standing grant then covers later mentions", async () => {
+  const grants = collabGrants(new SettingsStore(memorySettingsIo()))
+  const asked: Array<{ title: string; detail: string; button: string }> = []
+  const f = fixture(grants, async (title, detail, button) => { asked.push({ title, detail, button }); return true })
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = f.fetchImpl as typeof fetch
+  try {
+    f.worker.start()
+    f.propose(GROUP_TEXT)
+    await f.until(() => f.reports.includes("completed"))
+    expect(asked).toHaveLength(1)
+    expect(asked[0]!.title).toContain("Release crew")
+    expect(asked[0]!.title).toContain("Send this group's messages to Qoder?")
+    expect(asked[0]!.detail).toContain("what the other members wrote")
+    expect(asked[0]!.detail).toContain("is sent without asking again")
+    expect(asked[0]!.detail).toContain(GROUP_TEXT)
+    expect(asked[0]!.button).toContain("Allow and send")
+    // The standing grant it created covers a later mention: nothing is asked, and the delivery goes through.
+    expect(grants.has()).toBe(true)
+    f.propose(GROUP_TEXT)
+    await f.until(() => f.reports.filter((state) => state === "completed").length === 2)
+    expect(asked).toHaveLength(1)
+  } finally { f.worker.stop(); globalThis.fetch = originalFetch }
+}, 20_000)
+
+test("a denied group mention is answered with approve=false (the engine ends the turn qca_egress_denied) and no grant is kept", async () => {
+  const grants = collabGrants(new SettingsStore(memorySettingsIo()))
+  const f = fixture(grants, async () => false)
+  try {
+    f.worker.start()
+    f.propose(GROUP_TEXT)
+    await f.until(() => f.decisions.length === 1)
+    expect(f.decisions[0]).toMatchObject({ approve: false })
+    expect(grants.has()).toBe(false)
+  } finally { f.worker.stop() }
+}, 20_000)
+
+test("the worker reports to group chat whether it runs, whether the engine can take it, and what it registered", async () => {
+  const grants = collabGrants(new SettingsStore(memorySettingsIo()))
+  const f = fixture(grants, async () => true)
+  expect(f.worker.groupState()).toMatchObject({ running: false, capable: null })
+  f.worker.start()
+  try {
+    await f.until(() => f.worker.groupState().registeredAt.has(bot.id))
+    const state = f.worker.groupState()
+    expect(state).toMatchObject({ running: true, capable: true })
+    expect(state.registeredAt.get(bot.id)).toBeGreaterThan(0)
+  } finally { f.worker.stop() }
+  expect(f.worker.groupState().running).toBe(false)
 }, 20_000)

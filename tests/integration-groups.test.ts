@@ -10,8 +10,9 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createCore } from "../src/main/core.ts"
+import { reviewText } from "../src/main/qca-review.ts"
 import { noDesktop, type DesktopHooks } from "../src/main/desktop.ts"
-import type { GroupDetailView, GroupHistoryView, GroupPostView, GroupReadView, GroupStreamView, GroupSummaryView } from "../src/shared/groups.ts"
+import type { GroupDetailView, GroupHistoryView, GroupPostView, GroupReadView, GroupStreamView, GroupSummaryView, GroupWaitingView } from "../src/shared/groups.ts"
 import { CHANNELS, EVENT_GROUP, type AccountHint } from "../src/shared/ipc.ts"
 import type { ModelAddOutcome, NewAgentOutcome, Result, SecureRequestView } from "../src/shared/model.ts"
 import { cleanup, tempDir, waitFor } from "./helpers.ts"
@@ -145,6 +146,141 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       expect(core.groups.open).toEqual([])
     } finally {
       model.stop()
+      await core.stop()
+    }
+  }, 240_000)
+
+  test("a turn that asks the owner a question parks: turn.waiting, the wait read and answered through groups.waiting.* (no run id crosses), then the Agent's answer and turn.ended", async () => {
+    const model = startFakeModel({ selfName: "Builder" })
+    const source = extractVoxloomForTest(options)
+    const dir = tempDir()
+    const bin = join(dir, "voxloom")
+    writeFileSync(bin, `#!/bin/sh\nexec ${process.execPath} ${source} "$@"\n`)
+    chmodSync(bin, 0o755)
+    const env = { ...process.env, HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: undefined, FLYBOTS_VOXLOOM_BIN: undefined, FLYBOTS_VOXLOOM_DATA_DIR: undefined }
+    const desktop: DesktopHooks = { ...noDesktop, showSecureInput: () => undefined, closeSecureInput: () => undefined, secureEnded: () => undefined }
+    const core = createCore({ sidecar: { binSetting: bin, dataDir: join(dir, "d"), env, readyTimeoutMs: 60_000 }, appVersion: "test", openExternal: () => undefined, desktop })
+    const received: GroupStreamView[] = []
+    const sink = { send: (channel: string, message: unknown) => { if (channel === EVENT_GROUP) received.push(message as GroupStreamView); return true } }
+    const main = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: sink as never, surface: "main" })
+    const secure = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: { send: () => true }, surface: "secure" })
+    try {
+      await core.start()
+      await waitFor(() => core.keys.login === "ok", 60_000, `login (sidecar ${JSON.stringify(core.sidecar.view)})`)
+      const added = ok<ModelAddOutcome>(await main(CHANNELS.modelsAdd, { botId: "voxloom", values: { providerId: "scripted", label: "Scripted", baseUrl: model.url, models: ["fake-1"] } }))
+      expect(added.status).toBe("awaiting_key")
+      const view = ok<SecureRequestView>(await secure(CHANNELS.secureRequest))
+      expect(ok<{ status: string }>(await secure(CHANNELS.secureSubmit, { requestId: view.requestId, values: { apiKey: KEY } }))).toEqual({ status: "done" })
+      await core.secure.whenIdle()
+      await waitFor(() => core.sidecar.view.ready?.model === "ready", 60_000, "the model to be ready")
+      const builder = ok<NewAgentOutcome>(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "6a0b0000-0000-4000-8000-000000000011", name: "Builder", skills: [] }))
+      if (builder.status !== "done") throw new Error(`Agent was not created: ${builder.status}`)
+      const B = { ownerAccountId: builder.agent.ownerAccountId, agentId: builder.agent.agentId }
+      const gid = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, { botId: "voxloom", name: "Crew", agents: [B] })).groupId
+      ok(await main(CHANNELS.groupsOpen, { botId: "voxloom", groupId: gid }))
+      const kinds = (): string[] => received.flatMap((m) => (m.type === "event" ? [m.event.type] : []))
+      await waitFor(() => received.some((m) => m.type === "state" && m.state === "live"), 20_000, "the opened group")
+      ok(await main(CHANNELS.groupsPost, { botId: "voxloom", groupId: gid, eventId: "fb-integration-0101", text: "@Builder please ask me which environment to deploy to", mentions: [B] }))
+
+      // The log says the turn is parked; it carries no run id.
+      await waitFor(() => kinds().includes("turn.waiting"), 90_000, `turn.waiting (events so far: ${kinds().join(", ")})`)
+      const waitEvent = received.flatMap((m) => (m.type === "event" && m.event.type === "turn.waiting" ? [m.event] : []))[0]!
+      expect(waitEvent).toMatchObject({ type: "turn.waiting", agent: B, kind: "input" })
+      expect(kinds()).not.toContain("turn.ended")
+      // The group's own view lists the wait (without a run id) and the turn is still active.
+      let detail = ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: gid }))
+      for (let i = 0; i < 300 && detail.waiting.length !== 1; i++) { await new Promise((resolve) => setTimeout(resolve, 100)); detail = ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: gid })) }
+      expect(detail.waiting).toEqual([{ agent: B, grantSeq: (waitEvent as { grantSeq: number }).grantSeq, kind: "input", sinceSeq: waitEvent.seq }])
+      expect(detail.activeTurns).toHaveLength(1)
+      // The page reads the wait: the question, as an ordinary run view without its id.
+      const wait = ok<GroupWaitingView>(await main(CHANNELS.groupsWaitingGet, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq }))
+      expect(wait).toMatchObject({ kind: "input", question: "Which environment?", status: "waiting_for_input", approvals: [] })
+      expect(JSON.stringify([wait, detail, received])).not.toMatch(/"runId"|"taskId"/u)
+      // A wait that does not exist is refused in words before any run is touched.
+      expect(await main(CHANNELS.groupsWaitingGet, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq + 1 })).toMatchObject({ ok: false, error: { code: "not_found" } })
+      // An approval decision on a question is refused.
+      expect(await main(CHANNELS.groupsWaitingDecide, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq, approvalId: "x", expectedRevision: wait.revision, decision: "approve" })).toMatchObject({ ok: false, error: { code: "invalid_request" } })
+      // The owner answers; the turn goes on and ends as an ordinary one.
+      ok(await main(CHANNELS.groupsWaitingReply, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq, expectedRevision: wait.revision, message: "staging please" }))
+      await waitFor(() => kinds().includes("turn.ended"), 90_000, `turn.ended (events so far: ${kinds().join(", ")})`)
+      const tail = received.flatMap((m) => (m.type === "event" && m.event.seq >= waitEvent.seq ? [m.event] : []))
+      expect(tail.map((e) => e.type)).toEqual(["turn.waiting", "message.posted", "turn.ended"])
+      expect(tail[1]).toMatchObject({ author: { kind: "agent", agent: B } })
+      expect((tail[1] as { text: string }).text).toContain("staging")
+      expect(tail[2]).toMatchObject({ outcome: "replied", grantSeq: waitEvent.grantSeq })
+      expect(ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: gid })).waiting).toEqual([])
+      expect(await main(CHANNELS.groupsWaitingGet, { botId: "voxloom", groupId: gid, agent: B, grantSeq: waitEvent.grantSeq })).toMatchObject({ ok: false, error: { code: "not_found" } })
+      // The owner's setting reaches the engine and comes back.
+      expect(ok<GroupDetailView>(await main(CHANNELS.groupsUpdate, { botId: "voxloom", groupId: gid, waitSeconds: 300 })).waitSeconds).toBe(300)
+    } finally {
+      model.stop()
+      await core.stop()
+    }
+  }, 240_000)
+
+  test("a Qoder Cloud Agent registered with the engine (the desktop's side played by the test) joins a group as a qca member and answers through the outbound bridge", async () => {
+    const source = extractVoxloomForTest(options)
+    const dir = tempDir()
+    const bin = join(dir, "voxloom")
+    writeFileSync(bin, `#!/bin/sh\nexec ${process.execPath} ${source} "$@"\n`)
+    chmodSync(bin, 0o755)
+    const env = { ...process.env, HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: undefined, FLYBOTS_VOXLOOM_BIN: undefined, FLYBOTS_VOXLOOM_DATA_DIR: undefined }
+    const desktop: DesktopHooks = { ...noDesktop, showSecureInput: () => undefined, closeSecureInput: () => undefined, secureEnded: () => undefined }
+    const core = createCore({ sidecar: { binSetting: bin, dataDir: join(dir, "d"), env, readyTimeoutMs: 60_000 }, appVersion: "test", openExternal: () => undefined, desktop })
+    const received: GroupStreamView[] = []
+    const sink = { send: (channel: string, message: unknown) => { if (channel === EVENT_GROUP) received.push(message as GroupStreamView); return true } }
+    const main = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: sink as never, surface: "main" })
+    try {
+      await core.start()
+      await waitFor(() => core.keys.login === "ok", 60_000, `login (sidecar ${JSON.stringify(core.sidecar.view)})`)
+      const account = core.keys.current()!.account.accountId
+      // What QcaOutboundWorker does for a managed connection: register it under the bot id.
+      const botId = "a2a-integration-qca"
+      const cardUrl = "https://api.qoder.com/api/v1/forward/templates/tmpl_integration/a2a/agent-card.json?identity_id=idn_integration"
+      const engine = <T,>(fn: (backend: import("../vendor/voxloom-agent-client/src/index.ts").AgentBackend) => Promise<T>): Promise<T> => core.registry.call("voxloom", fn)
+      expect((await engine((b) => b.meta())).capabilities.qcaOutbound).toBe(true)
+      await engine((b) => b.registerQcaOutbound!({ agentId: botId, region: "global", templateId: "tmpl_integration", identityId: "idn_integration", cardUrl, name: "Qoder helper" }))
+      const Q = { ownerAccountId: account, agentId: botId }
+      const created = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, { botId: "voxloom", name: "Qoder crew", agents: [Q] }))
+      expect(created.members.find((m) => m.kind === "agent")).toMatchObject({ kind: "agent", agent: Q, agentKind: "qca", name: "Qoder helper" })
+      expect(created.members.find((m) => m.kind === "you")).toMatchObject({ via: [Q] })
+      const gid = created.groupId
+      ok(await main(CHANNELS.groupsOpen, { botId: "voxloom", groupId: gid }))
+      const kinds = (): string[] => received.flatMap((m) => (m.type === "event" ? [m.event.type] : []))
+      await waitFor(() => received.some((m) => m.type === "state" && m.state === "live"), 20_000, "the opened group")
+      ok(await main(CHANNELS.groupsPost, { botId: "voxloom", groupId: gid, eventId: "fb-integration-0201", text: "@Qoder helper please summarise", mentions: [Q] }))
+      // The desktop's side: the delivery waits for the owner's review, then is claimed and reported.
+      let review = await engine((b) => b.reviewQcaOutbound!())
+      for (let i = 0; i < 100 && review.length === 0; i++) { await new Promise((resolve) => setTimeout(resolve, 100)); review = await engine((b) => b.reviewQcaOutbound!()) }
+      expect(review).toHaveLength(1)
+      // What would be sent to Qoder is the group's transcript excerpt: the app's review text recognises it as a group delivery.
+      expect(reviewText(review[0]!).group).toBe("Qoder crew")
+      await engine((b) => b.decideQcaOutbound!({ deliveryId: review[0]!.deliveryId, digest: review[0]!.digest, approve: true }))
+      let delivery = await engine((b) => b.claimQcaOutbound!())
+      for (let i = 0; i < 100 && delivery === null; i++) { await new Promise((resolve) => setTimeout(resolve, 100)); delivery = await engine((b) => b.claimQcaOutbound!()) }
+      expect(delivery).not.toBeNull()
+      // The worker's own order: a session is opened, the message is sent, the answer comes.
+      const report = (eventId: string, state: "session_opened" | "running" | "completed", extra: { sessionId?: string; text?: string }) => engine((b) => b.reportQcaOutbound!({ deliveryId: delivery!.deliveryId, leaseId: delivery!.leaseId, eventId, state, ...extra }))
+      await report("e-1", "session_opened", { sessionId: "sess_integration" })
+      await report("e-2", "running", { sessionId: "sess_integration" })
+      await report("e-3", "completed", { sessionId: "sess_integration", text: "Summary from Qoder." })
+      await waitFor(() => kinds().includes("turn.ended"), 60_000, `turn.ended (events so far: ${kinds().join(", ")})`)
+      const tail = received.flatMap((m) => (m.type === "event" && m.event.type !== "group.created" && m.event.type !== "member.joined" ? [m.event] : []))
+      expect(tail.map((e) => e.type)).toEqual(["message.posted", "turn.granted", "message.posted", "turn.ended"])
+      expect(tail[2]).toMatchObject({ author: { kind: "agent", agent: Q }, text: "Summary from Qoder." })
+      expect(tail[3]).toMatchObject({ outcome: "replied" })
+
+      // A second mention that the owner's Flybots denies ends the turn in the engine's own words, which reach the page as a bounded detail.
+      ok(await main(CHANNELS.groupsPost, { botId: "voxloom", groupId: gid, eventId: "fb-integration-0202", text: "@Qoder helper again", mentions: [Q] }))
+      let again = await engine((b) => b.reviewQcaOutbound!())
+      for (let i = 0; i < 100 && again.length === 0; i++) { await new Promise((resolve) => setTimeout(resolve, 100)); again = await engine((b) => b.reviewQcaOutbound!()) }
+      await engine((b) => b.decideQcaOutbound!({ deliveryId: again[0]!.deliveryId, digest: again[0]!.digest, approve: false }))
+      await waitFor(() => kinds().filter((k) => k === "turn.ended").length === 2, 60_000, "the denied turn to end")
+      const denied = received.flatMap((m) => (m.type === "event" && m.event.type === "turn.ended" ? [m.event] : []))[1]!
+      expect(denied).toMatchObject({ outcome: "failed", reason: "qca_egress_denied", detail: expect.stringContaining("did not authorize") })
+      // A ref the engine does not know is refused by the engine in its words.
+      expect(await main(CHANNELS.groupsMembersAdd, { botId: "voxloom", groupId: gid, agents: [{ ownerAccountId: account, agentId: "a2a-unregistered" }] })).toMatchObject({ ok: false })
+    } finally {
       await core.stop()
     }
   }, 240_000)

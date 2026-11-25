@@ -1,5 +1,5 @@
 // The New group dialog as pure state: which Agents can be picked (and why one cannot), the routing choice, and what Create sends.
-import { GROUP_LIMITS, NOT_OWNER_TEXT, QCA_TEXT, type GroupRoutingView } from "../../shared/groups.ts"
+import { GROUP_LIMITS, NOT_OWNER_TEXT, QCA_LINE, QCA_REASONS, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView } from "../../shared/model.ts"
 
@@ -13,23 +13,34 @@ export interface AgentChoice {
   target: AgentTarget | null
   /** Why it cannot be picked, in words; null when it can. */
   disabled: string | null
+  /** A Qoder Cloud Agent: the row carries the "Qoder" chip and the line "Runs in Qoder's cloud on your Qoder account". */
+  qca?: { line: string }
 }
 
-const qoderHost = (host: string | undefined): boolean => host !== undefined && /(^|\.)qoder\.com(\.cn)?$/iu.test(host)
-
 /**
- * The rows of the picker. Your own local Agents on this engine can be picked; an Agent someone else owns or an imported A2A Agent is shown
- * disabled ("Only its owner can add this Agent"), and so is a Qoder cloud Agent ("Not supported in groups yet"): the engine refuses all of
- * them, and the dialog says so before it is asked.
+ * The rows of the picker. Your own local Agents on this engine can be picked. A Qoder Cloud Agent this Flybots manages is listed as addable
+ * when the group lives on this computer's VoxLoom, that VoxLoom offers `qcaOutbound` and the Agent is registered with it (`qca`: what main
+ * knows, with the precise reason when not); an imported A2A Agent or one someone else owns is shown disabled ("Only its owner can add this Agent").
+ * `local`: the group's engine is this computer's own VoxLoom (the Qoder connection is registered there only).
  */
-export function agentChoices(agents: readonly AgentView[], bots: readonly BotView[], engineBotId: string): AgentChoice[] {
+export function agentChoices(agents: readonly AgentView[], bots: readonly BotView[], engineBotId: string, qca: readonly QcaGroupTargetView[] = [], local = true): AgentChoice[] {
   const rows: AgentChoice[] = agents.map((agent) => ({
     key: agent.ref, name: agent.name, ...(agent.icon === undefined ? {} : { icon: agent.icon }), target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
     disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : null,
   }))
   for (const bot of bots) {
     if (bot.kind !== "a2a" || bot.id === engineBotId) continue
-    rows.push({ key: `bot:${bot.id}`, name: bot.name, target: null, disabled: qoderHost(bot.host) ? QCA_TEXT : NOT_OWNER_TEXT })
+    const known = qca.find((target) => target.botId === bot.id)
+    if (known === undefined) {
+      // An imported A2A bot: only its owner could add it, and the engine has no such Agent.
+      rows.push({ key: `bot:${bot.id}`, name: bot.name, target: null, disabled: NOT_OWNER_TEXT })
+      continue
+    }
+    const ready = known.state === "ready" && known.agent !== null
+    rows.push({
+      key: `qca:${bot.id}`, name: bot.name, target: ready && local ? known.agent : null, qca: { line: QCA_LINE },
+      disabled: !local ? QCA_REASONS.not_local : ready ? null : QCA_REASONS[known.state === "ready" ? "not_registered" : known.state],
+    })
   }
   return rows
 }

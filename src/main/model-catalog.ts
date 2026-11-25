@@ -3,7 +3,7 @@
 // The list is VoxLoom's `GET /models` (Agent API capability `models`, SDK `listModels()`); an older server answers `unsupported` with
 // the reason, and a new Agent then gets the default model.
 import { createHash } from "node:crypto"
-import { AgentApiError, supportsModels, supportsProviders, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, supportsModelExecutorState, supportsModels, supportsProviders, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { THINKING_EFFORT_LEVELS, type AgentEffortOutcome, type AgentModelOutcome, type DefaultModelOutcome, type ModelChoiceView, type ModelListOutcome, type ModelReasoningView } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
@@ -69,7 +69,13 @@ export class ModelCatalog {
 
   async list(botId: string): Promise<ModelListOutcome> {
     return await this.#registry.call(botId, async (backend): Promise<ModelListOutcome> => {
-      if (backend.listModels === undefined || !supportsModels(await backend.meta())) return { status: "unsupported", reason: NEEDS_NEWER_MODEL_LIST }
+      const meta = backend.listModels === undefined ? null : await backend.meta()
+      if (backend.listModels === undefined || meta === null || !supportsModels(meta)) return { status: "unsupported", reason: NEEDS_NEWER_MODEL_LIST }
+      // Where the engine says whether its executor has read the current model configuration, one read gives the list and that fact together.
+      if (backend.modelsState !== undefined && supportsModelExecutorState(meta)) {
+        const state = await backend.modelsState()
+        return { status: "listed", models: toModelChoices(state.models), ...(typeof state.executorCurrent === "boolean" ? { executorCurrent: state.executorCurrent } : {}) }
+      }
       return { status: "listed", models: toModelChoices(await backend.listModels()) }
     })
   }
