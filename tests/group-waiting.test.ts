@@ -10,6 +10,7 @@ import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers } from "../src/
 import { activityOf, emptyTimeline, timelineReducer, type GroupTimeline, type TimelineAction } from "../src/renderer/state/groups.ts"
 import { dockRows, waitReducer, type WaitEntries } from "../src/renderer/state/group-waiting.ts"
 import { FakeBot, FakeGroupsBackend, groupIdOf, OWNER, runView } from "./fakes.ts"
+const AT = { botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false } } as const
 
 const G = groupIdOf(1)
 const A1 = { ownerAccountId: OWNER, agentId: "a1" }
@@ -59,10 +60,10 @@ describe("projection: the log, the group view and one waiting run", () => {
     expect(detail.waiting[0]).toMatchObject({ agent: A1, kind: "approval", sinceSeq: wait.seq })
     expect(JSON.stringify(detail)).not.toContain(wait.runId)
     expect(detail.waitSeconds).toBe(1800)
-    const raw = (seconds: unknown) => toGroupDetailView({ groupId: G, name: "x", routing: { policy: "mention_only" }, memberCount: 0, agentCount: 0, headSeq: 1, createdAt: 1, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 0, settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waiting: { ownerTimeoutSeconds: seconds } }, members: [], activeTurns: [] } as never, OWNER)!.waitSeconds
+    const raw = (seconds: unknown) => toGroupDetailView({ groupId: G, name: "x", routing: { policy: "mention_only" }, memberCount: 0, agentCount: 0, headSeq: 1, createdAt: 1, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 0, settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waiting: { ownerTimeoutSeconds: seconds } }, members: [], activeTurns: [] } as never, OWNER, AT)!.waitSeconds
     expect([raw(300), raw(59), raw(86_401), raw("x"), raw(undefined)]).toEqual([300, WAIT_SECONDS.default, WAIT_SECONDS.default, WAIT_SECONDS.default, WAIT_SECONDS.default])
     // An engine older than SDK 1.4.18 has no waiting list at all.
-    expect(toGroupDetailView({ groupId: G, name: "x", routing: { policy: "mention_only" }, memberCount: 0, agentCount: 0, headSeq: 1, createdAt: 1, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 0, settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 } }, members: [], activeTurns: [] } as never, OWNER)!.waiting).toEqual([])
+    expect(toGroupDetailView({ groupId: G, name: "x", routing: { policy: "mention_only" }, memberCount: 0, agentCount: 0, headSeq: 1, createdAt: 1, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 0, settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 } }, members: [], activeTurns: [] } as never, OWNER, AT)!.waiting).toEqual([])
   })
 
   test("toGroupWaitingView: approvals as for a run; no run id, no standing offer, no placement, no Changes", () => {

@@ -6,7 +6,7 @@ import { GROUP_LIMITS, type GroupDetailView, type GroupRoutingView, type GroupSt
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import { engineReady, type AppStatus, type IpcError } from "../../shared/model.ts"
 import { agentPollMs } from "../state/account-refresh.ts"
-import type { AppAction, AppState } from "../state/app-state.ts"
+import { selectedGroupBot, type AppAction, type AppState } from "../state/app-state.ts"
 import { groupKey, groupReadsForHint, timelineHasEarlier } from "../state/groups.ts"
 
 const READ_DEBOUNCE_MS = 400
@@ -33,26 +33,24 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const botsKey = groupBots.map((bot) => bot.id).join("\0")
   const accountEvents = groupBots.some((bot) => bot.capabilities?.accountEvents === true)
 
-  // ---- the lists
-  const reads = useRef(new Map<string, number>())
-  const readList = useCallback(async (botId: string) => {
-    const generation = (reads.current.get(botId) ?? 0) + 1
-    reads.current.set(botId, generation)
-    send({ type: "groups", action: { type: "list_loading", botId } })
-    const result = await window.flybots.listGroups(botId)
-    if (reads.current.get(botId) !== generation) return
-    if (result.ok) send({ type: "groups", action: { type: "list", botId, rows: result.value } })
-    else if (result.error.code === "unsupported") send({ type: "groups", action: { type: "list_unsupported", botId } })
-    else send({ type: "groups", action: { type: "list_failed", botId, error: result.error } })
+  // ---- the list: ONE list for the person, merged across the engines by the main process (a group seen through its home and its copies is one row)
+  const reads = useRef(0)
+  const readList = useCallback(async () => {
+    const generation = ++reads.current
+    send({ type: "groups", action: { type: "list_loading" } })
+    const result = await window.flybots.listGroups()
+    if (reads.current !== generation) return
+    if (result.ok) send({ type: "groups", action: { type: "list", rows: result.value } })
+    else if (result.error.code === "unsupported") send({ type: "groups", action: { type: "list_unsupported" } })
+    else send({ type: "groups", action: { type: "list_failed", error: result.error } })
   }, [send])
   const readListRef = useRef(readList)
   readListRef.current = readList
 
   useEffect(() => {
-    const ids = botsKey === "" ? [] : botsKey.split("\0")
-    if (ids.length === 0) return
-    for (const id of ids) void readListRef.current(id)
-    const refresh = (): void => { if (!document.hidden) for (const id of ids) void readListRef.current(id) }
+    if (botsKey === "") return
+    void readListRef.current()
+    const refresh = (): void => { if (!document.hidden) void readListRef.current() }
     const timer = setInterval(refresh, agentPollMs(accountEvents ? { accountEvents: true } : null))
     window.addEventListener("focus", refresh)
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
@@ -63,7 +61,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     const result = await window.flybots.getGroup(botId, groupId)
     if (result.ok) { send({ type: "groups", action: { type: "detail", botId, detail: result.value } }); return result.value }
     send({ type: "groups", action: { type: "detail_failed", botId, groupId, error: result.error } })
-    if (result.error.code === "not_found") { send({ type: "groups", action: { type: "forget", botId, groupId } }); void readListRef.current(botId) }
+    if (result.error.code === "not_found") { send({ type: "groups", action: { type: "forget", botId, groupId } }); void readListRef.current() }
     return null
   }, [send])
   const detailTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -84,15 +82,18 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "live", frame: message.frame } } })
     } else {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "stream", state: message.state, closed: message.closed, message: message.message } } })
-      if (message.state === "closed" && (message.closed === "deleted" || message.closed === "gone")) { send({ type: "groups", action: { type: "forget", botId, groupId } }); void readListRef.current(botId) }
+      if (message.state === "closed" && (message.closed === "deleted" || message.closed === "gone")) { send({ type: "groups", action: { type: "forget", botId, groupId } }); void readListRef.current() }
     }
   }), [send, refreshDetailSoon])
 
-  const botId = state.selectedBotId
+  // The group's bot is a hint (where it was last read); the subscription belongs to the group, and the main process moves it between engines.
+  const botId = selectedGroupBot(state)
   const groupId = state.groups.selected
-  const bot = state.bots.find((candidate) => candidate.id === botId)
-  const canOpen = botId !== null && groupId !== null && bot?.kind === "voxloom" && bot.capabilities?.groups === true && engineReady(status, botId)
+  const canOpen = groupId !== null && botsKey !== ""
+  const botRef = useRef(botId)
+  botRef.current = botId
   useEffect(() => {
+    const botId = botRef.current
     if (!canOpen || botId === null || groupId === null) return
     let live = true
     void (async () => {
@@ -111,7 +112,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
       else if (detail.headSeq === 0) send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "events", events: [] } } })
     })()
     return () => { live = false; void window.flybots.closeGroup(botId, groupId) }
-  }, [canOpen, botId, groupId, readDetail, send])
+  }, [canOpen, groupId, readDetail, send])
 
   // ---- the read marker: advanced while the group is looked at
   const readSent = useRef(new Map<string, number>())
@@ -136,20 +137,23 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     if (!asked.list) return
     const target = latest.current.bots.find((candidate) => candidate.id === hint.botId)
     if (target?.kind !== "voxloom" || target.capabilities?.groups !== true) return
-    void readListRef.current(hint.botId)
-    if (asked.groupId !== undefined && latest.current.groups.selected === asked.groupId && latest.current.selectedBotId === hint.botId) refreshDetailSoon(hint.botId, asked.groupId)
+    void readListRef.current()
+    if (asked.groupId !== undefined && latest.current.groups.selected === asked.groupId) refreshDetailSoon(selectedGroupBot(latest.current) ?? hint.botId, asked.groupId)
   }, [refreshDetailSoon])
 
   // ---- what the group view and the dialogs do
   const submit = useCallback(async (bid: string, gid: string, eventId: string, text: string, mentions: AgentTarget[]): Promise<void> => {
     const result = await window.flybots.postGroupMessage(bid, gid, { eventId, text, ...(mentions.length === 0 ? {} : { mentions }) })
-    if (result.ok) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "events", events: [result.value.event] } } })
+    // A post a copy of the group took into its outbox (the home is away) is not logged yet: it waits, shown as such, until the logged event arrives.
+    if (result.ok && result.value.queued) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_queued", eventId } } })
+    else if (result.ok) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "events", events: [result.value.event] } } })
     else send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_failed", eventId, error: result.error } } })
   }, [send])
   const post = useCallback(async (text: string, mentions: AgentTarget[]): Promise<boolean> => {
     const s = latest.current
-    if (s.selectedBotId === null || s.groups.selected === null) return false
-    const bid = s.selectedBotId, gid = s.groups.selected
+    const bid = selectedGroupBot(s)
+    if (bid === null || s.groups.selected === null) return false
+    const gid = s.groups.selected
     const eventId = `fb-${crypto.randomUUID()}`
     send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_start", post: { eventId, text, mentions, at: Date.now(), status: "sending" } } } })
     await submit(bid, gid, eventId, text, mentions)
@@ -157,8 +161,9 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   }, [send, submit])
   const retry = useCallback(async (eventId: string): Promise<void> => {
     const s = latest.current
-    if (s.selectedBotId === null || s.groups.selected === null) return
-    const bid = s.selectedBotId, gid = s.groups.selected
+    const bid = selectedGroupBot(s)
+    if (bid === null || s.groups.selected === null) return
+    const gid = s.groups.selected
     const pending = s.groups.timelines[groupKey(bid, gid)]?.pending.find((post) => post.eventId === eventId)
     if (pending === undefined) return
     send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_retry", eventId } } })
@@ -166,14 +171,16 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   }, [send, submit])
   const dismiss = useCallback((eventId: string): void => {
     const s = latest.current
-    if (s.selectedBotId !== null && s.groups.selected !== null) send({ type: "groups", action: { type: "timeline", botId: s.selectedBotId, groupId: s.groups.selected, action: { type: "post_drop", eventId } } })
+    const bid = selectedGroupBot(s)
+    if (bid !== null && s.groups.selected !== null) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: s.groups.selected, action: { type: "post_drop", eventId } } })
   }, [send])
 
   const earlierBusy = useRef(false)
   const loadEarlier = useCallback(async (): Promise<void> => {
     const s = latest.current
-    if (s.selectedBotId === null || s.groups.selected === null || earlierBusy.current) return
-    const bid = s.selectedBotId, gid = s.groups.selected
+    const bid = selectedGroupBot(s)
+    if (bid === null || s.groups.selected === null || earlierBusy.current) return
+    const gid = s.groups.selected
     const tl = s.groups.timelines[groupKey(bid, gid)]
     if (tl === undefined || tl.lowest === null || !timelineHasEarlier(tl)) return
     earlierBusy.current = true
@@ -188,17 +195,18 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     if (!result.ok) return result
     send({ type: "groups", action: { type: "detail", botId: bid, detail: result.value } })
     send({ type: "select_group", botId: bid, groupId: result.value.groupId })
-    void readListRef.current(bid)
+    void readListRef.current()
     return result
   }, [send])
 
   /** A change of one group (rename, routing, members): the detail it answers with is the new state. */
   const change = useCallback(async (call: (bid: string, gid: string) => Promise<{ ok: true; value: GroupDetailView } | { ok: false; error: IpcError }>): Promise<IpcError | null> => {
     const s = latest.current
-    if (s.selectedBotId === null || s.groups.selected === null) return { code: "not_found", message: "No group is open." }
-    const result = await call(s.selectedBotId, s.groups.selected)
+    const bid = selectedGroupBot(s)
+    if (bid === null || s.groups.selected === null) return { code: "not_found", message: "No group is open." }
+    const result = await call(bid, s.groups.selected)
     if (!result.ok) return result.error
-    send({ type: "groups", action: { type: "detail", botId: s.selectedBotId, detail: result.value } })
+    send({ type: "groups", action: { type: "detail", botId: bid, detail: result.value } })
     return null
   }, [send])
   const rename = useCallback((name: string) => change((b, g) => window.flybots.updateGroup(b, g, { name })), [change])
@@ -208,16 +216,41 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const removeAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.removeGroupAgent(b, g, agent)), [change])
   const deleteGroup = useCallback(async (): Promise<IpcError | null> => {
     const s = latest.current
-    if (s.selectedBotId === null || s.groups.selected === null) return null
-    const bid = s.selectedBotId, gid = s.groups.selected
+    const bid = selectedGroupBot(s)
+    if (bid === null || s.groups.selected === null) return null
+    const gid = s.groups.selected
     const result = await window.flybots.deleteGroup(bid, gid)
     if (!result.ok) return result.error
     send({ type: "groups", action: { type: "forget", botId: bid, groupId: gid } })
-    void readListRef.current(bid)
+    void readListRef.current()
     return null
   }, [send])
+  /** Takes back a post that waits for the home. */
+  const withdraw = useCallback(async (eventId: string): Promise<void> => {
+    const s = latest.current
+    const bid = selectedGroupBot(s)
+    if (bid === null || s.groups.selected === null) return
+    const gid = s.groups.selected
+    const result = await window.flybots.withdrawGroupPost(bid, gid, eventId)
+    if (result.ok) {
+      send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_drop", eventId } } })
+      send({ type: "groups", action: { type: "detail", botId: result.value.botId, detail: result.value } })
+    } else send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_note", eventId, error: result.error } } })
+  }, [send])
+  /** Moves the group's home to the machine `to`; takes it over when the home cannot be reached (the native confirmation is the main process's). */
+  const place = useCallback((call: (gid: string) => Promise<{ ok: true; value: GroupDetailView } | { ok: false; error: IpcError }>) => async (): Promise<IpcError | null> => {
+    const s = latest.current
+    if (s.groups.selected === null) return { code: "not_found", message: "No group is open." }
+    const result = await call(s.groups.selected)
+    if (!result.ok) return result.error
+    send({ type: "groups", action: { type: "detail", botId: result.value.botId, detail: result.value } })
+    void readListRef.current()
+    return null
+  }, [send])
+  const moveGroup = useCallback((to: string) => place((gid) => window.flybots.moveGroup(gid, to))(), [place])
+  const takeOverGroup = useCallback((to: string) => place((gid) => window.flybots.takeOverGroup(gid, to))(), [place])
 
-  return { onHint, readList, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup }
+  return { onHint, readList, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup }
 }
 
 export type GroupsApi = ReturnType<typeof useGroups>

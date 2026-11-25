@@ -43,7 +43,12 @@ export interface Settings {
   proxy?: ProxySettings
   /** Local A2A TLS listener preference (`enabled`, optional LAN/custom host, optional port). */
   a2aSharing?: A2aSharingSettings
+  /** The id of the person link that ties this person's accounts on all their engines together (design group-chat G2). Generated once; a name, not a secret. */
+  personId?: string
 }
+
+/** The shape the engine accepts for a person id (`[A-Za-z0-9_-]{8,64}`). */
+export const PERSON_ID = /^[A-Za-z0-9_-]{8,64}$/u
 
 const MAX = 4_096
 export const MAX_BOTS = 20
@@ -157,6 +162,7 @@ export function parseSettings(text: string | null): Settings {
   if (proxy !== undefined) out.proxy = proxy
   const a2aSharing = parseA2aSharing(record.a2aSharing)
   if (a2aSharing !== undefined) out.a2aSharing = a2aSharing
+  if (typeof record.personId === "string" && PERSON_ID.test(record.personId)) out.personId = record.personId
   return out
 }
 

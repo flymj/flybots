@@ -9,6 +9,7 @@ import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
 import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
+import { GroupLinks } from "./group-links.ts"
 import { GroupsService, type GroupsOptions } from "./groups.ts"
 import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
@@ -145,8 +146,15 @@ export function createCore(options: CoreOptions): Core {
     ...(options.bundles?.ttlMs === undefined ? {} : { ttlMs: options.bundles.ttlMs }),
     ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
+  // The wiring between one person's engines (person link, group links). Bound to `links` below: a server's removal calls it while the engine still answers.
+  // eslint-disable-next-line prefer-const
+  let links: GroupLinks
   const servers = new ServersService({
     store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => emit(),
+    groupLinks: {
+      removing: async (botId) => { for (const note of await links.removing(botId)) options.log?.(note, undefined) },
+      removed: () => { void links.sync({ force: true }).catch((error) => options.log?.("group links: person link after a removal", error)) },
+    },
     collaboration: { local: sidecar, keys, transfer: a2aTransfer,
       onError: (server) => options.log?.(`Could not sync Agent Cards with ${server}. Check both VoxLoom engines and their SSH connection.`, undefined) },
     ...(options.sidecarDeps === undefined ? {} : { sidecarDeps: options.sidecarDeps }), ...(options.keys === undefined ? {} : { keys: options.keys }),
@@ -168,8 +176,16 @@ export function createCore(options: CoreOptions): Core {
     return { botId, generation: origin === null || key === null || key.origin !== origin ? null : `${origin}\n${key.token}` }
   }
   const engines = (): EngineProbe[] => [engineOf(LOCAL_VOXLOOM_ID, sidecar, keys), ...registry.list().filter(bot => servers.engine(bot.id) !== undefined).map(bot => { const engine = servers.engine(bot.id)!; return engineOf(bot.id, engine.sidecar, engine.keys) })]
+  const ownAccount = (botId: string): string | null => (servers.engine(botId)?.keys ?? keys).current()?.account.accountId ?? null
+  links = new GroupLinks({
+    registry, engines, ownAccount,
+    machines: () => [{ botId: LOCAL_VOXLOOM_ID, name: "VoxLoom", local: true }, ...registry.list().filter((bot) => servers.engine(bot.id) !== undefined).map((bot) => ({ botId: bot.id, name: bot.name, local: false }))],
+    personId: { get: () => store.read().personId ?? null, set: (id) => { store.update((raw) => { raw.personId = id }) } },
+    ...(desktop.confirmTakeover === undefined ? {} : { confirmTakeover: (input) => desktop.confirmTakeover!(input) }),
+    ...(options.log === undefined ? {} : { log: options.log }),
+  })
   const groups = new GroupsService({
-    registry, engines, ownAccount: (botId) => (servers.engine(botId)?.keys ?? keys).current()?.account.accountId ?? null,
+    registry, engines, ownAccount, links,
     ...(options.log === undefined ? {} : { log: options.log }), ...options.groups,
   })
   const deps = {
@@ -192,7 +208,24 @@ export function createCore(options: CoreOptions): Core {
     emit: (hint) => { for (const listener of [...hintListeners]) listener(hint) },
     ...options.accountEvents,
   })
-  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); accountEvents.reconcile(); groups.reconcile() }
+  // One person, several engines: when the set of connected engines changes, the person link is brought in line (idempotent), a link left behind
+  // is healed, and the group streams follow the home. A machine that failed is tried again every 15 s; a failure is that machine's stated state.
+  let linkKey = ""
+  let linkTimer: ReturnType<typeof setTimeout> | undefined
+  let linkRun = Promise.resolve()
+  const linkSoon = (force = false): void => {
+    const key = engines().map((engine) => `${engine.botId}:${engine.generation === null ? "-" : "+"}`).join("|")
+    if (!force && key === linkKey) return
+    linkKey = key
+    clearTimeout(linkTimer)
+    linkTimer = setTimeout(() => {
+      linkRun = linkRun.then(async () => { await links.sync(); await links.heal(); groups.reconcile() }).catch((error) => options.log?.("group links: sync failed", error))
+    }, 300)
+    linkTimer.unref?.()
+  }
+  const linkWatch = setInterval(() => { if (!links.settled() || links.readyBots().length > 1) linkSoon(true) }, 15_000)
+  linkWatch.unref?.()
+  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); accountEvents.reconcile(); groups.reconcile(); linkSoon() }
   // Once a server is reachable, learn the login state right away so the status line can say what to do about it.
   sidecar.onChange((view) => {
     emit()
@@ -208,6 +241,6 @@ export function createCore(options: CoreOptions): Core {
     onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { servers.startAll(); await sidecar.start() },
-    async stop() { accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }

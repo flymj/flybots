@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
-import { sameAgent, turnDetailText, turnOutcomeText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
+import { sameAgent, turnDetailText, turnOutcomeText, waitingForText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { activityOf, agentNamer, noticeText, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Markdown } from "./Markdown.tsx"
 
-export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void }
+export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void; /** Takes back a post that waits for the home. */ withdraw?(eventId: string): void }
 
 interface Props {
   timeline: Timeline
@@ -15,6 +15,8 @@ interface Props {
   /** The icon an Agent has in this app (the Agent list's, else the app's default for it). */
   iconOf(agent: AgentTarget): BuiltinAgentIcon
   actions: TimelineActions
+  /** The machine the group lives on: what a queued post is waiting for. */
+  homeName?: string | null
 }
 
 const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
@@ -23,11 +25,16 @@ function Author({ name, at, qca = false }: { name: string; at: number; qca?: boo
   return <span className="group-author">{name}{qca && <> <span className="chip qoder-chip" title="Runs in Qoder's cloud on your Qoder account">Qoder</span></>}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
 }
 
-function PendingBubble({ post, actions }: { post: PendingPost; actions: TimelineActions }) {
+function PendingBubble({ post, actions, homeName }: { post: PendingPost; actions: TimelineActions; homeName: string | null }) {
   return (
     <article className={`group-msg group-you pending ${post.status}`} data-event-id={post.eventId}>
       <div className="bubble user">{post.text}</div>
       {post.status === "sending" && <p className="phase group-state" role="status">Sending…</p>}
+      {post.status === "queued" && (
+        <p className="phase group-state group-queued" role="status" data-queued={post.eventId}>{waitingForText(homeName)[0]!.toUpperCase()}{waitingForText(homeName).slice(1)}: it is sent when it is back.{" "}
+          {actions.withdraw !== undefined && <button className="quiet" onClick={() => actions.withdraw!(post.eventId)}>Withdraw</button>}
+          {post.error !== undefined && <span className="note warn" role="alert"> {post.error.message}</span>}</p>
+      )}
       {post.status === "failed" && (
         <p className="note warn group-state" role="alert">Not sent: {post.error?.message ?? "VoxLoom could not be reached."}{" "}
           <button className="quiet" onClick={() => actions.retry(post.eventId)}>Retry</button>{" "}<button className="quiet" onClick={() => actions.dismiss(post.eventId)}>Dismiss</button></p>
@@ -41,7 +48,7 @@ function PendingBubble({ post, actions }: { post: PendingPost; actions: Timeline
  * line for a turn that ended without a message and for who joined or left, "X is thinking…" while a turn is granted, and the text of a
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
-export function GroupTimeline({ timeline, detail, iconOf, actions }: Props) {
+export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null }: Props) {
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -77,7 +84,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions }: Props) {
             </div>
           )
         })}
-        {timeline.pending.map((post) => <PendingBubble key={post.eventId} post={post} actions={actions} />)}
+        {timeline.pending.map((post) => <PendingBubble key={post.eventId} post={post} actions={actions} homeName={homeName} />)}
         {activity.map((entry) => (
           <div key={`${entry.agent.agentId}/${entry.grantSeq}`} className="agent-message group-msg group-live" role="group" aria-label={nameOf(entry.agent)} data-live={entry.grantSeq}>
             <AgentAvatar icon={iconOf(entry.agent)} />

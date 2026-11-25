@@ -41,8 +41,31 @@ export interface GroupRoutingView { policy: GroupRoutingPolicy; /** Exactly with
 
 export type GroupAuthorView = { kind: "you" } | { kind: "agent"; agent: AgentTarget } | { kind: "person" } | { kind: "system" }
 
+/**
+ * Where a group lives and how this app reaches it (design group-chat section 2, G2). Names and booleans only: no engine id, key, origin or
+ * certificate. `homeBotId` is the bot (machine) the group lives on when that is an engine this Flybots runs.
+ */
+export interface GroupPlaceView {
+  homeBotId: string | null
+  /** The machine the group lives on, as named for the user ("This computer", a server's name); null when this app does not know it. */
+  homeName: string | null
+  /** This app reads and posts through the home itself. Otherwise through a copy (a replica): posts wait for the home when it is away. */
+  viaHome: boolean
+  /** The home cannot be reached by what this app reads through (or is not connected): posts wait, and management waits for it. */
+  away: boolean
+  /** Why the home is away or the link needs someone, in words; null when nothing is wrong. */
+  reason: string | null
+  /** When the home became unreachable (ms), when known. */
+  since: number | null
+  /** A group made before groups could span machines: its home was never recorded, so Agents of other machines cannot be added to it. */
+  legacy: boolean
+}
+
 export interface GroupSummaryView {
   groupId: string
+  /** The bot this app reads (and posts) through right now: the home when it is connected, else a copy. The page may send it back as a hint; the main process routes by `groupId`. */
+  botId: string
+  place: GroupPlaceView
   name: string
   routing: GroupRoutingView
   memberCount: number
@@ -57,7 +80,9 @@ export interface GroupSummaryView {
 
 export type GroupMemberView =
   | { kind: "you"; name: string; handle: string; role: "admin" | "member"; /** The Agents of yours that keep you in the group (owner follows Agent). */ via: AgentTarget[]; own: boolean }
-  | { kind: "agent"; agent: AgentTarget; name: string; handle: string; role: "admin" | "member"; /** A Qoder Cloud Agent (runs in Qoder's cloud, called through its owner's Flybots). Absent: a local Agent. */ agentKind?: "qca" }
+  | { kind: "agent"; agent: AgentTarget; name: string; handle: string; role: "admin" | "member"; /** A Qoder Cloud Agent (runs in Qoder's cloud, called through its owner's Flybots). Absent: a local Agent. */ agentKind?: "qca"
+    /** The machine the Agent runs on (its owner's engine), when it is one this app runs; "another computer" otherwise. */ machine?: string
+    /** Whether the engine the Agent runs on is connected to the group, as far as this app can tell. Absent: not asked (a list). */ presence?: GroupPresenceState }
   | { kind: "person"; name: string; handle: string; role: "admin" | "member" }
 
 /** What a turn waits for from its Agent's owner: a decision on an approval, or the answer to a question. */
@@ -82,7 +107,15 @@ export function waitWords(seconds: number): string {
   return `${seconds} seconds`
 }
 
+export type GroupPresenceState = "connected" | "offline" | "unknown"
+export const GROUP_PRESENCE_STATES: readonly GroupPresenceState[] = ["connected", "offline", "unknown"]
+
+/** A post this app made through a copy of the group that the home has not logged yet ("waiting for <home machine>"). */
+export interface GroupQueuedPostView { eventId: string; text: string; at: number }
+
 export interface GroupDetailView extends GroupSummaryView {
+  /** Posts waiting for the home, oldest first (always empty while reading through the home). */
+  queued: GroupQueuedPostView[]
   chain: { maxRuns: number; maxRunsPerAgent: number }
   /** Seconds a turn that needs its owner waits before it ends (an engine without the setting: the default). */
   waitSeconds: number
@@ -142,7 +175,8 @@ export type GroupStreamView =
   | { type: "live"; botId: string; groupId: string; frame: GroupLiveView }
   | { type: "state"; botId: string; groupId: string; state: GroupStreamState; closed?: GroupClosedReason; message?: string }
 
-export interface GroupPostView { event: GroupEventView; replayed: boolean }
+/** `queued`: the engine accepted the post into its outbox (the home is away): `event.seq` is 0 and nothing is logged yet; the logged event arrives on the stream with the same `eventId`. */
+export interface GroupPostView { event: GroupEventView; replayed: boolean; queued: boolean }
 export interface GroupHistoryView {
   events: GroupEventView[]
   /** The newest seq the engine has (what a page that is caught up compares with). */
@@ -184,6 +218,40 @@ export const NOT_WAITING_APPROVAL = "This turn is not waiting for an approval."
 export const NOT_WAITING_QUESTION = "This turn is not waiting for an answer."
 export const NOT_MEMBER_TEXT = "That Agent is not in this group."
 
+// ---------------------------------------------------------------- machines and links (phase G2)
+
+/** How the local computer is named in the group dialogs ("Lives on: This computer"). */
+export const THIS_COMPUTER = "This computer"
+/** What an Agent's machine reads when its owner's engine is not one this Flybots runs (a server that was removed). */
+export const OTHER_COMPUTER = "another computer"
+
+/** One machine that runs an engine of this Flybots, as the group dialogs see it. */
+export interface GroupMachineView {
+  botId: string
+  name: string
+  local: boolean
+  /** `ready`: connected and offers group chat. `no_groups`: this engine has no group chat yet (update VoxLoom). */
+  state: "ready" | "not_connected" | "no_groups"
+  /** Whether this engine is tied to the others as one person (the person link): `alone` is the only engine, `failed` says why in `reason`. */
+  link: "linked" | "alone" | "pending" | "failed" | "unsupported"
+  reason?: string
+  /** It can be the home of a group other machines join: it advertises where it can be reached. */
+  canHost: boolean
+  hostReason?: string
+}
+export interface GroupLinksView { machines: GroupMachineView[] }
+
+export const NO_LINK_SUPPORT = "This VoxLoom is too old to link machines. Update VoxLoom (voxloom update), then reconnect."
+export const NO_HOST_ADDRESS = "This VoxLoom does not say where other machines can reach it, so it cannot host a group that other machines join. Flybots gives each engine its collaboration address when it starts it: restart Flybots; on a server, check that openssl exists there and that collaboration is connected."
+/** The honest line of the New group dialog (design: "When the home is away"). */
+export const LIVES_ON_LINE = "Others can post while it is running. If that machine is off, the group stays readable on your other machines and what you post waits there."
+export const LEGACY_GROUP_TEXT = "This group was made before groups could span machines, so Agents of other machines cannot be added to it. Make a new group on the machine you want it to live on."
+export const livesOnText = (machine: string): string => `Lives on ${machine}`
+export const notConnectedText = (machine: string): string => `This group lives on ${machine}, which is not connected`
+/** A post waiting in an engine's outbox. */
+export const waitingForText = (machine: string | null): string => `waiting for ${machine ?? "its home"}`
+export const GROUP_PRESENCE_WORDS: Record<GroupPresenceState, string> = { connected: "connected", offline: "offline", unknown: "unknown" }
+
 /** A turn's `detail` (a Qoder Cloud Agent's reason in words) as shown: one line, bounded, never markup. */
 export function turnDetailText(detail: string | undefined): string | null {
   if (detail === undefined) return null
@@ -221,6 +289,8 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "executor_model_pending": return "could not start: the engine is still loading the new model. Ask again in a moment."
     case "executor_unavailable": return "cannot run right now: VoxLoom's model is not ready. Check Models, then ask again."
     case "agent_unavailable": return "is not available (it may be disabled or deleted)."
+    case "engine_offline": return "is on a machine that is not connected to this group right now (its Flybots is closed, or the connection is down). Start Flybots there or reconnect that machine, then mention it again."
+    case "replica_behind": return "is on a machine whose copy of the group had not caught up yet, so it did not answer. Mention it again in a moment."
     case "not_member": return "is no longer a member of this group."
     case "removed": return "was removed from the group before it could answer."
     case "account_not_connected": return "could not be reached: this account is not connected."

@@ -10,6 +10,7 @@ import type { BotRecord } from "../src/main/settings.ts"
 import { QCA_REASONS } from "../src/shared/groups.ts"
 import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers } from "../src/shared/ipc.ts"
 import { FakeBot, FakeGroupsBackend, groupIdOf, OWNER } from "./fakes.ts"
+const AT = { botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false } } as const
 
 const card = (id: string) => `https://api.qoder.com/api/v1/forward/templates/tmpl_${id}/a2a/agent-card.json?identity_id=idn_${id}`
 const managed: BotRecord = { id: "a2a-1", name: "Qoder helper", managedQca: true, agentUrl: card("one") }
@@ -81,7 +82,7 @@ describe("projection of a Qoder member and of a turn's detail", () => {
       { ref: { kind: "agent", ownerAccountId: OWNER, agentId: "a2a-1" }, agentKind: "qca", handle: "Qoder", displayName: "Qoder", role: "member", via: [], own: false, joinedSeq: 2 },
       { ref: { kind: "agent", ownerAccountId: OWNER, agentId: "a1" }, handle: "Builder", displayName: "Builder", role: "member", via: [], own: false, joinedSeq: 3 },
       { ref: { kind: "human", accountId: OWNER }, agentKind: "qca", handle: "x", displayName: "x", role: "member", via: [], own: false, joinedSeq: 4 },
-    ]), OWNER)!
+    ]), OWNER, AT)!
     expect(view.members.map((m) => (m.kind === "agent" ? m.agentKind ?? "local" : m.kind))).toEqual(["you", "qca", "local", "you"])
     expect(view.members[3]).not.toHaveProperty("agentKind")
   })

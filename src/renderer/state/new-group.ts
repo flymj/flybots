@@ -1,5 +1,5 @@
 // The New group dialog as pure state: which Agents can be picked (and why one cannot), the routing choice, and what Create sends.
-import { GROUP_LIMITS, NOT_OWNER_TEXT, QCA_LINE, QCA_REASONS, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { GROUP_LIMITS, LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, NOT_OWNER_TEXT, QCA_LINE, QCA_REASONS, THIS_COMPUTER, type GroupLinksView, type GroupMachineView, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView } from "../../shared/model.ts"
 
@@ -15,7 +15,51 @@ export interface AgentChoice {
   disabled: string | null
   /** A Qoder Cloud Agent: the row carries the "Qoder" chip and the line "Runs in Qoder's cloud on your Qoder account". */
   qca?: { line: string }
+  /** The machine the Agent runs on, shown as a chip (phase G2: your Agents on every connected machine can be picked). */
+  machine?: string
+  /** The bot of that machine (a hint; absent for a Qoder Agent, which is registered with this computer's engine). */
+  botId?: string
 }
+
+/** The machines a group can live on: from the machine list the main process gave (it knows which can host), else the bots that have group chat. */
+export function machinesFrom(bots: readonly BotView[], links: GroupLinksView | null): GroupMachineView[] {
+  if (links !== null && links.machines.length > 0) return links.machines.filter((machine) => machine.state === "ready")
+  return bots.filter((bot) => bot.kind === "voxloom" && bot.capabilities?.groups === true)
+    .map((bot): GroupMachineView => ({ botId: bot.id, name: bot.server === undefined ? THIS_COMPUTER : bot.name, local: bot.server === undefined, state: "ready", link: "pending", canHost: true }))
+}
+
+/**
+ * YOUR Agents on the machines other than the one the group lives on: each can be picked when that machine is linked to the host and the host can
+ * be reached; otherwise the row says why. Two servers do not reach one another (each is connected to this computer only).
+ */
+export function remoteAgentChoices(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], hostId: string): AgentChoice[] {
+  const host = machines.find((machine) => machine.botId === hostId)
+  const rows: AgentChoice[] = []
+  for (const machine of machines) {
+    if (machine.botId === hostId) continue
+    const why = host === undefined ? "Choose where the group lives first."
+      : !host.canHost ? (host.hostReason ?? NO_HOST_ADDRESS)
+      : !machine.local && !host.local ? `${machine.name} cannot reach a group that lives on ${host.name}: each server is connected to ${THIS_COMPUTER.toLowerCase()} only. Let the group live on ${THIS_COMPUTER.toLowerCase()}, or pick Agents from ${host.name}.`
+      : machine.link !== "linked" ? `${machine.name} is not linked to your other machines${machine.reason === undefined ? " yet" : `: ${machine.reason}`}.` : null
+    for (const agent of agentsOf(machine.botId) ?? []) {
+      rows.push({
+        key: agent.ref, name: agent.name, ...(agent.icon === undefined ? {} : { icon: agent.icon }), machine: machine.name, botId: machine.botId,
+        target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
+        disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : why,
+      })
+    }
+  }
+  return rows
+}
+
+/** A group that lives on a machine needs at least one of that machine's Agents (the Agent that makes it the creator's group there); null when it has one. */
+export function hostAgentProblem(picked: readonly string[], choices: readonly AgentChoice[], hostId: string, hostName: string): string | null {
+  if (picked.length === 0) return null
+  const onHost = picked.some((key) => { const choice = choices.find((item) => item.key === key); return choice !== undefined && (choice.botId === undefined || choice.botId === hostId) })
+  return onHost ? null : `A group that lives on ${hostName} needs at least one of ${hostName}'s Agents. Pick one, or choose another machine to live on.`
+}
+
+export { LEGACY_GROUP_TEXT }
 
 /**
  * The rows of the picker. Your own local Agents on this engine can be picked. A Qoder Cloud Agent this Flybots manages is listed as addable
@@ -23,9 +67,9 @@ export interface AgentChoice {
  * knows, with the precise reason when not); an imported A2A Agent or one someone else owns is shown disabled ("Only its owner can add this Agent").
  * `local`: the group's engine is this computer's own VoxLoom (the Qoder connection is registered there only).
  */
-export function agentChoices(agents: readonly AgentView[], bots: readonly BotView[], engineBotId: string, qca: readonly QcaGroupTargetView[] = [], local = true): AgentChoice[] {
+export function agentChoices(agents: readonly AgentView[], bots: readonly BotView[], engineBotId: string, qca: readonly QcaGroupTargetView[] = [], local = true, machine?: string): AgentChoice[] {
   const rows: AgentChoice[] = agents.map((agent) => ({
-    key: agent.ref, name: agent.name, ...(agent.icon === undefined ? {} : { icon: agent.icon }), target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
+    key: agent.ref, name: agent.name, botId: engineBotId, ...(machine === undefined ? {} : { machine }), ...(agent.icon === undefined ? {} : { icon: agent.icon }), target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
     disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : null,
   }))
   for (const bot of bots) {
@@ -121,4 +165,11 @@ export function groupsAvailability(bot: BotView | null): GroupsAvailability {
   if (bot.capabilities === null) return { kind: "disabled", reason: bot.problem ?? "This engine is not ready yet." }
   if (bot.capabilities.groups !== true) return { kind: "disabled", reason: "This engine has no group chat yet. Update VoxLoom (voxloom update), then reopen this page." }
   return { kind: "enabled" }
+}
+
+/** The "+" of the rail: usable when any engine of the person has group chat; else the reason (the local engine's first). */
+export function groupsAvailable(bots: readonly BotView[]): GroupsAvailability {
+  const voxlooms = bots.filter((bot) => bot.kind === "voxloom")
+  if (voxlooms.some((bot) => bot.capabilities?.groups === true)) return { kind: "enabled" }
+  return groupsAvailability(voxlooms[0] ?? null)
 }

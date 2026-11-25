@@ -9,17 +9,21 @@
 //  - nothing else crosses to the page: projected events and a state word. No token, origin, account id of a person or SDK object.
 //
 // A bot that is not a VoxLoom, or whose engine does not offer `groups`, answers `unsupported` with this app's own sentence.
-import { AgentApiError, type AgentBackend, type GroupEvent, type GroupStreamMessage, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { GROUP_LIMITS, NO_GROUPS, NO_LONGER_WAITING, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
+import { AgentApiError, type AgentBackend, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { GROUP_LIMITS, LEGACY_GROUP_TEXT, NO_GROUPS, NO_LONGER_WAITING, OTHER_COMPUTER, notConnectedText, type GroupPlaceView, type GroupPresenceState, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
 import { EVENT_GROUP, type AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
-import { toGroupDetailView, toGroupWaitingView, toGroupEventView, toGroupLiveView, toGroupSummaryView } from "./project.ts"
+import { GroupLinks } from "./group-links.ts"
+import { toGroupDetailView, toGroupWaitingView, toGroupEventView, toGroupLiveView, toGroupSummaryView, type Own } from "./project.ts"
+import { memorySettingsIo, SettingsStore } from "./settings.ts"
 /** One window's end of the group event channel (the same object as its run sink: it forwards any message to its page). */
 export interface GroupSink { send(channel: string, message: GroupStreamView): boolean }
 
 export interface GroupsOptions {
   registry: Pick<BackendRegistry, "call" | "get" | "has" | "features">
+  /** The machines of this person and the wiring between their engines (person link, group links). Absent: every ready bot is its own machine, and nothing is linked. */
+  links?: GroupLinks
   /** The signed-in account of a bot's engine (its owner), or null while unknown. */
   ownAccount(botId: string): string | null
   /** The engines as the app sees them: a new `generation` (the local key rotates on every engine start) restarts that bot's streams. */
@@ -38,11 +42,12 @@ type GroupsBackend = Required<Pick<AgentBackend, Needed>> & AgentBackend
 const NEEDED: readonly Needed[] = ["listGroups", "createGroup", "getGroup", "updateGroup", "deleteGroup", "addGroupAgents", "removeGroupAgent", "postGroupMessage", "readGroup", "groupEvents"]
 
 interface Entry {
+  /** The bot the stream reads through now: the home when it is connected, else a copy. It changes with the engines; `cursor` does not go back. */
   botId: string
   groupId: string
   sinks: Set<GroupSink>
   abort: AbortController
-  /** The newest seq forwarded: where a restart resumes. */
+  /** The newest seq forwarded: where a restart (on this engine or another) resumes. Events are idempotent by seq, so a switch neither repeats nor drops one. */
   cursor: number
   /** The engine generation the running pump was started for; null while the engine is away (the entry waits). */
   generation: string | null
@@ -51,43 +56,302 @@ interface Entry {
   state: GroupStreamState | null
 }
 
+/** What the app knows of one group across the engines that hold it. */
+interface Placement {
+  /** The bots whose engines hold the group (the home and its copies), in the order of the machines. */
+  holders: string[]
+  /** The bot whose engine is the home, when that is one this app runs. */
+  homeBot: string | null
+  place: GroupPlaceView
+}
+
 const defaultBackoff = (failures: number): number => Math.min(30_000, 1_000 * 2 ** (failures - 1))
 const defaultSchedule = (fn: () => void, ms: number): (() => void) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer) }
-const keyOf = (botId: string, groupId: string): string => `${botId}\0${groupId}`
+const NO_PLACE: GroupPlaceView = { homeBotId: null, homeName: null, viaHome: false, away: true, reason: null, since: null, legacy: false }
+
+/** The engine's own reason for a refused or broken link, in words. */
+function linkReason(state: string | undefined, reason: string | undefined, home: string): string | null {
+  if (state === "unreachable") return `${home} cannot be reached right now. The group stays readable here; what you post waits for it.`
+  if (state === "connecting") return `Connecting to ${home}…`
+  if (state === "not_linked") return `This machine is not linked to ${home} yet. Flybots links it by itself when both are connected.`
+  if (state === "refused") {
+    if (reason === "home_moved") return "The group's home moved. This machine is being pointed at the new home."
+    if (reason === "token_refused" || reason === "removed") return `${home} no longer lets this machine read the group: none of its Agents is a member.`
+    return `${home} refused this machine${reason === undefined ? "" : ` (${reason.replace(/[\u0000-\u001f]/gu, " ").slice(0, 120)})`}.`
+  }
+  return null
+}
 
 export class GroupsService {
   readonly #o: GroupsOptions
+  readonly #links: GroupLinks
   readonly #entries = new Map<string, Entry>()
+  readonly #places = new Map<string, Placement>()
   readonly #wait = new Set<() => void>()
   #stopped = false
 
-  constructor(options: GroupsOptions) { this.#o = options }
+  constructor(options: GroupsOptions) {
+    this.#o = options
+    this.#links = options.links ?? new GroupLinks({
+      registry: options.registry, engines: options.engines, ownAccount: options.ownAccount,
+      machines: () => options.engines().filter((engine) => options.registry.has(engine.botId)).map((engine) => ({ botId: engine.botId, name: engine.botId, local: engine.botId === "voxloom" })),
+      personId: (() => { const store = new SettingsStore(memorySettingsIo()); return { get: () => store.read().personId ?? null, set: (id: string) => { store.update((raw) => { raw.personId = id }) } } })(),
+    })
+  }
 
   /** The `botId/groupId` pairs with a live subscription (tests and diagnostics). */
   get open(): string[] { return [...this.#entries.values()].map((entry) => `${entry.botId}/${entry.groupId}`) }
+  get links(): GroupLinks { return this.#links }
+
+  // ---------------------------------------------------------------- where a group lives
+
+  /** The accounts that are this person across the engines: what "you" means in a group. */
+  #own(botId: string): Own {
+    const accounts = this.#links.ownAccounts()
+    if (accounts.length > 1) return accounts
+    return this.#o.ownAccount(botId)
+  }
+
+  /** The bots that can be asked about groups: connected VoxLoom engines with the capability. */
+  async #groupBots(): Promise<string[]> {
+    const out: string[] = []
+    await Promise.all(this.#links.machines().map(async (machine) => {
+      if (!this.#links.ready(machine.botId) || this.#o.registry.get(machine.botId)?.kind !== "voxloom") return
+      try { if ((await this.#o.registry.features(machine.botId)).groups) out.push(machine.botId) } catch { /* not asked: it will not be listed */ }
+    }))
+    const order = this.#links.machines().map((machine) => machine.botId)
+    return out.sort((a, b) => order.indexOf(a) - order.indexOf(b))
+  }
+
+  /** The place of a group as the page sees it, from the view of the engine it was read through. */
+  #placeOf(view: GroupView, readBot: string): GroupPlaceView {
+    if (view.isHome !== false) {
+      return { homeBotId: readBot, homeName: this.#links.nameOf(readBot), viaHome: true, away: false, reason: null, since: null, legacy: view.settings?.home === null }
+    }
+    const engineId = view.home?.engineId ?? null
+    const homeBot = engineId === null ? undefined : this.#links.botOfEngine(engineId)
+    const name = homeBot === undefined ? null : this.#links.nameOf(homeBot)
+    const reachable = view.home?.reachable === true
+    return {
+      homeBotId: homeBot ?? null, homeName: name, viaHome: false, away: !reachable,
+      reason: reachable ? null : linkReason(view.home?.state, view.home?.reason, name ?? OTHER_COMPUTER) ?? `${name ?? OTHER_COMPUTER} is not connected.`,
+      since: reachable ? null : view.home?.since ?? null, legacy: false,
+    }
+  }
+
+  /**
+   * Every group of the connected engines as ONE row each (de-duplicated by `groupId`): read through the home when it is connected, else
+   * through a copy. The index of where each group lives is rebuilt from the same answers.
+   */
+  async list(): Promise<GroupSummaryView[]> {
+    const bots = await this.#groupBots()
+    if (bots.length === 0) {
+      const voxloom = this.#links.machines().some((machine) => this.#o.registry.get(machine.botId)?.kind === "voxloom")
+      throw new AgentApiError("unsupported", voxloom ? NO_GROUPS : NOT_VOXLOOM_GROUPS, 0)
+    }
+    const answers = await Promise.allSettled(bots.map(async (bot) => ({ bot, rows: await this.#call(bot, (backend) => backend.listGroups()) })))
+    const fulfilled = answers.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []))
+    if (fulfilled.length === 0) throw (answers[0] as PromiseRejectedResult).reason
+    const byGroup = new Map<string, Array<{ bot: string; row: GroupSummary }>>()
+    for (const { bot, rows } of fulfilled) for (const row of rows) { const list = byGroup.get(row.groupId) ?? []; list.push({ bot, row }); byGroup.set(row.groupId, list) }
+    const out: GroupSummaryView[] = []
+    const seen = new Set<string>()
+    for (const [groupId, held] of byGroup) {
+      seen.add(groupId)
+      const home = held.find((item) => item.row.isHome !== false)
+      const chosen = home ?? held[0]!
+      let place: GroupPlaceView
+      if (home !== undefined) place = { homeBotId: home.bot, homeName: this.#links.nameOf(home.bot), viaHome: true, away: false, reason: null, since: null, legacy: false }
+      else {
+        // Only copies are connected: ask one where the home is and whether it answers.
+        const view = await this.#call(chosen.bot, (backend) => backend.getGroup(groupId)).catch(() => null)
+        place = view === null ? { ...NO_PLACE } : this.#placeOf(view, chosen.bot)
+      }
+      this.#places.set(groupId, { holders: held.map((item) => item.bot), homeBot: home?.bot ?? place.homeBotId, place })
+      const view = toGroupSummaryView(chosen.row, this.#own(chosen.bot), { botId: chosen.bot, place })
+      if (view !== null) out.push(view)
+    }
+    // A group no connected engine lists any more is forgotten (its machine is away: it comes back with the machine).
+    for (const groupId of [...this.#places.keys()]) if (!seen.has(groupId)) this.#places.delete(groupId)
+    return out.slice(0, GROUP_LIMITS.groups).sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+  }
+
+  /** The bot a group is read and posted through now: its home when that is connected, else a connected copy. `hint` serves a group the index does not know yet. */
+  async #readBot(groupId: string, hint?: string): Promise<string> {
+    let placement = this.#places.get(groupId)
+    if (placement === undefined) {
+      if (hint !== undefined && this.#links.ready(hint)) return hint
+      await this.list().catch(() => undefined)
+      placement = this.#places.get(groupId)
+    }
+    const bot = placement === undefined ? undefined : this.#routeOf(placement)
+    if (bot === undefined) throw new AgentApiError(placement === undefined ? "not_found" : "unavailable", placement === undefined ? "No such group." : notConnectedText(placement.place.homeName ?? OTHER_COMPUTER), placement === undefined ? 404 : 0)
+    return bot
+  }
+
+  #routeOf(placement: Placement): string | undefined {
+    if (placement.homeBot !== null && this.#links.ready(placement.homeBot)) return placement.homeBot
+    return placement.holders.find((bot) => this.#links.ready(bot))
+  }
+
+  /** Management goes to the home: when it is not connected, the reason says so with the machine's name. */
+  async #homeBot(groupId: string, hint?: string): Promise<string> {
+    let placement = this.#places.get(groupId)
+    if (placement === undefined) { await this.#readBot(groupId, hint).catch(() => undefined); placement = this.#places.get(groupId) }
+    if (placement === undefined) {
+      if (hint !== undefined && this.#links.ready(hint)) return hint
+      throw new AgentApiError("not_found", "No such group.", 404)
+    }
+    if (placement.homeBot !== null && this.#links.ready(placement.homeBot)) return placement.homeBot
+    throw new AgentApiError("unavailable", notConnectedText(placement.place.homeName ?? OTHER_COMPUTER), 0)
+  }
 
   // ---------------------------------------------------------------- calls
 
-  async list(botId: string): Promise<GroupSummaryView[]> {
-    const rows = await this.#call(botId, (backend) => backend.listGroups())
-    const own = this.#o.ownAccount(botId)
-    return rows.slice(0, GROUP_LIMITS.groups).map((row) => toGroupSummaryView(row, own)).filter((row): row is GroupSummaryView => row !== null).sort((a, b) => b.lastActivityAt - a.lastActivityAt)
-  }
-
   async get(botId: string, groupId: string): Promise<GroupDetailView> {
-    return this.#detail(botId, await this.#call(botId, (backend) => backend.getGroup(groupId)))
+    const bot = await this.#readBot(groupId, botId)
+    const view = await this.#call(bot, (backend) => backend.getGroup(groupId))
+    return await this.#detail(bot, view)
   }
 
+  /**
+   * Creates a group that lives on `botId` (its machine), with that machine's Agents; Agents that live on other machines of this person are
+   * then added through the group links. The group exists once the first step is done: a failure of a later step says so.
+   */
   async create(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<GroupDetailView> {
-    this.#ownedBySelf(botId, input.agents)
-    return this.#detail(botId, await this.#call(botId, (backend) => backend.createGroup({ name: input.name.trim(), agents: input.agents, ...(input.routing === undefined ? {} : { routing: input.routing }) })))
+    const { local, remote } = this.#split(botId, input.agents)
+    if (local.length === 0) throw new AgentApiError("invalid_request", `A group that lives on ${this.#links.nameOf(botId)} needs at least one Agent from ${this.#links.nameOf(botId)}. Pick one, or choose another machine to live on.`, 0)
+    // A routing that names an Agent of another machine is set after that Agent has joined.
+    const facilitatorRemote = input.routing?.facilitator !== undefined && !local.some((agent) => sameAgent(agent, input.routing!.facilitator!))
+    const early = input.routing !== undefined && !facilitatorRemote ? input.routing : undefined
+    let view = await this.#call(botId, (backend) => backend.createGroup({ name: input.name.trim(), agents: local, ...(early === undefined ? {} : { routing: early }) }))
+    this.#places.set(view.groupId, { holders: [botId], homeBot: botId, place: this.#placeOf(view, botId) })
+    if (remote.length > 0) {
+      try { view = await this.#links.addRemote(botId, view.groupId, remote) } catch (error) {
+        throw new AgentApiError(error instanceof AgentApiError ? error.code : "unavailable", `The group “${view.name}” was created on ${this.#links.nameOf(botId)}, but its Agents on other machines were not added. ${error instanceof Error ? error.message : ""} Add them again in Members.`, 0)
+      }
+      if (input.routing !== undefined) { const routing = input.routing; view = await this.#call(botId, (backend) => backend.updateGroup(view.groupId, { routing })) }
+    }
+    return await this.#detail(botId, view)
   }
 
   async update(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number }): Promise<GroupDetailView> {
-    return this.#detail(botId, await this.#call(botId, (backend) => backend.updateGroup(groupId, {
+    const home = await this.#homeBot(groupId, botId)
+    return await this.#detail(home, await this.#call(home, (backend) => backend.updateGroup(groupId, {
       ...(patch.name === undefined ? {} : { name: patch.name.trim() }), ...(patch.routing === undefined ? {} : { routing: patch.routing }),
       ...(patch.waitSeconds === undefined ? {} : { settings: { waiting: { ownerTimeoutSeconds: patch.waitSeconds } } }),
     })))
+  }
+
+  async delete(botId: string, groupId: string): Promise<void> {
+    const home = await this.#homeBot(groupId, botId)
+    await this.#call(home, (backend) => backend.deleteGroup(groupId))
+    this.#end(this.#entries.get(groupId), "deleted")
+    this.#places.delete(groupId)
+  }
+
+  /** Agents of the engine the group lives on are added there; Agents of the person's other engines through the group links. */
+  async addAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<GroupDetailView> {
+    const home = await this.#homeBot(groupId, botId)
+    const { local, remote } = this.#split(home, agents)
+    let view: GroupView | null = null
+    if (local.length > 0) view = await this.#call(home, (backend) => backend.addGroupAgents(groupId, local))
+    if (remote.length > 0) {
+      const current = view ?? await this.#call(home, (backend) => backend.getGroup(groupId))
+      if (current.settings?.home === null) throw new AgentApiError("invalid_request", LEGACY_GROUP_TEXT, 0)
+      view = await this.#links.addRemote(home, groupId, remote)
+    }
+    if (view === null) throw new AgentApiError("invalid_request", "Nothing to add.", 0)
+    return await this.#detail(home, view)
+  }
+
+  async removeAgent(botId: string, groupId: string, agent: AgentTarget): Promise<GroupDetailView> {
+    const home = await this.#homeBot(groupId, botId)
+    return await this.#detail(home, await this.#call(home, (backend) => backend.removeGroupAgent(groupId, agent)))
+  }
+
+  /** Moves the group's home to another machine of this person: the old home hands it over, every other engine is pointed at the new one. */
+  async move(groupId: string, to: string): Promise<GroupDetailView> {
+    const from = await this.#homeBot(groupId)
+    if (from === to) throw new AgentApiError("invalid_request", `The group already lives on ${this.#links.nameOf(to)}.`, 0)
+    const view = await this.#links.move(groupId, from, to)
+    await this.list().catch(() => undefined)
+    this.reconcile()
+    return await this.#detail(to, view)
+  }
+
+  /** The home cannot be reached: a connected copy takes the group over after the native confirmation (main/group-links.ts). */
+  async takeover(groupId: string, to: string): Promise<GroupDetailView> {
+    if (!this.#places.has(groupId)) await this.#readBot(groupId).catch(() => undefined)
+    const placement = this.#places.get(groupId)
+    if (placement === undefined) throw new AgentApiError("not_found", "No such group.", 404)
+    if (!placement.holders.includes(to) || !this.#links.ready(to)) throw new AgentApiError("unavailable", `${this.#links.nameOf(to)} does not hold a connected copy of this group.`, 0)
+    const name = (await this.#call(to, (backend) => backend.getGroup(groupId))).name
+    const view = await this.#links.takeover(groupId, to, name)
+    await this.list().catch(() => undefined)
+    this.reconcile()
+    return await this.#detail(to, view)
+  }
+
+  /**
+   * Posts as the owner, through the home when it is connected, else through a copy (the engine queues the post: `queued`). The page names the
+   * Agents it addressed by the refs the member list gave it; they are checked against the group's CURRENT members here, so a stale or invented
+   * ref never reaches the engine as a mention.
+   */
+  async post(botId: string, groupId: string, input: { eventId: string; text: string; mentions: AgentTarget[]; replyTo?: string }): Promise<GroupPostView> {
+    const bot = await this.#readBot(groupId, botId)
+    const result = await this.#call(bot, async (backend) => {
+      if (input.mentions.length > 0) {
+        const group = await backend.getGroup(groupId)
+        const members = (group.members ?? []).flatMap((member) => (member.ref.kind === "agent" ? [{ ownerAccountId: member.ref.ownerAccountId, agentId: member.ref.agentId }] : []))
+        if (input.mentions.some((mention) => !members.some((member) => sameAgent(member, mention)))) throw new AgentApiError("invalid_request", NOT_MEMBER_TEXT, 0)
+      }
+      return await backend.postGroupMessage(groupId, { eventId: input.eventId, text: input.text, ...(input.mentions.length === 0 ? {} : { mentions: input.mentions }), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) })
+    })
+    const event = toGroupEventView(result.event, this.#own(bot))
+    if (event === null) throw new AgentApiError("internal_error", "The engine answered with a message this app cannot read.", 0)
+    return { event, replayed: result.replayed === true, queued: result.pending !== undefined || result.event.seq === 0 }
+  }
+
+  /** Takes back a post that is still waiting for the home (it is in the outbox of the copy it was posted on). */
+  async withdraw(botId: string, groupId: string, eventId: string): Promise<GroupDetailView> {
+    if (!this.#places.has(groupId)) await this.#readBot(groupId, botId).catch(() => undefined)
+    const placement = this.#places.get(groupId)
+    const copies = (placement?.holders ?? [botId]).filter((bot) => bot !== placement?.homeBot && this.#links.ready(bot))
+    for (const bot of copies) {
+      const view = await this.#call(bot, (backend) => backend.getGroup(groupId)).catch(() => null)
+      if (view === null || !(view.pending ?? []).some((post) => post.eventId === eventId)) continue
+      try { await this.#call(bot, (backend) => backend.withdrawGroupPost!(groupId, eventId)) } catch (error) {
+        if (error instanceof AgentApiError && error.code === "already_delivered") throw new AgentApiError("conflict", "It was already delivered to the group, so it cannot be taken back.", 409)
+        if (error instanceof AgentApiError && error.code === "in_flight") throw new AgentApiError("conflict", "It is being delivered right now, so it cannot be taken back. Try again in a moment.", 409)
+        throw error
+      }
+      return await this.get(bot, groupId)
+    }
+    throw new AgentApiError("not_found", "That post is not waiting any more: it was delivered, or taken back already.", 404)
+  }
+
+  async read(botId: string, groupId: string, seq: number): Promise<GroupReadView> {
+    const bot = await this.#readBot(groupId, botId)
+    const result = await this.#call(bot, (backend) => backend.readGroup(groupId, seq))
+    return { readSeq: Number.isSafeInteger(result.readSeq) ? result.readSeq : 0, unread: Number.isSafeInteger(result.unread) && result.unread >= 0 ? result.unread : 0 }
+  }
+
+  /**
+   * A bounded page of the log: the events just before `before`, or after `after`, or (neither) the newest ones. The log has no holes, so a
+   * page is exactly the seqs between two bounds; it is read from the engine's own event stream, and the stream is closed at the bound.
+   */
+  async history(botId: string, groupId: string, input: { after?: number; before?: number; limit?: number }): Promise<GroupHistoryView> {
+    const limit = Math.min(Math.max(input.limit ?? 50, 1), GROUP_LIMITS.page)
+    const bot = await this.#readBot(groupId, botId)
+    return await this.#call(bot, async (backend) => {
+      const head = (await backend.getGroup(groupId)).headSeq
+      let start: number
+      let end: number
+      if (input.before !== undefined) { end = Math.min(input.before - 1, head); start = Math.max(0, end - limit) } else if (input.after !== undefined) { start = Math.min(input.after, head); end = Math.min(head, start + limit) } else { end = head; start = Math.max(0, head - limit) }
+      const events = end > start ? await this.#collect(backend, bot, groupId, start, end) : []
+      return { events, headSeq: head, hasEarlier: (events[0]?.seq ?? start + 1) > 1 }
+    })
   }
 
   // ---------------------------------------------------------------- turns waiting for the owner
@@ -97,29 +361,32 @@ export class GroupsService {
    * id comes from the group's own `waiting` list (owner-scoped) and stays here. A turn that no longer waits is `not_found`, in words.
    */
   async waitingGet(botId: string, groupId: string, agent: AgentTarget, grantSeq: number): Promise<GroupWaitingView> {
-    return await this.#call(botId, async (backend) => {
+    const bot = this.#ownerBot(agent, botId)
+    return await this.#call(bot, async (backend) => {
       const wait = await this.#waitOf(backend, groupId, agent, grantSeq)
-      return await this.#waitingView(botId, wait, await backend.getRun(wait.runId))
+      return await this.#waitingView(bot, wait, await backend.getRun(wait.runId))
     })
   }
 
   /** Decides one approval of a waiting turn through the ordinary run door (`approve`). Only approve or reject: a group run takes no standing approval. */
   async waitingDecide(botId: string, groupId: string, agent: AgentTarget, grantSeq: number, input: { approvalId: string; expectedRevision: number; decision: "approve" | "reject" }): Promise<GroupWaitingView> {
-    return await this.#call(botId, async (backend) => {
+    const bot = this.#ownerBot(agent, botId)
+    return await this.#call(bot, async (backend) => {
       const wait = await this.#waitOf(backend, groupId, agent, grantSeq)
       if (wait.kind !== "approval") throw new AgentApiError("invalid_request", NOT_WAITING_APPROVAL, 0)
       const run = await backend.approve(wait.runId, input.approvalId, { expectedRevision: input.expectedRevision, decision: input.decision })
-      return await this.#waitingView(botId, wait, run)
+      return await this.#waitingView(bot, wait, run)
     })
   }
 
   /** Answers the question of a waiting turn (`reply`). */
   async waitingReply(botId: string, groupId: string, agent: AgentTarget, grantSeq: number, input: { expectedRevision: number; message: string }): Promise<GroupWaitingView> {
-    return await this.#call(botId, async (backend) => {
+    const bot = this.#ownerBot(agent, botId)
+    return await this.#call(bot, async (backend) => {
       const wait = await this.#waitOf(backend, groupId, agent, grantSeq)
       if (wait.kind !== "input") throw new AgentApiError("invalid_request", NOT_WAITING_QUESTION, 0)
       const run = await backend.reply(wait.runId, { expectedRevision: input.expectedRevision, message: input.message })
-      return await this.#waitingView(botId, wait, run)
+      return await this.#waitingView(bot, wait, run)
     })
   }
 
@@ -138,79 +405,30 @@ export class GroupsService {
     return toGroupWaitingView(run, wait, await this.#o.registry.features(botId))
   }
 
-  async delete(botId: string, groupId: string): Promise<void> {
-    await this.#call(botId, (backend) => backend.deleteGroup(groupId))
-    this.#end(this.#entries.get(keyOf(botId, groupId)), "deleted")
-  }
-
-  async addAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<GroupDetailView> {
-    this.#ownedBySelf(botId, agents)
-    return this.#detail(botId, await this.#call(botId, (backend) => backend.addGroupAgents(groupId, agents)))
-  }
-
-  async removeAgent(botId: string, groupId: string, agent: AgentTarget): Promise<GroupDetailView> {
-    return this.#detail(botId, await this.#call(botId, (backend) => backend.removeGroupAgent(groupId, agent)))
-  }
-
-  /**
-   * Posts as the owner. The page names the Agents it addressed by the refs the member list gave it; they are checked against the group's
-   * CURRENT members here, so a stale or invented ref never reaches the engine as a mention.
-   */
-  async post(botId: string, groupId: string, input: { eventId: string; text: string; mentions: AgentTarget[]; replyTo?: string }): Promise<GroupPostView> {
-    const result = await this.#call(botId, async (backend) => {
-      if (input.mentions.length > 0) {
-        const group = await backend.getGroup(groupId)
-        const members = (group.members ?? []).flatMap((member) => (member.ref.kind === "agent" ? [{ ownerAccountId: member.ref.ownerAccountId, agentId: member.ref.agentId }] : []))
-        if (input.mentions.some((mention) => !members.some((member) => sameAgent(member, mention)))) throw new AgentApiError("invalid_request", NOT_MEMBER_TEXT, 0)
-      }
-      return await backend.postGroupMessage(groupId, { eventId: input.eventId, text: input.text, ...(input.mentions.length === 0 ? {} : { mentions: input.mentions }), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) })
-    })
-    const event = toGroupEventView(result.event, this.#o.ownAccount(botId))
-    if (event === null) throw new AgentApiError("internal_error", "The engine answered with a message this app cannot read.", 0)
-    return { event, replayed: result.replayed === true }
-  }
-
-  async read(botId: string, groupId: string, seq: number): Promise<GroupReadView> {
-    const result = await this.#call(botId, (backend) => backend.readGroup(groupId, seq))
-    return { readSeq: Number.isSafeInteger(result.readSeq) ? result.readSeq : 0, unread: Number.isSafeInteger(result.unread) && result.unread >= 0 ? result.unread : 0 }
-  }
-
-  /**
-   * A bounded page of the log: the events just before `before`, or after `after`, or (neither) the newest ones. The log has no holes, so a
-   * page is exactly the seqs between two bounds; it is read from the engine's own event stream, and the stream is closed at the bound.
-   */
-  async history(botId: string, groupId: string, input: { after?: number; before?: number; limit?: number }): Promise<GroupHistoryView> {
-    const limit = Math.min(Math.max(input.limit ?? 50, 1), GROUP_LIMITS.page)
-    return await this.#call(botId, async (backend) => {
-      const head = (await backend.getGroup(groupId)).headSeq
-      let start: number
-      let end: number
-      if (input.before !== undefined) { end = Math.min(input.before - 1, head); start = Math.max(0, end - limit) } else if (input.after !== undefined) { start = Math.min(input.after, head); end = Math.min(head, start + limit) } else { end = head; start = Math.max(0, head - limit) }
-      const events = end > start ? await this.#collect(backend, botId, groupId, start, end) : []
-      return { events, headSeq: head, hasEarlier: (events[0]?.seq ?? start + 1) > 1 }
-    })
-  }
-
   // ---------------------------------------------------------------- live subscriptions
 
-  /** Starts (or restarts) the live subscription of one group for `sink`. `after`: the page's newest seq; absent, the newest events are replayed. */
+  /**
+   * Starts (or restarts) the live subscription of one group for `sink`, through the engine the group is read through now. `after`: the page's
+   * newest seq; absent, the newest events are replayed. The subscription follows the home: it moves to another engine (and back) without
+   * repeating or dropping an event, because the cursor is a seq and the log has no holes.
+   */
   async openGroup(botId: string, groupId: string, sink: GroupSink, after?: number): Promise<void> {
     if (this.#stopped) return
+    const bot = await this.#readBot(groupId, botId)
     // The capability is checked (and the group must exist) before anything is started.
-    const start = await this.#call(botId, async (backend) => { const head = (await backend.getGroup(groupId)).headSeq; return Math.min(after ?? Math.max(0, head - GROUP_LIMITS.tail), head) })
-    const key = keyOf(botId, groupId)
-    const previous = this.#entries.get(key)
+    const start = await this.#call(bot, async (backend) => { const head = (await backend.getGroup(groupId)).headSeq; return Math.min(after ?? Math.max(0, head - GROUP_LIMITS.tail), head) })
+    const previous = this.#entries.get(groupId)
     previous?.abort.abort()
-    const entry: Entry = { botId, groupId, sinks: new Set(previous?.sinks ?? []), abort: new AbortController(), cursor: start, generation: this.#generationOf(botId), ended: false, state: null }
+    const entry: Entry = { botId: bot, groupId, sinks: new Set(previous?.sinks ?? []), abort: new AbortController(), cursor: start, generation: this.#generationOf(bot), ended: false, state: null }
     entry.sinks.add(sink)
-    this.#entries.set(key, entry)
+    this.#entries.set(groupId, entry)
     if (entry.generation === null) { this.#state(entry, "reconnecting", { message: "The engine is not running." }); return }
     void this.#run(entry, entry.abort)
   }
 
   /** The window stops watching this group. */
-  closeGroup(botId: string, groupId: string, sink: GroupSink): void {
-    const entry = this.#entries.get(keyOf(botId, groupId))
+  closeGroup(_botId: string, groupId: string, sink: GroupSink): void {
+    const entry = this.#entries.get(groupId)
     if (entry === undefined) return
     entry.sinks.delete(sink)
     if (entry.sinks.size === 0) this.#drop(entry)
@@ -224,22 +442,39 @@ export class GroupsService {
     }
   }
 
-  /** A bot was removed or its engine will not come back: tell the windows, stop its streams. */
-  stopBot(botId: string): void { for (const entry of [...this.#entries.values()]) if (entry.botId === botId) this.#end(entry, "gone") }
+  /** A bot was removed or its engine will not come back: its streams move to a copy on another engine, or end when there is none. */
+  stopBot(botId: string): void { for (const entry of [...this.#entries.values()]) if (entry.botId === botId && !this.#retarget(entry)) this.#end(entry, "gone") }
 
-  /** Brings the subscriptions in line with the engines: pause one whose engine went, start again after a new key, end one whose bot was removed. */
+  /**
+   * Brings the subscriptions in line with the engines: a stream follows the home when it is connected and a copy when it is not (and goes
+   * back), pauses while no engine holds the group, starts again after a new key, and ends when the bot it reads through was removed and no
+   * other engine holds the group.
+   */
   reconcile(): void {
     if (this.#stopped) return
     for (const entry of [...this.#entries.values()]) {
-      if (!this.#o.registry.has(entry.botId)) { this.#end(entry, "gone"); continue }
-      const generation = this.#generationOf(entry.botId)
-      if (generation === entry.generation) continue
-      entry.abort.abort()
-      entry.generation = generation
-      if (generation === null) { this.#state(entry, "reconnecting", { message: "The engine is not running." }); continue }
-      entry.abort = new AbortController()
-      void this.#run(entry, entry.abort)
+      if (!this.#retarget(entry)) this.#end(entry, "gone")
     }
+  }
+
+  /** Points the entry at the engine it should read through now. False: the bot is gone and nothing else holds the group. */
+  #retarget(entry: Entry): boolean {
+    const placement = this.#places.get(entry.groupId)
+    const desired = placement === undefined ? (this.#o.registry.has(entry.botId) ? entry.botId : undefined) : this.#routeOf(placement)
+    if (desired === undefined) {
+      if (!this.#o.registry.has(entry.botId)) return false
+      if (entry.generation !== null) { entry.abort.abort(); entry.generation = null; this.#state(entry, "reconnecting", { message: placement === undefined ? "The engine is not running." : notConnectedText(placement.place.homeName ?? OTHER_COMPUTER) }) }
+      return true
+    }
+    const generation = this.#generationOf(desired)
+    if (desired === entry.botId && generation === entry.generation) return true
+    entry.abort.abort()
+    entry.botId = desired
+    entry.generation = generation
+    if (generation === null) { this.#state(entry, "reconnecting", { message: "The engine is not running." }); return true }
+    entry.abort = new AbortController()
+    void this.#run(entry, entry.abort)
+    return true
   }
 
   /** The app is quitting. */
@@ -264,16 +499,59 @@ export class GroupsService {
     })
   }
 
-  #detail(botId: string, view: GroupView): GroupDetailView {
-    const detail = toGroupDetailView(view, this.#o.ownAccount(botId))
-    if (detail === null) throw new AgentApiError("internal_error", "The engine answered with a group this app cannot read.", 0)
-    return detail
+  /** The Agents of `agents` that live on `host`'s engine, and the rest with the machine each lives on. An Agent of an account no machine runs is refused. */
+  #split(host: string, agents: readonly AgentTarget[]): { local: AgentTarget[]; remote: Array<{ bot: string; agent: AgentTarget }> } {
+    const local: AgentTarget[] = []
+    const remote: Array<{ bot: string; agent: AgentTarget }> = []
+    for (const agent of agents) {
+      const bot = this.#links.botOfAccount(agent.ownerAccountId) ?? (this.#o.ownAccount(host) === agent.ownerAccountId ? host : undefined)
+      if (bot === undefined) throw new AgentApiError("not_granted", `${NOT_OWNER_TEXT}: ask its owner to add it from their own account.`, 0)
+      if (bot === host) local.push(agent)
+      else remote.push({ bot, agent })
+    }
+    return { local, remote }
   }
 
-  /** Only the owner's own Agents can be added; an imported Agent is refused here in the app's words, and by the engine regardless. */
-  #ownedBySelf(botId: string, agents: readonly AgentTarget[]): void {
-    const own = this.#o.ownAccount(botId)
-    if (own !== null && agents.some((agent) => agent.ownerAccountId !== own)) throw new AgentApiError("not_granted", `${NOT_OWNER_TEXT}: ask its owner to add it from their own account.`, 0)
+  /** The bot whose engine runs an Agent (its owner's account), else the hint. */
+  #ownerBot(agent: AgentTarget, hint: string): string { return this.#links.botOfAccount(agent.ownerAccountId) ?? hint }
+
+  /**
+   * The detail the page sees: the engine's view projected, the place of the group, the Agents' machines and presence, and the turns waiting
+   * for the owner on every engine of the person (an Agent on another machine parks its turn there).
+   */
+  async #detail(bot: string, view: GroupView): Promise<GroupDetailView> {
+    const place = this.#placeOf(view, bot)
+    const detail = toGroupDetailView(view, this.#own(bot), { botId: bot, place })
+    if (detail === null) throw new AgentApiError("internal_error", "The engine answered with a group this app cannot read.", 0)
+    const placement = this.#places.get(detail.groupId)
+    const others = (placement?.holders ?? []).filter((holder) => holder !== bot && this.#links.ready(holder))
+    const waiting = [...detail.waiting]
+    for (const other of others) {
+      const raw = await this.#call(other, (backend) => backend.getGroup(detail.groupId)).catch(() => null)
+      const projected = raw === null ? null : toGroupDetailView(raw, this.#own(other), { botId: other, place })
+      for (const wait of projected?.waiting ?? []) if (!waiting.some((known) => known.grantSeq === wait.grantSeq && sameAgent(known.agent, wait.agent))) waiting.push(wait)
+    }
+    const members = detail.members.map((member) => {
+      if (member.kind !== "agent") return member
+      const owner = this.#links.botOfAccount(member.agent.ownerAccountId)
+      return { ...member, machine: owner === undefined ? OTHER_COMPUTER : this.#links.nameOf(owner), presence: this.#presenceOf(view, bot, owner) }
+    })
+    return { ...detail, members, waiting: waiting.slice(0, GROUP_LIMITS.members) }
+  }
+
+  /**
+   * Whether the engine an Agent runs on is connected to the group, as far as this app can tell: the engine it reads through is connected;
+   * an engine this app runs that is not connected is offline; another is what the home (or, from a copy, what the home last said through it)
+   * reports, and `unknown` when the app only sees a copy whose own link is down.
+   */
+  #presenceOf(view: GroupView, readBot: string, ownerBot: string | undefined): GroupPresenceState {
+    if (ownerBot === undefined) return "unknown"
+    if (ownerBot === readBot) return "connected"
+    if (!this.#links.ready(ownerBot)) return "offline"
+    const engineId = this.#links.engineIdOf(ownerBot)
+    if (view.isHome === false && view.home?.engineId === engineId) return view.home?.reachable === true ? "connected" : "unknown"
+    const state = view.presence?.engines.find((engine) => engine.engineId === engineId)?.state
+    return state === "connected" || state === "offline" ? state : "unknown"
   }
 
   /** The logged events with `start < seq <= end`, read from the engine's stream and projected. */
@@ -281,7 +559,7 @@ export class GroupsService {
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), this.#o.historyTimeoutMs ?? 15_000)
     const events: GroupEventView[] = []
-    const own = this.#o.ownAccount(botId)
+    const own = this.#own(botId)
     try {
       for await (const frame of backend.groupEvents(groupId, { after: start, signal: abort.signal })) {
         if (!isLogged(frame)) continue
@@ -300,22 +578,26 @@ export class GroupsService {
     const { signal } = abort
     let failures = 0
     while (!signal.aborted && !entry.ended) {
-      const bot = this.#o.registry.get(entry.botId)
-      if (bot === undefined) { this.#end(entry, "gone"); return }
+      const botId = entry.botId
+      const bot = this.#o.registry.get(botId)
+      if (bot === undefined) { if (!this.#retarget(entry)) this.#end(entry, "gone"); return }
       try {
         const backend = await bot.backend()
         if (signal.aborted) return
-        if (backend.groupEvents === undefined) { this.#end(entry, "failed", NO_GROUPS); return }
+        if (backend.groupEvents === undefined || backend.getGroup === undefined) { this.#end(entry, "failed", NO_GROUPS); return }
+        // A copy that is behind what was already shown waits to catch up: nothing is shown twice, and nothing is skipped.
+        if ((await backend.getGroup(entry.groupId)).headSeq < entry.cursor) throw new BehindError()
         for await (const frame of backend.groupEvents(entry.groupId, { after: entry.cursor, signal })) {
           if (signal.aborted) return
           failures = 0
-          this.#frame(entry, frame)
+          this.#frame(entry, botId, frame)
           if (entry.ended) return
         }
         if (entry.ended) return
       } catch (error) {
         if (signal.aborted) return
-        if (error instanceof AgentApiError && error.code === "unauthorized") await bot.refreshCredential().catch(() => false)
+        if (error instanceof BehindError) this.#state(entry, "reconnecting", { message: "This copy of the group is catching up." })
+        else if (error instanceof AgentApiError && error.code === "unauthorized") await bot.refreshCredential().catch(() => false)
         else if (error instanceof AgentApiError && error.status >= 400 && error.status < 500) {
           // A final verdict of the engine (an unknown group, a cursor ahead of the log, no right to read it): it will not change by asking again.
           this.#end(entry, error.status === 404 ? "gone" : "failed", error.status === 404 ? undefined : error.message)
@@ -329,8 +611,8 @@ export class GroupsService {
     }
   }
 
-  #frame(entry: Entry, frame: GroupStreamMessage): void {
-    const own = this.#o.ownAccount(entry.botId)
+  #frame(entry: Entry, botId: string, frame: GroupStreamMessage): void {
+    const own = this.#own(botId)
     if (frame.type === "ready") { this.#state(entry, "live"); return }
     if (isLogged(frame)) {
       if (frame.seq <= entry.cursor) return
@@ -359,7 +641,7 @@ export class GroupsService {
   #drop(entry: Entry): void {
     entry.ended = true
     entry.abort.abort()
-    if (this.#entries.get(keyOf(entry.botId, entry.groupId)) === entry) this.#entries.delete(keyOf(entry.botId, entry.groupId))
+    if (this.#entries.get(entry.groupId) === entry) this.#entries.delete(entry.groupId)
   }
 
   /** The group's stream is over for a reason the page should know. */
@@ -378,6 +660,9 @@ export class GroupsService {
     })
   }
 }
+
+/** A copy of the group that has not reached the seq already shown (a switch of engine): wait, do not show a gap or a repeat. */
+class BehindError extends Error {}
 
 /** A logged event (it has an id and a seq); a live frame has neither. */
 function isLogged(frame: GroupStreamMessage): frame is GroupEvent {

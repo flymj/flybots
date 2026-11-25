@@ -122,8 +122,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "status": return { ...state, status: action.status }
     case "bots": {
       const keep = state.selectedBotId !== null && action.bots.some((bot) => bot.id === state.selectedBotId)
-      const gone = state.bots.filter((bot) => !action.bots.some((candidate) => candidate.id === bot.id))
-      const next = { ...state, bots: action.bots, groups: gone.reduce((groups, bot) => groupsReducer(groups, { type: "forget_bot", botId: bot.id }), state.groups) }
+      const next = { ...state, bots: action.bots }
       return keep ? next : switchBot(next, (action.bots.find((bot) => bot.kind === "voxloom") ?? action.bots[0])?.id ?? "")
     }
     case "show_view": {
@@ -203,8 +202,9 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "onboarding": return { ...state, onboarding: action.conversations }
     case "groups": return { ...state, groups: groupsReducer(state.groups, action.action) }
     case "select_group": {
-      const opened = switchBot(state, action.botId)
-      const row = opened.groups.lists[action.botId]?.rows.find((candidate) => candidate.groupId === action.groupId)
+      // Groups belong to the person: choosing one does not change the selected bot (the Agents rail stays as it is).
+      const opened = state
+      const row = opened.groups.list.rows.find((candidate) => candidate.groupId === action.groupId)
       const selected = { ...opened.groups, selected: action.groupId }
       return { ...opened, view: "chat", groups: row === undefined ? selected : groupsReducer(selected, { type: "read", botId: action.botId, groupId: action.groupId, readSeq: row.headSeq, unread: 0 }) }
     }
@@ -256,12 +256,18 @@ export const unreadAgentsOf = (state: AppState): ReadonlySet<string> => new Set(
 /** Whether the selected bot has a conversation list to ask for (a bot with no shared session does not). */
 export const listsConversations = (bot: BotView | null): boolean => bot?.capabilities?.conversations === true
 
-/** The selected group (its bot is the selected bot), as the list knows it. */
+/** The selected group as the list knows it. Groups belong to the person: nothing here depends on which bot is selected. */
 export const selectedGroup = (state: AppState): GroupSummaryView | null =>
-  state.selectedBotId === null || state.groups.selected === null ? null : state.groups.lists[state.selectedBotId]?.rows.find((row) => row.groupId === state.groups.selected) ?? null
+  state.groups.selected === null ? null : state.groups.list.rows.find((row) => row.groupId === state.groups.selected) ?? null
 export const selectedGroupDetail = (state: AppState): GroupDetailView | undefined =>
-  state.selectedBotId === null || state.groups.selected === null ? undefined : state.groups.details[groupKey(state.selectedBotId, state.groups.selected)]
+  state.groups.selected === null ? undefined : state.groups.details[groupKey("", state.groups.selected)]
 export const selectedTimeline = (state: AppState): GroupTimeline | undefined =>
-  state.selectedBotId === null || state.groups.selected === null ? undefined : state.groups.timelines[groupKey(state.selectedBotId, state.groups.selected)]
+  state.groups.selected === null ? undefined : state.groups.timelines[groupKey("", state.groups.selected)]
+/** The bot a call about the selected group names: where the app last read it (a hint; the main process routes by group id). */
+export const selectedGroupBot = (state: AppState): string | null => {
+  const groupId = state.groups.selected
+  if (groupId === null) return null
+  return state.groups.details[groupKey("", groupId)]?.botId ?? state.groups.list.rows.find((row) => row.groupId === groupId)?.botId ?? state.selectedBotId
+}
 /** A group is what the chat view shows (the Agent's conversation, header controls and approval dock do not apply). */
 export const showsGroup = (state: AppState): boolean => state.view === "chat" && state.groups.selected !== null
