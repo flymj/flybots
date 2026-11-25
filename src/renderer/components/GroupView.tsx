@@ -17,7 +17,7 @@ import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
 import { InviteDialog } from "./InviteDialog.tsx"
 import { GroupDraftDock, useGroupDrafts } from "./GroupDraftRow.tsx"
-import { LINK_CLOSED_WORDS } from "../../shared/group-people.ts"
+import { LINK_CLOSED_WORDS, pinSelfConfirmReason } from "../../shared/group-people.ts"
 import { GroupWaitingDock } from "./GroupWaitingDock.tsx"
 import { useGroupWaiting } from "../hooks/use-group-waiting.ts"
 import { useGroupMemory } from "../hooks/use-group-memory.ts"
@@ -71,12 +71,12 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const place = view?.place
   const groupMemory = useGroupMemory(detail?.botId ?? botId, detail?.groupId ?? null, showMembers)
   // Only the turns of YOUR Agents wait for you: in a group with other people the others' waits are words in the timeline, never a dock. A held draft has its own row.
-  const isMineAgent = (agent: AgentTarget): boolean => detail?.members.find((member) => member.kind === "agent" && sameAgent(member.agent, agent))?.mine !== false
+  const isMineAgent = (agent: AgentTarget): boolean => detail?.members.some((member) => member.kind === "agent" && sameAgent(member.agent, agent) && member.mine === false) !== true
   const mineWaits = tl.waits.filter((wait) => isMineAgent(wait.agent))
   const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, mineWaits.filter((wait) => wait.kind !== "draft"))
   const drafts = useGroupDrafts(detail?.botId ?? botId, summary?.groupId ?? detail?.groupId ?? null, mineWaits.filter((wait) => wait.kind === "draft"), nameOf)
   const [showInvite, setShowInvite] = useState(false)
-  const peopleSupported = (bots ?? []).find((bot) => bot.id === detail?.botId)?.capabilities.groupInvitations === true
+  const peopleSupported = (bots ?? []).find((bot) => bot.id === detail?.botId)?.capabilities?.groupInvitations === true
   const closed = detail?.people?.closed ?? null
   const memory = detail?.memory
   const pinning = async (pinId: string, call: (() => Promise<IpcError | null>) | undefined, panel: boolean): Promise<void> => {
@@ -89,7 +89,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
     if (error !== null) { if (panel) setPinPanelError(engineWords(error.message)); else setPinErrors((errors) => ({ ...errors, [pinId]: engineWords(error.message) })) }
   }
   const pinActions: PinActions | undefined = memory?.supported === true ? {
-    statusOf: (pinId) => pinStatusOf(tl, detail, pinId), busy: pinBusy, errors: pinErrors,
+    statusOf: (pinId) => pinStatusOf(tl, detail, pinId), confirmBlocked: (proposer) => (detail === undefined ? null : pinSelfConfirmReason(detail, proposer)), busy: pinBusy, errors: pinErrors,
     decide: (pinId, decision) => { void pinning(pinId, api.decidePin === undefined ? undefined : () => api.decidePin!(pinId, decision), false) },
   } : undefined
   // ---- files and pictures (phase G4): attach (button, paste, drop), the files of messages, the lightbox

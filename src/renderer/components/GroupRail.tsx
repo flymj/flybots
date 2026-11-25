@@ -15,6 +15,8 @@ interface Props {
   onNew(): void
   /** "Join with an invitation…" (groups with other people). */
   onJoin?(): void
+  /** Replies of your Agents held for you, by group id (a badge on a group that is not open). */
+  held?: Readonly<Record<string, number>>
 }
 
 /** "12", "99+": a count that fits the rail. */
@@ -24,7 +26,7 @@ export const countLabel = (n: number): string => (n > 99 ? "99+" : String(n))
  * The Groups section of the rail, under Agents: the person's groups (one row each, whichever engine they live on), each with its unread
  * count and, for a group that lives on a server, the machine; and the + that opens New group (disabled, with the reason, where no engine can do groups).
  */
-export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin }: Props) {
+export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin, held = {} }: Props) {
   const availability = groupsAvailable(bots)
   const [menu, setMenu] = useState(false)
   const joinable = bots.some((bot) => bot.capabilities?.groupInvitations === true)
@@ -55,6 +57,7 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
                 <span className="agent-name">{row.name}</span>
                 {machine !== null && <span className="chip group-machine">{machine}</span>}
                 {row.place.away && <span className="chip group-away" aria-label="home is away">away</span>}
+                {!selected && (held[row.groupId] ?? 0) > 0 && <span className="badge group-draft-badge" aria-label={`${held[row.groupId]} drafted ${held[row.groupId] === 1 ? "reply" : "replies"} waiting for you`} title="A reply of your Agent is waiting for your approval">draft</span>}
                 {unread > 0 && <span className="badge group-unread" aria-label={`${unread} unread`}>{countLabel(unread)}</span>}
               </button>
             </li>

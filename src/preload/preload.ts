@@ -122,6 +122,7 @@ const api: FlybotsApi = {
   groupAgentControls: (botId, groupId, agent) => call(CHANNELS.groupsControlsGet, { botId, groupId, agent }),
   setGroupAgentControls: (botId, groupId, agent, controls) => call(CHANNELS.groupsControlsSet, { botId, groupId, agent, controls }),
   groupDrafts: (botId, groupId, agent) => call(CHANNELS.groupsDraftsList, { botId, groupId, agent }),
+  heldGroupDrafts: () => call(CHANNELS.groupsDraftsHeld),
   decideGroupDraft: (botId, groupId, agent, grantSeq, decision) => call(CHANNELS.groupsDraftsDecide, { botId, groupId, agent, grantSeq, decision }),
   getGroup: (botId, groupId) => call(CHANNELS.groupsGet, { botId, groupId }),
   createGroup: (botId, input) => call(CHANNELS.groupsCreate, { botId, ...input }),

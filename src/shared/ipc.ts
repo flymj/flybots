@@ -213,6 +213,8 @@ export const CHANNELS = {
   groupsControlsSet: "flybots:groups.controls.set",
   groupsDraftsList: "flybots:groups.drafts.list",
   groupsDraftsDecide: "flybots:groups.drafts.decide",
+  /** How many replies of YOUR Agents are held for you, per group (for the badge on a group row while it is not open). */
+  groupsDraftsHeld: "flybots:groups.drafts.held",
   /** Group memory (phase G3): confirm or reject an Agent's pin proposal, remove a pin; the group's memory policy and YOUR Agents' per-group settings; forget what an Agent learnt in a group (a native confirmation when its promoted entries go too). */
   groupsPinsDecide: "flybots:groups.pins.decide",
   groupsPinsRemove: "flybots:groups.pins.remove",
@@ -492,6 +494,7 @@ export interface Payloads {
   [CHANNELS.groupsControlsSet]: { botId: string; groupId: string; agent: AgentTarget; controls: AgentControlsView }
   [CHANNELS.groupsDraftsList]: { botId: string; groupId: string; agent: AgentTarget }
   [CHANNELS.groupsDraftsDecide]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number; decision: "approve" | "reject" }
+  [CHANNELS.groupsDraftsHeld]: undefined
   /** Confirms or rejects an Agent's pin proposal (a person's decision; it goes to the group's home). */
   [CHANNELS.groupsPinsDecide]: { botId: string; groupId: string; pinId: string; decision: "confirm" | "reject" }
   [CHANNELS.groupsPinsRemove]: { botId: string; groupId: string; pinId: string }
@@ -644,6 +647,7 @@ export interface Responses {
   [CHANNELS.groupsControlsSet]: AgentControlsState
   [CHANNELS.groupsDraftsList]: GroupDraftView[]
   [CHANNELS.groupsDraftsDecide]: { state: "approved" | "rejected" }
+  [CHANNELS.groupsDraftsHeld]: Record<string, number>
   [CHANNELS.groupsPinsDecide]: GroupDetailView
   [CHANNELS.groupsPinsRemove]: GroupDetailView
   [CHANNELS.groupsMemoryGet]: GroupMemoryOverview
@@ -716,7 +720,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
   [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
   [CHANNELS.groupsPeople]: MAIN, [CHANNELS.groupsPeopleRole]: MAIN, [CHANNELS.groupsPeopleRemove]: MAIN, [CHANNELS.groupsLeave]: MAIN, [CHANNELS.groupsMyAgentsAdd]: MAIN, [CHANNELS.groupsMyAgentsRemove]: MAIN,
-  [CHANNELS.groupsControlsGet]: MAIN, [CHANNELS.groupsControlsSet]: MAIN, [CHANNELS.groupsDraftsList]: MAIN, [CHANNELS.groupsDraftsDecide]: MAIN,
+  [CHANNELS.groupsControlsGet]: MAIN, [CHANNELS.groupsControlsSet]: MAIN, [CHANNELS.groupsDraftsList]: MAIN, [CHANNELS.groupsDraftsDecide]: MAIN, [CHANNELS.groupsDraftsHeld]: MAIN,
   // Group memory: the chat window's, like the group itself; the quick-ask window never reads or decides what an Agent keeps from groups.
   [CHANNELS.groupsPinsDecide]: MAIN, [CHANNELS.groupsPinsRemove]: MAIN, [CHANNELS.groupsMemoryGet]: MAIN, [CHANNELS.groupsMemorySet]: MAIN, [CHANNELS.groupsMemoryForget]: MAIN,
   [CHANNELS.dreamReportGet]: MAIN, [CHANNELS.dreamReportDecide]: MAIN, [CHANNELS.memoryShareableSet]: MAIN,
@@ -1448,6 +1452,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
     return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), controls: { reply: c.reply, muted: c.muted, dailyRuns: budget(c.dailyRuns, "dailyRuns"), dailyRunsFromOthers: budget(c.dailyRunsFromOthers, "dailyRunsFromOthers"), files: c.files } }
   },
+  [CHANNELS.groupsDraftsHeld]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.drafts.held takes no payload"); return undefined },
   [CHANNELS.groupsDraftsList]: (raw) => { const r = record(raw, "groups.drafts.list", ["botId", "groupId", "agent"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent") } },
   [CHANNELS.groupsDraftsDecide]: (raw) => {
     const r = record(raw, "groups.drafts.decide", ["botId", "groupId", "agent", "grantSeq", "decision"])
@@ -1675,6 +1680,7 @@ export interface FlybotsApi {
   groupAgentControls(botId: string, groupId: string, agent: AgentTarget): Promise<Result<AgentControlsState>>
   setGroupAgentControls(botId: string, groupId: string, agent: AgentTarget, controls: AgentControlsView): Promise<Result<AgentControlsState>>
   groupDrafts(botId: string, groupId: string, agent: AgentTarget): Promise<Result<GroupDraftView[]>>
+  heldGroupDrafts(): Promise<Result<Record<string, number>>>
   decideGroupDraft(botId: string, groupId: string, agent: AgentTarget, grantSeq: number, decision: "approve" | "reject"): Promise<Result<{ state: "approved" | "rejected" }>>
   getGroup(botId: string, groupId: string): Promise<Result<GroupDetailView>>
   createGroup(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>

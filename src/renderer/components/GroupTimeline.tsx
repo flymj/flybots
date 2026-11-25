@@ -93,7 +93,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
             if (pins === undefined) return null
             const status = pins.statusOf(item.pinId)
             return status.state === "pending"
-              ? <PinProposalRow key={item.seq} pinId={item.pinId} agentName={nameOf(item.proposer)} text={item.text} sources={item.sources} busy={pins.busy.has(item.pinId)} error={pins.errors[item.pinId]} onDecide={pins.decide} />
+              ? <PinProposalRow key={item.seq} pinId={item.pinId} agentName={nameOf(item.proposer)} text={item.text} sources={item.sources} busy={pins.busy.has(item.pinId)} error={pins.errors[item.pinId]} onDecide={pins.decide} confirmBlock={pins.confirmBlocked?.(item.proposer) ?? null} />
               : <PinTrace key={item.seq} agentName={nameOf(item.proposer)} text={item.text} status={status} />
           }
           if (item.redacted === true) return (timeline.items[index - 1] as { redacted?: true } | undefined)?.redacted === true ? null : <p key={item.seq} className="group-notice group-redacted" role="note" data-seq={item.seq}>{PRE_JOIN_WORDS}</p>

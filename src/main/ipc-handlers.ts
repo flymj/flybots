@@ -881,6 +881,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.groupsControlsGet]: handler(CHANNELS.groupsControlsGet, ({ botId, groupId, agent }) => people().controls(botId, groupId, agent)),
     [CHANNELS.groupsControlsSet]: handler(CHANNELS.groupsControlsSet, ({ botId, groupId, agent, controls }) => people().setControls(botId, groupId, agent, controls)),
     [CHANNELS.groupsDraftsList]: handler(CHANNELS.groupsDraftsList, ({ botId, groupId, agent }) => people().drafts(botId, groupId, agent)),
+    [CHANNELS.groupsDraftsHeld]: handler(CHANNELS.groupsDraftsHeld, async () => people().heldDrafts()),
     [CHANNELS.groupsDraftsDecide]: handler(CHANNELS.groupsDraftsDecide, ({ botId, groupId, agent, grantSeq, decision }) => people().decideDraft(botId, groupId, agent, grantSeq, decision)),
     [CHANNELS.groupsWaitingGet]: handler(CHANNELS.groupsWaitingGet, ({ botId, groupId, agent, grantSeq }) => groups().waitingGet(botId, groupId, agent, grantSeq)),
     [CHANNELS.groupsWaitingDecide]: handler(CHANNELS.groupsWaitingDecide, ({ botId, groupId, agent, grantSeq, ...decision }) => groups().waitingDecide(botId, groupId, agent, grantSeq, decision)),

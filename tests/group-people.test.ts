@@ -185,3 +185,16 @@ describe("people, controls, drafts", () => {
     expect(await service.decideDraft("voxloom", G, agent, 7, "approve")).toEqual({ state: "approved" })
   })
 })
+
+describe("held drafts per group", () => {
+  test("counts the drafts the engine reports as waiting on each group; groups without any are absent", async () => {
+    const { service } = setup()
+    const withDraft = { groupId: "G0000000000000000000000002", botId: "voxloom", waiting: [{ kind: "draft", grantSeq: 1 }, { kind: "approval", grantSeq: 2 }] }
+    const without = { groupId: "G0000000000000000000000003", botId: "voxloom", waiting: [{ kind: "approval", grantSeq: 1 }] }
+    const people = new (service.constructor as new (o: unknown) => typeof service)({
+      registry: { features: async () => ({ groupInvitations: true }), call: async () => undefined }, links: {}, clipboard: { readText: async () => "" }, localBotId: "voxloom",
+      groups: { list: async () => [withDraft, without], groupRaw: async (_b: string, id: string) => (id === withDraft.groupId ? withDraft : without) },
+    })
+    expect(await people.heldDrafts()).toEqual({ [withDraft.groupId]: 1 })
+  })
+})

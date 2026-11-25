@@ -1,3 +1,4 @@
+import { QUIET_WORDS, useQuiet } from "../hooks/use-quiet.ts"
 import { Picture } from "./Attachments.tsx"
 import { useEffect, useMemo, useRef, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView, ApprovalDecision, RunImageView } from "../../shared/model.ts"
@@ -119,7 +120,9 @@ function TurnBody({ notices, blocks, interrupted, ...controls }: TurnControlsPro
   const { turn, agentName, agentIcon } = controls
   const timeline = groupTimeline(timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status), interrupted)
   const showPhase = !interrupted && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
-  const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}</p> : null
+  // A working run that sends nothing for a minute says so (presentation only; Stop is the composer's).
+  const quiet = useQuiet(`${turn.lastReadSeq ?? 0}|${turn.phase ?? ""}|${turn.status}|${blocks.length}`, showPhase)
+  const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}{quiet && <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span>}</p> : null
   // The phase line joins the Agent's last message when that message ends the timeline, so a working run stays one message.
   const phaseJoins = phase !== null && timeline.at(-1)?.kind === "agent"
   return (
