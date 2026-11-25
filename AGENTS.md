@@ -38,7 +38,16 @@ model, the IPC surface or how credentials are held.
   member engine passes through main-process memory only (never logged, never returned to the page, never in settings); the page sees machine names, booleans and
   sentences, never an engine id, key, origin or certificate pin. A forced takeover of a group's home needs the native confirmation (`confirmTakeover`), which the page cannot give.
 - Files never pass through the page: bundle export/import and every other file read or write happen in the main process
-  behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes.
+  behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes. One narrow, explicit exception
+  (group files and images, `src/main/blob-handles.ts`, `docs/design/2026-11-25-group-chat.md` section 5): the page may DISPLAY an
+  attachment's pixels through a read-only, handle-addressed image protocol (`flybots-blob://<handle>`) served by the main
+  process; it still never gets a path and cannot read the bytes back. The handle is minted by the main process for one window
+  and revoked when that window closes; the scheme serves only `png | jpeg | webp | gif` as the bytes sniff (never SVG, HTML or
+  anything else), with `nosniff`, for exactly `flybots-blob://<handle>` and nothing that is a path. It is named in the chat
+  window's CSP `img-src` and nowhere else (quick ask and the secure window keep `img-src 'none'`). Choosing, dropping (the
+  preload resolves a dropped `File` with `webUtils.getPathForFile` and hands the path to the main process; the page gets a
+  handle), pasting (the main process reads the clipboard image when asked), hashing, uploading, saving and opening all stay in
+  the main process, and Open asks a native confirmation first.
 - `vendor/voxloom-agent-client/` is a verbatim copy of VoxLoom's
   `sdk/agent-client`. Never edit it; run `bun scripts/sync-agent-client.ts`
   and commit the result. The freshness test fails when the copy drifts from a

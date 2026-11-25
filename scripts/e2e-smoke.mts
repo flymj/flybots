@@ -79,6 +79,22 @@ async function openView(page: Page, label: string): Promise<void> {
   await menu.locator("nav.views button", { hasText: label }).click()
 }
 
+/**
+ * What a page can load as a picture or fetch, probed from inside it: the CSP must let it draw from `flybots-blob:` and nothing else (no data:, blob:, http, file),
+ * and no fetch may reach any origin or file (connect-src 'none'). Returns "allowed" or "blocked" per probe.
+ */
+async function probeLoads(page: Page): Promise<Record<string, string>> {
+  return await page.evaluate(async () => {
+    const picture = (src: string): Promise<string> => new Promise((done) => { const image = new Image(); const timer = setTimeout(() => done("blocked"), 4000); image.onload = () => { clearTimeout(timer); done("allowed") }; image.onerror = () => { clearTimeout(timer); done("blocked") }; image.src = src })
+    const fetched = (url: string): Promise<string> => fetch(url).then(() => "allowed", () => "blocked")
+    const dot = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    return {
+      pictureData: await picture(dot), pictureHttp: await picture("http://127.0.0.1:9/x.png"), pictureFile: await picture("file:///etc/hostname"), pictureBlobUrl: await picture(URL.createObjectURL(new Blob([new Uint8Array([1])], { type: "image/png" }))),
+      fetchHttp: await fetched("http://127.0.0.1:9/"), fetchFile: await fetched("file:///etc/passwd"), fetchBlobScheme: await fetched("flybots-blob://" + "A".repeat(22)),
+    }
+  })
+}
+
 function check(condition: boolean, what: string): void {
   if (!condition) throw new Error(`FAILED: ${what}`)
   console.log(`ok: ${what}`)
@@ -115,6 +131,10 @@ async function caseReal(): Promise<void> {
     check(isolation.require === "undefined" && isolation.process === "undefined", "renderer has no require/process (no Node integration)")
     check(isolation.fetch === "blocked", "renderer fetch is blocked by the CSP")
     check(isolation.csp.includes("default-src 'none'") && !isolation.csp.includes("unsafe-inline"), "strict CSP is in force")
+    // Phase G4: the chat window's CSP names exactly one scheme, in img-src, and the page still cannot fetch an origin or read a file.
+    check(isolation.csp.includes("img-src flybots-blob:;") && isolation.csp.split("flybots-blob").length === 2 && isolation.csp.includes("connect-src 'none'") && !/(?<![-\w])(?:data|blob|https?|file):/u.test(isolation.csp), `the chat window's CSP adds only flybots-blob: to img-src (${isolation.csp})`)
+    const loads = await probeLoads(page)
+    check(Object.entries(loads).every(([, answer]) => answer === "blocked"), `the chat window cannot draw a data:, blob:, http or file picture, nor fetch an origin, a file or the picture scheme (${JSON.stringify(loads)})`)
     // Every member is a method, and a method with origin, token or key in its name must be on the reviewed list (scripts/e2e-bridge.mts).
     check(bridgeProblems(members).length === 0, `the bridge exposes no origin, token or key: only methods, and none with those words in its name beyond the reviewed ones (${bridgeProblems(members).join("; ") || members.length + " methods"})`)
 
@@ -170,6 +190,10 @@ async function caseReal(): Promise<void> {
     check(qIsolation.require === "undefined" && qIsolation.process === "undefined", "quick ask: no require/process")
     check(qIsolation.fetch === "blocked", "quick ask: fetch is blocked by the CSP")
     check(qIsolation.csp.includes("default-src 'none'") && !qIsolation.csp.includes("unsafe-inline"), "quick ask: strict CSP")
+    check(qIsolation.csp.includes("img-src 'none'") && !qIsolation.csp.includes("flybots-blob"), "quick ask: no pictures at all (img-src 'none', no flybots-blob)")
+    check(Object.entries(await probeLoads(quick)).every(([, answer]) => answer === "blocked"), "quick ask cannot load any picture or fetch anything")
+    const quickFiles = await quick.evaluate(async () => { const f = (window as any).flybots; return { choose: await f.attachChoose("group:" + "g".repeat(26)), save: await f.saveAttachment("a".repeat(22)), list: await f.attachList("run:conv-1234567890") } })
+    check([quickFiles.choose, quickFiles.save, quickFiles.list].every((answer) => answer.error?.code === "not_granted"), "quick ask may not attach, save or list files")
     check(bridgeProblems(qMembers).length === 0, `quick ask: the bridge exposes no origin, token or key (${bridgeProblems(qMembers).join("; ") || qMembers.length + " methods"})`)
     const refused = await quick.evaluate(async () => ({
       add: await (window as any).flybots.addBot({ name: "x", agentUrl: "https://example.com/a" }),
@@ -413,6 +437,7 @@ async function caseReal(): Promise<void> {
       fetch: await fetch("http://127.0.0.1:9/").then(() => "allowed", () => "blocked"),
     }))
     check(surface.require === "undefined" && surface.fetch === "blocked" && surface.csp.includes("default-src 'none'"), "the secure window has no Node, no network and the strict CSP")
+    check(surface.csp.includes("img-src 'none'") && Object.values(await probeLoads(secure)).every((answer) => answer === "blocked"), "the secure window draws no pictures")
     check(surface.chat.ok === false && surface.chat.error?.code === "not_granted", "the secure window cannot call the chat window's channels")
     check(surface.text.includes("Local test") && !surface.text.includes("Assistant"), "the secure window shows the Change's own facts and no chat content")
     const chatCannot = await page.evaluate(async () => (await (window as unknown as { flybots: { secureSubmit(id: string, v: Record<string, string>): Promise<{ ok: boolean; error?: { code: string } }> } }).flybots.secureSubmit("a".repeat(32), { apiKey: "x" })))

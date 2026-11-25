@@ -841,3 +841,96 @@ gates and the owner's decision. This is the desktop side. Design: `2026-11-25-gr
   `tests/account-events.test.ts` (the `pins` and `dream` hints), and `tests/integration-group-memory.test.ts` against a real `voxloom up` at the vendored commit (see the report of the change for what
   ran). **Not verified:** the native `confirmForget` dialog under Electron, the cards in a real window beyond `scripts/e2e-smoke.mts`, pins and the Dream across two machines (the engine routes are
   covered by fakes and by VoxLoom's own tests), the nightly clock (the test plays the scheduler with `dream_now`), a real model's choice to note or pin.
+
+## Implementation notes (group chat G4: files and images)
+
+Engine side (VoxLoom `226bc2d9`, SDK 1.4.21, `docs/group-files-client-wiring.md` there): capabilities `groupFiles` (blobs in groups: upload, ranges, `file.removed`, limits and usage, an Agent's
+`group_share` behind the owner's approval) and `runImages` (`POST /runs` with `images`). This is the desktop side. Design: `2026-11-25-group-chat.md` sections 5 and 7. `AGENTS.md` carries the one
+amendment to "Files never pass through the page" this needs: the page may DISPLAY an attachment's pixels through a read-only, handle-addressed image protocol served by the main process; it still
+never gets a path and cannot read the bytes back.
+
+- **Capabilities and words.** `Features.groupFiles` / `runImages` and the same two `BotCapabilities`. A group on an engine without `groupFiles` shows no Attach button (a note says why, through
+  `engineWords`: "Update VoxLoom (`voxloom update`)" for a system engine, "install the latest Flybots" for a bundled one) and Members, Files says so; an Agent's conversation on an engine without
+  `runImages` shows a disabled Attach button whose tooltip says why. The calls answer `unsupported` in the same words.
+- **Handles and the image protocol** (`main/blob-handles.ts`, Electron-free; `main.ts` registers the scheme before ready with `{ secure: true }` and passes each request to `serveBlob`). A handle is
+  128 random bits (`base64url`, 22 characters) minted for ONE window (the window's run/group sink is the owner) and means nothing to any other; the same attachment of the same message is the same handle for
+  a window. A handle maps either to a group blob (`botId`, `groupId`, `sha256`, name, size, type from the event, message seq) or to bytes held in memory (an inline thumbnail, a staged picture's preview;
+  only if they sniff as a picture; 64 MiB per window, the oldest go first). Handles are revoked when the window closes or reloads, and a removed file's handles answer 410. `serveBlob` takes GET and HEAD for
+  exactly `flybots-blob://<handle>` (a path, a query, a fragment, a traversal, another scheme, a guessed token: 404 and nothing fetched), serves only `png | jpeg | webp | gif` as the BYTES sniff (an engine or
+  an event that calls an SVG a PNG gets 415; the event's own type must also be a picture), at most 40 MiB (413 beyond; "Save as…" is the way for the rest), with `X-Content-Type-Options: nosniff`,
+  `Cache-Control: private, no-store`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cross-Origin-Resource-Policy: same-origin`. Full pictures stream from the engine through
+  `getGroupBlob` of the engine the group is read through NOW (`GroupsService.routeRead`: home, else a copy, so a moved home needs no new handle), into an in-memory LRU of 64 MiB (a removed file leaves it).
+  There is no disk cache: a closed window leaves nothing behind. Inline thumbnails are drawn through the same protocol (the CSP allows no `data:`); the event's `thumb` never reaches the page.
+- **What the page is given of an attachment** (`shared/attachments.ts`, `main/project-files.ts`): `{ handle, thumbHandle?, name, mediaType, typeWords, size, kind, width?, height?, private? }`. The hash never
+  crosses. The projection is a whitelist (hash 64 hex, name one printable line of at most 255, type a media-type token, only the four picture types are `kind: image`, a thumbnail only if it is a real
+  WebP of at most 48 KiB, at most 10 per message). The raw part (hash, thumbnail bytes) lives on the projected event as NON-ENUMERABLE properties, and `localizeEvent` turns it into this window's handles at
+  every exit (the live stream per window, `groups.history`, `groups.post`): a path that forgets to localize loses the attachments instead of leaking them (a structured clone drops them; tested).
+  `file.removed { sha256, messageSeq }` becomes `{ type: "file.removed", messageSeq, handle? }` (the handle this window holds for it) and marks every window's handle removed.
+- **Staging** (`main/attachments.ts`, `Attachments`, Electron-free with injected native parts). `Attach…` is a native multi-select dialog in main; a drop is a real drop whose `File`s the PRELOAD resolves with
+  `webUtils.getPathForFile` (the one place a path is learnt; the page can only pass `File`s, and the channel validates absolute single-line paths); a paste (`onPaste` sees a picture on the clipboard, prevents
+  the default and asks main) is read by main from the clipboard when asked (`clipboard.read()`, Electron 45's asynchronous API) and kept in memory as a PNG. The page gets `{ handle, name, size, kind, typeWords,
+  previewHandle?, private }`. A chosen or dropped file is NOT copied: it is read at send time from where it is (a changed file is refused by the engine's hash check). Bounds: 10 per composer, a pasted picture
+  at most 32 MiB and 96 MiB of pasted pictures per window, files at most 100 MiB (the engine's own maximum: the group's limit is checked at send time against `GET /groups/:id` -> `files`), a staged file
+  expires after 2 hours; dropped on send (once the post is accepted), remove, conversation switch (`useStaging` removes what is still in the composer), window close or reload, expiry. Kind is what the
+  bytes are (a text file called `photo.png` is a file; SVG is a file). Empty files, folders, missing or unreadable files are problems in words, not errors.
+- **Sending** (`Attachments.prepareGroup`, called by the `groups.post` handler): routes to the engine the post goes through, reads the group's `files` limits and `fileUsage`, makes every file ready (picture
+  bytes; metadata; thumbnail; SHA-256, streamed from the file) and checks them against the limit and quota BEFORE anything is sent (a refusal leaves nothing half done), then uploads each in resumable ranges
+  of 2 MiB (`headGroupBlob` first: held = nothing to send, partial = continue from `received`; `putGroupBlob` with `Content-Range`; `offset_mismatch` continues from `details.received`; a bounded number of
+  puts), with a progress event per file (`flybots:attach.progress { handle, sent, total }`, at most one per 100 ms and always the last) and posts `attachments: [{ sha256, name, thumb?, private? }]` (only
+  those keys), with an empty text allowed. A post the engine refuses is worded (`wordRefusal`); the staged files stay for a retry (the pending post keeps their handles). On a copy of the group the post is
+  `202 pending` and the engine sends the files to the home first (a queued post shows its files). Refusals come with their numbers ("This file is 31.2 MB; this group allows 25 MB per file. Send a smaller
+  file, or ask a group admin to raise the limit in Members, Files."; "This group holds 980 MB of 1 GB of files; adding 31.2 MB would go over..."; hash mismatch, thumbnail refused, blob missing, removed, expired).
+- **Thumbnails: what this Electron (45.2.1) can do.** `nativeImage` can decode, resize and encode PNG and JPEG (`toPNG`, `toJPEG`, `toBitmap`, `toDataURL`) and has NO WebP encoder, and the engine wants
+  its inline thumbnails as WebP. What does encode WebP is Chromium itself (`OffscreenCanvas.convertToBlob({ type: "image/webp", quality })`), so `main/electron-image-codec.ts` runs a hidden, sandboxed
+  window (no preload, no Node, no network, a blank page under `default-src 'none'`, created on demand, destroyed after a minute of rest, one call at a time, 30 s each) that decodes (honouring the Exif
+  orientation), scales down (never up) and encodes; the picture is therefore decoded by Chromium inside the renderer sandbox, not in the main process. The core asks for a thumbnail by attempts from
+  640 px at quality 0.8 down to 120 px at 0.4 and keeps the first WebP that is a real RIFF/WEBP of at most 48 KiB and 1,024 px a side (checked here, not trusted); an image whose thumbnail cannot be made
+  (undecodable, over budget, a picture over 24 MiB which is not handed to the window) is sent WITHOUT one and drawn from the file itself. The same codec makes the 256 px preview of a staged chip.
+- **Metadata** (`main/attachment-bytes.ts`; setting "Remove location and camera data from images", on by default, `settings.json` `stripImageMetadata`, Settings, Pictures and files). Applies to JPEG and PNG
+  only and is NOT a re-encode: the containers are rewritten and every pixel byte stays exactly as it was (a JPEG loses APP1 (Exif, XMP), APP13 (IPTC), the other APPn except JFIF (APP0), the ICC profile
+  (APP2) and Adobe's colour flag (APP14), and comments; a PNG loses `tEXt`, `zTXt`, `iTXt`, `eXIf`, `tIME`). A picture with no such data is sent as it is. The one exception: a photo whose Exif orientation is
+  not upright cannot lose its Exif without showing sideways, so that photo (and only that) is re-encoded by the codec (JPEG at quality 0.95, which is lossy; PNG lossless) with the rotation applied; if the
+  codec cannot do it the send is REFUSED ("Could not remove location and camera data from <name>... turn off the setting or choose another picture"), never sent with its metadata. Animated GIF, WebP (animated
+  or not), an animated PNG (APNG) and every non-picture file are left untouched, and the setting says so. The hash is of what is sent. Deviation from the brief: it said "re-encoding through nativeImage";
+  container surgery is lossless for every case but the rotated one and needs no decoder.
+- **Viewing.** Pictures in bubbles are a grid of 1 to 4 thumbnails (1: the picture at its proportions up to 360 px; 2 side by side; 3: one tall and two stacked; 4: a square; more than four: four tiles and "+N"
+  on the last), a tile opens the lightbox (a modal dialog inside the page, Escape or a click outside closes it, `Save as…` and `Close`, the full picture fetched on that click through the protocol). Other files
+  are chips: name, type in words, size, `Save as…`, `Open`, `Remove file` (two-step) for the poster and for an admin; a private file says "private". A removed file is a placeholder ("File removed: <name>"), and
+  a message that lost a file this window holds no handle for says "A file was removed from this message." An Agent's shared file is an attachment like any other, under its text.
+- **Save and Open.** `attach.save`: native save dialog in main, download in ranges of 4 MiB (`getGroupBlob` with `Range`; a broken piece is retried from where it stopped, three times), SHA-256 checked against
+  the name the blob has ("The downloaded file does not match..." and nothing kept), written beside the target as a `.part` file (0600) and linked into place (never over a file the dialog did not confirm; a
+  file that appeared meanwhile is refused) or renamed over one the dialog confirmed. `attach.open`: the same download into a per-app temporary folder (mode 0700, removed at start, at quit and on any failure), THEN
+  a native confirmation naming the file, its type and size ("Open “notes.txt” with the app your system uses for it?"; programs and scripts, decided by the extension AND by the first bytes (PE, ELF, Mach-O, `#!`),
+  get a stronger one: "Open a file that can run code", button "Open anyway", with what it means), then `shell.openPath`. Never automatic; a decline leaves no copy.
+- **Removal.** `attach.removeFile { handle }` -> `removeGroupFile(groupId, messageSeq, sha256)` through the engine the group is read through (the engine decides who may); `state: "pending"` on a member
+  engine says the removal waits for the home. A message still waiting for its home (seq 0) cannot have its file removed yet. The note says what the engine says: other computers delete their copy when they
+  next sync; a copy someone already saved stays with them. The timeline shows the placeholder from the log's `file.removed`.
+- **Private flag.** A per-file checkbox in a group's composer ("Agents must not learn from this file") -> `private: true`. It is not offered in an Agent's own conversation.
+- **Group files settings.** `GroupDetailView.files { supported, maxFileBytes, quotaBytes, retention, usedBytes, blobs }` from the engine's `files` and `fileUsage`. Members, Files: a usage bar (`role=progressbar`)
+  with "256 MB of 1 GB used by 12 files this computer holds", the largest file (5/10/25/50/100 MB), the space (100 MB to 10 GB) and the retention (forever / 90 days / 30 days) for an admin (the engine decides;
+  disabled with the reason while the home is away; a member reads them). `groups.update` takes `files` within the engine's bounds (validated again here).
+- **An Agent's share approval.** `group_share` parks the turn as `turn.waiting` with an ordinary run approval (`serverId voxloom-group`, `tool share_file`, level high) which the waiting dock already shows; the
+  card now reads "<Agent> wants to share notes.txt (12 KB) from its files with this group." (from the approval's own summary, whose file name and size it parses; a summary it cannot read keeps the generic
+  line), says everyone in the group can then see it, and offers no standing approval (none applies).
+- **Ordinary conversations.** When the engine reports `runImages`, the composer takes pictures only (the same staging; attach, paste, drop on the conversation view). `runs.start` takes `images: [handle]` (at
+  most 8, the chat window only), main reads them, applies the metadata rule, bounds them (8 MiB each, 20 MiB in all, PNG/JPEG/WebP/GIF as the bytes sniff) and sends `images: [{ name, mediaType,
+  contentBase64 }]`; nothing but names and preview handles comes back. The user's bubble shows the pictures (their previews stay for the session; the engine does not return pictures). After a reload the
+  turn is named again from `runImageNames` in `settings.json` (names only, at most 300 runs, safe to lose): a preview where this window still holds it, else `[image: name]` with a quiet line saying why.
+  A model without vision is `invalid_request` with `details.toolCode: model_no_vision`, worded "This Agent's model cannot see images. Pick a model with vision, or send text."; the pictures stay staged.
+  Pictures cannot go with a steer or a reply to a running turn (a notice says so). Files other than pictures in an ordinary conversation are out of scope.
+- **IPC / CSP.** New chat-window channels `attach.choose | paste | drop | remove | list | private | clear | save | open | removeFile` (quick ask and the secure window are refused every one), the event
+  `flybots:attach.progress`, and extensions of `groups.post` (`attachments: [handle]`, text may be empty), `runs.start` (`images: [handle]`), `groups.update` (`files`), `settings.update`
+  (`stripImageMetadata`). Payloads take scopes (`group:<id>` | `run:<conversation>`) and handles only, strict validators, no extra fields. CSP: `src/renderer/index.html` `img-src 'none'` -> `img-src flybots-blob:`
+  and nothing else changed; the quick-ask and secure pages keep `img-src 'none'` (`tests/shell.test.ts` pins the difference to exactly that word; `scripts/e2e-smoke.mts` now also probes, from inside each page,
+  that no `data:`, `blob:`, http or `file:` picture loads and no fetch reaches an origin, a file or the scheme).
+- **Deviations.** (1) Container surgery instead of a re-encode for metadata (above). (2) The full-size cache is memory only. (3) A drop is resolved by the preload at the moment of the drop; main cannot tell a
+  genuine drop from a compromised page calling the same bridge method, but the page can only hand `File` objects to `webUtils.getPathForFile` (which answers only for real files) and the main process only
+  stages what it can read as a regular file and shows the page nothing but handles. (4) Names of run pictures are kept in `settings.json` so history can say "[image: name]" after a restart.
+- **Verified:** `tests/attachment-bytes.test.ts` (sniffing, sizes, animation, lossless metadata removal), `tests/attachments.test.ts` (staging lifecycle and bounds, hashing, the thumbnail budget with an injected codec,
+  chunked and resumed uploads, progress coalescing, `offset_mismatch`, limits and quota in words, run images, save/open/remove incl. the confirmation and the executable warning), `tests/blob-protocol.test.ts` (the
+  handler: known handles only, picture types only, nosniff, per-window, revoked, no traversal, SVG refused), `tests/attachments-ipc.test.ts`, `tests/project-files.test.ts`, `tests/attachments-handlers.test.ts`,
+  `tests/attachments-ui.test.tsx`, `tests/run-images-ui.test.tsx`, `tests/shell.test.ts` (CSP), `tests/integration-group-files.test.ts` against a real `voxloom up` at the vendored commit, and
+  `scripts/e2e-files.mts` (real Electron, the real engine, the real UI: a native-dialog choose, a real CDP drop, a paste from the clipboard, the hidden codec's WebP thumbnails, the protocol in the page, the
+  lightbox, Save as, Open and its confirmation, Remove file, Members, Files, a run with a picture). **Not verified:** the native dialogs themselves (stubbed as the smoke script does), an OS file-manager drag (CDP
+  stands in), macOS and Windows (clipboard image, `webUtils`, the opener), a model that really sees (the engine accepts the run; the model here is a dead URL or the scripted endpoint), a file over 100 MiB end to end
+  (ranges are tested against a fake engine at small sizes), two machines (a copy of the group fetching from the home is the engine's, covered by VoxLoom's tests), `Open` of a real program.

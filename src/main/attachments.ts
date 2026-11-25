@@ -538,7 +538,7 @@ export class Attachments {
     }).catch((error: unknown) => { throw this.#goneOr(error) })
     this.handles.markRemoved(entry.groupId, entry.sha256, entry.messageSeq)
     this.cache.delete(cacheKey(entry.groupId, entry.sha256))
-    return { state: result.state, note: result.state === "pending" ? "The removal is waiting for the group's home; the file disappears when it is delivered." : "The file was removed from the group. Other computers delete their copy when they next sync; a copy someone already saved stays with them." }
+    return { state: result.state, note: result.state === "pending" ? "The removal is waiting for the group's home; the file disappears when it is delivered." : "File removed. Other computers delete their copy when they next sync." }
   }
 }
 
