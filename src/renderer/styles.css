@@ -384,3 +384,59 @@ span.header-icon { border: 1px solid transparent; }
 .engine-features { list-style: none; margin: 8px 0 0; padding: 0; columns: 2; font-size: 13px; }
 .engine-features li { padding: 2px 0; break-inside: avoid; }
 .engine-features li.engine-feature-missing { color: var(--warn); }
+
+/* ---- group chat: the rail section, the group view, the mention list and the members panel */
+.rail-groups { border-top: none; }
+.rail-groups .group-list { max-height: 30vh; overflow-y: auto; }
+.group-glyph { display: inline-grid; place-items: center; flex: none; min-width: 23px; height: 23px; padding: 0 4px; border-radius: 7px; background: var(--user); color: var(--muted); font-size: 12px; font-weight: 600; line-height: 1; }
+.row.group-row { min-height: 34px; }
+.group-row .agent-name { flex: 1; min-width: 0; }
+.badge.group-unread { margin-left: auto; flex: none; background: var(--busy); }
+.group-owner-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 6px 8px; background: var(--panel); border-radius: 8px; font-size: 13px; }
+.choice.group-agent { align-items: center; }
+.choice.group-agent.disabled { opacity: .7; }
+.choice.group-agent > span { min-width: 0; overflow-wrap: anywhere; }
+
+.group-view { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.group-header { flex: none; flex-wrap: nowrap; gap: 10px; min-width: 0; }
+.group-header .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-header .header-glyph { height: 23px; }
+.group-avatars { display: inline-flex; gap: 3px; flex: none; }
+.group-avatars .agent-avatar { width: 20px; }
+.group-routing { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.group-members-toggle { flex: none; margin-left: auto; white-space: nowrap; }
+.group-note { margin: 6px 24px 0; }
+.group-chat { min-height: 0; }
+.group-timeline { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+.group-msg { margin: 0; }
+.group-you { align-self: flex-end; max-width: 85%; display: flex; flex-direction: column; align-items: flex-end; }
+.group-you .bubble.user { margin: 0; max-width: 100%; }
+.group-you.pending .bubble.user { opacity: .65; }
+.group-you.failed .bubble.user { border: 1px dashed var(--warn); opacity: 1; }
+.group-state { margin: 2px 4px 0; font-size: 12px; text-align: right; }
+.group-author { display: block; margin: 0 2px 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.group-author time { font-weight: 400; }
+.group-msg .agent-message-content > .bubble { max-width: 68ch; }
+.bubble.agent.streaming { border-style: dashed; }
+.group-thinking { margin: 4px 2px; }
+.group-outcome, .group-notice { margin: 0; text-align: center; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.group-outcome.failed, .group-outcome.unavailable { color: var(--warn); }
+.group-earlier { margin: 0; text-align: center; }
+.group-empty { margin: 48px 12px; }
+.group-composer { position: relative; }
+.mention-list { position: absolute; left: 24px; bottom: 100%; z-index: 7; min-width: 200px; max-width: min(360px, calc(100% - 48px)); max-height: 240px; overflow-y: auto; margin: 0 0 2px; padding: 4px; list-style: none; background: var(--agent); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+.mention-list li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-list li > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.mention-list li.active, .mention-list li:hover { background: var(--user); }
+.group-members { position: absolute; top: 46px; right: 12px; z-index: 6; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 58px); overflow-y: auto; margin: 0; padding: 12px 14px; box-shadow: 0 8px 30px rgba(0, 0, 0, .25); }
+.group-members-head { display: flex; align-items: center; justify-content: space-between; }
+.group-members h2 { margin: 0; font-size: 16px; }
+.group-rename { display: flex; align-items: flex-end; gap: 8px; }
+.group-rename .field { flex: 1; min-width: 0; }
+.member-list { list-style: none; margin: 4px 0 8px; padding: 0; }
+.member-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
+.member-row + .member-row { border-top: 1px solid var(--line); }
+.member-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.group-members .card-title { margin-top: 12px; }
+.group-delete { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+button.danger-quiet { color: var(--bad); background: none; border-color: transparent; }

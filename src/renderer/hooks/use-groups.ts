@@ -1,0 +1,221 @@
+// The effects of group chat: reading the group lists (on start, on a hint, on focus, as a slow safety net), the live subscription of the
+// selected group, the read marker while it is looked at, and the calls the group view and the dialogs make. The state is in
+// state/groups.ts; which window may call what, and what is checked, is decided in the main process.
+import { useCallback, useEffect, useRef } from "react"
+import { GROUP_LIMITS, type GroupDetailView, type GroupRoutingView, type GroupStreamView } from "../../shared/groups.ts"
+import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
+import { engineReady, type AppStatus, type IpcError } from "../../shared/model.ts"
+import { agentPollMs } from "../state/account-refresh.ts"
+import type { AppAction, AppState } from "../state/app-state.ts"
+import { groupKey, groupReadsForHint, timelineHasEarlier } from "../state/groups.ts"
+
+const READ_DEBOUNCE_MS = 400
+const DETAIL_DEBOUNCE_MS = 200
+
+export interface UseGroupsOptions {
+  state: AppState
+  status: AppStatus | null
+  dispatch(action: AppAction): void
+  /** The window shows the chat view and is being looked at. */
+  watching: boolean
+}
+
+export type Outcome<T> = { ok: true; value: T } | { ok: false; error: IpcError }
+
+export function useGroups({ state, status, dispatch, watching }: UseGroupsOptions) {
+  const latest = useRef(state)
+  latest.current = state
+  const statusRef = useRef(status)
+  statusRef.current = status
+  const send = useCallback((action: AppAction) => dispatch(action), [dispatch])
+
+  const groupBots = state.bots.filter((bot) => bot.kind === "voxloom" && bot.capabilities?.groups === true && engineReady(status, bot.id))
+  const botsKey = groupBots.map((bot) => bot.id).join("\0")
+  const accountEvents = groupBots.some((bot) => bot.capabilities?.accountEvents === true)
+
+  // ---- the lists
+  const reads = useRef(new Map<string, number>())
+  const readList = useCallback(async (botId: string) => {
+    const generation = (reads.current.get(botId) ?? 0) + 1
+    reads.current.set(botId, generation)
+    send({ type: "groups", action: { type: "list_loading", botId } })
+    const result = await window.flybots.listGroups(botId)
+    if (reads.current.get(botId) !== generation) return
+    if (result.ok) send({ type: "groups", action: { type: "list", botId, rows: result.value } })
+    else if (result.error.code === "unsupported") send({ type: "groups", action: { type: "list_unsupported", botId } })
+    else send({ type: "groups", action: { type: "list_failed", botId, error: result.error } })
+  }, [send])
+  const readListRef = useRef(readList)
+  readListRef.current = readList
+
+  useEffect(() => {
+    const ids = botsKey === "" ? [] : botsKey.split("\0")
+    if (ids.length === 0) return
+    for (const id of ids) void readListRef.current(id)
+    const refresh = (): void => { if (!document.hidden) for (const id of ids) void readListRef.current(id) }
+    const timer = setInterval(refresh, agentPollMs(accountEvents ? { accountEvents: true } : null))
+    window.addEventListener("focus", refresh)
+    return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
+  }, [botsKey, accountEvents])
+
+  // ---- the selected group: its detail, and its live subscription
+  const readDetail = useCallback(async (botId: string, groupId: string): Promise<GroupDetailView | null> => {
+    const result = await window.flybots.getGroup(botId, groupId)
+    if (result.ok) { send({ type: "groups", action: { type: "detail", botId, detail: result.value } }); return result.value }
+    send({ type: "groups", action: { type: "detail_failed", botId, groupId, error: result.error } })
+    if (result.error.code === "not_found") { send({ type: "groups", action: { type: "forget", botId, groupId } }); void readListRef.current(botId) }
+    return null
+  }, [send])
+  const detailTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const refreshDetailSoon = useCallback((botId: string, groupId: string) => {
+    if (detailTimer.current !== null) clearTimeout(detailTimer.current)
+    detailTimer.current = setTimeout(() => { detailTimer.current = null; void readDetail(botId, groupId) }, DETAIL_DEBOUNCE_MS)
+  }, [readDetail])
+  useEffect(() => () => { if (detailTimer.current !== null) clearTimeout(detailTimer.current) }, [])
+
+  /** What the main process sends for the groups this window has open: events into the timeline, the state of the stream, and a reread when the members or settings changed. */
+  useEffect(() => window.flybots.onGroupEvent((message: GroupStreamView) => {
+    const { botId, groupId } = message
+    if (message.type === "event") {
+      send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "events", events: [message.event] } } })
+      const t = message.event.type
+      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed") refreshDetailSoon(botId, groupId)
+    } else if (message.type === "live") {
+      send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "live", frame: message.frame } } })
+    } else {
+      send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "stream", state: message.state, closed: message.closed, message: message.message } } })
+      if (message.state === "closed" && (message.closed === "deleted" || message.closed === "gone")) { send({ type: "groups", action: { type: "forget", botId, groupId } }); void readListRef.current(botId) }
+    }
+  }), [send, refreshDetailSoon])
+
+  const botId = state.selectedBotId
+  const groupId = state.groups.selected
+  const bot = state.bots.find((candidate) => candidate.id === botId)
+  const canOpen = botId !== null && groupId !== null && bot?.kind === "voxloom" && bot.capabilities?.groups === true && engineReady(status, botId)
+  useEffect(() => {
+    if (!canOpen || botId === null || groupId === null) return
+    let live = true
+    void (async () => {
+      const detail = await readDetail(botId, groupId)
+      if (!live || detail === null) return
+      const known = latest.current.groups.timelines[groupKey(botId, groupId)]
+      const tailStart = Math.max(0, detail.headSeq - GROUP_LIMITS.tail)
+      // What the window already holds is continued; if it is older than what a new subscription replays, it starts again (a gap is never shown as a log).
+      if (known !== undefined && known.applied > 0 && known.applied < tailStart) send({ type: "groups", action: { type: "reset_timeline", botId, groupId } })
+      const after = known !== undefined && known.applied >= tailStart ? known.applied : tailStart
+      send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "seed_turns", turns: detail.activeTurns } } })
+      const opened = await window.flybots.openGroup(botId, groupId, after)
+      if (!live) return
+      if (!opened.ok) send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "stream", state: "closed", closed: "failed", message: opened.error.message } } })
+      else if (detail.headSeq === 0) send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "events", events: [] } } })
+    })()
+    return () => { live = false; void window.flybots.closeGroup(botId, groupId) }
+  }, [canOpen, botId, groupId, readDetail, send])
+
+  // ---- the read marker: advanced while the group is looked at
+  const readSent = useRef(new Map<string, number>())
+  const timeline = botId !== null && groupId !== null ? state.groups.timelines[groupKey(botId, groupId)] : undefined
+  const applied = timeline?.applied ?? 0
+  useEffect(() => {
+    if (!watching || botId === null || groupId === null || applied === 0) return
+    const key = groupKey(botId, groupId)
+    const advance = (): void => {
+      if (document.hidden || !document.hasFocus() || (readSent.current.get(key) ?? 0) >= applied) return
+      readSent.current.set(key, applied)
+      void window.flybots.readGroup(botId, groupId, applied).then((result) => { if (result.ok) send({ type: "groups", action: { type: "read", botId, groupId, readSeq: result.value.readSeq, unread: result.value.unread } }) })
+    }
+    const timer = setTimeout(advance, READ_DEBOUNCE_MS)
+    window.addEventListener("focus", advance)
+    return () => { clearTimeout(timer); window.removeEventListener("focus", advance) }
+  }, [watching, botId, groupId, applied, send])
+
+  // ---- hints from the engine's account stream
+  const onHint = useCallback((hint: AccountHint) => {
+    const asked = groupReadsForHint(hint)
+    if (!asked.list) return
+    const target = latest.current.bots.find((candidate) => candidate.id === hint.botId)
+    if (target?.kind !== "voxloom" || target.capabilities?.groups !== true) return
+    void readListRef.current(hint.botId)
+    if (asked.groupId !== undefined && latest.current.groups.selected === asked.groupId && latest.current.selectedBotId === hint.botId) refreshDetailSoon(hint.botId, asked.groupId)
+  }, [refreshDetailSoon])
+
+  // ---- what the group view and the dialogs do
+  const submit = useCallback(async (bid: string, gid: string, eventId: string, text: string, mentions: AgentTarget[]): Promise<void> => {
+    const result = await window.flybots.postGroupMessage(bid, gid, { eventId, text, ...(mentions.length === 0 ? {} : { mentions }) })
+    if (result.ok) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "events", events: [result.value.event] } } })
+    else send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_failed", eventId, error: result.error } } })
+  }, [send])
+  const post = useCallback(async (text: string, mentions: AgentTarget[]): Promise<boolean> => {
+    const s = latest.current
+    if (s.selectedBotId === null || s.groups.selected === null) return false
+    const bid = s.selectedBotId, gid = s.groups.selected
+    const eventId = `fb-${crypto.randomUUID()}`
+    send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_start", post: { eventId, text, mentions, at: Date.now(), status: "sending" } } } })
+    await submit(bid, gid, eventId, text, mentions)
+    return true
+  }, [send, submit])
+  const retry = useCallback(async (eventId: string): Promise<void> => {
+    const s = latest.current
+    if (s.selectedBotId === null || s.groups.selected === null) return
+    const bid = s.selectedBotId, gid = s.groups.selected
+    const pending = s.groups.timelines[groupKey(bid, gid)]?.pending.find((post) => post.eventId === eventId)
+    if (pending === undefined) return
+    send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_retry", eventId } } })
+    await submit(bid, gid, eventId, pending.text, pending.mentions)
+  }, [send, submit])
+  const dismiss = useCallback((eventId: string): void => {
+    const s = latest.current
+    if (s.selectedBotId !== null && s.groups.selected !== null) send({ type: "groups", action: { type: "timeline", botId: s.selectedBotId, groupId: s.groups.selected, action: { type: "post_drop", eventId } } })
+  }, [send])
+
+  const earlierBusy = useRef(false)
+  const loadEarlier = useCallback(async (): Promise<void> => {
+    const s = latest.current
+    if (s.selectedBotId === null || s.groups.selected === null || earlierBusy.current) return
+    const bid = s.selectedBotId, gid = s.groups.selected
+    const tl = s.groups.timelines[groupKey(bid, gid)]
+    if (tl === undefined || tl.lowest === null || !timelineHasEarlier(tl)) return
+    earlierBusy.current = true
+    try {
+      const result = await window.flybots.groupHistory(bid, gid, { before: tl.lowest, limit: GROUP_LIMITS.page })
+      if (result.ok) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "history", events: result.value.events } } })
+    } finally { earlierBusy.current = false }
+  }, [send])
+
+  const create = useCallback(async (bid: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Outcome<GroupDetailView>> => {
+    const result = await window.flybots.createGroup(bid, input)
+    if (!result.ok) return result
+    send({ type: "groups", action: { type: "detail", botId: bid, detail: result.value } })
+    send({ type: "select_group", botId: bid, groupId: result.value.groupId })
+    void readListRef.current(bid)
+    return result
+  }, [send])
+
+  /** A change of one group (rename, routing, members): the detail it answers with is the new state. */
+  const change = useCallback(async (call: (bid: string, gid: string) => Promise<{ ok: true; value: GroupDetailView } | { ok: false; error: IpcError }>): Promise<IpcError | null> => {
+    const s = latest.current
+    if (s.selectedBotId === null || s.groups.selected === null) return { code: "not_found", message: "No group is open." }
+    const result = await call(s.selectedBotId, s.groups.selected)
+    if (!result.ok) return result.error
+    send({ type: "groups", action: { type: "detail", botId: s.selectedBotId, detail: result.value } })
+    return null
+  }, [send])
+  const rename = useCallback((name: string) => change((b, g) => window.flybots.updateGroup(b, g, { name })), [change])
+  const setRouting = useCallback((routing: GroupRoutingView) => change((b, g) => window.flybots.updateGroup(b, g, { routing })), [change])
+  const addAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.addGroupAgents(b, g, [agent])), [change])
+  const removeAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.removeGroupAgent(b, g, agent)), [change])
+  const deleteGroup = useCallback(async (): Promise<IpcError | null> => {
+    const s = latest.current
+    if (s.selectedBotId === null || s.groups.selected === null) return null
+    const bid = s.selectedBotId, gid = s.groups.selected
+    const result = await window.flybots.deleteGroup(bid, gid)
+    if (!result.ok) return result.error
+    send({ type: "groups", action: { type: "forget", botId: bid, groupId: gid } })
+    void readListRef.current(bid)
+    return null
+  }, [send])
+
+  return { onHint, readList, post, retry, dismiss, loadEarlier, create, rename, setRouting, addAgent, removeAgent, deleteGroup }
+}
+
+export type GroupsApi = ReturnType<typeof useGroups>

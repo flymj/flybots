@@ -213,6 +213,8 @@ export type GroupsAction =
   | { type: "detail_failed"; botId: string; groupId: string; error: IpcError }
   | { type: "timeline"; botId: string; groupId: string; action: TimelineAction }
   | { type: "read"; botId: string; groupId: string; readSeq: number; unread: number }
+  /** The timeline is older than what a new subscription replays: start it again (what the owner is posting stays). */
+  | { type: "reset_timeline"; botId: string; groupId: string }
   | { type: "forget"; botId: string; groupId: string }
   | { type: "forget_bot"; botId: string }
 
@@ -243,6 +245,11 @@ export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsS
       const list = state.lists[action.botId]
       if (list === undefined) return state
       return { ...state, lists: { ...state.lists, [action.botId]: { ...list, rows: list.rows.map((row) => (row.groupId === action.groupId ? { ...row, readSeq: action.readSeq, unread: action.unread } : row)) } } }
+    }
+    case "reset_timeline": {
+      const key = groupKey(action.botId, action.groupId)
+      const old = state.timelines[key]
+      return old === undefined ? state : { ...state, timelines: { ...state.timelines, [key]: { ...emptyTimeline, pending: old.pending } } }
     }
     case "forget": {
       const key = groupKey(action.botId, action.groupId)
@@ -286,3 +293,23 @@ export function agentNamer(detail: GroupDetailView | undefined): (agent: AgentTa
 
 /** The newest seq the window has folded for a group: what the read marker is advanced to while it is looked at. */
 export const newestSeq = (tl: GroupTimeline | undefined): number => tl?.applied ?? 0
+
+/** The line above a group's timeline when its live connection is not simply live: said in words, with what to do. */
+export function streamNote(tl: GroupTimeline | undefined): { tone: "info" | "warn"; text: string } | null {
+  if (tl === undefined) return null
+  if (tl.stream === "reconnecting") return { tone: "warn", text: `${tl.streamMessage ?? "The connection to this group dropped."} Reconnecting… what you send is kept and shown as not sent if VoxLoom cannot be reached.` }
+  if (tl.stream !== "closed") return null
+  switch (tl.closed) {
+    case "deleted": return { tone: "warn", text: "This group was deleted. Pick another group, or create a new one." }
+    case "gone": return { tone: "warn", text: "VoxLoom no longer has this group. Pick another group from the list." }
+    case "failed": return { tone: "warn", text: `${tl.streamMessage ?? "The live connection to this group ended."} Select the group again to reconnect.` }
+    default: return { tone: "info", text: "The live connection to this group ended. Select the group again to reconnect." }
+  }
+}
+
+/** Whether the composer may send: not into a group that is gone. */
+export function composerGate(tl: GroupTimeline | undefined, detail: GroupDetailView | undefined): { enabled: boolean; reason: string | null } {
+  if (tl?.stream === "closed" && (tl.closed === "deleted" || tl.closed === "gone")) return { enabled: false, reason: "This group is gone, so nothing can be posted in it." }
+  if (detail !== undefined && !detail.members.some((member) => member.kind === "agent")) return { enabled: true, reason: "There is no Agent in this group yet, so nobody will answer. Add one in Members." }
+  return { enabled: true, reason: null }
+}

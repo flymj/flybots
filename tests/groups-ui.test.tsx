@@ -1,0 +1,276 @@
+// Component tests (JSX-importing, like approval-dock.test.tsx): the rail section, the New group dialog, the group timeline, the mention list,
+// the members panel and the whole group view. renderToStaticMarkup: what is drawn for a state, not what a click does (that is state/).
+import { describe, expect, test } from "bun:test"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView } from "../src/shared/groups.ts"
+import type { AgentView, BotView } from "../src/shared/model.ts"
+import { GroupRail, countLabel } from "../src/renderer/components/GroupRail.tsx"
+import { GroupMembersPanel } from "../src/renderer/components/GroupMembersPanel.tsx"
+import { GroupTimeline } from "../src/renderer/components/GroupTimeline.tsx"
+import { GroupComposer, MentionList } from "../src/renderer/components/GroupComposer.tsx"
+import { GroupView } from "../src/renderer/components/GroupView.tsx"
+import { NewGroupDialogView } from "../src/renderer/components/NewGroupDialog.tsx"
+import { agentMembers, mentionCandidates } from "../src/renderer/state/mentions.ts"
+import { agentChoices, newGroupDialog, newGroupReducer } from "../src/renderer/state/new-group.ts"
+import { emptyTimeline, timelineReducer, type GroupTimeline as Timeline, type TimelineAction } from "../src/renderer/state/groups.ts"
+
+const O = "acct-owner"
+const A1 = { ownerAccountId: O, agentId: "a1" }
+const A2 = { ownerAccountId: O, agentId: "a2" }
+const G = "G0000000000000000000000001"
+const noop = () => undefined
+const bot = (groups: boolean, extra: Partial<BotView> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true, ...(groups ? { groups: true } : {}) }, ...extra })
+const row = (partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId: G, name: "Release crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 0, ...partial })
+const members: GroupMemberView[] = [
+  { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false },
+  { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
+  { kind: "agent", agent: A2, name: "Reviewer", handle: "Reviewer", role: "member" },
+]
+const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({ ...row(), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, activeTurns: [], ...partial })
+const agent = (id: string, extra: Partial<AgentView> = {}): AgentView => ({ ref: `${O}/${id}`, ownerAccountId: O, agentId: id, name: id === "a1" ? "Builder" : id === "a2" ? "Reviewer" : id, enabled: true, owned: true, callable: true, kind: "local", ...extra })
+let n = 0
+const at = (seq: number) => ({ seq, at: 1_700_000_000_000 + seq * 1000, eventId: `evt-${String(seq).padStart(8, "0")}-${++n}` })
+const apply = (...actions: TimelineAction[]): Timeline => actions.reduce(timelineReducer, emptyTimeline)
+const events = (list: GroupEventView[]): TimelineAction => ({ type: "events", events: list })
+const iconOf = () => "indigo-orbit" as const
+const buttons = (html: string): string[] => [...html.matchAll(/<button[^>]*>(.*?)<\/button>/gu)].map((m) => m[1]!.replace(/<[^>]+>/gu, ""))
+
+describe("rail: Groups section", () => {
+  const lists = { voxloom: { status: "ok" as const, rows: [row({ unread: 3 }), row({ groupId: "G0000000000000000000000002", name: "Reading club", unread: 0 })], error: null } }
+  const rail = (props: Partial<Parameters<typeof GroupRail>[0]> = {}) => renderToStaticMarkup(createElement(GroupRail, { bots: [bot(true)], selectedBotId: "voxloom", lists, selectedGroupId: null, onSelect: noop, onNew: noop, ...props }))
+
+  test("names every group with its unread count, and a + that opens New group", () => {
+    const html = rail()
+    expect(html).toContain("Release crew")
+    expect(html).toContain("Reading club")
+    expect(html).toContain('aria-label="3 unread"')
+    expect(html).not.toContain("0 unread")
+    expect(html).toContain('aria-label="New group"')
+    expect(html).not.toMatch(/aria-label="New group"[^>]*disabled/u)
+  })
+
+  test("the selected group is the only highlighted row and shows no count", () => {
+    const html = rail({ selectedGroupId: G })
+    expect(html.match(/aria-current="true"/gu)).toHaveLength(1)
+    expect(html).not.toContain("unread")
+  })
+
+  test("where the engine lacks groups the + is disabled and the reason is on the page and in its title", () => {
+    const html = rail({ bots: [bot(false)], lists: {} })
+    expect(html).toMatch(/aria-label="New group" disabled=""/u)
+    expect(html).toContain("This engine has no group chat yet")
+    expect(html).toContain('title="This engine has no group chat yet')
+    expect(html).not.toContain('class="row group-row')
+  })
+
+  test("an engine that is not up says why, an empty list says what to do, a failed read says what happened", () => {
+    expect(rail({ bots: [bot(false, { capabilities: null, problem: "VoxLoom is not running." })], lists: {} })).toContain("VoxLoom is not running.")
+    expect(rail({ lists: { voxloom: { status: "ok", rows: [], error: null } } })).toContain("No groups yet. Press + to start one")
+    expect(rail({ lists: { voxloom: { status: "failed", rows: [], error: { code: "unavailable", message: "VoxLoom did not answer." } } } })).toContain("VoxLoom did not answer.")
+  })
+
+  test("counts fit the rail", () => { expect(countLabel(7)).toBe("7"); expect(countLabel(250)).toBe("99+") })
+})
+
+describe("New group dialog", () => {
+  const agents = [agent("a1"), agent("a2"), agent("imp", { kind: "a2a", owned: false, name: "Imported" }), agent("off", { enabled: false, callable: false })]
+  const bots = [bot(true), { id: "qoder", kind: "a2a" as const, name: "Qoder helper", host: "api.qoder.com", capabilities: null, removable: true, hasKey: true }]
+  const choices = agentChoices(agents, bots, "voxloom")
+  const dialog = (...actions: Parameters<typeof newGroupReducer>[1][]) => actions.reduce(newGroupReducer, newGroupDialog("voxloom"))
+  const view = (d: ReturnType<typeof dialog>, extra: Partial<Parameters<typeof NewGroupDialogView>[0]> = {}) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: d, dispatch: noop, choices, agentsError: null, hosts: [bot(true)], onHost: noop, onCreate: noop, onClose: noop, ...extra }))
+
+  test("lists your Agents to pick; an imported or Qoder Agent is shown disabled with its reason; Create waits for a name and an Agent", () => {
+    const html = view(dialog())
+    expect(html).toContain("New group")
+    expect(html).toContain("Builder")
+    expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*\/><[^>]*><span>[^]*?Imported<\/strong><span class="muted"> — Only its owner can add this Agent/u)
+    expect(html).toContain("Only its owner can add this Agent")
+    expect(html).toContain("Not supported in groups yet")
+    expect(html).toContain("Disabled")
+    expect(html).toMatch(/<button class="primary" disabled="">Create<\/button>/u)
+  })
+
+  test("the owner row says you are added because you own the Agents picked", () => {
+    expect(view(dialog({ type: "toggle", key: `${O}/a1`, on: true }))).toContain("You — added because you own Builder")
+    expect(view(dialog({ type: "toggle", key: `${O}/a1`, on: true }, { type: "toggle", key: `${O}/a2`, on: true }))).toContain("You — added because you own Builder and Reviewer")
+  })
+
+  test("routing appears with two Agents (only-when-mentioned first, a picker for the other), and one Agent gets a plain sentence", () => {
+    const one = view(dialog({ type: "name", value: "Crew" }, { type: "toggle", key: `${O}/a1`, on: true }))
+    expect(one).not.toContain("Only when mentioned")
+    expect(one).toContain("every message goes to it")
+    expect(one).not.toMatch(/<button class="primary" disabled="">/u)
+    const two = view(dialog({ type: "toggle", key: `${O}/a1`, on: true }, { type: "toggle", key: `${O}/a2`, on: true }))
+    expect(two).toContain("Only when mentioned")
+    expect(two).toContain("One Agent answers unaddressed messages")
+    expect(two).toMatch(/name="routing" checked=""/u)
+    expect(two).not.toContain('aria-label="Agent that answers"')
+    const facilitator = view(dialog({ type: "toggle", key: `${O}/a1`, on: true }, { type: "toggle", key: `${O}/a2`, on: true }, { type: "routing", value: "facilitator" }, { type: "facilitator", key: `${O}/a2` }))
+    expect(facilitator).toContain('aria-label="Agent that answers"')
+    expect(facilitator).toMatch(/<option value="acct-owner\/a2" selected="">Reviewer<\/option>/u)
+  })
+
+  test("states: reading the Agents, none usable, a failed read, a refusal after Create, and while it creates", () => {
+    expect(view(dialog(), { choices: null })).toContain("Reading your Agents…")
+    expect(view(dialog(), { choices: [] })).toContain("You have no Agent here that can join a group yet")
+    expect(view(dialog(), { choices: null, agentsError: { code: "unavailable", message: "VoxLoom is not running." } })).toContain("VoxLoom is not running.")
+    expect(view(dialog({ type: "failed", message: "Group not created: the engine said no." }))).toContain("Group not created: the engine said no.")
+    const creating = view(dialog({ type: "name", value: "Crew" }, { type: "toggle", key: `${O}/a1`, on: true }, { type: "creating" }))
+    expect(creating).toContain("Creating the group…")
+    expect(buttons(creating)).toEqual(["Creating…", "Cancel"])
+    expect(creating).toMatch(/<button class="primary" disabled="">Creating…/u)
+  })
+
+  test("the engine to live on is a choice only when there is more than one", () => {
+    expect(view(dialog())).not.toContain("Lives on")
+    expect(view(dialog(), { hosts: [bot(true), bot(true, { id: "srv", name: "devbox" })] })).toContain("Lives on")
+  })
+})
+
+describe("group timeline", () => {
+  const draw = (tl: Timeline, d: GroupDetailView | undefined = detail()) => renderToStaticMarkup(createElement(GroupTimeline, { timeline: tl, detail: d, iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
+  const posted = (seq: number, text: string, author: { kind: "you" } | { kind: "agent"; agent: typeof A1 }, eventId?: string): GroupEventView => ({ ...at(seq), ...(eventId === undefined ? {} : { eventId }), type: "message.posted", author, text, mentions: [] })
+
+  test("each message has its author: an Agent with its avatar and name, you on the right; Markdown is rendered", () => {
+    const html = draw(apply(events([posted(1, "hi @Builder", { kind: "you" }), posted(2, "Done: **built**", { kind: "agent", agent: A1 })])))
+    expect(html).toContain('class="group-msg group-you"')
+    expect(html).toContain('<div class="bubble user">hi @Builder</div>')
+    expect(html).toContain('aria-label="Builder"')
+    expect(html).toContain('<span class="group-author">Builder')
+    expect(html).toContain("<strong>built</strong>")
+    expect(html).toContain('class="agent-avatar"')
+    expect(html).not.toContain("is thinking")
+  })
+
+  test("a granted turn is 'Builder is thinking…', a streamed reply is its text, and the logged message replaces both", () => {
+    const granted: GroupEventView = { ...at(3), type: "turn.granted", agent: A1, reason: "mention", triggerSeq: 2 }
+    const thinking = apply(events([posted(2, "go", { kind: "you" }), granted]))
+    expect(draw(thinking)).toContain("Builder is thinking…")
+    const streaming = timelineReducer(thinking, { type: "live", frame: { type: "message.delta", agent: A1, grantSeq: 3, delta: "Working on **it**" } })
+    const html = draw(streaming)
+    expect(html).toContain("bubble agent streaming")
+    expect(html).toContain("<strong>it</strong>")
+    expect(html).not.toContain("is thinking")
+    const done = timelineReducer(streaming, events([posted(4, "All done", { kind: "agent", agent: A1 }), { ...at(5), type: "turn.ended", agent: A1, outcome: "replied", grantSeq: 3, triggerSeq: 2 }]))
+    const after = draw(done)
+    expect(after).not.toContain("streaming")
+    expect(after).not.toContain("thinking")
+    expect(after).toContain("All done")
+  })
+
+  test("a turn that ended without a message is one quiet line with the reason in words", () => {
+    const end = (seq: number, outcome: "silent" | "failed" | "unavailable" | "cancelled", reason?: string, agent = A1): GroupEventView => ({ ...at(seq), type: "turn.ended", agent, outcome, grantSeq: null, triggerSeq: 1, ...(reason === undefined ? {} : { reason }) })
+    const html = draw(apply(events([end(2, "failed", "waiting_for_approval"), end(3, "silent", undefined, A2), end(4, "unavailable", "chain_runs"), end(5, "cancelled")])))
+    expect(html).toContain("Builder needs your approval, which groups do not support yet — ask it in its own conversation.")
+    expect(html).toContain("Reviewer had nothing to add.")
+    expect(html).toContain("limit of runs")
+    expect(html).toContain("Builder&#x27;s turn was cancelled.")
+    expect(html.match(/class="group-outcome/gu)).toHaveLength(4)
+    expect(html).toContain('data-outcome="failed"')
+  })
+
+  test("a message being sent, one that was not sent (with the reason, Retry and Dismiss), and who joined", () => {
+    const sending = apply({ type: "post_start", post: { eventId: "evt-aaaaaaaa", text: "hello", mentions: [], at: 1, status: "sending" } })
+    expect(draw(sending)).toContain("Sending…")
+    const failed = timelineReducer(sending, { type: "post_failed", eventId: "evt-aaaaaaaa", error: { code: "unavailable", message: "VoxLoom is not running." } })
+    const html = draw(failed)
+    expect(html).toContain("Not sent: VoxLoom is not running.")
+    expect(buttons(html)).toEqual(["Retry", "Dismiss"])
+    expect(html).toContain("pending failed")
+    const joined: GroupEventView = { ...at(2), type: "member.joined", member: { kind: "agent", agent: A2 }, name: "Reviewer", handle: "Reviewer", role: "member" }
+    expect(draw(apply(events([joined])))).toContain("Reviewer joined.")
+  })
+
+  test("an empty group says what to do; an opened one with earlier messages offers them; before the first read it says it is opening", () => {
+    expect(draw(apply(events([])))).toContain("No messages yet.")
+    expect(draw(emptyTimeline)).toContain("Opening the group…")
+    expect(draw(apply({ type: "history", events: [posted(8, "later", { kind: "you" })] }))).toContain("Show earlier messages")
+    expect(draw(apply(events([posted(1, "first", { kind: "you" })])))).not.toContain("Show earlier messages")
+  })
+})
+
+describe("mention list and composer", () => {
+  test("the list is a listbox of the matching Agents with the highlighted one marked", () => {
+    const candidates = mentionCandidates(agentMembers(detail()), "")
+    const html = renderToStaticMarkup(createElement(MentionList, { candidates, index: 1, onPick: noop, iconOf }))
+    expect(html).toContain('role="listbox"')
+    expect(html).toContain('id="mention-list"')
+    expect(html.match(/role="option"/gu)).toHaveLength(2)
+    expect(html).toMatch(/aria-selected="false"[^>]*><span class="agent-avatar"[^]*?<span>Builder<\/span>/u)
+    expect(html).toMatch(/aria-selected="true" class="active"[^>]*>[^]*?<span>Reviewer<\/span>/u)
+  })
+
+  test("the composer offers @ in its placeholder, is off for a group that is gone, and says why", () => {
+    const draw = (extra: Partial<Parameters<typeof GroupComposer>[0]> = {}) => renderToStaticMarkup(createElement(GroupComposer, { members: agentMembers(detail()), iconSeedOf: () => "s", enabled: true, reason: null, groupName: "Release crew", onSend: async () => true, ...extra }))
+    expect(draw()).toContain("Message Release crew — @ to mention an Agent")
+    expect(draw()).not.toContain("mention-list")
+    const off = draw({ enabled: false, reason: "This group is gone, so nothing can be posted in it." })
+    expect(off).toContain("This group is gone")
+    expect(off).toMatch(/<textarea[^>]*disabled=""/u)
+    expect(draw({ members: [] })).toContain('placeholder="Message Release crew"')
+  })
+})
+
+describe("members panel", () => {
+  const draw = (d = detail(), list: AgentView[] = [agent("a1"), agent("a2"), agent("a3", { name: "Scribe" }), agent("imp", { kind: "a2a", owned: false, name: "Imported" })]) =>
+    renderToStaticMarkup(createElement(GroupMembersPanel, { detail: d, agents: list, iconOf, onRename: async () => null, onRouting: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
+
+  test("members with why you are there, your Agents to remove, and the Agents that can be added or why not", () => {
+    const html = draw()
+    expect(html).toContain("You — added because you own Builder and Reviewer")
+    expect(buttons(html)).toContain("Remove")
+    expect(html).toContain('aria-label="Remove Builder"')
+    expect(html).toContain('aria-label="Add Scribe"')
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Add Imported"/u)
+    expect(html).toContain("Only its owner can add this Agent")
+    expect(html).not.toContain('aria-label="Add Builder"')
+  })
+
+  test("routing is a choice with two Agents, a sentence with one; delete asks first", () => {
+    expect(draw()).toContain("Only when mentioned")
+    expect(draw()).toContain("Now: only @mentioned Agents answer.")
+    const solo = draw(detail({ members: members.slice(0, 2), agentCount: 1, routing: { policy: "single" } }))
+    expect(solo).toContain("The one Agent answers every message.")
+    expect(solo).not.toContain("Only when mentioned")
+    const html = draw()
+    expect(html).toContain("Delete group…")
+    expect(html).not.toContain("alertdialog")
+    expect(html).not.toContain("Keep it")
+  })
+
+  test("at the engine's member limit it says so instead of offering Add", () => {
+    const html = draw(detail({ memberCount: 32 }))
+    expect(html).toContain("the most members VoxLoom allows")
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Add Scribe"/u)
+  })
+})
+
+describe("the group view", () => {
+  const api = { post: async () => true, retry: async () => undefined, dismiss: noop, loadEarlier: async () => undefined, rename: async () => null, setRouting: async () => null, addAgent: async () => null, removeAgent: async () => null, deleteGroup: async () => null }
+  const view = (tl: Timeline | undefined, d: GroupDetailView | undefined = detail()) => renderToStaticMarkup(createElement(GroupView, { summary: row(), detail: d, detailError: null, timeline: tl, agents: [agent("a1"), agent("a2")], api }))
+
+  test("shows the group, its Agents and routing, the timeline and the composer — and none of an Agent's own controls", () => {
+    const html = view(apply(events([{ ...at(1), type: "message.posted", author: { kind: "you" }, text: "hello", mentions: [] }])))
+    expect(html).toContain("Release crew")
+    expect(html).toContain("only @mentioned Agents answer")
+    expect(html).toContain("Members 3")
+    expect(html).toContain('aria-label="Message"')
+    for (const absent of ["Model", "Thinking effort", "Run details", "approval-dock", "Approve", "Always allow", "Stop the run", "Skills", "Routines"]) expect(html).not.toContain(absent)
+  })
+
+  test("a connection that dropped, and a group that is gone, are said above the timeline; a gone group cannot be posted in", () => {
+    const reconnecting = view(apply(events([]), { type: "stream", state: "reconnecting", message: "The engine is not running." }))
+    expect(reconnecting).toContain("The engine is not running. Reconnecting…")
+    const gone = view(apply(events([]), { type: "stream", state: "closed", closed: "deleted" }))
+    expect(gone).toContain("This group was deleted.")
+    expect(gone).toMatch(/<textarea[^>]*disabled=""/u)
+    expect(view(apply(events([])), detail({ members: members.slice(0, 1), agentCount: 0 }))).toContain("There is no Agent in this group yet")
+  })
+
+  test("before the detail is read, the list's row is enough to show the name; an unreadable group says so", () => {
+    expect(view(undefined, undefined)).toContain("Release crew")
+    const html = renderToStaticMarkup(createElement(GroupView, { summary: null, detail: undefined, detailError: { code: "not_found", message: "Group not found." }, timeline: undefined, agents: [], api }))
+    expect(html).toContain("Group not found.")
+  })
+})
