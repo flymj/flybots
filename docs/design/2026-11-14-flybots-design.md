@@ -398,3 +398,82 @@ VoxLoom's Agent API offers an account event stream (`capabilities.accountEvents`
   a refused effort the model list is read again.
 - Verified: `tests/account-events.test.ts` (fake backend), `tests/integration-account-events.test.ts` (a rename on a real engine at the
   vendored commit yields the `agents` hint). Not verified: the UI under Electron, key rotation across a real engine restart, a server over ssh.
+
+## Implementation notes (group chat G1 UI)
+
+First version of group chat in the app, phase G1 of `2026-11-25-group-chat.md`: one engine, one person; the members are the owner and their own
+local Agents. It is built on the engine's `groups` capability (Agent API, SDK 1.4.16: `listGroups`, `createGroup`, `getGroup`, `updateGroup`,
+`deleteGroup`, `addGroupAgents`, `removeGroupAgent`, `postGroupMessage`, `readGroup`, `groupEvents`, and `group.changed` / `group.activity` on
+the account stream). The process model and the credential rule are unchanged: the page never calls an engine.
+
+- **Main process** (`main/groups.ts`, Electron-free, injectable, `core.groups`): per VoxLoom-kind bot whose `meta()` offers `groups`, the calls of
+  the chat window (list, get, create, update, delete, add and remove Agents, post, history, read) through the registry (one credential refresh,
+  as everywhere), each answered as a projection (`main/project.ts`: names one line and bounded, text at most the engine's 16,000 characters,
+  members at most 100, every id checked, event types this app does not draw become `other` and keep their place in the order). The owner is
+  `you`: no account id of a person crosses, only an Agent's `{ ownerAccountId, agentId }` (which the page also holds from the Agent list) and
+  the group id (26 characters, an opaque server id; validated by shape). A bot that is not a VoxLoom, or an engine without the capability,
+  answers `unsupported` in the app's own sentence, put in the words of the engine in use (`engineWords`, so a bundled engine is never told to run
+  a bare `voxloom update`).
+- **Mentions**: the page sends the Agent refs the member list gave it; `groups.post` checks each against the group's CURRENT members (a fresh
+  `getGroup`) before the engine sees a mention. Adding an Agent checks that its `ownerAccountId` is the signed-in account (the engine refuses an
+  imported A2A Agent with `not_owner` regardless; its sentence reaches the page).
+- **Live subscription**: one `groupEvents` stream per group a window has OPEN (`groups.open` starts it, `groups.close` stops it, as does the window
+  going away, the bot being removed or the app quitting). It starts from the page's cursor (absent: the newest 100 events), resumes after the last
+  seq it forwarded, backs off on failure (1 s doubling to 30 s; one credential refresh after `unauthorized`), pauses while the engine is down and
+  starts again after a key rotation (`core.ts` calls `groups.reconcile()` next to the account events' `reconcile()`). A final verdict of the engine
+  (an unknown group, no right) ends it with `closed: gone | failed`; a deleted group with `closed: deleted`. The page is told the state
+  (`live | reconnecting | closed`) so a dropped connection is never silent.
+- **History**: the log has no holes, so `groups.history` reads exactly the seqs between two bounds from the engine's own event stream and closes it
+  (at most 200 events, 15 s). The engine has no "read before" route; this is the only way to page backwards.
+- **Hints and unread**: `group.changed` and `group.activity` become one `groups` hint, `{ botId, kind: "groups", groupId }`; the group id is the only
+  identifier a hint ever carries (`parseAccountHint` takes a third key only for that kind and only in the id's shape). Coalesced per bot, kind
+  AND group, so a burst in one group never hides another. The unread count is the engine's own (`GroupSummary.unread`: messages from others after
+  the read marker), read again with the list on a hint; no sequence number crosses. While a group is looked at (chat view, window focused) the page
+  advances the engine's read marker (`groups.read`, debounced) to the newest seq it has folded.
+- **IPC** (chat window only, `CHANNEL_SURFACES`; quick ask is refused every one): `groups.list`, `groups.get`, `groups.create`, `groups.update`,
+  `groups.delete`, `groups.members.add`, `groups.members.remove`, `groups.post`, `groups.history`, `groups.read`, `groups.open`, `groups.close`,
+  and one event channel `EVENT_GROUP` (`flybots:groups.event`) carrying `GroupStreamView` (`shared/groups.ts`): a projected logged event, a live
+  frame (typing, streamed text) or the state of the stream, for the groups that window has open only. The preload rebuilds every message with
+  `parseGroupStreamView` and drops any other shape. Validators bound everything: group id and event id patterns, a one-line name of 1-120
+  characters, 1-16 distinct Agents, a consistent routing (a facilitator exactly with the facilitator policy), text of 1-16,000 characters with no
+  control characters or lone surrogates, non-negative integer cursors, `after` xor `before`.
+- **Renderer state** (`state/groups.ts`, pure): a per-group timeline folds logged events by seq (idempotent: an event whose seq was folded is
+  ignored, so replay, resume, the answer of `groups.post` and the stream all meet in one place whatever their order; an older page adds items
+  only and can never start or end a turn), keeps who is thinking (`turn.granted` until `turn.ended`) and the text of a reply being written
+  (`message.delta`, cleared by that Agent's `message.posted` or the turn's end), and shows an optimistic post keyed by its `eventId` until the
+  logged event with that id replaces it; a refusal marks it failed with the reason and Retry sends the same id again (the engine treats it as the
+  same message). `app-state.ts` has one selection model: choosing a group leaves the Agent's conversation and choosing an Agent, an earlier
+  conversation, a bot or a quick-ask target leaves the group, so the rail highlights exactly one row.
+- **UI**: a Groups section in the rail under Agents (`GroupRail.tsx`; unread count; the + is disabled, with the reason as its title and a note, where
+  the selected engine lacks `groups`). New group (`NewGroupDialog.tsx`, `state/new-group.ts`): a name and at least one of YOUR Agents on that engine;
+  imported A2A Agents and Agents someone else owns are shown disabled with "Only its owner can add this Agent", Qoder cloud Agents with "Not supported
+  in groups yet"; the owner's row reads "You - added because you own <Agent>"; with two or more Agents the routing is "Only when mentioned"
+  (default) or "One Agent answers unaddressed messages" with a picker. The group view (`GroupView.tsx`) reuses the bubble and Markdown components:
+  an author on every message (an Agent with its avatar and the icon setting, you on the right), "X is thinking...", streamed text, one quiet line
+  for a turn that ended `silent | failed | unavailable | cancelled` with the reason in words (`turnOutcomeText`; a turn that needs an approval or a
+  question says that groups do not support it yet and to ask in the Agent's own conversation; relay chain caps say they were reached), notices
+  for who joined or left, an empty state and error states that say what to do. It has none of an Agent's own controls: no model or effort select,
+  no approval dock, no run details, no capabilities drawer. The composer (`GroupComposer.tsx`) offers `@` autocomplete over the group's Agents
+  (`state/mentions.ts`: the query is everything typed after an `@` that does not follow an ASCII word character, the engine's own rule, because
+  handles may contain spaces and Chinese text has none; arrows move, Enter or Tab accept, Escape closes). Nothing is taken while an input method
+  composes (`isComposing` or keyCode 229); the built-in input method swallows its own keys in the capture phase before the page sees them, and its
+  committed text arrives as an `input` event, so the picker follows it. Enter sends (`shouldSend`), Shift+Enter is a new line. The members panel
+  (`GroupMembersPanel.tsx`) names who is in the group and why, renames, sets the routing, adds and removes your Agents (those that cannot be added
+  are listed with the reason) and deletes after a confirmation that says what stays on the engine.
+- **Limits surfaced, not hidden**: one engine and one person (an A2A or imported Agent cannot be added; Qoder cloud Agents cannot be added yet);
+  a turn that needs an approval or a question ends `failed` with `waiting_for_approval` / `waiting_for_input`; no attachments, edit, delete of a
+  message, invitations or presence. Quick ask neither shows nor posts to a group.
+- **Deviations from the design**: (1) unread is the engine's count re-read on a hint, not counted in the main process from `groupSeq` (a sequence
+  number would have to cross, or be kept per group in main, for no gain). (2) The engine's event ids for the events it writes itself (a turn's grant
+  is named after the message and the Agent) are longer and use more characters than the ids a client may choose; the projection accepts any
+  printable id of up to 200 characters. (3) `groups.history` is built on the event stream (there is no read-before route). (4) A QCA Agent row in
+  New group is recognised by its host (`api.qoder.com[.cn]`), because a bot view carries no marker.
+- Verified: `tests/groups-main.test.ts` (service and projections against a scripted engine), `tests/groups-ipc.test.ts` (validators, channel lists,
+  handlers), `tests/account-events.test.ts` (the `groups` hint), `tests/groups-state.test.ts` (timeline, slice, selection, mentions, dialog),
+  `tests/groups-ui.test.tsx` (rail, dialog, timeline, mention list, members panel, view), `tests/integration-groups.test.ts` (a real `voxloom up` at the
+  vendored commit and a scripted model: two Agents, a group, open, an `@` post, the events in order, the hint, unread and read, history, members,
+  delete), and a headless Electron run with the real engine (screenshots at 720 and 1100 px; see the task report). Not verified: a real model's
+  answers in a group, approvals in a group (refused by the engine), two machines, a server over ssh, keyboard behaviour of a system input method
+  (only the built-in one was driven), the packaged build. When the engine's executor never starts a run after a model was added (a flake that
+  `tests/integration-real-model-plumbing.test.ts` shares), the integration test says so on stderr and checks that the turn ends `failed` instead
+  of checking the Agent's reply.

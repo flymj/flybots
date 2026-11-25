@@ -9,8 +9,8 @@ export const agentMembers = (detail: Pick<GroupDetailView, "members"> | undefine
 
 export const MENTION_LIMIT = 8
 const MAX_QUERY = 64
-/** What may stand before an `@` for it to start a mention (not an e-mail address or a path). */
-const BOUNDARY_BEFORE = /[\s([{"'“‘（【「『,.;:!?，。；：！？、]/u
+/** What may NOT stand right before an `@` for it to start a mention (an e-mail address, a path, a word): the engine's own rule. Chinese text has no spaces, so a character of any other kind is fine. */
+const WORD_BEFORE = /[A-Za-z0-9_:@\\.%+-]/u
 const DELIMITER_AFTER = /[\s.,!?;:，。！？；：、()[\]{}“”‘’（）【】《》「」『』"'…—]/u
 
 /** The mention being typed at the caret: where its `@` is and what follows it, or null. A caret inside a finished word, a newline in the query or a query that is too long is not one. */
@@ -19,7 +19,7 @@ export function mentionQuery(text: string, caret: number): { start: number; quer
   const before = text.slice(0, caret)
   const at = before.lastIndexOf("@")
   if (at < 0) return null
-  if (at > 0 && !BOUNDARY_BEFORE.test(before[at - 1]!)) return null
+  if (at > 0 && WORD_BEFORE.test(before[at - 1]!)) return null
   const query = before.slice(at + 1)
   if (query.length > MAX_QUERY || /[\n\r\t]/u.test(query) || query.includes("@")) return null
   // A query that ends in a space is a handle with a space in it only if some Agent's handle goes on; the caller decides by what matches.

@@ -1,6 +1,6 @@
 # Group chat: people and their Agents in one room, across machines
 
-Status: proposed (design only; nothing here is implemented). Date: 2026-11-25.
+Status: proposed; phase G1 (engine and Flybots UI) is implemented, nothing else here is. Date: 2026-11-25.
 Scope: Flybots (this repository) and VoxLoom (`../voxloom`: Chat API, Agent API, memory, Dream, A2A ingress).
 
 ## What was asked
@@ -353,6 +353,8 @@ effort, and the UI says so.
 | G4 | Attachments: blobs, thumbnails, `flybots-blob`, images to the model, Agent file sharing with approval | Requirement 4 |
 | G5 | Other people: invitations and consent, signatures, group links over the A2A listener, QCA Agents as members, per-owner budgets | Multi-owner rooms |
 | G6 | Home lease and automatic takeover; retention and tombstone sweeps | Rooms that outlive one laptop |
+
+G1 status (2026-11-25): **engine done** (VoxLoom `d3c6a654`: `groups` capability, `/groups`, per-group `/events`, `group.changed` / `group.activity` on the account stream); **Flybots UI done** (first version: rail section, New group, group view, `@` mentions, members panel, unread and read marker; see "Implementation notes (group chat G1 UI)" in `2026-11-14-flybots-design.md`). Not done in G1: attachments, edit/delete of a message, invitations, presence, approvals and questions inside a group (a turn that needs one ends `failed`), Qoder cloud Agents as members. Phases G2 to G6 are untouched.
 
 Each phase ships with tests at three levels, as the rest of the app does: reducers and projections (pure), the
 main-process services against fakes, and two real `voxloom up` instances linked on loopback (the pattern of VoxLoom's

@@ -440,3 +440,5 @@ span.header-icon { border: 1px solid transparent; }
 .group-members .card-title { margin-top: 12px; }
 .group-delete { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
 button.danger-quiet { color: var(--bad); background: none; border-color: transparent; }
+.group-timeline > .group-notice { margin: -3px 0; line-height: 1.35; }
+@media (max-width: 860px) { .group-routing { display: none; } .group-members-toggle { margin-left: auto; } }

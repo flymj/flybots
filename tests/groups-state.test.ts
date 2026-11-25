@@ -254,6 +254,9 @@ describe("mention picker", () => {
     expect(mentionQuery("hi @Bu\nnext", 11)).toBeNull()
     expect(mentionQuery("no at here", 5)).toBeNull()
     expect(mentionQuery("（@Bu", 4)).toEqual({ start: 1, query: "Bu" })
+    // Chinese text has no spaces: the engine starts a mention after any character that is not an ASCII word character.
+    expect(mentionQuery("你好@Bu", 5)).toEqual({ start: 2, query: "Bu" })
+    expect(mentionQuery("path/to@x", 9)).toBeNull()
     expect(mentionQuery(`x @${"y".repeat(65)}`, 70)).toBeNull()
     expect(mentionQuery("hi @a @b", 8)).toEqual({ start: 6, query: "b" })
   })
