@@ -32,7 +32,9 @@ import { useAgentEffort } from "./hooks/use-agent-effort.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useMcpOAuth } from "./hooks/use-mcp-oauth.ts"
+import { LOCAL_ENGINE_ID } from "../shared/groups.ts"
 import { useGroups } from "./hooks/use-groups.ts"
+import { useQcaGroupTargets } from "./hooks/use-qca-group-targets.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
@@ -86,6 +88,7 @@ export function App() {
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
   const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
+  const qcaTargets = useQcaGroupTargets(newGroup !== null)
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
 
   // ---- status: initial value, then pushes from the main process
@@ -637,13 +640,13 @@ export function App() {
         }} />
       <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
-        choices={state.railGroups[newGroup.botId] === undefined ? null : agentChoices(state.railGroups[newGroup.botId]!.agents, state.bots, newGroup.botId)}
+        choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : agentChoices(state.railGroups[newGroup.botId]!.agents, state.bots, newGroup.botId, qcaTargets, newGroup.botId === LOCAL_ENGINE_ID)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
         hosts={state.bots.filter((candidate) => candidate.kind === "voxloom" && candidate.capabilities?.groups === true)}
         onHost={(id) => { setNewGroup((current) => (current === null ? current : { ...current, botId: id, picked: [], facilitator: null })); void readAgents(id) }}
         onClose={() => setNewGroup(null)}
         onCreate={() => {
-          const choices = agentChoices(state.railGroups[newGroup.botId]?.agents ?? [], state.bots, newGroup.botId)
+          const choices = agentChoices(state.railGroups[newGroup.botId]?.agents ?? [], state.bots, newGroup.botId, qcaTargets ?? [], newGroup.botId === LOCAL_ENGINE_ID)
           const payload = createPayload(newGroup, choices)
           if (payload === null) return
           dispatchNewGroup({ type: "creating" })

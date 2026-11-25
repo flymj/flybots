@@ -1,7 +1,7 @@
 // Group chat state of the chat window: the timeline fold, the optimistic post, the slice, the one-selection model, the mention picker and
 // the New group dialog. All pure.
 import { describe, expect, test } from "bun:test"
-import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView } from "../src/shared/groups.ts"
+import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView, QcaGroupTargetView } from "../src/shared/groups.ts"
 import { turnOutcomeText } from "../src/shared/groups.ts"
 import type { AgentView, BotView } from "../src/shared/model.ts"
 import { appReducer, initialState, selectedGroup, selectedGroupDetail, showsGroup, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
@@ -317,9 +317,40 @@ describe("New group dialog state", () => {
   test("your own local Agents can be picked; imported, shared, disabled and Qoder ones are shown disabled with the reason", () => {
     expect(choices.map((c) => [c.name, c.disabled])).toEqual([
       ["Builder", null], ["Reviewer", null], ["Imported", "Only its owner can add this Agent"], ["Shared", "Only its owner can add this Agent"], ["Off", "Disabled"],
-      ["Qoder helper", "Not supported in groups yet"], ["Peer", "Only its owner can add this Agent"],
+      ["Qoder helper", "Only its owner can add this Agent"], ["Peer", "Only its owner can add this Agent"],
     ])
     expect(choices.find((c) => c.name === "Qoder helper")!.target).toBeNull()
+  })
+
+  describe("Qoder Cloud Agents this Flybots manages", () => {
+    const REF = { ownerAccountId: O, agentId: "qoder" }
+    const target = (state: QcaGroupTargetView["state"]): QcaGroupTargetView => ({ botId: "qoder", name: "Qoder helper", state, agent: state === "ready" ? REF : null })
+    const row = (qca: QcaGroupTargetView[], local = true) => agentChoices(agents, bots, "voxloom", qca, local).find((c) => c.name === "Qoder helper")!
+    test("registered with this computer's engine: addable, with the Qoder line, and the group is created with the engine's ref", () => {
+      const ready = row([target("ready")])
+      expect(ready).toMatchObject({ key: "qca:qoder", target: REF, disabled: null, qca: { line: "Runs in Qoder's cloud on your Qoder account" } })
+      const all = agentChoices(agents, bots, "voxloom", [target("ready")])
+      const d = newGroupReducer(newGroupReducer(newGroupDialog("voxloom"), { type: "name", value: "Crew" }), { type: "toggle", key: "qca:qoder", on: true })
+      expect(canCreate(d)).toBe(true)
+      expect(createPayload(d, all)).toEqual({ name: "Crew", agents: [REF] })
+      expect(ownerRowText(d, all)).toBe("You — added because you own Qoder helper")
+    })
+    test("every missing piece has its own reason, and a disabled row can never be created with", () => {
+      const reasons = Object.fromEntries((["not_managed", "engine_too_old", "worker_not_running", "engine_not_ready", "not_registered"] as const).map((state) => [state, row([target(state)]).disabled]))
+      expect(reasons.not_managed).toContain("Connected without collaboration")
+      expect(reasons.engine_too_old).toContain("too old for Qoder Agents in groups")
+      expect(reasons.worker_not_running).toContain("not running")
+      expect(reasons.engine_not_ready).toContain("not ready")
+      expect(reasons.not_registered).toContain("Not registered with VoxLoom yet")
+      expect(new Set(Object.values(reasons)).size).toBe(5)
+      for (const state of ["not_managed", "engine_too_old", "not_registered"] as const) expect(row([target(state)]).target).toBeNull()
+    })
+    test("a group on another machine's engine cannot take it: the connection is registered with this computer's VoxLoom only", () => {
+      expect(row([target("ready")], false)).toMatchObject({ target: null, disabled: expect.stringContaining("groups that live on this computer") })
+    })
+    test("an imported A2A bot stays disabled with the owner sentence, whatever the Qoder list says", () => {
+      expect(agentChoices(agents, bots, "voxloom", [target("ready")]).find((c) => c.name === "Peer")).toMatchObject({ target: null, disabled: "Only its owner can add this Agent" })
+    })
   })
 
   test("Create needs a name and at least one Agent; a long name is a problem; the Agents are capped at 16", () => {

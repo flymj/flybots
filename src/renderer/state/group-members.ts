@@ -1,5 +1,5 @@
 // The members panel as pure functions: who is in the group and why, which of your Agents can still be added, and the delete confirmation.
-import { NOT_OWNER_TEXT, sameAgent, type GroupDetailView, type GroupMemberView } from "../../shared/groups.ts"
+import { NOT_OWNER_TEXT, QCA_LINE, QCA_REASONS, sameAgent, type GroupDetailView, type GroupMemberView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView } from "../../shared/model.ts"
 import { agentNamer } from "./groups.ts"
@@ -23,6 +23,23 @@ export function addableRows(agents: readonly AgentView[], detail: GroupDetailVie
   const rows = agents
     .filter((agent) => !members.some((member) => sameAgent(member, agent)))
     .map((agent): AddableRow => ({ agent, target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : null }))
+  return [...rows.filter((row) => row.disabled === null), ...rows.filter((row) => row.disabled !== null)]
+}
+
+export interface QcaAddableRow { botId: string; name: string; target: AgentTarget; line: string; disabled: string | null }
+
+/**
+ * The Qoder Cloud Agents of this Flybots that are not in the group yet: addable when this group lives on this computer's VoxLoom and the
+ * Agent is registered with it; otherwise listed with the precise reason. `local`: the group's engine is this computer's own VoxLoom.
+ */
+export function qcaAddableRows(qca: readonly QcaGroupTargetView[], detail: GroupDetailView, local: boolean): QcaAddableRow[] {
+  const members = detail.members.flatMap((member) => (member.kind === "agent" ? [member.agent] : []))
+  const rows = qca.flatMap((item): QcaAddableRow[] => {
+    if (item.agent !== null && members.some((member) => sameAgent(member, item.agent!))) return []
+    const ready = item.state === "ready" && item.agent !== null
+    const disabled = !local ? QCA_REASONS.not_local : ready ? null : QCA_REASONS[item.state === "ready" ? "not_registered" : item.state]
+    return [{ botId: item.botId, name: item.name, target: item.agent ?? { ownerAccountId: "", agentId: item.botId }, line: QCA_LINE, disabled }]
+  })
   return [...rows.filter((row) => row.disabled === null), ...rows.filter((row) => row.disabled !== null)]
 }
 

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
-import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView } from "../src/shared/groups.ts"
+import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView, QcaGroupTargetView } from "../src/shared/groups.ts"
 import type { AgentView, BotView } from "../src/shared/model.ts"
 import { GroupRail, countLabel } from "../src/renderer/components/GroupRail.tsx"
 import { GroupMembersPanel } from "../src/renderer/components/GroupMembersPanel.tsx"
@@ -80,13 +80,13 @@ describe("New group dialog", () => {
   const dialog = (...actions: Parameters<typeof newGroupReducer>[1][]) => actions.reduce(newGroupReducer, newGroupDialog("voxloom"))
   const view = (d: ReturnType<typeof dialog>, extra: Partial<Parameters<typeof NewGroupDialogView>[0]> = {}) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: d, dispatch: noop, choices, agentsError: null, hosts: [bot(true)], onHost: noop, onCreate: noop, onClose: noop, ...extra }))
 
-  test("lists your Agents to pick; an imported or Qoder Agent is shown disabled with its reason; Create waits for a name and an Agent", () => {
+  test("lists your Agents to pick; an imported Agent is shown disabled with its reason; Create waits for a name and an Agent", () => {
     const html = view(dialog())
     expect(html).toContain("New group")
     expect(html).toContain("Builder")
     expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*\/><[^>]*><span>[^]*?Imported<\/strong><span class="muted"> — Only its owner can add this Agent/u)
     expect(html).toContain("Only its owner can add this Agent")
-    expect(html).toContain("Not supported in groups yet")
+    expect(html).not.toContain("Not supported in groups yet")
     expect(html).toContain("Disabled")
     expect(html).toMatch(/<button class="primary" disabled="">Create<\/button>/u)
   })
@@ -350,5 +350,67 @@ describe("waiting turns in the group view", () => {
   test("a turn that ended 'owner_timeout' is one line in words", () => {
     const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: apply(events([{ ...at(3), type: "turn.ended", agent: A1, outcome: "failed", grantSeq: 2, triggerSeq: 1, reason: "owner_timeout" }])), detail: detail(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
     expect(html).toContain("Builder stopped waiting for you")
+  })
+})
+
+// ---------------------------------------------------------------- Qoder Cloud Agents as members
+
+describe("Qoder Cloud Agents in groups", () => {
+  const REF = { ownerAccountId: O, agentId: "qoder" }
+  const qcaBots = [bot(true), { id: "qoder", kind: "a2a" as const, name: "Qoder helper", host: "api.qoder.com", capabilities: null, removable: true, hasKey: true }]
+  const target = (state: QcaGroupTargetView["state"]): QcaGroupTargetView => ({ botId: "qoder", name: "Qoder helper", state, agent: state === "ready" ? REF : null })
+  const dialogWith = (state: QcaGroupTargetView["state"], local = true) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: newGroupDialog("voxloom"), dispatch: noop, choices: agentChoices([agent("a1")], qcaBots, "voxloom", [target(state)], local), agentsError: null, hosts: [bot(true)], onHost: noop, onCreate: noop, onClose: noop }))
+  const qcaMember: GroupMemberView = { kind: "agent", agent: REF, name: "Qoder helper", handle: "Qoder helper", role: "member", agentKind: "qca" }
+  const withQca = (): GroupDetailView => detail({ members: [...members, qcaMember], memberCount: 4, agentCount: 3 })
+
+  test("New group: a registered Qoder Agent is a pickable row with the Qoder chip and its line", () => {
+    const html = dialogWith("ready")
+    expect(html).toContain('<span class="chip qoder-chip">Qoder</span>')
+    expect(html).toContain("Runs in Qoder&#x27;s cloud on your Qoder account")
+    expect(html).toMatch(/<input type="checkbox"\/>[^]*Qoder helper/u)
+  })
+
+  test("New group: a Qoder Agent that cannot join is disabled with the precise reason, for every missing piece", () => {
+    expect(dialogWith("not_registered")).toContain("Not registered with VoxLoom yet")
+    expect(dialogWith("worker_not_running")).toContain("Qoder connection to VoxLoom is not running")
+    expect(dialogWith("engine_too_old")).toContain("too old for Qoder Agents in groups")
+    expect(dialogWith("not_managed")).toContain("Connected without collaboration")
+    expect(dialogWith("ready", false)).toContain("groups that live on this computer")
+    for (const html of [dialogWith("not_registered"), dialogWith("engine_too_old")]) expect(html).toMatch(/<input type="checkbox" disabled=""\/>[^]*Qoder helper/u)
+  })
+
+  test("the members panel marks a Qoder member, and offers the Qoder Agents that are not in the group yet", () => {
+    const panel = (d: GroupDetailView, qca: QcaGroupTargetView[] | null, local = true) => renderToStaticMarkup(createElement(GroupMembersPanel, { detail: d, agents: [], qca, local, iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
+    const member = panel(withQca(), [target("ready")])
+    expect(member).toContain("Qoder helper")
+    expect(member).toContain("Runs in Qoder&#x27;s cloud on your Qoder account")
+    expect(member).not.toContain("Add a Qoder Cloud Agent")
+    const offer = panel(detail(), [target("ready")])
+    expect(offer).toContain("Add a Qoder Cloud Agent")
+    expect(offer).toMatch(/aria-label="Add Qoder helper"/u)
+    expect(offer).not.toMatch(/disabled="" aria-label="Add Qoder helper"/u)
+    expect(panel(detail(), [target("engine_too_old")])).toMatch(/disabled="" aria-label="Add Qoder helper"/u)
+    expect(panel(detail(), [target("ready")], false)).toContain("groups that live on this computer")
+    expect(panel(detail(), null)).not.toContain("Qoder Cloud Agent")
+  })
+
+  test("the timeline marks a Qoder member's messages and turns with the chip", () => {
+    const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: apply(events([{ ...at(2), type: "message.posted", author: { kind: "agent", agent: REF }, text: "Summary done", mentions: [] }, { ...at(3), type: "message.posted", author: { kind: "agent", agent: A1 }, text: "Local reply", mentions: [] }])), detail: withQca(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
+    expect(html.match(/qoder-chip/gu)).toHaveLength(1)
+    expect(html).toMatch(/Qoder helper[^]*qoder-chip[^]*Summary done/u)
+  })
+
+  test("every qca_* ending is a sentence in words; the engine's detail is shown as quoted, bounded text and never as markup", () => {
+    const end = (seq: number, reason: string, detail?: string, outcome: "failed" | "unavailable" = "failed"): GroupEventView => ({ ...at(seq), type: "turn.ended", agent: REF, outcome, grantSeq: null, triggerSeq: 1, reason, ...(detail === undefined ? {} : { detail }) })
+    const reasons = ["qca_offline", "qca_failed", "qca_egress_denied", "qca_timeout", "qca_needs_input", "qca_start_failed", "qca_unknown_outcome"]
+    const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: apply(events(reasons.map((reason, i) => end(i + 2, reason, reason === "qca_needs_input" ? "The Qoder Cloud Agent asked a question instead of answering: Which <b>branch</b>?" : undefined, reason === "qca_offline" ? "unavailable" : "failed")))), detail: withQca(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
+    expect(html.match(/class="group-outcome/gu)).toHaveLength(7)
+    expect(html).toContain("Qoder helper is offline")
+    expect(html).toContain("Qoder reported a failure")
+    expect(html).toContain("did not authorise sending this group")
+    expect(html).toContain("asked a question instead of answering")
+    expect(html).toContain('<q class="group-detail">The Qoder Cloud Agent asked a question instead of answering: Which &lt;b&gt;branch&lt;/b&gt;?</q>')
+    expect(html).not.toContain("<b>branch</b>")
+    expect(html.match(/<q /gu)).toHaveLength(1)
   })
 })

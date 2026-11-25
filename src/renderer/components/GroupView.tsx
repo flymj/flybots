@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
-import { sameAgent, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
+import { LOCAL_ENGINE_ID, sameAgent, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, IpcError } from "../../shared/model.ts"
 import { composerGate, emptyTimeline, routingWords, agentNamer, streamNote, type GroupTimeline as Timeline } from "../state/groups.ts"
@@ -8,6 +8,7 @@ import { agentMembers } from "../state/mentions.ts"
 import type { GroupsApi } from "../hooks/use-groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupComposer } from "./GroupComposer.tsx"
+import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
 import { GroupWaitingDock } from "./GroupWaitingDock.tsx"
 import { useGroupWaiting } from "../hooks/use-group-waiting.ts"
 import { GroupMembersPanel } from "./GroupMembersPanel.tsx"
@@ -41,6 +42,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, api,
   const note = streamNote(timeline)
   const gate = composerGate(timeline, detail)
   const nameOf = agentNamer(detail)
+  const qca = useQcaGroupTargets(showMembers)
   const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, tl.waits)
   if (view === null && detailError !== null) return <p className="empty" role="alert">{detailError.message}</p>
   return (
@@ -55,7 +57,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, api,
         <button type="button" className="header-cap-toggle group-members-toggle" aria-expanded={showMembers} disabled={detail === undefined} onClick={() => setShowMembers(!showMembers)}>Members{detail === undefined ? "" : ` ${detail.memberCount}`}</button>
       </header>
       {showMembers && detail !== undefined && (
-        <GroupMembersPanel detail={detail} agents={agents} iconOf={iconOf} onClose={() => setShowMembers(false)}
+        <GroupMembersPanel detail={detail} agents={agents} qca={qca} local={botId === LOCAL_ENGINE_ID} iconOf={iconOf} onClose={() => setShowMembers(false)}
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
           onAdd={async (agent) => (await api.addAgent(agent))?.message ?? null} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
           onDelete={async () => { const error = await api.deleteGroup(); if (error === null) setShowMembers(false); return error?.message ?? null }} />

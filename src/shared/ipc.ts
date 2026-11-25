@@ -5,7 +5,7 @@
 import { checkAccelerator } from "./accelerator.ts"
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
-import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
+import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -181,6 +181,8 @@ export const CHANNELS = {
   groupsOpen: "flybots:groups.open",
   groupsClose: "flybots:groups.close",
   /** A turn parked for its owner (design group-chat, "waiting turns"): the page names `{ groupId, agent, grantSeq }`; the run id never leaves the main process. */
+  /** The Qoder Cloud Agents this Flybots manages and whether each can join a group on this computer's VoxLoom (and if not, why). */
+  groupsQcaTargets: "flybots:groups.qcaTargets",
   groupsWaitingGet: "flybots:groups.waiting.get",
   groupsWaitingDecide: "flybots:groups.waiting.decide",
   groupsWaitingReply: "flybots:groups.waiting.reply",
@@ -384,6 +386,7 @@ export interface Payloads {
   /** Starts the live subscription of one group for this window (events arrive on `EVENT_GROUP`), replaying after `after` (absent: the newest events). */
   [CHANNELS.groupsOpen]: { botId: string; groupId: string; after?: number }
   [CHANNELS.groupsClose]: { botId: string; groupId: string }
+  [CHANNELS.groupsQcaTargets]: undefined
   [CHANNELS.groupsWaitingGet]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number }
   /** `expectedRevision`: the approval's own revision when it has one, else the run's, as `groups.waiting.get` answered. Only approve or reject: a group has no "always allow". */
   [CHANNELS.groupsWaitingDecide]: { botId: string; groupId: string; agent: AgentTarget; grantSeq: number; approvalId: string; expectedRevision: number; decision: "approve" | "reject" }
@@ -492,6 +495,7 @@ export interface Responses {
   [CHANNELS.groupsRead]: GroupReadView
   [CHANNELS.groupsOpen]: null
   [CHANNELS.groupsClose]: null
+  [CHANNELS.groupsQcaTargets]: QcaGroupTargetView[]
   [CHANNELS.groupsWaitingGet]: GroupWaitingView
   [CHANNELS.groupsWaitingDecide]: GroupWaitingView
   [CHANNELS.groupsWaitingReply]: GroupWaitingView
@@ -542,7 +546,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsList]: MAIN, [CHANNELS.groupsGet]: MAIN, [CHANNELS.groupsCreate]: MAIN, [CHANNELS.groupsUpdate]: MAIN, [CHANNELS.groupsDelete]: MAIN,
   [CHANNELS.groupsMembersAdd]: MAIN, [CHANNELS.groupsMembersRemove]: MAIN, [CHANNELS.groupsPost]: MAIN, [CHANNELS.groupsHistory]: MAIN, [CHANNELS.groupsRead]: MAIN,
   [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
-  [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
+  [CHANNELS.groupsQcaTargets]: MAIN, [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -1171,6 +1175,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.after === undefined ? {} : { after: seqNumber(r.after, "after") }) }
   },
   [CHANNELS.groupsClose]: (raw) => { const r = record(raw, "groups.close", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsQcaTargets]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.qcaTargets takes no payload"); return undefined },
   [CHANNELS.groupsWaitingGet]: (raw) => { const r = record(raw, "groups.waiting.get", ["botId", "groupId", "agent", "grantSeq"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: grantSeq(r.grantSeq) } },
   [CHANNELS.groupsWaitingDecide]: (raw) => {
     const r = record(raw, "groups.waiting.decide", ["botId", "groupId", "agent", "grantSeq", "approvalId", "expectedRevision", "decision"])
@@ -1320,6 +1325,7 @@ export interface FlybotsApi {
   openGroup(botId: string, groupId: string, after?: number): Promise<Result<null>>
   closeGroup(botId: string, groupId: string): Promise<Result<null>>
   /** The run of a turn waiting for you, as an ordinary run view without its id; `not_found` when the turn is no longer waiting. */
+  qcaGroupTargets(): Promise<Result<QcaGroupTargetView[]>>
   getGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }): Promise<Result<GroupWaitingView>>
   decideGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }, input: { approvalId: string; expectedRevision: number; decision: "approve" | "reject" }): Promise<Result<GroupWaitingView>>
   replyGroupWaiting(botId: string, groupId: string, wait: { agent: AgentTarget; grantSeq: number }, input: { expectedRevision: number; message: string }): Promise<Result<GroupWaitingView>>

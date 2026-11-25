@@ -1,5 +1,7 @@
 import { QcaOutboundWorker } from "./qca-outbound.ts"
 import { collabGrants } from "./collab-grants.ts"
+import { qcaGroupTargets } from "./qca-group.ts"
+import type { QcaGroupTargetView } from "../shared/groups.ts"
 import { managedQcaBackend } from "./qca-collaboration.ts"
 // Assembles the Electron-free part of the main process: sidecar manager, key holder, backend registry, run streams and
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
@@ -155,6 +157,10 @@ export function createCore(options: CoreOptions): Core {
     ready: () => sidecar.view.state === "running" || sidecar.view.state === "attached",
   }) : undefined
   cloudOutbound?.start()
+  const qcaTargets = (): QcaGroupTargetView[] => qcaGroupTargets({
+    bots: store.read().bots, engineReady: sidecar.view.state === "running" || sidecar.view.state === "attached", ownAccount: keys.current()?.account.accountId ?? null,
+    worker: cloudOutbound?.groupState() ?? null, now: Date.now(),
+  })
   // The engines as the app sees them: shared by the account event streams and the group streams (a new generation is a new key).
   const engineOf = (botId: string, sidecar: SidecarManager, keys: KeyHolder): EngineProbe => {
     const key = keys.current()
@@ -169,7 +175,7 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+    sidecar, keys, registry, runs, bots, servers, groups, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),

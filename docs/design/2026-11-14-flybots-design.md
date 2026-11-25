@@ -447,7 +447,7 @@ the account stream). The process model and the credential rule are unchanged: th
 - **UI**: a Groups section in the rail under Agents (`GroupRail.tsx`; unread count; the + is disabled, with the reason as its title and a note, where
   the selected engine lacks `groups`). New group (`NewGroupDialog.tsx`, `state/new-group.ts`): a name and at least one of YOUR Agents on that engine;
   imported A2A Agents and Agents someone else owns are shown disabled with "Only its owner can add this Agent", Qoder cloud Agents with "Not supported
-  in groups yet"; the owner's row reads "You - added because you own <Agent>"; with two or more Agents the routing is "Only when mentioned"
+  in groups yet" (**superseded: see "Qoder Cloud Agents in groups" below**); the owner's row reads "You - added because you own <Agent>"; with two or more Agents the routing is "Only when mentioned"
   (default) or "One Agent answers unaddressed messages" with a picker. The group view (`GroupView.tsx`) reuses the bubble and Markdown components:
   an author on every message (an Agent with its avatar and the icon setting, you on the right), "X is thinking...", streamed text, one quiet line
   for a turn that ended `silent | failed | unavailable | cancelled` with the reason in words (`turnOutcomeText`; a turn that needs an approval or a
@@ -467,7 +467,7 @@ the account stream). The process model and the credential rule are unchanged: th
   number would have to cross, or be kept per group in main, for no gain). (2) The engine's event ids for the events it writes itself (a turn's grant
   is named after the message and the Agent) are longer and use more characters than the ids a client may choose; the projection accepts any
   printable id of up to 200 characters. (3) `groups.history` is built on the event stream (there is no read-before route). (4) A QCA Agent row in
-  New group is recognised by its host (`api.qoder.com[.cn]`), because a bot view carries no marker.
+  New group is recognised by its host (`api.qoder.com[.cn]`), because a bot view carries no marker (superseded: `main/qca-group.ts` says which connections are Qoder's).
 - Verified: `tests/groups-main.test.ts` (service and projections against a scripted engine), `tests/groups-ipc.test.ts` (validators, channel lists,
   handlers), `tests/account-events.test.ts` (the `groups` hint), `tests/groups-state.test.ts` (timeline, slice, selection, mentions, dialog),
   `tests/groups-ui.test.tsx` (rail, dialog, timeline, mention list, members panel, view), `tests/integration-groups.test.ts` (a real `voxloom up` at the
@@ -509,6 +509,52 @@ cancelled, or `failed` / `owner_timeout` after `settings.waiting.ownerTimeoutSec
   against a real `voxloom up` at the vendored commit: a scripted model asks a question, the wait is read and answered through the new calls, the
   Agent's answer and `turn.ended` follow, no run id appears in anything the window received. **Not verified**: an approval wait against a real engine
   (the scripted model has no tool that needs one), `owner_timeout` against a real engine (the minimum is a minute), the dock under Electron.
+
+## Implementation notes (Qoder Cloud Agents in groups)
+
+Engine side (VoxLoom `a7e8ae99`, SDK 1.4.18): a Qoder Cloud Agent (QCA) that this desktop registered with the engine (`POST /qca-outbound/register`,
+`qca_outbound_targets`, capability `qcaOutbound`) can be added to a group by the account it is registered under, like a local Agent; the member carries
+`agentKind: "qca"` (on `member.joined` and in the group view). A mention queues a delivery that the desktop's worker reviews, claims and reports; the
+turn's failures end it with `qca_offline | qca_failed | qca_egress_denied | qca_timeout | qca_needs_input | qca_start_failed | qca_unknown_outcome` and
+`turn.ended.detail` (the reason in words, at most 300 characters).
+
+- **Which ref is a QCA.** `qcaGroupTarget(userId, ref)` accepts `ref.ownerAccountId === userId` and `ref.agentId` equal to a registered target's
+  `agentId`. `QcaOutboundWorker` registers each MANAGED Qoder connection (`BotRecord.managedQca`) with the local engine as `agentId = the Flybots bot id`,
+  every 15 s. So the ref is `{ ownerAccountId: <the account the local engine is signed in as>, agentId: <bot id> }` and nothing else: no card address
+  or template id crosses. `main/qca-group.ts#qcaGroupTargets` (pure) projects it as `QcaGroupTargetView { botId, name, state, agent }`.
+- **When it can be added** (`state`): `ready` only when the connection is managed, the worker runs, the engine is ready and signed in, the engine
+  reports `qcaOutbound` and the worker registered it in the last 45 s (`REGISTERED_FRESH_MS`). Otherwise the state is the precise reason shown in words
+  (`QCA_REASONS`): `not_managed` (connected without collaboration, so never registered: connect it again with collaboration on), `worker_not_running`,
+  `engine_not_ready`, `engine_too_old` (no `qcaOutbound`: update VoxLoom), `not_registered` (a few seconds after connecting). `QcaOutboundWorker.groupState()`
+  gives the worker's side (running, capability seen, when each connection was registered). A group that lives on a SERVER's engine cannot take one
+  (`not_local`): the connections are registered with this computer's VoxLoom only. Imported A2A Agents stay disabled ("Only its owner can add this Agent").
+- **IPC.** `groups.qcaTargets` (chat window only, no payload) answers the list. The New group dialog and the members panel read it while open (every 4 s,
+  because a connection is registered a moment after it is made).
+- **UI.** A QCA row has the "Qoder" chip and the line "Runs in Qoder's cloud on your Qoder account"; in the members panel a QCA member is marked the same
+  way, and "Add a Qoder Cloud Agent" lists the connections not in the group yet. In the timeline a QCA member's messages and typing line carry the chip.
+  The `qca_*` endings are sentences in words ("Qoder helper is offline: Qoder Agents are reached through this computer's Flybots ..."), and the turn's
+  `detail` is shown beside it as quoted, one-line text of at most 300 characters (`turnDetailText`: control characters removed, rendered as a text node, never
+  markup). The projection keeps `detail` bounded too.
+- **The review dialog (`desktop.confirmCloud`, `main/qca-review.ts`).** `QcaOutboundWorker` asks the owner before the first delivery, once per standing
+  grant (`collab-grants`): a granted standing authorization covers every later delivery, an Agent's call or a group mention, without asking. The first time
+  a QCA is mentioned in a group and no grant exists, the owner sees a native confirmation. Its old text (Chinese only) said "local assistants can send
+  messages to a QCA connection" and listed the message as "the message to be sent": misleading for a group, where what is sent is the group's transcript
+  excerpt as the engine renders it for any member's turn (the recent messages of the group, oldest first, including what the other members and other
+  Agents wrote). The worker now recognises that delivery by the engine's own opening line of a turn (`You are "<Agent>", a member of the group chat
+  "<group>". Members: ...`: the review carries no marker, so this is a recognition of the text, with the old wording as the fallback for anything else) and
+  asks, in Chinese and English: "Send this group's messages to Qoder?" with the group's name, the sentence that the transcript including what other members wrote goes to Qoder's
+  cloud and runs on the owner's Qoder account, that the authorization is standing and shared with QCA collaboration (kept after a restart; a mention of
+  any Qoder Agent in any group is sent without asking again), and the whole text that will be sent; the button reads "Allow and send". A refusal is
+  `approve: false`, the engine ends the turn `failed / qca_egress_denied`, and the page says Flybots did not authorise sending the group's messages to Qoder.
+  **Deviation to know about:** the standing grant is deliberately the same one as for Agent calls (a group delivery does not ask again after it); a stricter
+  per-group consent is a separate decision.
+- **Verified:** `tests/qca-group.test.ts` (refs and states, review text, projection, channel, service), `tests/qca-outbound-worker.test.ts` (group
+  mention asks in the group's words and then rides the grant; a refusal keeps no grant; `groupState`), `tests/groups-state.test.ts` and
+  `tests/groups-ui.test.tsx` (rows, reasons, chip, members panel, timeline, every `qca_*` sentence, detail rendered as text), and
+  `tests/integration-groups.test.ts` against a real `voxloom up`: a QCA registered with the engine joins a group as `agentKind: "qca"`, a mention is
+  reviewed (the review text is recognised as a group delivery), claimed and reported by the test in the desktop's place, the answer and `turn.ended`
+  arrive, and a denied review ends the turn `qca_egress_denied` with the engine's detail. **Not verified:** a real Qoder account or cloud agent, the native confirmation dialog under Electron, the worker registering and
+  the dialog listing it end to end in the running app, `qca_offline` against a real engine (heartbeat expiry).
 
 ## Implementation notes (credential file fields, placement of new Agents)
 

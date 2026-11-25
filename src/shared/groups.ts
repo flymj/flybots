@@ -161,7 +161,8 @@ export const agentKey = (agent: AgentTarget): string => `${agent.ownerAccountId}
 export const NO_GROUPS = "This engine has no group chat yet. Update VoxLoom (voxloom update), then reopen this page."
 export const NOT_VOXLOOM_GROUPS = "Group chat is only available with a VoxLoom engine."
 export const NOT_OWNER_TEXT = "Only its owner can add this Agent"
-export const QCA_TEXT = "Not supported in groups yet"
+/** The bot id of this computer's own VoxLoom (main/backends.ts `LOCAL_VOXLOOM_ID`): the only engine the Qoder connections are registered with. */
+export const LOCAL_ENGINE_ID = "voxloom"
 export const QCA_LINE = "Runs in Qoder's cloud on your Qoder account"
 /** The one-line reason a Qoder Agent cannot be added, by what is missing (see main/qca-group.ts). */
 export const QCA_REASONS = {
@@ -173,6 +174,11 @@ export const QCA_REASONS = {
   not_registered: "Not registered with VoxLoom yet. Flybots registers it within a few seconds; try again in a moment.",
 } as const
 export type QcaGroupReason = keyof typeof QCA_REASONS
+/**
+ * A Qoder Cloud Agent this Flybots manages, as the group dialogs see it. `agent` is the `{ ownerAccountId, agentId }` the engine knows it by
+ * (the account the local engine is signed in as, and the id of the Flybots bot it registered); present only when the Agent can be added.
+ */
+export interface QcaGroupTargetView { botId: string; name: string; state: "ready" | QcaGroupReason; agent: AgentTarget | null }
 export const NO_LONGER_WAITING = "This Agent is not waiting for you any more: the turn ended, or was decided somewhere else."
 export const NOT_WAITING_APPROVAL = "This turn is not waiting for an approval."
 export const NOT_WAITING_QUESTION = "This turn is not waiting for an answer."
