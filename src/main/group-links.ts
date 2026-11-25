@@ -484,7 +484,8 @@ export class GroupLinks {
         }
       } catch (error) { notes.push(`${this.nameOf(home)}: ${reasonOf(error)}`) }
     }
-    if (this.ready(botId)) {
+    if (!this.ready(botId)) notes.push(`${name} was not connected, so the group links on it were left there; they are removed when it is added again.`)
+    else {
       try { for (const link of await this.#withBackend(botId, (backend) => backend.groupLinks())) await this.#withBackend(botId, (backend) => backend.removeGroupLink(link.groupId)).catch(() => undefined) } catch (error) { this.#o.log?.("group links: could not remove the group links", error) }
     }
     this.#facts.delete(botId)

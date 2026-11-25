@@ -274,7 +274,13 @@ export class GroupsService {
   async move(groupId: string, to: string): Promise<GroupDetailView> {
     const from = await this.#homeBot(groupId)
     if (from === to) throw new AgentApiError("invalid_request", `The group already lives on ${this.#links.nameOf(to)}.`, 0)
-    const view = await this.#links.move(groupId, from, to)
+    let view: GroupView
+    try { view = await this.#links.move(groupId, from, to) } catch (error) {
+      // The hand-over may have happened before the failure (an engine that could not be pointed): where the group lives is read again.
+      await this.list().catch(() => undefined)
+      this.reconcile()
+      throw error
+    }
     await this.list().catch(() => undefined)
     this.reconcile()
     return await this.#detail(to, view)
@@ -287,7 +293,12 @@ export class GroupsService {
     if (placement === undefined) throw new AgentApiError("not_found", "No such group.", 404)
     if (!placement.holders.includes(to) || !this.#links.ready(to)) throw new AgentApiError("unavailable", `${this.#links.nameOf(to)} does not hold a connected copy of this group.`, 0)
     const name = (await this.#call(to, (backend) => backend.getGroup(groupId))).name
-    const view = await this.#links.takeover(groupId, to, name)
+    let view: GroupView
+    try { view = await this.#links.takeover(groupId, to, name) } catch (error) {
+      await this.list().catch(() => undefined)
+      this.reconcile()
+      throw error
+    }
     await this.list().catch(() => undefined)
     this.reconcile()
     return await this.#detail(to, view)
@@ -308,9 +319,11 @@ export class GroupsService {
       }
       return await backend.postGroupMessage(groupId, { eventId: input.eventId, text: input.text, ...(input.mentions.length === 0 ? {} : { mentions: input.mentions }), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) })
     })
-    const event = toGroupEventView(result.event, this.#own(bot))
-    if (event === null) throw new AgentApiError("internal_error", "The engine answered with a message this app cannot read.", 0)
-    return { event, replayed: result.replayed === true, queued: result.pending !== undefined || result.event.seq === 0 }
+    // A copy of the group that takes the post into its outbox answers it with seq 0 (it has no place in the log yet): the view keeps that.
+    const queued = result.pending !== undefined || result.event.seq === 0
+    const projected = toGroupEventView(queued ? { ...result.event, seq: 1 } : result.event, this.#own(bot))
+    if (projected === null) throw new AgentApiError("internal_error", "The engine answered with a message this app cannot read.", 0)
+    return { event: queued ? { ...projected, seq: 0 } : projected, replayed: result.replayed === true, queued }
   }
 
   /** Takes back a post that is still waiting for the home (it is in the outbox of the copy it was posted on). */
