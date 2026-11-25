@@ -9,24 +9,27 @@ export interface PinActions {
   busy: ReadonlySet<string>
   errors: Readonly<Record<string, string>>
   decide(pinId: string, decision: "confirm" | "reject"): void
+  /** Why Confirm is not possible for a proposal of this Agent (`pin_self_confirm`), or null. */
+  confirmBlocked?(proposer: AgentTarget): string | null
 }
 
 /**
  * An Agent's proposal for the room's pinboard, as one compact row (the same row as an approval in the dock): "<Agent> proposes to pin: <text>"
  * with Confirm and Reject. Nothing is pinned until a person confirms; the text is the Agent's, shown as plain text.
  */
-export function PinProposalRow({ pinId, agentName, text, sources, busy, error, onDecide }: { pinId: string; agentName: string; text: string; sources: number; busy: boolean; error?: string | undefined; onDecide(pinId: string, decision: "confirm" | "reject"): void }) {
+export function PinProposalRow({ pinId, agentName, text, sources, busy, error, onDecide, confirmBlock = null }: { confirmBlock?: string | null; pinId: string; agentName: string; text: string; sources: number; busy: boolean; error?: string | undefined; onDecide(pinId: string, decision: "confirm" | "reject"): void }) {
   return (
     <div className="ask approval pin-proposal" role="group" aria-label="Pin proposal" data-pin={pinId}>
       <div className="ask-line">
         <span className="ask-title">{agentName} proposes to pin:</span>
         <span className="ask-summary" title={text}>{text}</span>
         <span className="ask-actions">
-          <button className="primary" disabled={busy} onClick={() => onDecide(pinId, "confirm")}>Confirm</button>
+          <button className="primary" disabled={busy || confirmBlock !== null} title={confirmBlock ?? undefined} onClick={() => onDecide(pinId, "confirm")}>Confirm</button>
           <button disabled={busy} onClick={() => onDecide(pinId, "reject")}>Reject</button>
         </span>
       </div>
       {sources > 0 && <p className="muted pin-sources">It cites {sources === 1 ? "1 message" : `${sources} messages`} of this group. Once pinned, every Agent of the group reads it.</p>}
+      {confirmBlock !== null && <p className="muted pin-blocked">{confirmBlock}</p>}
       {error !== undefined && <p className="note warn" role="alert">{error}</p>}
     </div>
   )
@@ -44,7 +47,7 @@ export function PinDock({ proposals, nameOf, actions }: { proposals: readonly Pi
     <section className="approval-dock group-pin-dock" aria-label={`Pin proposals waiting for you (${proposals.length})`}>
       {proposals.length > 1 && <p className="approval-dock-count muted">{proposals.length} pin proposals are waiting for you</p>}
       {proposals.map((proposal) => (
-        <PinProposalRow key={proposal.pinId} pinId={proposal.pinId} agentName={nameOf(proposal.proposer)} text={proposal.text} sources={proposal.sources} busy={actions.busy.has(proposal.pinId)} error={actions.errors[proposal.pinId]} onDecide={actions.decide} />
+        <PinProposalRow key={proposal.pinId} pinId={proposal.pinId} agentName={nameOf(proposal.proposer)} text={proposal.text} sources={proposal.sources} busy={actions.busy.has(proposal.pinId)} error={actions.errors[proposal.pinId]} onDecide={actions.decide} confirmBlock={actions.confirmBlocked?.(proposal.proposer) ?? null} />
       ))}
     </section>
   )

@@ -70,3 +70,37 @@ describe("controls, drafts, invite, words", () => {
     expect(waitingText("Mine", "draft")).toContain("drafted a reply")
   })
 })
+
+import { PinProposalRow } from "../src/renderer/components/GroupPins.tsx"
+import { GroupRail } from "../src/renderer/components/GroupRail.tsx"
+import { isQuiet, QUIET_MS, QUIET_WORDS } from "../src/renderer/hooks/use-quiet.ts"
+import { PIN_SELF_CONFIRM_WORDS, pinSelfConfirmReason } from "../src/shared/group-people.ts"
+
+describe("G5 follow-ups", () => {
+  const detail = (role: "admin" | "member", multi: boolean) => ({ people: { multiPerson: multi, myRole: role }, members: [{ kind: "agent", agent: ME, mine: true }, { kind: "agent", agent: { ownerAccountId: "bob", agentId: "b1" }, mine: false }] })
+  test("pin_self_confirm: only in a group of several people, only for my own Agent's proposal, never for an admin", () => {
+    expect(pinSelfConfirmReason(detail("member", true), ME)).toBe(PIN_SELF_CONFIRM_WORDS)
+    expect(pinSelfConfirmReason(detail("member", true), { ownerAccountId: "bob", agentId: "b1" })).toBeNull()
+    expect(pinSelfConfirmReason(detail("admin", true), ME)).toBeNull()
+    expect(pinSelfConfirmReason(detail("member", false), ME)).toBeNull()
+  })
+  test("the Confirm button is disabled with the reason in words; Reject stays available", () => {
+    const html = renderToStaticMarkup(<PinProposalRow pinId="p1" agentName="Mine" text="Use tabs" sources={0} busy={false} onDecide={noop} confirmBlock={PIN_SELF_CONFIRM_WORDS} />)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirm/u); expect(html).toContain(PIN_SELF_CONFIRM_WORDS); expect(html).not.toMatch(/<button[^>]*disabled[^>]*>Reject/u)
+    expect(renderToStaticMarkup(<PinProposalRow pinId="p1" agentName="Mine" text="Use tabs" sources={0} busy={false} onDecide={noop} />)).not.toMatch(/<button[^>]*disabled[^>]*>Confirm/u)
+  })
+  test("a group row that is not open shows a draft badge when a draft of my Agent is held", () => {
+    const row = { groupId: "G0000000000000000000000001", botId: "voxloom", name: "Crew", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }, unread: 0, readSeq: 0, headSeq: 1, lastMessage: null, memberCount: 2, agentCount: 1, routing: { policy: "mention_only" }, lastActivityAt: 1 }
+    const list = { status: "ok", rows: [row], error: null } as never
+    const bots = [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { groups: true } }] as never
+    expect(renderToStaticMarkup(<GroupRail bots={bots} list={list} selectedGroupId={null} onSelect={noop} onNew={noop} held={{ [row.groupId]: 1 }} />)).toContain("drafted reply waiting for you")
+    expect(renderToStaticMarkup(<GroupRail bots={bots} list={list} selectedGroupId={row.groupId} onSelect={noop} onNew={noop} held={{ [row.groupId]: 1 }} />)).not.toContain("group-draft-badge")
+    expect(renderToStaticMarkup(<GroupRail bots={bots} list={list} selectedGroupId={null} onSelect={noop} onNew={noop} />)).not.toContain("group-draft-badge")
+  })
+  test("a run quiet for 60 s is said so, in words, presentation only", () => {
+    expect(isQuiet(0, QUIET_MS - 1, true)).toBe(false)
+    expect(isQuiet(0, QUIET_MS, true)).toBe(true)
+    expect(isQuiet(0, QUIET_MS * 5, false)).toBe(false)
+    expect(QUIET_WORDS).toContain("Still waiting for the model…"); expect(QUIET_WORDS).toContain("Stop")
+  })
+})

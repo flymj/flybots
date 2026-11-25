@@ -37,6 +37,7 @@ import { useChanges } from "./hooks/use-changes.ts"
 import { useMcpOAuth } from "./hooks/use-mcp-oauth.ts"
 import { LOCAL_ENGINE_ID } from "../shared/groups.ts"
 import { useGroups } from "./hooks/use-groups.ts"
+import { useHeldDrafts } from "./hooks/use-held-drafts.ts"
 import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./state/models-loading.ts"
 import { useQcaGroupTargets } from "./hooks/use-qca-group-targets.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
@@ -94,6 +95,7 @@ export function App() {
   const ready = bot === null ? sidecarReady : bot.kind === "voxloom" ? sidecarReady : true
   const hasList = listsConversations(bot)
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
+  const heldDrafts = useHeldDrafts(state.groups.list.rows.map((row) => `${row.groupId}:${row.headSeq}`).join(","), state.bots.some((bot) => bot.capabilities?.groupInvitations === true))
   const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [joining, setJoining] = useState(false)
@@ -576,7 +578,7 @@ export function App() {
               else if (result.value.status === "ready") setA2aShare(result.value)
             }).finally(() => { sharingInProgress.current = false })
           }} />
-        <GroupRail bots={state.bots} list={state.groups.list} selectedGroupId={state.groups.selected}
+        <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={state.groups.selected}
           onSelect={(id, groupId) => { dispatch({ type: "select_group", botId: id, groupId }) }}
           onJoin={() => setJoining(true)}
           onNew={() => {

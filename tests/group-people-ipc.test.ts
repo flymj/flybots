@@ -43,6 +43,10 @@ describe("people IPC", () => {
     bad(CHANNELS.groupsControlsSet, { botId: "voxloom", groupId: G, agent: A, controls: { reply: "ask_me" } })
     bad(CHANNELS.groupsDraftsDecide, { botId: "voxloom", groupId: G, agent: A, grantSeq: 1, decision: "edit" })
   })
+  test("held drafts takes no payload and is the chat window's", () => {
+    expect(ok(CHANNELS.groupsDraftsHeld, undefined)).toBeUndefined(); bad(CHANNELS.groupsDraftsHeld, { botId: "voxloom" })
+    expect(CHANNEL_SURFACES[CHANNELS.groupsDraftsHeld]).toEqual(["main"])
+  })
   test("the settings patch takes appearOffline as a boolean", () => {
     expect(ok(CHANNELS.settingsUpdate, { appearOffline: true })).toEqual({ appearOffline: true })
     bad(CHANNELS.settingsUpdate, { appearOffline: "yes" })

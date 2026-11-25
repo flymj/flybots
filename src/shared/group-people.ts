@@ -103,3 +103,11 @@ export const LINK_CLOSED_WORDS: Readonly<Record<LinkClosedView, string>> = {
   group_deleted: "This group was deleted by its administrator. What you already received stays readable here.",
 }
 export const PRE_JOIN_WORDS = "Earlier messages are not shared with new members."
+
+/** The engine's `pin_self_confirm` rule in words: in a group with other people, the owner of the proposing Agent cannot confirm its proposal unless they are an admin. */
+export const PIN_SELF_CONFIRM_WORDS = "Your own Agent proposed this, and in a group with other people someone else (or an administrator) must confirm it."
+export function pinSelfConfirmReason(detail: { people?: { multiPerson: boolean; myRole: "admin" | "member" | null }; members: ReadonlyArray<{ kind: string; agent?: AgentTarget; mine?: boolean }> }, proposer: AgentTarget): string | null {
+  if (detail.people?.multiPerson !== true || detail.people.myRole === "admin") return null
+  const mine = detail.members.some((member) => member.kind === "agent" && member.agent?.ownerAccountId === proposer.ownerAccountId && member.agent.agentId === proposer.agentId && member.mine === true)
+  return mine ? PIN_SELF_CONFIRM_WORDS : null
+}

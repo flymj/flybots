@@ -28,7 +28,7 @@ export interface PeopleConfirm {
 
 export interface GroupPeopleOptions {
   registry: Pick<BackendRegistry, "call" | "get" | "has" | "features">
-  groups: Pick<GroupsService, "routeHome" | "routeRead" | "routeOwner" | "groupRaw">
+  groups: Pick<GroupsService, "routeHome" | "routeRead" | "routeOwner" | "groupRaw" | "list">
   links: Pick<GroupLinks, "machines" | "ready" | "nameOf" | "ownAccounts" | "isLocal">
   clipboard: ClipboardLike & { writeText?(text: string): Promise<void> | void }
   confirm?: PeopleConfirm
@@ -347,6 +347,21 @@ export class GroupPeople {
     const bot = this.#o.groups.routeOwner(agent, botId)
     const rows = await this.#call(bot, (backend) => backend.groupAgentDrafts!(agent, groupId))
     return rows.slice(0, 20).map((row) => ({ agent, grantSeq: seqOf(row.grantSeq), text: body(row.text, DRAFT_TEXT_MAX), createdAt: seqOf(row.createdAt) }))
+  }
+
+  /** Per group, how many replies of my Agents are held for me. The engine reports them on the group (`waiting`, kind `draft`, owner-scoped); nothing else is read. */
+  async heldDrafts(): Promise<Record<string, number>> {
+    const rows = await this.#o.groups.list().catch(() => [])
+    const held: Record<string, number> = {}
+    for (const row of rows.slice(0, 40)) {
+      try {
+        if (!(await this.#o.registry.features(row.botId)).groupInvitations) continue
+        const raw = await this.#o.groups.groupRaw(row.botId, row.groupId)
+        const count = (raw.waiting ?? []).filter((wait) => wait.kind === "draft").length
+        if (count > 0) held[row.groupId] = Math.min(count, 99)
+      } catch { /* a group that cannot be read now has no badge now */ }
+    }
+    return held
   }
 
   async decideDraft(botId: string, groupId: string, agent: AgentTarget, grantSeq: number, decision: "approve" | "reject"): Promise<{ state: "approved" | "rejected" }> {
