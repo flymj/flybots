@@ -2,7 +2,8 @@
 // beyond picking channel names: the main process validates everything again, because anything in the renderer can call
 // `ipcRenderer` through this bridge with arbitrary values.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, parseAccountHint, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, parseAccountHint, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { parseGroupStreamView } from "../shared/groups.ts"
 import type { AppStatus, OpenTarget, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
 
 const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> =>
@@ -96,6 +97,24 @@ const api: FlybotsApi = {
   secureSubmit: (requestId, values) => call(CHANNELS.secureSubmit, { requestId, values }),
   secureCancel: (requestId) => call(CHANNELS.secureCancel, { requestId }),
   imeAsset: (name) => call(CHANNELS.imeAsset, { name }),
+  listGroups: (botId) => call(CHANNELS.groupsList, { botId }),
+  getGroup: (botId, groupId) => call(CHANNELS.groupsGet, { botId, groupId }),
+  createGroup: (botId, input) => call(CHANNELS.groupsCreate, { botId, ...input }),
+  updateGroup: (botId, groupId, patch) => call(CHANNELS.groupsUpdate, { botId, groupId, ...patch }),
+  deleteGroup: (botId, groupId) => call(CHANNELS.groupsDelete, { botId, groupId }),
+  addGroupAgents: (botId, groupId, agents) => call(CHANNELS.groupsMembersAdd, { botId, groupId, agents }),
+  removeGroupAgent: (botId, groupId, agent) => call(CHANNELS.groupsMembersRemove, { botId, groupId, agent }),
+  postGroupMessage: (botId, groupId, input) => call(CHANNELS.groupsPost, { botId, groupId, ...input }),
+  groupHistory: (botId, groupId, page) => call(CHANNELS.groupsHistory, { botId, groupId, ...page }),
+  readGroup: (botId, groupId, seq) => call(CHANNELS.groupsRead, { botId, groupId, seq }),
+  openGroup: (botId, groupId, after) => call(CHANNELS.groupsOpen, { botId, groupId, ...(after === undefined ? {} : { after }) }),
+  closeGroup: (botId, groupId) => call(CHANNELS.groupsClose, { botId, groupId }),
+  onGroupEvent(listener) {
+    // Only the projected shape passes; anything else on the channel is dropped.
+    const wrapped = (_event: IpcRendererEvent, raw: unknown): void => { const message = parseGroupStreamView(raw); if (message !== null) listener(message) }
+    ipcRenderer.on(EVENT_GROUP, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_GROUP, wrapped) }
+  },
   onSecureRequested(listener) {
     const wrapped = (): void => listener()
     ipcRenderer.on(EVENT_SECURE_REQUESTED, wrapped)

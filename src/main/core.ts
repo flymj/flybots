@@ -7,6 +7,7 @@ import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
 import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
+import { GroupsService, type GroupsOptions } from "./groups.ts"
 import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
 import { ServersService } from "./servers.ts"
@@ -54,6 +55,8 @@ export interface CoreOptions {
   log?: (message: string, error: unknown) => void
   /** Timing of the account event streams (tests). */
   accountEvents?: Pick<AccountEventsOptions, "coalesceMs" | "backoffMs" | "schedule">
+  /** Timing of the group streams (tests). */
+  groups?: Pick<GroupsOptions, "backoffMs" | "schedule" | "historyTimeoutMs">
 }
 
 export interface Core {
@@ -68,6 +71,8 @@ export interface Core {
   bundles: BundleService
   /** The secure-input window's service (one open request at a time; the typed values never rest here). */
   secure: SecureInput
+  /** Group chat: calls and live subscriptions of the groups the chat window has open. */
+  groups: GroupsService
   handlers: Handlers
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
@@ -144,10 +149,21 @@ export function createCore(options: CoreOptions): Core {
     ready: () => sidecar.view.state === "running" || sidecar.view.state === "attached",
   }) : undefined
   cloudOutbound?.start()
+  // The engines as the app sees them: shared by the account event streams and the group streams (a new generation is a new key).
+  const engineOf = (botId: string, sidecar: SidecarManager, keys: KeyHolder): EngineProbe => {
+    const key = keys.current()
+    const origin = sidecar.origin
+    return { botId, generation: origin === null || key === null || key.origin !== origin ? null : `${origin}\n${key.token}` }
+  }
+  const engines = (): EngineProbe[] => [engineOf(LOCAL_VOXLOOM_ID, sidecar, keys), ...registry.list().filter(bot => servers.engine(bot.id) !== undefined).map(bot => { const engine = servers.engine(bot.id)!; return engineOf(bot.id, engine.sidecar, engine.keys) })]
+  const groups = new GroupsService({
+    registry, engines, ownAccount: (botId) => (servers.engine(botId)?.keys ?? keys).current()?.account.accountId ?? null,
+    ...(options.log === undefined ? {} : { log: options.log }), ...options.groups,
+  })
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+    sidecar, keys, registry, runs, bots, servers, groups, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -158,18 +174,13 @@ export function createCore(options: CoreOptions): Core {
   const listeners = new Set<(status: AppStatus) => void>()
   const hintListeners = new Set<(hint: AccountHint) => void>()
   // The account event streams follow the engines: a state, login or server-list change is when one may start, restart (a new key) or end.
-  const engineOf = (botId: string, sidecar: SidecarManager, keys: KeyHolder): EngineProbe => {
-    const key = keys.current()
-    const origin = sidecar.origin
-    return { botId, generation: origin === null || key === null || key.origin !== origin ? null : `${origin}\n${key.token}` }
-  }
   const accountEvents = new AccountEventsService({
     registry,
-    engines: () => [engineOf(LOCAL_VOXLOOM_ID, sidecar, keys), ...registry.list().filter(bot => servers.engine(bot.id) !== undefined).map(bot => { const engine = servers.engine(bot.id)!; return engineOf(bot.id, engine.sidecar, engine.keys) })],
+    engines,
     emit: (hint) => { for (const listener of [...hintListeners]) listener(hint) },
     ...options.accountEvents,
   })
-  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); accountEvents.reconcile() }
+  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); accountEvents.reconcile(); groups.reconcile() }
   // Once a server is reachable, learn the login state right away so the status line can say what to do about it.
   sidecar.onChange((view) => {
     emit()
@@ -178,13 +189,13 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure,
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups,
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
     onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { servers.startAll(); await sidecar.start() },
-    async stop() { accountEvents.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }

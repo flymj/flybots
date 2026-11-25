@@ -1,0 +1,87 @@
+import { ROUTING_LABELS } from "../../shared/groups.ts"
+import { builtinAgentIcon } from "../../shared/agent-icons.ts"
+import type { BotView, IpcError } from "../../shared/model.ts"
+import { canCreate, facilitatorOf, nameProblem, NAME_MAX, ownerRowText, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
+import { AgentAvatar } from "./AgentAvatar.tsx"
+import { Modal } from "./BundleDialogs.tsx"
+
+interface Props {
+  dialog: NewGroupDialog
+  dispatch(action: NewGroupAction): void
+  /** The Agents of the engine the group will live on, or null while they are being read. */
+  choices: AgentChoice[] | null
+  agentsError: IpcError | null
+  /** The engines that can hold a group; the choice is shown when there is more than one. */
+  hosts: BotView[]
+  onHost(botId: string): void
+  onCreate(): void
+  onClose(): void
+}
+
+/** New group: a name, at least one of YOUR Agents on that engine, and who answers an unaddressed message. Agents that cannot be added are shown with the reason. */
+export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hosts, onHost, onCreate, onClose }: Props) {
+  const working = dialog.phase === "creating"
+  const problem = nameProblem(dialog.name)
+  const usable = (choices ?? []).filter((choice) => choice.target !== null && choice.disabled === null)
+  const picked = (choices ?? []).filter((choice) => dialog.picked.includes(choice.key))
+  return (
+    <Modal title="New group" busy={working} onClose={onClose}>
+      <label className="field">
+        <span>Name</span>
+        <input autoFocus value={dialog.name} maxLength={NAME_MAX + 20} disabled={working} aria-invalid={problem !== null}
+          onChange={(event) => dispatch({ type: "name", value: event.target.value })}
+          onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229 && canCreate(dialog)) onCreate() }} />
+      </label>
+      {problem !== null && <p className="note warn" role="alert">{problem}</p>}
+      {hosts.length > 1 && (
+        <label className="field">
+          <span>Lives on</span>
+          <select aria-label="Lives on" value={dialog.botId} disabled={working} onChange={(event) => onHost(event.target.value)}>
+            {hosts.map((host) => <option key={host.id} value={host.id}>{host.name}</option>)}
+          </select>
+        </label>
+      )}
+      <fieldset className="choice-group" disabled={working}>
+        <legend className="card-title">Agents</legend>
+        {choices === null && agentsError === null && <p className="muted" role="status">Reading your Agents…</p>}
+        {agentsError !== null && <p className="note warn" role="alert">{agentsError.message}</p>}
+        {choices !== null && usable.length === 0 && <p className="note warn" role="status">You have no Agent here that can join a group yet. Create one with + next to Agents, then come back.</p>}
+        {(choices ?? []).map((choice) => (
+          <label key={choice.key} className={`choice group-agent ${choice.disabled === null ? "" : "disabled"}`}>
+            <input type="checkbox" checked={dialog.picked.includes(choice.key)} disabled={choice.disabled !== null || choice.target === null} onChange={(event) => dispatch({ type: "toggle", key: choice.key, on: event.target.checked })} />
+            <AgentAvatar icon={builtinAgentIcon(choice.icon, choice.key)} />
+            <span><strong>{choice.name}</strong>{choice.disabled !== null && <span className="muted"> — {choice.disabled}</span>}</span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="group-owner-row" role="status"><span className="group-glyph" aria-hidden="true">You</span>{ownerRowText(dialog, choices ?? [])}</p>
+      {picked.length >= 2 && (
+        <fieldset className="choice-group" disabled={working}>
+          <legend className="card-title">Who answers a message with no @mention</legend>
+          {(["mention_only", "facilitator"] as const).map((policy) => (
+            <label key={policy} className="choice">
+              <input type="radio" name="routing" checked={dialog.routing === policy} onChange={() => dispatch({ type: "routing", value: policy })} />
+              <span><strong>{ROUTING_LABELS[policy].label}</strong><span className="muted"> — {ROUTING_LABELS[policy].sentence}</span></span>
+            </label>
+          ))}
+          {dialog.routing === "facilitator" && (
+            <label className="field">
+              <span>Answers unaddressed messages</span>
+              <select aria-label="Agent that answers" value={facilitatorOf(dialog) ?? ""} onChange={(event) => dispatch({ type: "facilitator", key: event.target.value })}>
+                {picked.map((choice) => <option key={choice.key} value={choice.key}>{choice.name}</option>)}
+              </select>
+            </label>
+          )}
+        </fieldset>
+      )}
+      {picked.length === 1 && <p className="muted">With one Agent, every message goes to it. Add more Agents later in Members.</p>}
+      <p className="muted">Groups cannot take approvals, questions or attachments yet: a turn that needs one ends with a note.</p>
+      {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
+      {working && <p role="status">Creating the group…</p>}
+      <div className="choices">
+        <button className="primary" disabled={!canCreate(dialog)} onClick={onCreate}>{working ? "Creating…" : "Create"}</button>
+        <button disabled={working} onClick={onClose}>Cancel</button>
+      </div>
+    </Modal>
+  )
+}

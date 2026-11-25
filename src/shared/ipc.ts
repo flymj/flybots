@@ -5,6 +5,7 @@
 import { checkAccelerator } from "./accelerator.ts"
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
+import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -160,6 +161,18 @@ export const CHANNELS = {
   secureSubmit: "flybots:secure.submit",
   secureCancel: "flybots:secure.cancel",
   imeAsset: "flybots:ime.asset",
+  groupsList: "flybots:groups.list",
+  groupsGet: "flybots:groups.get",
+  groupsCreate: "flybots:groups.create",
+  groupsUpdate: "flybots:groups.update",
+  groupsDelete: "flybots:groups.delete",
+  groupsMembersAdd: "flybots:groups.members.add",
+  groupsMembersRemove: "flybots:groups.members.remove",
+  groupsPost: "flybots:groups.post",
+  groupsHistory: "flybots:groups.history",
+  groupsRead: "flybots:groups.read",
+  groupsOpen: "flybots:groups.open",
+  groupsClose: "flybots:groups.close",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -178,6 +191,11 @@ export const EVENT_SECURE_ENDED = "flybots:secure.ended"
  * The payload is `AccountHint` and nothing else: no account id, Agent id, token, origin or sequence number ever reaches the page.
  */
 export const EVENT_ACCOUNT_CHANGED = "flybots:app.accountChanged"
+/**
+ * Main to the chat window: projected events of the groups it has OPEN (`groups.open`), live frames (typing, streamed text) and the state of
+ * the stream. The payload is `GroupStreamView` (shared/groups.ts) and nothing else. The quick-ask window gets none.
+ */
+export const EVENT_GROUP = "flybots:groups.event"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -186,6 +204,7 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_SECURE_REQUESTED]: ["secure"],
   [EVENT_SECURE_ENDED]: ["main"],
   [EVENT_ACCOUNT_CHANGED]: ["main"],
+  [EVENT_GROUP]: ["main"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -193,18 +212,25 @@ export const runChannel = (runId: string): string => `flybots:run:${runId}`
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
-export interface AccountHint { botId: string; kind: AccountHintKind }
+/** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
+export type AccountHint = { botId: string; kind: Exclude<AccountHintKind, "groups"> } | { botId: string; kind: "groups"; groupId?: string }
 /** Rebuilds a hint from whatever arrived on the event channel, or null: a different shape (extra fields included) is dropped, not trimmed. */
 export function parseAccountHint(raw: unknown): AccountHint | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null
   const keys = Object.keys(raw)
-  if (keys.length !== 2 || !keys.includes("botId") || !keys.includes("kind")) return null
+  if (!keys.includes("botId") || !keys.includes("kind")) return null
   const { botId, kind } = raw as Record<string, unknown>
   if (typeof botId !== "string" || !OPAQUE_ID.test(botId)) return null
   if (!(ACCOUNT_HINT_KINDS as readonly unknown[]).includes(kind)) return null
-  return { botId, kind: kind as AccountHintKind }
+  if (kind === "groups") {
+    if (keys.length === 2) return { botId, kind }
+    const { groupId } = raw as Record<string, unknown>
+    return keys.length === 3 && keys.includes("groupId") && typeof groupId === "string" && GROUP_ID.test(groupId) ? { botId, kind, groupId } : null
+  }
+  if (keys.length !== 2) return null
+  return { botId, kind: kind as Exclude<AccountHintKind, "groups"> }
 }
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
@@ -324,6 +350,22 @@ export interface Payloads {
   [CHANNELS.secureSubmit]: { requestId: string; values: Record<string, string> }
   [CHANNELS.secureCancel]: { requestId: string }
   [CHANNELS.imeAsset]: { name: ImeAssetName }
+  /** Group chat (design 2026-11-25-group-chat.md, G1). The page names a group by the id the list gave it and an Agent by the ref the member list gave it. */
+  [CHANNELS.groupsList]: { botId: string }
+  [CHANNELS.groupsGet]: { botId: string; groupId: string }
+  [CHANNELS.groupsCreate]: { botId: string; name: string; agents: AgentTarget[]; routing?: GroupRoutingView }
+  [CHANNELS.groupsUpdate]: { botId: string; groupId: string; name?: string; routing?: GroupRoutingView }
+  [CHANNELS.groupsDelete]: { botId: string; groupId: string }
+  [CHANNELS.groupsMembersAdd]: { botId: string; groupId: string; agents: AgentTarget[] }
+  [CHANNELS.groupsMembersRemove]: { botId: string; groupId: string; agent: AgentTarget }
+  /** `eventId`: chosen by the page per message; a retry with the same id never posts twice. `mentions`: member Agents addressed besides the `@names` in the text (checked against the current members in the main process). */
+  [CHANNELS.groupsPost]: { botId: string; groupId: string; eventId: string; text: string; mentions?: AgentTarget[]; replyTo?: string }
+  /** A page of the log: the events just before `before`, or after `after`, or neither (the newest). At most `GROUP_LIMITS.page` events. */
+  [CHANNELS.groupsHistory]: { botId: string; groupId: string; after?: number; before?: number; limit?: number }
+  [CHANNELS.groupsRead]: { botId: string; groupId: string; seq: number }
+  /** Starts the live subscription of one group for this window (events arrive on `EVENT_GROUP`), replaying after `after` (absent: the newest events). */
+  [CHANNELS.groupsOpen]: { botId: string; groupId: string; after?: number }
+  [CHANNELS.groupsClose]: { botId: string; groupId: string }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -414,6 +456,18 @@ export interface Responses {
   [CHANNELS.secureSubmit]: SecureSubmitOutcome
   [CHANNELS.secureCancel]: null
   [CHANNELS.imeAsset]: ImeAssetView
+  [CHANNELS.groupsList]: GroupSummaryView[]
+  [CHANNELS.groupsGet]: GroupDetailView
+  [CHANNELS.groupsCreate]: GroupDetailView
+  [CHANNELS.groupsUpdate]: GroupDetailView
+  [CHANNELS.groupsDelete]: null
+  [CHANNELS.groupsMembersAdd]: GroupDetailView
+  [CHANNELS.groupsMembersRemove]: GroupDetailView
+  [CHANNELS.groupsPost]: GroupPostView
+  [CHANNELS.groupsHistory]: GroupHistoryView
+  [CHANNELS.groupsRead]: GroupReadView
+  [CHANNELS.groupsOpen]: null
+  [CHANNELS.groupsClose]: null
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -455,6 +509,10 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
   [CHANNELS.imeAsset]: BOTH,
+  // Group chat belongs to the chat window: the quick-ask window is one Agent's own conversation and neither reads nor posts to a group.
+  [CHANNELS.groupsList]: MAIN, [CHANNELS.groupsGet]: MAIN, [CHANNELS.groupsCreate]: MAIN, [CHANNELS.groupsUpdate]: MAIN, [CHANNELS.groupsDelete]: MAIN,
+  [CHANNELS.groupsMembersAdd]: MAIN, [CHANNELS.groupsMembersRemove]: MAIN, [CHANNELS.groupsPost]: MAIN, [CHANNELS.groupsHistory]: MAIN, [CHANNELS.groupsRead]: MAIN,
+  [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -622,6 +680,49 @@ function secretValues(raw: unknown): Record<string, string> {
     Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true })
   }
   return out
+}
+
+// ---- group chat validators
+
+const groupId = (value: unknown): string => pattern(value, "groupId", GROUP_ID)
+const agentRefOf = (raw: unknown, what: string): AgentTarget => {
+  const r = record(raw, what, ["ownerAccountId", "agentId"])
+  return { ownerAccountId: opaque(r.ownerAccountId, "ownerAccountId"), agentId: opaque(r.agentId, "agentId") }
+}
+/** 1 to `max` distinct Agent refs. */
+function agentRefs(raw: unknown, what: string, max: number, min = 1): AgentTarget[] {
+  if (!Array.isArray(raw)) throw new IpcValidationError(`${what} must be a list of Agents`)
+  if (raw.length < min) throw new IpcValidationError(`${what}: pick at least ${min} Agent${min === 1 ? "" : "s"}`)
+  if (raw.length > max) throw new IpcValidationError(`${what}: at most ${max} Agents`)
+  const agents = raw.map((item) => agentRefOf(item, what))
+  if (new Set(agents.map((agent) => `${agent.ownerAccountId}\u0001${agent.agentId}`)).size !== agents.length) throw new IpcValidationError(`${what} must not repeat an Agent`)
+  return agents
+}
+/** A group's name: one printable line, 1 to 120 characters. */
+function groupName(value: unknown): string {
+  const name = text(value, "name", GROUP_LIMITS.name).trim()
+  // eslint-disable-next-line no-control-regex
+  if (name === "" || /[\u0000-\u001f\u007f]/u.test(name)) throw new IpcValidationError("name must be one line of text")
+  return name
+}
+function groupRouting(raw: unknown): GroupRoutingView {
+  const r = record(raw, "routing", ["policy", "facilitator"])
+  if (typeof r.policy !== "string" || !(GROUP_ROUTING_POLICIES as readonly string[]).includes(r.policy)) throw new IpcValidationError(`routing.policy must be ${GROUP_ROUTING_POLICIES.join(", ")}`)
+  const policy = r.policy as GroupRoutingView["policy"]
+  if (policy === "facilitator") return { policy, facilitator: agentRefOf(r.facilitator, "routing.facilitator") }
+  if (r.facilitator !== undefined) throw new IpcValidationError("routing.facilitator belongs to the facilitator policy only")
+  return { policy }
+}
+/** A message: 1 to 16,000 characters, well formed, no control characters other than tab and line breaks (the engine's own rule). */
+function groupText(value: unknown): string {
+  const body = text(value, "text", GROUP_LIMITS.message)
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body) || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u.test(body)) throw new IpcValidationError("text must not contain control characters")
+  return body
+}
+const seqNumber = (value: unknown, field: string): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new IpcValidationError(`${field} must be a non-negative integer`)
+  return value
 }
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
@@ -965,6 +1066,50 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (typeof name !== "string" || !(IME_ASSET_NAMES as readonly string[]).includes(name)) throw new IpcValidationError(`name must be ${IME_ASSET_NAMES.join(", ")}`)
     return { name: name as ImeAssetName }
   },
+  [CHANNELS.groupsList]: (raw) => ({ botId: opaque(record(raw, "groups.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.groupsGet]: (raw) => { const r = record(raw, "groups.get", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsCreate]: (raw) => {
+    const r = record(raw, "groups.create", ["botId", "name", "agents", "routing"])
+    return { botId: opaque(r.botId, "botId"), name: groupName(r.name), agents: agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }) }
+  },
+  [CHANNELS.groupsUpdate]: (raw) => {
+    const r = record(raw, "groups.update", ["botId", "groupId", "name", "routing"])
+    if (r.name === undefined && r.routing === undefined) throw new IpcValidationError("groups.update: nothing to change")
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.name === undefined ? {} : { name: groupName(r.name) }), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }) }
+  },
+  [CHANNELS.groupsDelete]: (raw) => { const r = record(raw, "groups.delete", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
+  [CHANNELS.groupsMembersAdd]: (raw) => {
+    const r = record(raw, "groups.members.add", ["botId", "groupId", "agents"])
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agents: agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest) }
+  },
+  [CHANNELS.groupsMembersRemove]: (raw) => {
+    const r = record(raw, "groups.members.remove", ["botId", "groupId", "agent"])
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent") }
+  },
+  [CHANNELS.groupsPost]: (raw) => {
+    const r = record(raw, "groups.post", ["botId", "groupId", "eventId", "text", "mentions", "replyTo"])
+    return {
+      botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID), text: groupText(r.text),
+      ...(r.mentions === undefined ? {} : { mentions: agentRefs(r.mentions, "mentions", GROUP_LIMITS.mentions, 0) }),
+      ...(r.replyTo === undefined ? {} : { replyTo: pattern(r.replyTo, "replyTo", GROUP_EVENT_ID) }),
+    }
+  },
+  [CHANNELS.groupsHistory]: (raw) => {
+    const r = record(raw, "groups.history", ["botId", "groupId", "after", "before", "limit"])
+    if (r.after !== undefined && r.before !== undefined) throw new IpcValidationError("groups.history takes after or before, not both")
+    if (r.limit !== undefined && (typeof r.limit !== "number" || !Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > GROUP_LIMITS.page)) throw new IpcValidationError(`limit must be 1 to ${GROUP_LIMITS.page}`)
+    return {
+      botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId),
+      ...(r.after === undefined ? {} : { after: seqNumber(r.after, "after") }), ...(r.before === undefined ? {} : { before: seqNumber(r.before, "before") }),
+      ...(r.limit === undefined ? {} : { limit: r.limit as number }),
+    }
+  },
+  [CHANNELS.groupsRead]: (raw) => { const r = record(raw, "groups.read", ["botId", "groupId", "seq"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), seq: seqNumber(r.seq, "seq") } },
+  [CHANNELS.groupsOpen]: (raw) => {
+    const r = record(raw, "groups.open", ["botId", "groupId", "after"])
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.after === undefined ? {} : { after: seqNumber(r.after, "after") }) }
+  },
+  [CHANNELS.groupsClose]: (raw) => { const r = record(raw, "groups.close", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
   [CHANNELS.quickOpen]: (raw) => {
     const r = record(raw, "quick.open", ["botId", "agent", "conversationId"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
@@ -1085,6 +1230,21 @@ export interface FlybotsApi {
   secureCancel(requestId: string): Promise<Result<null>>
   /** The built-in input method's data files (both chat pages): names are validated here, the bytes come from the main process. */
   imeAsset(name: ImeAssetName): Promise<Result<ImeAssetView>>
+  /** Group chat (chat window only; design 2026-11-25-group-chat.md, G1). */
+  listGroups(botId: string): Promise<Result<GroupSummaryView[]>>
+  getGroup(botId: string, groupId: string): Promise<Result<GroupDetailView>>
+  createGroup(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>
+  updateGroup(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>
+  deleteGroup(botId: string, groupId: string): Promise<Result<null>>
+  addGroupAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<Result<GroupDetailView>>
+  removeGroupAgent(botId: string, groupId: string, agent: AgentTarget): Promise<Result<GroupDetailView>>
+  postGroupMessage(botId: string, groupId: string, input: { eventId: string; text: string; mentions?: AgentTarget[]; replyTo?: string }): Promise<Result<GroupPostView>>
+  groupHistory(botId: string, groupId: string, page: { after?: number; before?: number; limit?: number }): Promise<Result<GroupHistoryView>>
+  readGroup(botId: string, groupId: string, seq: number): Promise<Result<GroupReadView>>
+  /** Subscribe with `onGroupEvent` first, then open: the main process replays the newest events (or those after `after`) and goes on live. */
+  openGroup(botId: string, groupId: string, after?: number): Promise<Result<null>>
+  closeGroup(botId: string, groupId: string): Promise<Result<null>>
+  onGroupEvent(listener: (message: GroupStreamView) => void): () => void
   onSecureRequested(listener: () => void): () => void
   onSecureEnded(listener: (ended: SecureEndedView) => void): () => void
   onOpenConversation(listener: (target: OpenTarget) => void): () => void

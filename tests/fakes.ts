@@ -1,5 +1,5 @@
 // A scriptable AgentBackend for tests of the registry, run streams and handlers.
-import { AgentApiError, type AgentBackend, type AgentInfo, type ChangeInfo, type ChangeState, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type AgentRef, type CreateGroupInput, type GroupAuthor, type GroupEvent, type GroupEventsOptions, type GroupMember, type GroupRouting, type GroupStreamMessage, type GroupSummary, type GroupView, type PostGroupMessageInput, type UpdateGroupInput, type AgentInfo, type ChangeInfo, type ChangeState, type BundleExport, type BundleImportOptions, type BundleImportResult, type BundlePlan, type ConversationHistory, type ConversationInfo, type EventsOptions, type LoggedRunEvent, type Meta, type RunEvent, type RunView, type StartRunInput } from "../vendor/voxloom-agent-client/src/index.ts"
 import type { Bot } from "../src/main/backends.ts"
 import type { SafeStorageLike } from "../src/main/key-store.ts"
 import type { BackendRegistry } from "../src/main/backends.ts"
@@ -252,4 +252,204 @@ export function secureDeps(registry: BackendRegistry, sidecar: ReturnType<typeof
   })
   models = new ModelSetup({ registry, secure, sidecar: sidecar as never })
   return { secure, models, shell, sidecar }
+}
+
+// ---------------------------------------------------------------- group chat
+
+/** A group id of the engine's shape (26 URL-safe characters). */
+export const groupIdOf = (n: number): string => `G${String(n).padStart(25, "0")}`
+export const OWNER = "acct-owner"
+
+interface FakeGroup {
+  id: string
+  name: string
+  routing: GroupRouting
+  members: GroupMember[]
+  events: GroupEvent[]
+  readSeq: number
+  deleted: boolean
+  createdAt: number
+}
+
+/**
+ * An engine with group chat, scripted by a test: groups live in memory, every action appends the events the real engine appends
+ * (`group.created`, `member.joined`, `message.posted`, `turn.granted`, ...), `groupEvents` replays the log after the cursor and then waits
+ * for what the test pushes (`reply`, `live`, `breakStream`). Not the engine: its routing is "an @handle in the text grants that Agent a turn".
+ */
+export class FakeGroupsBackend extends FakeBackend {
+  groups = new Map<string, FakeGroup>()
+  /** Agents the fake knows (ref -> name), by `ownerAccountId/agentId`; `kind` marks an imported A2A Agent. */
+  agentRows: AgentInfo[] = []
+  /** What the next stream open throws, in order (once each). */
+  streamFailures: unknown[] = []
+  /** Opened streams: the `after` of each, for resume assertions. */
+  streamAfters: number[] = []
+  posts: PostGroupMessageInput[] = []
+  #n = 0
+  #wakers = new Set<() => void>()
+  #live: GroupStreamMessage[] = []
+  #liveIndex = 0
+  #break = false
+
+  constructor() {
+    super()
+    this.metaValue = { ...this.metaValue, capabilities: { ...this.metaValue.capabilities, groups: true, accountEvents: true } }
+    this.addAgent("a1", "Builder")
+    this.addAgent("a2", "Reviewer")
+  }
+
+  addAgent(agentId: string, name: string, extra: Partial<AgentInfo> = {}): AgentInfo {
+    const row = { ref: `${OWNER}/${agentId}`, ownerAccountId: OWNER, agentId, revision: 1, name, access: "owner", serviceProfile: "local", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true }, ...extra } as AgentInfo
+    this.agentRows.push(row)
+    return row
+  }
+  override async agents(): Promise<AgentInfo[]> { this.calls.push("agents"); return this.agentRows }
+  agentRef = (agentId: string): AgentRef => ({ ownerAccountId: OWNER, agentId })
+
+  #wake(): void { for (const wake of [...this.#wakers]) wake() }
+  #append(group: FakeGroup, author: GroupAuthor, type: GroupEvent["type"], body: unknown, eventId?: string): GroupEvent {
+    const seq = group.events.length + 1
+    const event = { groupId: group.id, seq, eventId: eventId ?? `ev-${group.id.slice(-4)}-${seq}-${++this.#n}`, author, at: 1_000 + seq, type, body } as unknown as GroupEvent
+    group.events.push(event)
+    this.#wake()
+    return event
+  }
+  #view(group: FakeGroup): GroupView {
+    const messages = group.events.filter((event) => event.type === "message.posted")
+    const last = messages.at(-1)
+    const granted = group.events.filter((event) => event.type === "turn.granted")
+    const ended = new Set(group.events.flatMap((event) => (event.type === "turn.ended" && event.body.grantSeq !== null ? [event.body.grantSeq] : [])))
+    return {
+      groupId: group.id, name: group.name, routing: group.routing, memberCount: group.members.length, agentCount: group.members.filter((m) => m.ref.kind === "agent").length,
+      headSeq: group.events.length, createdAt: group.createdAt, lastActivityAt: group.events.at(-1)?.at ?? group.createdAt,
+      lastMessage: last === undefined ? null : { seq: last.seq, at: last.at, author: last.author, text: (last.body as { text: string }).text },
+      readSeq: group.readSeq, unread: messages.filter((m) => m.seq > group.readSeq && m.author.kind !== "human").length,
+      settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, home: null, history: "all" }, creator: { kind: "human", accountId: OWNER },
+      members: group.members, activeTurns: granted.filter((g) => !ended.has(g.seq)).map((g) => ({ agent: (g.body as { agent: AgentRef }).agent, grantSeq: g.seq, chainId: "c", triggerSeq: 1 })),
+    }
+  }
+  #group(id: string): FakeGroup {
+    const group = this.groups.get(id)
+    if (group === undefined || group.deleted) throw new AgentApiError("not_found", "Group not found.", 404)
+    return group
+  }
+  #join(group: FakeGroup, agent: AgentRef): void {
+    const info = this.agentRows.find((row) => row.agentId === agent.agentId && row.ownerAccountId === agent.ownerAccountId)
+    if (info === undefined) throw new AgentApiError("not_found", "That Agent does not exist or is not available to you.", 404)
+    if (info.ownerAccountId !== OWNER || info.kind === "a2a") throw new AgentApiError("not_granted", "An imported A2A Agent belongs to its provider, not to the person who imported it, so it cannot be added to a group.", 403)
+    if (group.members.some((m) => m.ref.kind === "agent" && m.ref.agentId === agent.agentId)) throw new AgentApiError("invalid_request", "Already a member.", 409)
+    const handle = info.name
+    const humanKnown = group.members.some((m) => m.ref.kind === "human")
+    const member: GroupMember = { ref: { kind: "agent", ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, handle, displayName: info.name, role: "member", via: [], own: false, joinedSeq: group.events.length + 1 }
+    this.#append(group, { kind: "system" }, "member.joined", { member: member.ref, role: "member", handle, displayName: info.name, ownerOf: { kind: "human", accountId: OWNER }, own: false, ...(humanKnown ? {} : { ownerHandle: "You", ownerDisplayName: "You" }) })
+    if (!humanKnown) group.members.unshift({ ref: { kind: "human", accountId: OWNER }, handle: "You", displayName: "You", role: "admin", via: [agent], own: false, joinedSeq: group.events.length })
+    else group.members.find((m) => m.ref.kind === "human")!.via.push(agent)
+    group.members.push(member)
+  }
+
+  async listGroups(): Promise<GroupSummary[]> { this.calls.push("listGroups"); this.fail("listGroups"); return [...this.groups.values()].filter((g) => !g.deleted).map((g) => this.#view(g)) }
+  async getGroup(id: string): Promise<GroupView> { this.calls.push("getGroup"); this.fail("getGroup"); return this.#view(this.#group(id)) }
+  async createGroup(input: CreateGroupInput): Promise<GroupView> {
+    this.calls.push("createGroup"); this.fail("createGroup")
+    const group: FakeGroup = { id: groupIdOf(this.groups.size + 1), name: input.name, routing: input.routing ?? { policy: input.agents.length === 1 ? "single" : "mention_only" }, members: [], events: [], readSeq: 0, deleted: false, createdAt: 1_000 }
+    this.groups.set(group.id, group)
+    this.#append(group, { kind: "human", accountId: OWNER }, "group.created", { name: group.name, routing: group.routing, settings: { chain: { maxRuns: 12, maxRunsPerAgent: 3 }, home: null, history: "all" }, creator: { kind: "human", accountId: OWNER } })
+    for (const agent of input.agents) this.#join(group, agent)
+    return this.#view(group)
+  }
+  async updateGroup(id: string, patch: UpdateGroupInput): Promise<GroupView> {
+    this.calls.push("updateGroup"); this.fail("updateGroup")
+    const group = this.#group(id)
+    if (patch.name !== undefined) group.name = patch.name
+    if (patch.routing !== undefined) group.routing = patch.routing
+    this.#append(group, { kind: "human", accountId: OWNER }, "settings.changed", { ...(patch.name === undefined ? {} : { name: patch.name }), ...(patch.routing === undefined ? {} : { routing: patch.routing }) })
+    return this.#view(group)
+  }
+  async deleteGroup(id: string): Promise<void> {
+    this.calls.push("deleteGroup"); this.fail("deleteGroup")
+    const group = this.#group(id)
+    this.#append(group, { kind: "human", accountId: OWNER }, "group.deleted", { by: { kind: "human", accountId: OWNER } })
+    group.deleted = true
+  }
+  async addGroupAgents(id: string, agents: AgentRef[]): Promise<GroupView> {
+    this.calls.push("addGroupAgents"); this.fail("addGroupAgents")
+    const group = this.#group(id)
+    for (const agent of agents) this.#join(group, agent)
+    return this.#view(group)
+  }
+  async removeGroupAgent(id: string, agent: AgentRef): Promise<GroupView> {
+    this.calls.push("removeGroupAgent"); this.fail("removeGroupAgent")
+    const group = this.#group(id)
+    const index = group.members.findIndex((m) => m.ref.kind === "agent" && m.ref.agentId === agent.agentId)
+    if (index < 0) throw new AgentApiError("not_found", "That Agent is not in the group.", 404)
+    const [gone] = group.members.splice(index, 1)
+    this.#append(group, { kind: "human", accountId: OWNER }, "member.removed", { member: gone!.ref, by: { kind: "human", accountId: OWNER }, cascade: [] })
+    return this.#view(group)
+  }
+  async postGroupMessage(id: string, input: PostGroupMessageInput): Promise<{ event: GroupEvent; replayed: boolean }> {
+    this.calls.push("postGroupMessage"); this.fail("postGroupMessage"); this.posts.push(input)
+    const group = this.#group(id)
+    const again = group.events.find((event) => event.eventId === input.eventId)
+    if (again !== undefined) return { event: again, replayed: true }
+    const agents = group.members.flatMap((m) => (m.ref.kind === "agent" ? [{ member: m, ref: m.ref }] : []))
+    const mentioned = agents.filter(({ member, ref }) => input.text.includes(`@${member.handle}`) || (input.mentions ?? []).some((x) => x.agentId === ref.agentId))
+    const event = this.#append(group, { kind: "human", accountId: OWNER }, "message.posted", { text: input.text, mentions: mentioned.map(({ ref }) => ({ ownerAccountId: ref.ownerAccountId, agentId: ref.agentId })), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) }, input.eventId)
+    for (const { ref } of mentioned) this.#append(group, { kind: "system" }, "turn.granted", { agent: { ownerAccountId: ref.ownerAccountId, agentId: ref.agentId }, upToSeq: event.seq, chainId: "chain-1", triggerSeq: event.seq, reason: "mention" })
+    return { event, replayed: false }
+  }
+  async readGroup(id: string, seq: number): Promise<{ readSeq: number; unread: number }> {
+    this.calls.push("readGroup"); this.fail("readGroup")
+    const group = this.#group(id)
+    group.readSeq = Math.max(group.readSeq, Math.min(seq, group.events.length))
+    return { readSeq: group.readSeq, unread: this.#view(group).unread }
+  }
+
+  /** An Agent answers its granted turn: its message, then the turn's end. */
+  agentSays(id: string, agentId: string, text: string): GroupEvent {
+    const group = this.#group(id)
+    const grant = [...group.events].reverse().find((event) => event.type === "turn.granted" && (event.body as { agent: AgentRef }).agent.agentId === agentId)!
+    const agent = (grant.body as { agent: AgentRef }).agent
+    const message = this.#append(group, { kind: "agent", ownerAccountId: agent.ownerAccountId, agentId }, "message.posted", { text, mentions: [] })
+    this.#append(group, { kind: "system" }, "turn.ended", { agent, outcome: "replied", chainId: "chain-1", grantSeq: grant.seq, triggerSeq: grant.seq, messageSeq: message.seq })
+    return message
+  }
+  /** A turn ends without a message. */
+  endTurn(id: string, agentId: string, outcome: "silent" | "failed" | "unavailable" | "cancelled", reason?: string): void {
+    const group = this.#group(id)
+    const grant = [...group.events].reverse().find((event) => event.type === "turn.granted" && (event.body as { agent: AgentRef }).agent.agentId === agentId)!
+    this.#append(group, { kind: "system" }, "turn.ended", { agent: (grant.body as { agent: AgentRef }).agent, outcome, chainId: "chain-1", grantSeq: grant.seq, triggerSeq: grant.seq, ...(reason === undefined ? {} : { reason }) })
+  }
+  /** A live-only frame (typing, a streamed delta) to the open streams. */
+  live(frame: GroupStreamMessage): void { this.#live.push(frame); this.#wake() }
+  /** Ends every open stream with a transport error (the service then backs off and resumes). */
+  breakStream(): void { this.#break = true; this.#wake() }
+
+  async *groupEvents(id: string, options: GroupEventsOptions = {}): AsyncGenerator<GroupStreamMessage> {
+    this.calls.push("groupEvents"); this.streamAfters.push(options.after ?? 0)
+    const failure = this.streamFailures.shift()
+    if (failure !== undefined) throw failure
+    const group = this.#group(id)
+    let cursor = options.after ?? 0
+    if (cursor > group.events.length) throw new AgentApiError("not_found", "The resume position is ahead of this group's log.", 404)
+    let liveAt = this.#live.length
+    this.#break = false
+    yield { type: "ready", groupId: id, seq: cursor }
+    for (;;) {
+      while (group.events.length > cursor) {
+        const event = group.events[cursor]!
+        cursor = event.seq
+        yield event
+        if (event.type === "group.deleted") return
+      }
+      while (this.#live.length > liveAt) yield this.#live[liveAt++]!
+      if (options.signal?.aborted) throw new AgentApiError("unavailable", "aborted", 0)
+      if (this.#break) { this.#break = false; throw new AgentApiError("unavailable", "the connection closed", 0) }
+      await new Promise<void>((resolve) => {
+        const wake = (): void => { this.#wakers.delete(wake); resolve() }
+        this.#wakers.add(wake)
+        options.signal?.addEventListener("abort", wake, { once: true })
+        if (group.events.length > cursor || this.#live.length > liveAt || this.#break || options.signal?.aborted) wake()
+      })
+    }
+  }
 }

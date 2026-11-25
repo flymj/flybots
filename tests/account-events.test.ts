@@ -331,3 +331,53 @@ describe("hint mapping, wire shape and renderer policy", () => {
     expect(effortRefusalStale({ code: "revision_conflict", message: "x" })).toBe(false)
   })
 })
+
+describe("group hints", () => {
+  const groupEvent = (seq: number, type: "group.changed" | "group.activity", groupId: string): AccountEventMessage => ({ type, seq, at: 1, groupId, ...(type === "group.activity" ? { groupSeq: 41 } : {}) } as AccountEventMessage)
+  const G1 = "G0000000000000000000000001", G2 = "G0000000000000000000000002"
+
+  test("group.changed and group.activity are `groups` hints that name the group and nothing else: no sequence number", async () => {
+    expect(hintKindOf({ type: "group.changed", seq: 1 })).toBe("groups")
+    expect(hintKindOf({ type: "group.activity", seq: 1 })).toBe("groups")
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), groupEvent(6, "group.activity", G1))
+    await waitFor(() => t.hints.length === 1)
+    expect(t.hints[0]).toEqual({ botId: "voxloom", kind: "groups", groupId: G1 })
+    expect(JSON.stringify(t.hints)).not.toContain("41")
+    t.service.stop()
+  })
+
+  test("a burst in one group is coalesced; another group is not hidden by it", async () => {
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), groupEvent(6, "group.activity", G1), groupEvent(7, "group.activity", G1), groupEvent(8, "group.activity", G1), groupEvent(9, "group.changed", G2))
+    await waitFor(() => t.hints.length === 2)
+    expect(t.hints).toEqual([{ botId: "voxloom", kind: "groups", groupId: G1 }, { botId: "voxloom", kind: "groups", groupId: G2 }])
+    await t.advance(300)
+    expect(t.hints.filter((hint) => hint.kind === "groups" && hint.groupId === G1)).toHaveLength(2)
+    expect(t.hints.filter((hint) => hint.kind === "groups" && hint.groupId === G2)).toHaveLength(1)
+    t.service.stop()
+  })
+
+  test("a malformed group id is dropped from the hint (the hint still says groups changed); parseAccountHint takes only a well-formed groupId", async () => {
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), groupEvent(6, "group.changed", "../etc/passwd"))
+    await waitFor(() => t.hints.length === 1)
+    expect(t.hints[0]).toEqual({ botId: "voxloom", kind: "groups" })
+    t.service.stop()
+    expect(parseAccountHint({ botId: "voxloom", kind: "groups" })).toEqual({ botId: "voxloom", kind: "groups" })
+    expect(parseAccountHint({ botId: "voxloom", kind: "groups", groupId: G1 })).toEqual({ botId: "voxloom", kind: "groups", groupId: G1 })
+    expect(parseAccountHint({ botId: "voxloom", kind: "groups", groupId: "short" })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom", kind: "groups", groupSeq: 3 })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom", kind: "agents", groupId: G1 })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom", kind: "groups", groupId: G1, seq: 1 })).toBeNull()
+  })
+})

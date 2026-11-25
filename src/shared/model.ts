@@ -101,6 +101,8 @@ export interface BotCapabilities {
   activity: boolean
   chatTimeline?: boolean
   steer?: boolean
+  /** The server offers group chat (`supportsGroups`; Agent API capability `groups`). Absent for an A2A bot. */
+  groups?: boolean
   /** The server lists the models an Agent can be given (`supportsModels`; Agent API capability `models`). Always false for an A2A bot. */
   models: boolean
   /** The server exposes model provider management over Agent API (`supportsProviders`). */

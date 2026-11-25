@@ -1,0 +1,90 @@
+import { useEffect, useMemo, useRef } from "react"
+import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
+import { turnOutcomeText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
+import type { AgentTarget } from "../../shared/ipc.ts"
+import { activityOf, agentNamer, noticeText, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
+import { AgentAvatar } from "./AgentAvatar.tsx"
+import { Markdown } from "./Markdown.tsx"
+
+export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void }
+
+interface Props {
+  timeline: Timeline
+  detail: GroupDetailView | undefined
+  /** The icon an Agent has in this app (the Agent list's, else the app's default for it). */
+  iconOf(agent: AgentTarget): BuiltinAgentIcon
+  actions: TimelineActions
+}
+
+const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
+
+function Author({ name, at }: { name: string; at: number }) {
+  return <span className="group-author">{name}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
+}
+
+function PendingBubble({ post, actions }: { post: PendingPost; actions: TimelineActions }) {
+  return (
+    <article className={`group-msg group-you pending ${post.status}`} data-event-id={post.eventId}>
+      <div className="bubble user">{post.text}</div>
+      {post.status === "sending" && <p className="phase group-state" role="status">Sending…</p>}
+      {post.status === "failed" && (
+        <p className="note warn group-state" role="alert">Not sent: {post.error?.message ?? "VoxLoom could not be reached."}{" "}
+          <button className="quiet" onClick={() => actions.retry(post.eventId)}>Retry</button>{" "}<button className="quiet" onClick={() => actions.dismiss(post.eventId)}>Dismiss</button></p>
+      )}
+    </article>
+  )
+}
+
+/**
+ * The messages of a group, from its folded timeline: each with its author (an Agent with its avatar and name, you on the right), a quiet
+ * line for a turn that ended without a message and for who joined or left, "X is thinking…" while a turn is granted, and the text of a
+ * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
+ */
+export function GroupTimeline({ timeline, detail, iconOf, actions }: Props) {
+  const end = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const pinned = useRef(true)
+  const nameOf = useMemo(() => agentNamer(detail), [detail])
+  const activity = activityOf(timeline)
+  // Follow the stream only while the reader is at the bottom.
+  useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [timeline.items.length, timeline.pending.length, activity.length, timeline.live])
+  const author = (who: GroupAuthorView): { name: string; icon: BuiltinAgentIcon | null } => who.kind === "agent" ? { name: nameOf(who.agent), icon: iconOf(who.agent) } : { name: who.kind === "you" ? "You" : who.kind === "person" ? "Someone" : "Group", icon: null }
+  const empty = timeline.loaded && timeline.items.filter((item) => item.kind === "message").length === 0 && timeline.pending.length === 0
+  return (
+    <div className="chat group-chat" ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
+      <div className="group-timeline">
+        {timelineHasEarlier(timeline) && <p className="group-earlier"><button className="quiet" onClick={actions.loadEarlier}>Show earlier messages</button></p>}
+        {!timeline.loaded && <p className="phase" role="status">Opening the group…</p>}
+        {timeline.items.map((item) => {
+          if (item.kind === "notice") return <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf)}</p>
+          if (item.kind === "outcome") {
+            const text = turnOutcomeText(nameOf(item.agent), item.outcome, item.reason)
+            return text === null ? null : <p key={item.seq} className={`group-outcome ${item.outcome}`} role="status" data-outcome={item.outcome}>{text}</p>
+          }
+          const who = author(item.author)
+          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}><div className="bubble user">{item.text}</div></article>
+          return (
+            <div key={item.seq} className="agent-message group-msg" role="group" aria-label={who.name} data-seq={item.seq}>
+              {who.icon !== null && <AgentAvatar icon={who.icon} />}
+              <div className="agent-message-content"><Author name={who.name} at={item.at} /><div className="bubble agent"><Markdown text={item.text} /></div></div>
+            </div>
+          )
+        })}
+        {timeline.pending.map((post) => <PendingBubble key={post.eventId} post={post} actions={actions} />)}
+        {activity.map((entry) => (
+          <div key={`${entry.agent.agentId}/${entry.grantSeq}`} className="agent-message group-msg group-live" role="group" aria-label={nameOf(entry.agent)} data-live={entry.grantSeq}>
+            <AgentAvatar icon={iconOf(entry.agent)} />
+            <div className="agent-message-content">
+              <Author name={nameOf(entry.agent)} at={0} />
+              {entry.text === "" ? <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is thinking…</p> : <div className="bubble agent streaming"><Markdown text={entry.text} /></div>}
+            </div>
+          </div>
+        ))}
+        {empty && activity.length === 0 && (
+          <p className="empty group-empty">No messages yet. Write below; start a line with @ to ask one of the Agents, which answers only when it is mentioned{detail?.routing.policy === "mention_only" ? "" : " (or as the group's routing says)"}.</p>
+        )}
+        <div ref={end} />
+      </div>
+    </div>
+  )
+}

@@ -14,6 +14,9 @@ import { ChangesView } from "./components/ChangesView.tsx"
 import { ConversationHeader, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
+import { GroupRail } from "./components/GroupRail.tsx"
+import { GroupView } from "./components/GroupView.tsx"
+import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
@@ -29,6 +32,7 @@ import { useAgentEffort } from "./hooks/use-agent-effort.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useMcpOAuth } from "./hooks/use-mcp-oauth.ts"
+import { useGroups } from "./hooks/use-groups.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
@@ -37,7 +41,9 @@ import { agentPollMs, readsForHint } from "./state/account-refresh.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
-import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, unreadAgentsOf, viewingEarlier, type View } from "./state/app-state.ts"
+import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupDetail, selectedTimeline, showsGroup, unreadAgentsOf, viewingEarlier, type View } from "./state/app-state.ts"
+import { agentChoices, createPayload, newGroupDialog, newGroupReducer, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
+import { groupKey } from "./state/groups.ts"
 import { agentThreadId, isAgentThread } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, emptyChat, type ChatAction } from "./state/chat.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
@@ -77,6 +83,10 @@ export function App() {
   // The local VoxLoom needs its sidecar; an A2A bot is reachable on its own.
   const ready = bot === null ? sidecarReady : bot.kind === "voxloom" ? sidecarReady : true
   const hasList = listsConversations(bot)
+  // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
+  const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
+  const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
+  const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
 
   // ---- status: initial value, then pushes from the main process
   useEffect(() => {
@@ -373,6 +383,7 @@ export function App() {
     }
     if (reads.agents) void readAgents(hint.botId)
     if (reads.changes) void changes.refresh()
+    groups.onHint(hint)
   }
   const accountHintRef = useRef(onAccountHint)
   accountHintRef.current = onAccountHint
@@ -515,7 +526,7 @@ export function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.selectedAgentRef} status={state.status} unreadAgents={unreadAgentsOf(state)}
+        <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadAgents={unreadAgentsOf(state)}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgents}
           onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={host => { dispatch({ type: "select_bot", id: host.id }); setImportOpen(true) }}
@@ -529,7 +540,10 @@ export function App() {
               else if (result.value.status === "ready") setA2aShare(result.value)
             }).finally(() => { sharingInProgress.current = false })
           }} />
-        <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />
+        <GroupRail bots={state.bots} selectedBotId={botId} lists={state.groups.lists} selectedGroupId={state.groups.selected}
+          onSelect={(id, groupId) => { dispatch({ type: "select_group", botId: id, groupId }) }}
+          onNew={(host) => { setNewGroup(newGroupDialog(host.id)); void readAgents(host.id) }} />
+        {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation">⋯{pendingCount(state.changes, now) > 0 && <span className="badge">{pendingCount(state.changes, now)}</span>}</summary>
           <nav className="views" aria-label="Views">
@@ -552,7 +566,7 @@ export function App() {
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
-        {state.view === "chat" && (showWelcome(firstRun, { conversationId, earlier, turnsCount: chat.turns.length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null || botId === null ? null : state.groups.detailErrors[groupKey(botId, state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: chat.turns.length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
             onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
             onModelEnabled={reloadAfterModel} />
@@ -621,6 +635,19 @@ export function App() {
           }
         }} />
       <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
+      {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
+        choices={state.railGroups[newGroup.botId] === undefined ? null : agentChoices(state.railGroups[newGroup.botId]!.agents, state.bots, newGroup.botId)}
+        agentsError={state.railGroups[newGroup.botId]?.error ?? null}
+        hosts={state.bots.filter((candidate) => candidate.kind === "voxloom" && candidate.capabilities?.groups === true)}
+        onHost={(id) => { setNewGroup((current) => (current === null ? current : { ...current, botId: id, picked: [], facilitator: null })); void readAgents(id) }}
+        onClose={() => setNewGroup(null)}
+        onCreate={() => {
+          const choices = agentChoices(state.railGroups[newGroup.botId]?.agents ?? [], state.bots, newGroup.botId)
+          const payload = createPayload(newGroup, choices)
+          if (payload === null) return
+          dispatchNewGroup({ type: "creating" })
+          void groups.create(newGroup.botId, payload).then((result) => { if (result.ok) setNewGroup(null); else dispatchNewGroup({ type: "failed", message: result.error.message }) })
+        }} />}
       <AddModelDialogView state={addModel} />
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
       <BuiltinIme />

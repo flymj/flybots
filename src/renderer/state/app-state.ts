@@ -3,6 +3,8 @@ import type { AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcEr
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
 import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
 import { agentThreadId, isAgentThread } from "../../shared/agent-thread.ts"
+import type { GroupDetailView, GroupSummaryView } from "../../shared/groups.ts"
+import { groupKey, groupsReducer, initialGroups, type GroupsAction, type GroupsState, type GroupTimeline } from "./groups.ts"
 
 /** A conversation that exists only here so far. `remote`: it is known to exist on the peer (opened from quick ask), so its history is worth loading. */
 export interface Draft { id: string; botId: string; agentRef: string; createdAt: number; remote?: boolean }
@@ -38,12 +40,14 @@ export interface AppState {
   threadActivityByBot: Record<string, Record<string, { runCount: number; lastActivityAt: number }>>
   /** Agent refs per bot with unread background or scheduled runs arrived since last viewed. */
   unreadByBot: Record<string, string[]>
+  /** Group chat: the groups of each bot, the selected one, and the timelines of the groups that were opened. */
+  groups: GroupsState
 }
 
 export const initialState: AppState = {
   status: null, bots: [], selectedBotId: null, view: "chat", agents: [], agentsError: null, selectedAgentRef: null,
   conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, onboarding: [],
-  threadActivityByBot: {}, unreadByBot: {}, railGroups: {},
+  threadActivityByBot: {}, unreadByBot: {}, railGroups: {}, groups: initialGroups,
 }
 
 export type AppAction =
@@ -63,6 +67,9 @@ export type AppAction =
   | { type: "chat"; conversationId: string; action: ChatAction }
   | { type: "change"; action: ChangesAction }
   | { type: "onboarding"; conversations: string[] }
+  | { type: "groups"; action: GroupsAction }
+  /** The rail has one selection: choosing a group un-selects the Agent's conversation (and the other way round). */
+  | { type: "select_group"; botId: string; groupId: string }
 
 function switchBot(state: AppState, id: string): AppState {
   if (state.selectedBotId === id) return state
@@ -70,9 +77,12 @@ function switchBot(state: AppState, id: string): AppState {
   return {
     ...state, selectedBotId: id, agents: group.agents, agentsError: group.error,
     changes: { ...state.changes, inbox: [], inboxStatus: "idle", inboxError: null },
-    selectedAgentRef: null, conversations: [], selectedConversation: null,
+    selectedAgentRef: null, conversations: [], selectedConversation: null, groups: { ...state.groups, selected: null },
   }
 }
+
+/** Choosing anything that is not a group leaves the group (the rail highlights exactly one thing). */
+const leaveGroup = (state: AppState): AppState => (state.groups.selected === null ? state : { ...state, groups: { ...state.groups, selected: null } })
 
 function clearUnreadFor(state: AppState, ref: string | null): AppState {
   const botId = state.selectedBotId
@@ -112,7 +122,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "status": return { ...state, status: action.status }
     case "bots": {
       const keep = state.selectedBotId !== null && action.bots.some((bot) => bot.id === state.selectedBotId)
-      const next = { ...state, bots: action.bots }
+      const gone = state.bots.filter((bot) => !action.bots.some((candidate) => candidate.id === bot.id))
+      const next = { ...state, bots: action.bots, groups: gone.reduce((groups, bot) => groupsReducer(groups, { type: "forget_bot", botId: bot.id }), state.groups) }
       return keep ? next : switchBot(next, (action.bots.find((bot) => bot.kind === "voxloom") ?? action.bots[0])?.id ?? "")
     }
     case "show_view": {
@@ -137,7 +148,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, agentsError: action.error, agents: [], railGroups: id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: [], error: action.error } } }
     }
     // Choosing an Agent, even the selected one, is choosing its long-term conversation.
-    case "select_agent": return clearUnreadFor(withThread({ ...state, selectedAgentRef: action.ref, selectedConversation: null }, Date.now()), action.ref)
+    case "select_agent": return clearUnreadFor(withThread({ ...leaveGroup(state), selectedAgentRef: action.ref, selectedConversation: null }, Date.now()), action.ref)
     case "conversations": {
       const onServer = new Set(action.conversations.map((conversation) => conversation.id))
       const botId = state.selectedBotId
@@ -170,15 +181,15 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       }
     }
     case "select_conversation": {
-      const next = { ...state, selectedConversation: action.id, botOf: action.id === null || state.selectedBotId === null ? state.botOf : { ...state.botOf, [action.id]: state.botOf[action.id] ?? state.selectedBotId } }
+      const next = { ...leaveGroup(state), selectedConversation: action.id, botOf: action.id === null || state.selectedBotId === null ? state.botOf : { ...state.botOf, [action.id]: state.botOf[action.id] ?? state.selectedBotId } }
       return action.id !== null && isAgentThread(action.id) && state.view === "chat" ? clearUnreadFor(next, state.selectedAgentRef) : next
     }
     case "open_thread": {
-      const next = withThread({ ...state, selectedConversation: null }, action.now)
+      const next = withThread({ ...leaveGroup(state), selectedConversation: null }, action.now)
       return state.view === "chat" ? clearUnreadFor(next, state.selectedAgentRef) : next
     }
     case "open_target": {
-      const opened = { ...switchBot(state, action.target.botId), view: "chat" as const, pendingOpen: action.target }
+      const opened = { ...leaveGroup(switchBot(state, action.target.botId)), view: "chat" as const, pendingOpen: action.target }
       // Same bot and its Agents are already here: resolve at once; otherwise the `agents` action does it.
       return opened.agents.length > 0 ? resolveOpen(opened, action.now) : opened
     }
@@ -190,6 +201,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case "change": return { ...state, changes: changesReducer(state.changes, action.action) }
     case "onboarding": return { ...state, onboarding: action.conversations }
+    case "groups": return { ...state, groups: groupsReducer(state.groups, action.action) }
+    case "select_group": {
+      const opened = switchBot(state, action.botId)
+      const row = opened.groups.lists[action.botId]?.rows.find((candidate) => candidate.groupId === action.groupId)
+      const selected = { ...opened.groups, selected: action.groupId }
+      return { ...opened, view: "chat", groups: row === undefined ? selected : groupsReducer(selected, { type: "read", botId: action.botId, groupId: action.groupId, readSeq: row.headSeq, unread: 0 }) }
+    }
   }
 }
 
@@ -237,3 +255,13 @@ export const selectedBot = (state: AppState): BotView | null => state.bots.find(
 export const unreadAgentsOf = (state: AppState): ReadonlySet<string> => new Set(state.selectedBotId === null ? [] : (state.unreadByBot[state.selectedBotId] ?? []))
 /** Whether the selected bot has a conversation list to ask for (a bot with no shared session does not). */
 export const listsConversations = (bot: BotView | null): boolean => bot?.capabilities?.conversations === true
+
+/** The selected group (its bot is the selected bot), as the list knows it. */
+export const selectedGroup = (state: AppState): GroupSummaryView | null =>
+  state.selectedBotId === null || state.groups.selected === null ? null : state.groups.lists[state.selectedBotId]?.rows.find((row) => row.groupId === state.groups.selected) ?? null
+export const selectedGroupDetail = (state: AppState): GroupDetailView | undefined =>
+  state.selectedBotId === null || state.groups.selected === null ? undefined : state.groups.details[groupKey(state.selectedBotId, state.groups.selected)]
+export const selectedTimeline = (state: AppState): GroupTimeline | undefined =>
+  state.selectedBotId === null || state.groups.selected === null ? undefined : state.groups.timelines[groupKey(state.selectedBotId, state.groups.selected)]
+/** A group is what the chat view shows (the Agent's conversation, header controls and approval dock do not apply). */
+export const showsGroup = (state: AppState): boolean => state.view === "chat" && state.groups.selected !== null

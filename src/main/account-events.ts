@@ -7,11 +7,19 @@
 //    local key rotates on every engine start) replaces the subscription; an engine that went away, or a removed bot, stops it;
 //  - the resume cursor lives here and never leaves: the SDK resumes within one connection, this service resumes across its
 //    own restarts (backoff after a final error, one credential refresh after `unauthorized`);
-//  - what is forwarded is `{ botId, kind }`, coalesced to at most one per kind per bot per window. No account id, Agent id, token,
-//    origin or sequence number crosses.
+//  - what is forwarded is `{ botId, kind }`, coalesced to at most one per kind per bot per window (for `groups`: per group, and the hint
+//    names that group: `{ botId, kind: "groups", groupId }`). No account id, Agent id, token, origin or sequence number crosses; the
+//    group's unread count is read from the engine's own list when the page reads it again, never counted from a sequence number here.
 import { AgentApiError, subscribeAccountEvents, supportsAccountEvents, type AccountEventMessage } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { GROUP_ID } from "../shared/groups.ts"
 import type { AccountHint, AccountHintKind } from "../shared/ipc.ts"
 import type { BackendRegistry } from "./backends.ts"
+
+/** The group a `groups` hint is about, when the frame names a well-formed one. The only identifier a hint carries; no sequence number crosses. */
+export function hintGroupIdOf(message: AccountEventMessage): string | undefined {
+  const groupId = (message as { groupId?: unknown }).groupId
+  return typeof groupId === "string" && GROUP_ID.test(groupId) ? groupId : undefined
+}
 
 /** An engine as the app sees it: `generation` is null while it cannot be called, otherwise an opaque string that changes when its credential does. */
 export interface EngineProbe { botId: string; generation: string | null }
@@ -43,6 +51,7 @@ export function hintKindOf(message: AccountEventMessage): AccountHintKind | null
     case "agent.changed": return "agents"
     case "models.changed": return "models"
     case "change.pending": case "change.settled": return "changes"
+    case "group.changed": case "group.activity": return "groups"
     case "reset": return "reset"
     default: return null
   }
@@ -153,25 +162,28 @@ export class AccountEventsService {
       return
     }
     const kind = hintKindOf(message)
-    if (kind !== null) this.#hint(botId, kind)
+    if (kind !== null) this.#hint(botId, kind, kind === "groups" ? hintGroupIdOf(message) : undefined)
   }
 
   /** Leading edge now, then at most one more per window if anything arrived inside it. */
-  #hint(botId: string, kind: AccountHintKind): void {
-    const key = `${botId}\0${kind}`
+  #hint(botId: string, kind: AccountHintKind, groupId?: string): void {
+    // One window per bot, kind and group: a burst in one group does not hide a change in another.
+    const key = `${botId}\0${kind}${groupId === undefined ? "" : `\0${groupId}`}`
     const open = this.#throttles.get(key)
     if (open !== undefined) { open.dirty = true; return }
-    this.#send(botId, kind)
+    this.#send(botId, kind, groupId)
     const window = (): void => {
       const throttle = this.#throttles.get(key)
       if (throttle === undefined) return
       if (!throttle.dirty || !this.#o.registry.has(botId)) { this.#throttles.delete(key); return }
       throttle.dirty = false
-      this.#send(botId, kind)
+      this.#send(botId, kind, groupId)
       throttle.cancel = (this.#o.schedule ?? defaultSchedule)(window, this.#o.coalesceMs ?? 300)
     }
     this.#throttles.set(key, { dirty: false, cancel: (this.#o.schedule ?? defaultSchedule)(window, this.#o.coalesceMs ?? 300) })
   }
 
-  #send(botId: string, kind: AccountHintKind): void { this.#o.emit({ botId, kind }) }
+  #send(botId: string, kind: AccountHintKind, groupId?: string): void {
+    this.#o.emit(kind === "groups" ? { botId, kind, ...(groupId === undefined ? {} : { groupId }) } : { botId, kind })
+  }
 }

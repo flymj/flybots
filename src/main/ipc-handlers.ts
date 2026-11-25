@@ -15,6 +15,7 @@ import type { BotsService } from "./a2a-bots.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
+import type { GroupSink, GroupsService } from "./groups.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { readConnection } from "./a2a-connection.ts"
 import { A2aTransferService } from "./a2a-transfer.ts"
@@ -95,6 +96,8 @@ export interface HandlerDeps {
   bots: BotsService
   /** Absent in tests that have no servers. */
   servers?: ServersService
+  /** Group chat (absent in tests that have none). */
+  groups?: GroupsService
   settings: SettingsService
   bundles: BundleService
   a2aTransfer?: A2aTransferService
@@ -295,6 +298,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     } catch (error) {
       return { status: "failed", message: toIpcError(error).message }
     }
+  }
+
+  /** A window's run sink is its one channel to the page; it carries group messages as well (main.ts `sinkFor` forwards whatever it is given). */
+  const groupSinkOf = (sink: RunSink): GroupSink => sink as unknown as GroupSink
+  const groups = (): GroupsService => {
+    if (deps.groups === undefined) throw new AgentApiError("unavailable", "Group chat needs the desktop app.", 0)
+    return deps.groups
   }
 
   /** Validate, check the bot, run, and fold every failure into `{code, message}`. */
@@ -684,6 +694,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.secureRequest]: handler(CHANNELS.secureRequest, async () => deps.secure.view()),
     [CHANNELS.secureSubmit]: handler(CHANNELS.secureSubmit, ({ requestId, values }) => deps.secure.submit(requestId, values)),
     [CHANNELS.secureCancel]: handler(CHANNELS.secureCancel, async ({ requestId }) => { deps.secure.cancel(requestId); return null }),
+    // ---- group chat (chat window only). Every answer is projected in groups.ts; the live events go to this window's sink on EVENT_GROUP.
+    [CHANNELS.groupsList]: handler(CHANNELS.groupsList, ({ botId }) => groups().list(botId)),
+    [CHANNELS.groupsGet]: handler(CHANNELS.groupsGet, ({ botId, groupId }) => groups().get(botId, groupId)),
+    [CHANNELS.groupsCreate]: handler(CHANNELS.groupsCreate, ({ botId, ...input }) => groups().create(botId, input)),
+    [CHANNELS.groupsUpdate]: handler(CHANNELS.groupsUpdate, ({ botId, groupId, ...patch }) => groups().update(botId, groupId, patch)),
+    [CHANNELS.groupsDelete]: handler(CHANNELS.groupsDelete, async ({ botId, groupId }) => { await groups().delete(botId, groupId); return null }),
+    [CHANNELS.groupsMembersAdd]: handler(CHANNELS.groupsMembersAdd, ({ botId, groupId, agents }) => groups().addAgents(botId, groupId, agents)),
+    [CHANNELS.groupsMembersRemove]: handler(CHANNELS.groupsMembersRemove, ({ botId, groupId, agent }) => groups().removeAgent(botId, groupId, agent)),
+    [CHANNELS.groupsPost]: handler(CHANNELS.groupsPost, ({ botId, groupId, eventId, text, mentions, replyTo }) => groups().post(botId, groupId, { eventId, text, mentions: mentions ?? [], ...(replyTo === undefined ? {} : { replyTo }) })),
+    [CHANNELS.groupsHistory]: handler(CHANNELS.groupsHistory, ({ botId, groupId, ...page }) => groups().history(botId, groupId, page)),
+    [CHANNELS.groupsRead]: handler(CHANNELS.groupsRead, ({ botId, groupId, seq }) => groups().read(botId, groupId, seq)),
+    [CHANNELS.groupsOpen]: handler(CHANNELS.groupsOpen, async ({ botId, groupId, after }, { sink }) => { await groups().openGroup(botId, groupId, groupSinkOf(sink), after); return null }),
+    [CHANNELS.groupsClose]: handler(CHANNELS.groupsClose, async ({ botId, groupId }, { sink }) => { groups().closeGroup(botId, groupId, groupSinkOf(sink)); return null }),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

@@ -1,7 +1,9 @@
 import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, GROUP_TURN_OUTCOMES, GROUP_ID, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
+import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
@@ -422,4 +424,147 @@ export function toActivityView(activity: RunActivity): RunActivityView {
   const items = (Array.isArray(activity?.items) ? activity.items : []).slice(0, ACTIVITY_ITEMS_MAX).flatMap((raw: unknown) => { const item = toActivityItem(raw); return item === null ? [] : [item] })
   const agentCalls = (Array.isArray(activity?.agentCalls) ? activity.agentCalls : []).slice(0, ACTIVITY_CALLS_MAX).flatMap((raw: unknown) => { const call = toAgentCall(raw); return call === null ? [] : [call] })
   return { items, agentCalls, nextAfter: Math.max(0, Math.trunc(num(activity?.nextAfter))), hasMore: activity?.hasMore === true }
+}
+
+// ---------------------------------------------------------------- group chat
+// Whitelists and bounds every field of a group, its members and its events. The owner is "you": no account id of a person crosses, only
+// an Agent's `{ ownerAccountId, agentId }` (which the page also holds from the Agent list) and the group id the page addresses it by.
+
+const AGENT_PART = /^[A-Za-z0-9._:@-]{1,128}$/u
+const seqOf = (value: unknown): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0)
+/** One line of text: control characters become spaces. */
+const line = (value: unknown, max: number, fallback = ""): string => (typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max) : "") || fallback
+/** Message text keeps its line breaks; only other control characters are dropped. */
+const body = (value: unknown, max: number): string => (typeof value === "string" ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "").slice(0, max) : "")
+
+function agentTarget(raw: unknown): AgentTarget | null {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  return typeof r.ownerAccountId === "string" && typeof r.agentId === "string" && AGENT_PART.test(r.ownerAccountId) && AGENT_PART.test(r.agentId) ? { ownerAccountId: r.ownerAccountId, agentId: r.agentId } : null
+}
+
+/** A human member is "you" when it is the engine's signed-in account (or when that is not known yet: in this version the group has one person). */
+const isYou = (accountId: unknown, own: string | null): boolean => own === null || accountId === own
+
+function memberRef(raw: unknown, own: string | null): GroupMemberRefView | null {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  if (r.kind === "human") return isYou(r.accountId, own) ? { kind: "you" } : { kind: "person" }
+  if (r.kind === "agent") { const agent = agentTarget(r); return agent === null ? null : { kind: "agent", agent } }
+  return null
+}
+
+function authorView(raw: unknown, own: string | null): GroupAuthorView {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  if (r.kind === "system") return { kind: "system" }
+  const ref = memberRef(raw, own)
+  return ref === null ? { kind: "system" } : ref
+}
+
+function routingView(raw: unknown): GroupRoutingView {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  const policy = (GROUP_ROUTING_POLICIES as readonly unknown[]).includes(r.policy) ? r.policy as GroupRoutingView["policy"] : "mention_only"
+  const facilitator = policy === "facilitator" ? agentTarget(r.facilitator) : null
+  return facilitator === null ? { policy } : { policy, facilitator }
+}
+
+export function toGroupSummaryView(raw: GroupSummary, own: string | null): GroupSummaryView | null {
+  if (typeof raw?.groupId !== "string" || !GROUP_ID.test(raw.groupId)) return null
+  const last = raw.lastMessage
+  return {
+    groupId: raw.groupId,
+    name: line(raw.name, GROUP_LIMITS.name, "Group"),
+    routing: routingView(raw.routing),
+    memberCount: seqOf(raw.memberCount), agentCount: seqOf(raw.agentCount), headSeq: seqOf(raw.headSeq),
+    lastActivityAt: seqOf(raw.lastActivityAt),
+    lastMessage: last === null || last === undefined || typeof last !== "object" ? null : { at: seqOf(last.at), author: authorView(last.author, own), text: line(last.text, GROUP_LIMITS.preview) },
+    readSeq: seqOf(raw.readSeq), unread: seqOf(raw.unread),
+  }
+}
+
+function memberView(raw: unknown, own: string | null): GroupMemberView | null {
+  const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
+  const ref = memberRef(r.ref, own)
+  if (ref === null) return null
+  const role = r.role === "admin" ? "admin" : "member"
+  const name = line(r.displayName, GROUP_LIMITS.handle, "Member")
+  const handle = line(r.handle, GROUP_LIMITS.handle, name)
+  if (ref.kind === "agent") return { kind: "agent", agent: ref.agent, name, handle, role }
+  if (ref.kind === "person") return { kind: "person", name, handle, role }
+  const via = (Array.isArray(r.via) ? r.via : []).slice(0, GROUP_LIMITS.agentsPerRequest).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
+  return { kind: "you", name, handle, role, via, own: r.own === true }
+}
+
+export function toGroupDetailView(raw: GroupView, own: string | null): GroupDetailView | null {
+  const summary = toGroupSummaryView(raw, own)
+  if (summary === null) return null
+  const chain = raw.settings?.chain
+  const members = (Array.isArray(raw.members) ? raw.members : []).slice(0, GROUP_LIMITS.members).flatMap((member) => { const view = memberView(member, own); return view === null ? [] : [view] })
+  const activeTurns = (Array.isArray(raw.activeTurns) ? raw.activeTurns : []).slice(0, GROUP_LIMITS.members).flatMap((turn) => {
+    const agent = agentTarget(turn?.agent)
+    return agent === null || seqOf(turn.grantSeq) < 1 ? [] : [{ agent, grantSeq: seqOf(turn.grantSeq) }]
+  })
+  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, members, activeTurns }
+}
+
+const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
+
+/** An event id as the engine writes it: the ones it makes itself (a turn's grant is named after the message and the Agent) are longer and use more characters than the ids a client may choose for a post. */
+const LOGGED_EVENT_ID = /^[^\s\u0000-\u001f\u007f]{1,200}$/u
+
+/** A logged event, or null when it is not one (no id, no seq, a bad id). An event type this app does not draw is `other`: it keeps its place in the order. */
+export function toGroupEventView(raw: GroupEvent, own: string | null): GroupEventView | null {
+  const seq = seqOf(raw?.seq)
+  if (seq < 1 || typeof raw.eventId !== "string" || !LOGGED_EVENT_ID.test(raw.eventId)) return null
+  const base = { seq, at: seqOf(raw.at), eventId: raw.eventId }
+  const b = ((raw as { body?: unknown }).body ?? {}) as Record<string, any>
+  switch (raw.type) {
+    case "group.created": return { ...base, type: "group.created", name: line(b.name, GROUP_LIMITS.name, "Group"), routing: routingView(b.routing) }
+    case "group.deleted": return { ...base, type: "group.deleted" }
+    case "settings.changed": return {
+      ...base, type: "settings.changed",
+      ...(typeof b.name === "string" ? { name: line(b.name, GROUP_LIMITS.name, "Group") } : {}),
+      ...(b.routing === undefined ? {} : { routing: routingView(b.routing) }),
+      ...(b.reason === "agent_added" || b.reason === "facilitator_removed" ? { reason: b.reason as "agent_added" | "facilitator_removed" } : {}),
+    }
+    case "member.joined": {
+      const member = memberRef(b.member, own)
+      return member === null ? { ...base, type: "other" } : { ...base, type: "member.joined", member, name: line(b.displayName, GROUP_LIMITS.handle, "Member"), handle: line(b.handle, GROUP_LIMITS.handle, "Member"), role: b.role === "admin" ? "admin" : "member" }
+    }
+    case "member.left": {
+      const member = memberRef(b.member, own)
+      return member === null ? { ...base, type: "other" } : { ...base, type: "member.left", member, reason: b.reason === "owner_follows_agent" ? "owner_follows_agent" : "left" }
+    }
+    case "member.removed": {
+      const member = memberRef(b.member, own)
+      const cascade = (Array.isArray(b.cascade) ? b.cascade : []).slice(0, GROUP_LIMITS.members).flatMap((item) => { const ref = memberRef(item, own); return ref === null ? [] : [ref] })
+      return member === null ? { ...base, type: "other" } : { ...base, type: "member.removed", member, cascade }
+    }
+    case "message.posted": {
+      const mentions = (Array.isArray(b.mentions) ? b.mentions : []).slice(0, GROUP_LIMITS.mentions).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
+      const replyTo = typeof b.replyTo === "string" && LOGGED_EVENT_ID.test(b.replyTo) ? b.replyTo : undefined
+      return { ...base, type: "message.posted", author: authorView(raw.author, own), text: body(b.text, GROUP_LIMITS.message), mentions, ...(replyTo === undefined ? {} : { replyTo }) }
+    }
+    case "turn.granted": {
+      const agent = agentTarget(b.agent)
+      return agent === null ? { ...base, type: "other" } : { ...base, type: "turn.granted", agent, reason: (GRANT_REASONS.includes(b.reason) ? b.reason : "mention") as GroupGrantReason, triggerSeq: seqOf(b.triggerSeq) }
+    }
+    case "turn.ended": {
+      const agent = agentTarget(b.agent)
+      if (agent === null) return { ...base, type: "other" }
+      const outcome: GroupTurnOutcome = (GROUP_TURN_OUTCOMES as readonly unknown[]).includes(b.outcome) ? b.outcome as GroupTurnOutcome : "failed"
+      const reason = typeof b.reason === "string" && /^[a-z_]{1,64}$/u.test(b.reason) ? b.reason : undefined
+      const messageSeq = seqOf(b.messageSeq)
+      return { ...base, type: "turn.ended", agent, outcome, grantSeq: seqOf(b.grantSeq) < 1 ? null : seqOf(b.grantSeq), triggerSeq: seqOf(b.triggerSeq), ...(reason === undefined ? {} : { reason }), ...(messageSeq < 1 ? {} : { messageSeq }) }
+    }
+    default: return { ...base, type: "other" }
+  }
+}
+
+/** A live-only frame (typing, a streamed delta), or null for anything else. */
+export function toGroupLiveView(raw: GroupStreamMessage, _own: string | null): GroupLiveView | null {
+  const r = raw as Record<string, unknown>
+  const agent = agentTarget(r.agent)
+  if (agent === null || seqOf(r.grantSeq) < 1) return null
+  if (r.type === "turn.typing") return { type: "turn.typing", agent, grantSeq: seqOf(r.grantSeq) }
+  if (r.type === "message.delta" && typeof r.delta === "string") return { type: "message.delta", agent, grantSeq: seqOf(r.grantSeq), delta: body(r.delta, GROUP_LIMITS.delta) }
+  return null
 }
