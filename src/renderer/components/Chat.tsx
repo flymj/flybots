@@ -1,5 +1,6 @@
+import { Picture } from "./Attachments.tsx"
 import { useEffect, useMemo, useRef, type ReactNode } from "react"
-import type { AppStatus, AgentExchangeView, ApprovalDecision } from "../../shared/model.ts"
+import type { AppStatus, AgentExchangeView, ApprovalDecision, RunImageView } from "../../shared/model.ts"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import type { DisplayBlock } from "../state/answer-stream.ts"
 import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
@@ -83,6 +84,7 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
         const next = replies[i + 1]
         const until = next?.at ?? chat.turns[index + 1]?.run?.createdAt ?? Infinity
         return <article className="turn" key={`${turn.key}/${reply.key}`}>
+          {i === 0 && turn.images !== undefined && <TurnImages images={turn.images} />}
           <div className="bubble user">{reply.input}</div>
           <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
             blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} />
@@ -178,5 +180,20 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
         </details>
       )}
     </>
+  )
+}
+
+/** The pictures sent with a message: a thumbnail where this window still holds one, else the name as "[image: name]" (the engine does not return pictures). */
+export function TurnImages({ images }: { images: readonly RunImageView[] }) {
+  const lost = images.some((image) => image.previewHandle === undefined)
+  return (
+    <div className="turn-images">
+      <div className="turn-images-row">
+        {images.map((image, index) => image.previewHandle === undefined
+          ? <span key={index} className="chip turn-image-name">[image: {image.name}]</span>
+          : <span key={index} className="turn-image" title={image.name}><Picture handle={image.previewHandle} name={image.name} /></span>)}
+      </div>
+      {lost && <p className="muted turn-images-note">Flybots keeps the pictures you send for this session only; the engine does not return them, so earlier ones show their names.</p>}
+    </div>
   )
 }

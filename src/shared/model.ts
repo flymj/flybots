@@ -119,6 +119,10 @@ export interface BotCapabilities {
   accountEvents?: boolean
   /** The server keeps group learning apart from the Agent's memory and offers pins and the Dream report's group sections (`supportsGroupMemory`). */
   groupMemory?: boolean
+  /** The server takes files and pictures in groups (`supportsGroupFiles`). */
+  groupFiles?: boolean
+  /** The server takes pictures in an ordinary conversation's run (`supportsRunImages`). */
+  runImages?: boolean
 }
 
 export interface HostEnvironmentToolView {
@@ -201,6 +205,8 @@ export interface SettingsView {
   launchAtLogin: LaunchAtLoginView
   proxy: ProxySettings
   a2aSharing: A2aSharingView
+  /** Remove location and camera data from JPEG and PNG pictures before they are sent (on by default). */
+  stripImageMetadata: boolean
 }
 
 /** `supported: false` carries the reason (running from source, no launcher, an unsupported session). */
@@ -449,10 +455,14 @@ export interface RunViewModel {
 export type RunStartView = RunViewModel & {
   /** Main attached the setup-interview note to this run (the conversation is in setup mode and the run asks for management). */
   onboarding: boolean
+  /** The pictures main sent with this run, for the user's bubble (a preview handle each; the engine does not return them later). */
+  images?: RunImageView[]
 }
 
 export interface ChatProgressNote { id: string; at: number; text: string }
-export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[]; steers?: ChatProgressNote[] }
+/** A picture sent with a run: its name, and a preview handle while this window still holds it (the engine does not return pictures: later, only the name is known). */
+export interface RunImageView { name: string; previewHandle?: string }
+export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[] }
 
 export interface AgentExchangeView {
   id: string

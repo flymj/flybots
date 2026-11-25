@@ -7,6 +7,8 @@ import { activityOf, agentNamer, noticeText, timelineHasEarlier, type GroupTimel
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { PinProposalRow, PinTrace, type PinActions } from "./GroupPins.tsx"
 import { Markdown } from "./Markdown.tsx"
+import { AttachmentList, StagedChips, type FileActions } from "./Attachments.tsx"
+import { type ProgressMap } from "../state/attachments.ts"
 
 export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void; /** Takes back a post that waits for the home. */ withdraw?(eventId: string): void }
 
@@ -20,7 +22,11 @@ interface Props {
   homeName?: string | null
   /** Pin proposals in the timeline (group memory): absent for an engine without it. */
   pins?: PinActions
+  /** What can be done with the files of a message (phase G4). Absent: attachments are listed but nothing can be done with them. */
+  files?: FileActions & { /** The person may remove a file of a message by this author (the poster, an admin). */ canRemove(author: GroupAuthorView): boolean; progress: ProgressMap }
 }
+
+const NO_FILE_ACTIONS: FileActions = { view: () => undefined, save: () => undefined, open: () => undefined, remove: () => undefined, busy: new Set() }
 
 const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
 
@@ -28,10 +34,11 @@ function Author({ name, at, qca = false }: { name: string; at: number; qca?: boo
   return <span className="group-author">{name}{qca && <> <span className="chip qoder-chip" title="Runs in Qoder's cloud on your Qoder account">Qoder</span></>}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
 }
 
-function PendingBubble({ post, actions, homeName }: { post: PendingPost; actions: TimelineActions; homeName: string | null }) {
+function PendingBubble({ post, actions, homeName, progress }: { post: PendingPost; actions: TimelineActions; homeName: string | null; progress: ProgressMap }) {
   return (
     <article className={`group-msg group-you pending ${post.status}`} data-event-id={post.eventId}>
-      <div className="bubble user">{post.text}</div>
+      {post.text !== "" && <div className="bubble user">{post.text}</div>}
+      {post.files !== undefined && post.files.length > 0 && <StagedChips staged={post.files} progress={progress} locked onRemove={() => undefined} />}
       {post.status === "sending" && <p className="phase group-state" role="status">Sending…</p>}
       {post.status === "queued" && (
         <p className="phase group-state group-queued" role="status" data-queued={post.eventId}>{waitingForText(homeName)[0]!.toUpperCase()}{waitingForText(homeName).slice(1)}: it is sent when it is back.{" "}
@@ -51,7 +58,7 @@ function PendingBubble({ post, actions, homeName }: { post: PendingPost; actions
  * line for a turn that ended without a message and for who joined or left, "X is thinking…" while a turn is granted, and the text of a
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
-export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins }: Props) {
+export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files }: Props) {
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -87,15 +94,19 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
               : <PinTrace key={item.seq} agentName={nameOf(item.proposer)} text={item.text} status={status} />
           }
           const who = author(item.author)
-          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}><div className="bubble user">{item.text}</div></article>
+          const attachments = item.attachments === undefined || item.attachments.length === 0 ? null : (
+            <AttachmentList attachments={item.attachments} removed={(handle) => timeline.removedFiles[handle] === true} lostSome={timeline.removedInMessage[item.seq] === true} mayRemove={files?.canRemove(item.author) === true}
+              actions={files ?? NO_FILE_ACTIONS} />
+          )
+          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}>{item.text !== "" && <div className="bubble user">{item.text}</div>}{attachments}</article>
           return (
             <div key={item.seq} className="agent-message group-msg" role="group" aria-label={who.name} data-seq={item.seq}>
               {who.icon !== null && <AgentAvatar icon={who.icon} />}
-              <div className="agent-message-content"><Author name={who.name} at={item.at} qca={item.author.kind === "agent" && isQca(item.author.agent)} /><div className="bubble agent"><Markdown text={item.text} /></div></div>
+              <div className="agent-message-content"><Author name={who.name} at={item.at} qca={item.author.kind === "agent" && isQca(item.author.agent)} />{item.text !== "" && <div className="bubble agent"><Markdown text={item.text} /></div>}{attachments}</div>
             </div>
           )
         })}
-        {timeline.pending.map((post) => <PendingBubble key={post.eventId} post={post} actions={actions} homeName={homeName} />)}
+        {timeline.pending.map((post) => <PendingBubble key={post.eventId} post={post} actions={actions} homeName={homeName} progress={files?.progress ?? {}} />)}
         {activity.map((entry) => (
           <div key={`${entry.agent.agentId}/${entry.grantSeq}`} className="agent-message group-msg group-live" role="group" aria-label={nameOf(entry.agent)} data-live={entry.grantSeq}>
             <AgentAvatar icon={iconOf(entry.agent)} />

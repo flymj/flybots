@@ -9,7 +9,7 @@
 //  - a stream nobody listens to stops: when the last sink is gone, or when nobody attached within a grace period
 //    after `start()`;
 //  - the renderer is untrusted and may vanish: a sink whose `send` reports false is dropped, and the stream with it.
-import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem, RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem, RunImage, RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { runChannel } from "../shared/ipc.ts"
 import type { IpcError, RunStreamMessage, RunViewModel } from "../shared/model.ts"
 import { standingViewOf } from "../shared/model.ts"
@@ -76,7 +76,7 @@ export class Runs {
   get open(): number { return this.#all.size }
 
   /** Starts a run and begins streaming it. Nothing is sent until a subscriber attaches. */
-  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[] }): Promise<RunViewModel> {
+  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[]; images?: RunImage[] }): Promise<RunViewModel> {
     const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
     const stream = this.#open(botId, run.taskId, true)
     stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)

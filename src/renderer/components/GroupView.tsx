@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react"
+import { useCallback, useMemo, useState } from "react"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
-import { LOCAL_ENGINE_ID, livesOnText, sameAgent, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
+import { LOCAL_ENGINE_ID, livesOnText, sameAgent, type GroupAuthorView, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView, IpcError } from "../../shared/model.ts"
 import { composerGate, emptyTimeline, routingWords, agentNamer, streamNote, type GroupTimeline as Timeline } from "../state/groups.ts"
@@ -8,6 +8,11 @@ import { agentMembers } from "../state/mentions.ts"
 import type { GroupsApi } from "../hooks/use-groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupComposer } from "./GroupComposer.tsx"
+import { Lightbox, type FileActions } from "./Attachments.tsx"
+import { NO_GROUP_FILES, type GroupAttachmentView } from "../../shared/attachments.ts"
+import { useStaging } from "../hooks/use-staging.ts"
+import { useDropZone } from "../hooks/use-drop-zone.ts"
+import type { FileNote } from "../state/attachments.ts"
 import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
 import { GroupWaitingDock } from "./GroupWaitingDock.tsx"
@@ -32,7 +37,7 @@ interface Props {
   bots?: readonly BotView[]
   /** The bot the group was last read through (a hint: the main process routes by group id; waiting turns are decided through the engine that runs the Agent). */
   botId?: string | null
-  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin">>
+  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin" | "setFiles">>
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
@@ -42,6 +47,9 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const [pinBusy, setPinBusy] = useState<ReadonlySet<string>>(new Set())
   const [pinErrors, setPinErrors] = useState<Record<string, string>>({})
   const [pinPanelError, setPinPanelError] = useState<string | null>(null)
+  const [lightbox, setLightbox] = useState<GroupAttachmentView | null>(null)
+  const [fileBusy, setFileBusy] = useState<ReadonlySet<string>>(new Set())
+  const [fileNote, setFileNote] = useState<FileNote | null>(null)
   const tl = timeline ?? emptyTimeline
   const iconOf = useMemo(() => {
     return (agent: AgentTarget): BuiltinAgentIcon => {
@@ -74,9 +82,29 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
     statusOf: (pinId) => pinStatusOf(tl, detail, pinId), busy: pinBusy, errors: pinErrors,
     decide: (pinId, decision) => { void pinning(pinId, api.decidePin === undefined ? undefined : () => api.decidePin!(pinId, decision), false) },
   } : undefined
+  // ---- files and pictures (phase G4): attach (button, paste, drop), the files of messages, the lightbox
+  const filesSupported = detail?.files.supported === true
+  const staging = useStaging(filesSupported && (summary?.groupId ?? detail?.groupId) !== undefined ? `group:${summary?.groupId ?? detail?.groupId}` : null)
+  const admin = detail?.members.some((member) => member.kind === "you" && member.role === "admin") === true
+  const closeLightbox = useCallback(() => setLightbox(null), [])
+  const fileCall = async (handle: string, call: () => Promise<{ ok: true; text: string | null } | { ok: false; message: string }>): Promise<void> => {
+    setFileBusy((busy) => new Set(busy).add(handle)); setFileNote(null)
+    const outcome = await call()
+    setFileBusy((busy) => { const next = new Set(busy); next.delete(handle); return next })
+    if (!outcome.ok) setFileNote({ tone: "warn", text: engineWords(outcome.message) })
+    else if (outcome.text !== null) setFileNote({ tone: "ok", text: outcome.text })
+  }
+  const fileActions: FileActions & { canRemove(author: GroupAuthorView): boolean; progress: typeof staging.progress } = {
+    view: setLightbox, busy: fileBusy, progress: staging.progress, canRemove: (author) => author.kind === "you" || admin,
+    save: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.saveAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "saved" ? `Saved ${r.value.name}.` : null } : { ok: false, message: r.error.message } }) },
+    open: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.openAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "opened" ? `Opened ${r.value.name} with your system's app.` : null } : { ok: false, message: r.error.message } }) },
+    remove: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.removeAttachment(handle); return r.ok ? { ok: true, text: r.value.note } : { ok: false, message: r.error.message } }) },
+  }
+  const drop = useDropZone(filesSupported && gate.enabled, (files) => { void staging.drop(files) }, () => setFileNote({ tone: "warn", text: filesSupported ? (gate.reason ?? "Files cannot be attached right now.") : engineWords(NO_GROUP_FILES) }))
   if (view === null && detailError !== null) return <p className="empty" role="alert">{detailError.message}</p>
   return (
-    <div className="group-view">
+    <div className={`group-view${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
+      {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{filesSupported ? "Drop to attach to your message" : "This group cannot take files"}</span></div>}
       <header className="conversation-header group-header">
         <span className="group-glyph header-glyph" aria-hidden="true">#</span>
         <span className="title">{name}</span>
@@ -99,6 +127,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
           onAdd={async (agent) => (await api.addAgent(agent))?.message ?? null} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
           memory={{ state: groupMemory.state, setPolicy: (policy) => groupMemory.change({ policy }), setAgent: (agent, patch) => groupMemory.change({ agent, ...patch }), forget: groupMemory.forget }}
+          {...(api.setFiles === undefined ? {} : { onFiles: async (patch) => (await api.setFiles!(patch))?.message ?? null })}
           onDelete={async () => { const error = await api.deleteGroup(); if (error === null) setShowMembers(false); return error?.message ?? null }} />
       )}
       {place !== undefined && place.away && (
@@ -108,12 +137,14 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
       )}
       {detailError !== null && detail === undefined && <p className="note warn" role="alert">{detailError.message}</p>}
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
-      <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} />
+      <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
+      {fileNote !== null && <p className={`note ${fileNote.tone === "warn" ? "warn" : ""} group-note file-note`} role={fileNote.tone === "warn" ? "alert" : "status"}>{fileNote.text} <button type="button" className="quiet" onClick={() => setFileNote(null)}>Dismiss</button></p>}
       <GroupWaitingDock rows={waiting.rows} nameOf={nameOf} onDecide={waiting.decide} onReply={(wait, message) => { void waiting.reply(wait, message) }} />
       {pinActions !== undefined && memory !== undefined && <PinDock proposals={memory.proposals} nameOf={nameOf} actions={pinActions} />}
       <GroupComposer key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null} reason={gate.reason}
         iconOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.icon} iconSeedOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.ref ?? `${agent.ownerAccountId}/${agent.agentId}`}
-        onSend={(text, mentions) => api.post(text, mentions)} />
+        onSend={(text, mentions, files) => api.post(text, mentions, files)} {...(filesSupported && gate.enabled ? { staging } : {})} attachReason={filesSupported || detail === undefined ? null : engineWords(NO_GROUP_FILES)} />
+      {lightbox !== null && <Lightbox picture={lightbox} onClose={closeLightbox} onSave={fileActions.save} />}
     </div>
   )
 }

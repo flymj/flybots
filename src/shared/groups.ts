@@ -9,6 +9,7 @@
 import type { AgentTarget } from "./ipc.ts"
 import type { GroupMemoryHeadView, PinConfirmerView } from "./group-memory.ts"
 import type { ApprovalView } from "./model.ts"
+import type { GroupAttachmentView, GroupFilesView } from "./attachments.ts"
 
 /** The engine's own limits (VoxLoom `GROUP_LIMITS`), plus the app's bounds on what it forwards. */
 export const GROUP_LIMITS = {
@@ -127,6 +128,8 @@ export interface GroupDetailView extends GroupSummaryView {
   waiting: GroupWaitView[]
   /** The room's pins and pin proposals, and the group's memory policy (phase G3; `supported: false` for an engine without group memory). */
   memory: GroupMemoryHeadView
+  /** The group's file limits and what it holds (phase G4; `supported: false` for an engine without group files). */
+  files: GroupFilesView
 }
 
 /**
@@ -157,7 +160,9 @@ export type GroupEventView = { seq: number; at: number; eventId: string } & (
   | { type: "member.joined"; member: GroupMemberRefView; name: string; handle: string; role: "admin" | "member" }
   | { type: "member.left"; member: GroupMemberRefView; reason: "left" | "owner_follows_agent" }
   | { type: "member.removed"; member: GroupMemberRefView; cascade: GroupMemberRefView[] }
-  | { type: "message.posted"; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string }
+  | { type: "message.posted"; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string; /** Files and pictures (phase G4): handles, never hashes or paths. */ attachments?: GroupAttachmentView[] }
+  /** An attachment of message `messageSeq` was removed (`handle`: which one, when this window knows it). The message stays; show a placeholder. */
+  | { type: "file.removed"; messageSeq: number; handle?: string }
   | { type: "turn.granted"; agent: AgentTarget; reason: GroupGrantReason; triggerSeq: number }
   | { type: "turn.waiting"; agent: AgentTarget; grantSeq: number; kind: GroupWaitKind }
   /** Group memory (phase G3): an Agent proposes a fact for the room's pinboard; a person confirms, rejects or later removes it. `sources`: how many messages it cites. */
@@ -330,7 +335,7 @@ export const ROUTING_LABELS: Record<Exclude<GroupRoutingPolicy, "single">, { lab
 // ---------------------------------------------------------------- the event channel's shape check (preload)
 
 const BOT_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
-const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "turn.granted", "turn.waiting", "pin.proposed", "pin.added", "pin.rejected", "pin.removed", "turn.ended", "other"]
+const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "file.removed", "turn.granted", "turn.waiting", "pin.proposed", "pin.added", "pin.rejected", "pin.removed", "turn.ended", "other"]
 const object = (value: unknown): Record<string, unknown> | null => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null)
 
 /**

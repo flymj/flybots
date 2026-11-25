@@ -50,6 +50,7 @@ export class SettingsService {
       keyStorage: this.#keys.available() ? "available" : "unavailable",
       launchAtLogin: this.#desktop.launchAtLogin(),
       proxy: settings.proxy ?? { mode: "system" },
+      stripImageMetadata: settings.stripImageMetadata !== false,
       a2aSharing: {
         enabled: a2a?.enabled ?? this.#defaultA2aSharingEnabled,
         host: a2a?.host ?? null,
@@ -120,6 +121,7 @@ export class SettingsService {
       if (patch.dataDir !== undefined) { if (patch.dataDir === null) delete raw.dataDir; else raw.dataDir = patch.dataDir }
       if (nextProxy !== undefined) raw.proxy = nextProxy
       if (nextA2a !== undefined) raw.a2aSharing = nextA2a
+      if (patch.stripImageMetadata !== undefined) raw.stripImageMetadata = patch.stripImageMetadata
     })
     if (nextProxy !== undefined) this.#onProxyChanged?.(saved.proxy)
     return this.view()

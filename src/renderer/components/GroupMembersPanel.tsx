@@ -8,6 +8,8 @@ import { addableAcross, addableRows, atMemberLimit, deleteWarning, managementPro
 import { agentNamer, routingWords } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupMemorySection, type MemoryActions } from "./GroupMemorySection.tsx"
+import { GroupFilesSection } from "./GroupFilesSection.tsx"
+import type { GroupFilesPatch } from "../../shared/attachments.ts"
 
 interface Props {
   detail: GroupDetailView
@@ -35,6 +37,8 @@ interface Props {
   onDelete(): Promise<string | null>
   /** The Memory section (group memory): absent where the caller has none. */
   memory?: MemoryActions
+  /** The Files section (phase G4): an admin changes the limits; absent where the caller has none. */
+  onFiles?(patch: GroupFilesPatch): Promise<string | null>
   onClose(): void
 }
 
@@ -44,7 +48,7 @@ export function PresenceDot({ state }: { state: GroupPresenceState }) {
   return <span className={`presence presence-${state}`} role="img" aria-label={GROUP_PRESENCE_WORDS[state]} title={GROUP_PRESENCE_WORDS[state]}>●</span>
 }
 
-export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, memory, onClose }: Props) {
+export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, memory, onFiles, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -175,6 +179,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
       </label>
       <p className="muted">A turn that needs your approval or your answer stays open this long. After that it ends and the Agent says so; you can ask again.</p>
       {memory !== undefined && <GroupMemorySection detail={detail} memory={memory} blocked={blocked} />}
+      {onFiles !== undefined && <GroupFilesSection detail={detail} admin={detail.members.some((member) => member.kind === "you" && member.role === "admin")} blocked={blocked} onChange={onFiles} />}
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       <div className="group-delete">
         {!confirming ? <button className="danger-quiet" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>Delete group…</button> : (

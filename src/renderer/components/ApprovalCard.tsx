@@ -2,6 +2,7 @@ import { engineWords } from "../../shared/engine-words.ts"
 import { useEffect, useState } from "react"
 import type { ApprovalDecision, ApprovalDetail, ApprovalView, RunViewModel } from "../../shared/model.ts"
 import type { PlaceChoice } from "../../shared/ipc.ts"
+import { isShareApproval, shareApprovalText } from "../../shared/attachments.ts"
 import { approvalStandingOffer, placementChoice } from "../state/changes.ts"
 import { PlacementButtons, PlacementLine, StandingScopeLine } from "./ChangeCard.tsx"
 
@@ -26,6 +27,16 @@ const WHY: Record<"destructive" | "external_send", string> = { destructive: "it 
 /** What is being approved, from the server's typed fields: text only. */
 function Detail({ detail }: { detail: ApprovalDetail }) {
   if (detail.kind === "mcp_tool") {
+    // An Agent's `group_share` (phase G4): in words, with who, which file and how big. It is always "high": the owner decides, no standing approval.
+    const share = isShareApproval(detail.server, detail.tool) ? shareApprovalText(detail.agentName, detail.args) : null
+    if (share !== null) {
+      return (
+        <div className="approval-detail share-approval">
+          <p className="card-text">{share.headline}</p>
+          <p className="muted">{share.group === null ? "Everyone in the group can then see it." : `Everyone in “${share.group}” can then see it.`} It is a copy: the Agent keeps its own file. {LEVEL[detail.level]}.</p>
+        </div>
+      )
+    }
     return (
       <div className="approval-detail">
         <p className="card-text">{detail.agentName === "" ? "The Agent" : detail.agentName} wants to run <code>{detail.tool}</code> on <code>{detail.server}</code>.</p>
@@ -51,6 +62,7 @@ function Detail({ detail }: { detail: ApprovalDetail }) {
 function headline(item: ApprovalView): string {
   if (item.target !== undefined) return item.target
   const detail = item.detail
+  if (detail?.kind === "mcp_tool" && isShareApproval(detail.server, detail.tool)) { const share = shareApprovalText(detail.agentName, detail.args); if (share !== null) return share.headline }
   if (detail?.kind === "mcp_tool") return `${detail.agentName === "" ? "The Agent" : detail.agentName} wants to run ${detail.tool} on ${detail.server}`
   if (detail !== undefined && detail.items.length > 0) return detail.items.map((row) => row.label).join(", ")
   return item.effect ?? "An approval"

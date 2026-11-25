@@ -1,19 +1,25 @@
 import { useEffect, useRef, useState } from "react"
 import type { ComposerGate } from "../state/chat.ts"
 import { shouldSend } from "../state/composer.ts"
+import type { StagedView } from "../../shared/attachments.ts"
+import type { Staging } from "../hooks/use-staging.ts"
+import { StagedChips } from "./Attachments.tsx"
 
 interface Props {
   gate: ComposerGate
   agentName: string | null
   /** Resolves true when the message was accepted (the draft is then cleared). */
-  onSend(text: string): Promise<boolean>
+  onSend(text: string, images: StagedView[]): Promise<boolean>
+  /** Pictures waiting to be sent (an Agent whose engine takes them). Absent: none can be attached (`imagesReason` says why, when it is worth saying). */
+  staging?: Staging
+  imagesReason?: string | null
   onCancel(): void
   notice: string | null
   onDismissNotice?(): void
   prefill?: { nonce: number; text: string } | undefined
 }
 
-export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissNotice, prefill }: Props) {
+export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissNotice, prefill, staging, imagesReason = null }: Props) {
   const [text, setText] = useState("")
   const [sending, setSending] = useState(false)
   const inFlight = useRef(false)
@@ -26,11 +32,12 @@ export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissN
   const enabled = gate.enabled && agentName !== null
   const send = async (): Promise<void> => {
     const value = text.trim()
-    if (value === "" || !enabled || inFlight.current) return
+    const images = staging?.staged ?? []
+    if ((value === "" && images.length === 0) || !enabled || inFlight.current) return
     inFlight.current = true
     setSending(true)
     try {
-      if (await onSend(value)) setText(current => current.startsWith(text) ? current.slice(text.length) : current)
+      if (await onSend(value, images)) { staging?.handOver(); setText(current => current.startsWith(text) ? current.slice(text.length) : current) }
     } finally {
       inFlight.current = false
       setSending(false)
@@ -42,13 +49,28 @@ export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissN
       {gate.reason !== null && (
         <p className="note">{gate.reason}</p>
       )}
+      {staging !== undefined && staging.problems.length > 0 && (
+        <div className="note warn attach-problems" role="alert">{staging.problems.map((problem) => <p key={problem}>{problem}</p>)}<button type="button" className="quiet" onClick={staging.dismissProblems}>Dismiss</button></div>
+      )}
+      {staging !== undefined && <StagedChips staged={staging.staged} progress={staging.progress} locked={sending} onRemove={staging.remove} />}
       <div className="composer-row">
+        {staging === undefined && imagesReason !== null && <button type="button" className="attach-button" aria-label="Attach pictures (not available)" title={imagesReason} disabled>
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 4.5 5.2 9.8a1.6 1.6 0 0 0 2.3 2.3l5.6-5.6a3 3 0 0 0-4.2-4.2L3.4 8a4.4 4.4 0 0 0 6.2 6.2l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+        </button>}
+        {staging !== undefined && <button type="button" className="attach-button" aria-label="Attach pictures" title="Attach pictures (or drop them here, or paste one)" disabled={!enabled || sending || staging.busy} onClick={() => void staging.choose()}>
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 4.5 5.2 9.8a1.6 1.6 0 0 0 2.3 2.3l5.6-5.6a3 3 0 0 0-4.2-4.2L3.4 8a4.4 4.4 0 0 0 6.2 6.2l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+        </button>}
         <textarea ref={textareaRef} rows={2} value={text} disabled={!enabled} aria-label="Message" maxLength={64000}
           placeholder={agentName === null ? "No Agent selected" : `Message ${agentName}`}
           onChange={(event) => setText(event.target.value)}
+          onPaste={(event) => {
+            // A picture on the clipboard is read by the main process when asked; text pastes as it always did.
+            if (staging === undefined || !enabled) return
+            if (Array.from(event.clipboardData.items).some((item) => item.kind === "file" && item.type.startsWith("image/"))) { event.preventDefault(); void staging.paste() }
+          }}
           onKeyDown={(event) => { if (shouldSend({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }, text, enabled)) { event.preventDefault(); void send() } }} />
         {gate.canCancel && <button className="quiet" aria-label="Stop the run" onClick={onCancel}>Stop</button>}
-        <button className="primary" disabled={!enabled || sending || text.trim() === ""} onClick={() => void send()}>Send</button>
+        <button className="primary" disabled={!enabled || sending || (text.trim() === "" && (staging?.staged.length ?? 0) === 0)} onClick={() => void send()}>Send</button>
       </div>
     </div>
   )

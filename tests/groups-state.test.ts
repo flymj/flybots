@@ -1,5 +1,6 @@
 // Group chat state of the chat window: the timeline fold, the optimistic post, the slice, the one-selection model, the mention picker and
 // the New group dialog. All pure.
+import { NO_FILES_VIEW } from "../src/shared/attachments.ts"
 import { describe, expect, test } from "bun:test"
 import { NO_MEMORY_HEAD } from "../src/shared/group-memory.ts"
 import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView, QcaGroupTargetView } from "../src/shared/groups.ts"
@@ -162,7 +163,7 @@ const members: GroupMemberView[] = [
   { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
   { kind: "agent", agent: A2, name: "Code Reviewer", handle: "Code Reviewer", role: "member" },
 ]
-const detail = (groupId = G): GroupDetailView => ({ ...summary(groupId), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], memory: NO_MEMORY_HEAD })
+const detail = (groupId = G): GroupDetailView => ({ ...summary(groupId), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], memory: NO_MEMORY_HEAD, files: NO_FILES_VIEW })
 const bot = (id: string, groups: boolean): BotView => ({ id, kind: "voxloom", name: id, removable: false, hasKey: false, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true, ...(groups ? { groups: true } : {}) } })
 const run = (state: AppState, ...actions: AppAction[]): AppState => actions.reduce(appReducer, state)
 const base = run(initialState, { type: "bots", bots: [bot("voxloom", true), bot("srv", true)] }, { type: "groups", action: { type: "list", rows: [summary(G), summary("G0000000000000000000000002", { unread: 0 })] } })

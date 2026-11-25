@@ -9,6 +9,8 @@ import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
 import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
+import { Attachments, type AttachmentFiles, type ImageCodec } from "./attachments.ts"
+import { BlobCache, BlobHandles } from "./blob-handles.ts"
 import { GroupMemoryService } from "./group-memory.ts"
 import { GroupLinks } from "./group-links.ts"
 import { GroupsService, type GroupsOptions } from "./groups.ts"
@@ -22,9 +24,11 @@ import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
 import { fileImeAssets, noImeAssets } from "./ime-assets.ts"
 import { BotKeyStore } from "./key-store.ts"
 import { SettingsService } from "./settings-service.ts"
-import { memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
+import { MAX_RUN_IMAGE_RUNS, memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
 import type { AccountHint } from "../shared/ipc.ts"
 import type { A2aInterfaceOption, AppStatus, ProxySettings } from "../shared/model.ts"
@@ -49,6 +53,12 @@ export interface CoreOptions {
   desktop?: DesktopHooks
   /** The native open dialog (over the secure-input window) and bounded read for `file` fields; absent: such a field is filled by pasting only. */
   secureFiles?: Pick<BundleFiles, "chooseOpenPath" | "read">
+  /** The native dialogs, the clipboard image and the system's opener for files and pictures (phase G4); absent: nothing can be attached. */
+  attachmentFiles?: AttachmentFiles
+  /** The image codec (decode, scale, WebP, re-encode); absent: no thumbnails or previews, and a photo that must be re-encoded is refused. */
+  imageCodec?: ImageCodec
+  /** A private folder for files handed to "Open". */
+  attachmentsTempDir?: string
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
   imeAssetsDir?: string
   /** Default A2A sharing state when unset in settings.json (packaged builds default true). */
@@ -80,6 +90,8 @@ export interface Core {
   secure: SecureInput
   /** Group chat: calls and live subscriptions of the groups the chat window has open. */
   groups: GroupsService
+  /** Files and pictures: staging, upload, save, open, remove, and the handles the image protocol serves. */
+  attachments: Attachments
   handlers: Handlers
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
@@ -185,9 +197,23 @@ export function createCore(options: CoreOptions): Core {
     ...(desktop.confirmTakeover === undefined ? {} : { confirmTakeover: (input) => desktop.confirmTakeover!(input) }),
     ...(options.log === undefined ? {} : { log: options.log }),
   })
+  const handles = new BlobHandles()
   const groups = new GroupsService({
-    registry, engines, ownAccount, links,
+    registry, engines, ownAccount, links, handles,
     ...(options.log === undefined ? {} : { log: options.log }), ...options.groups,
+  })
+  const attachments = new Attachments({
+    handles, cache: new BlobCache(),
+    engine: {
+      route: (groupId, hint) => groups.routeRead(groupId, hint),
+      call: (botId, fn) => registry.call(botId, fn),
+      features: async (botId) => { const f = await registry.features(botId); return { groupFiles: f.groupFiles, runImages: f.runImages } },
+    },
+    ...(options.attachmentFiles === undefined ? {} : { files: options.attachmentFiles }), ...(options.imageCodec === undefined ? {} : { codec: options.imageCodec }),
+    tempDir: options.attachmentsTempDir ?? join(tmpdir(), `flybots-open-${process.pid}`),
+    stripMetadata: () => store.read().stripImageMetadata !== false,
+    runImageNames: { get: (runId) => store.read().runImageNames[runId], set: (runId, names) => { const current = store.read().runImageNames; store.update((raw) => { raw.runImageNames = Object.fromEntries([...Object.entries(current).filter(([id]) => id !== runId), [runId, names.slice(0, 8)]].slice(-MAX_RUN_IMAGE_RUNS)) }) } },
+    ...(options.log === undefined ? {} : { log: options.log }),
   })
   const groupMemory = new GroupMemoryService({
     registry, routes: groups,
@@ -196,7 +222,7 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -239,7 +265,7 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups,
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, attachments,
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
