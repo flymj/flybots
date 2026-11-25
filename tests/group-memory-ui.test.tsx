@@ -175,3 +175,173 @@ describe("the timeline and the group view with pins", () => {
     expect(view(undefined)).not.toContain("Pinned")
   })
 })
+
+// ---------------------------------------------------------------- the Dream card
+
+import type { DreamCandidateView, DreamReportView } from "../src/shared/group-memory.ts"
+import { DreamCard, type DreamCardActions } from "../src/renderer/components/DreamCard.tsx"
+import { dreamReducer, dreamRows, dreamVisible, emptyDream, type DreamState } from "../src/renderer/state/dream.ts"
+
+const G2 = "G0000000000000000000000002"
+const cand = (id: string, state: DreamCandidateView["state"], extra: Partial<DreamCandidateView> = {}): DreamCandidateView => ({
+  candidateId: id, text: `Fact ${id}`, kind: "project_fact", people: false, state, auto: false, entryId: state === "probation" || state === "confirmed" ? `entry-${id}` : null,
+  provenance: { seqs: 2, days: 2, chains: 2, ownerConfirmed: false, authors: [{ kind: "you", name: "You" }] }, gates: [{ gate: "policy", by: "code", passed: true }, { gate: "generality", by: "model", passed: true }, { gate: "corroboration", by: "code", passed: false }], ...extra,
+})
+const report = (candidates: DreamCandidateView[], extra: Partial<DreamReportView> = {}): DreamReportView => ({
+  reportId: "gdr_1", day: "2026-11-26", agent: A1, skipped: [],
+  sections: [{ groupId: G, groupName: "Release crew", memory: "may_be_learnt", promote: "ask", consolidated: 0, held: 0, candidates }], ...extra,
+})
+const dreamState = (r: DreamReportView | null, extra: Partial<DreamState> = {}): DreamState => ({ ...emptyDream("k"), status: "ready", report: r, ...extra })
+const noActions: DreamCardActions = { decide: noop, toggle: noop, close: noop, share: noop }
+const card = (state: DreamState, actions: DreamCardActions = noActions) => renderToStaticMarkup(createElement(DreamCard, { state, agentName: "Builder", actions }))
+
+describe("the Dream card: when it is drawn", () => {
+  test("nothing is drawn without a report, or when nothing waits", () => {
+    expect(card(dreamState(null))).toBe("")
+    expect(card(dreamState(report([cand("c1", "confirmed"), cand("c2", "rejected")])))).toBe("")
+    expect(dreamVisible(dreamState(report([cand("c1", "proposed")])))).toBe(true)
+  })
+
+  test("a group set to stay here, or to never, has nothing to decide", () => {
+    const r = report([cand("c1", "proposed")])
+    expect(card(dreamState({ ...r, sections: [{ ...r.sections[0]!, memory: "stays_here" }] }))).toBe("")
+    expect(card(dreamState({ ...r, sections: [{ ...r.sections[0]!, promote: "never" }] }))).toBe("")
+  })
+
+  test("after the owner decided, the card stays to show how it went until it is closed; a new report starts clean", () => {
+    const after = report([cand("c1", "probation")])
+    const touched = dreamState(after, { touched: true })
+    expect(dreamRows(touched)).toHaveLength(1)
+    expect(dreamRows({ ...touched, closed: true })).toHaveLength(0)
+    expect(dreamRows(dreamState(after))).toHaveLength(0)
+    let state = dreamReducer(touched, { type: "close" })
+    expect(dreamVisible(state)).toBe(false)
+    state = dreamReducer(state, { type: "loaded", key: "k", report: { ...after, reportId: "gdr_2" } })
+    expect(state).toMatchObject({ touched: false, closed: false })
+    // The same report read again changes nothing the owner did.
+    expect(dreamReducer(touched, { type: "loaded", key: "k", report: after })).toMatchObject({ touched: true })
+  })
+
+  test("an answer for another Agent is dropped", () => {
+    const state = dreamState(report([cand("c1", "proposed")]))
+    expect(dreamReducer(state, { type: "loaded", key: "other", report: null })).toBe(state)
+    expect(dreamReducer(state, { type: "reset", key: "other" })).toMatchObject({ key: "other", report: null })
+  })
+
+  test("a refused candidate keeps its reason; an accepted one marks the card as touched", () => {
+    const state = dreamReducer(dreamState(report([cand("c1", "proposed"), cand("c2", "proposed")])), { type: "decided", key: "k", report: report([cand("c1", "probation"), cand("c2", "proposed")]), results: [{ candidateId: "c1", ok: true }, { candidateId: "c2", ok: false, error: "You chose never to take anything from this group." }] })
+    expect(state.notes).toEqual({ c2: "You chose never to take anything from this group." })
+    expect(state.touched).toBe(true)
+    expect(dreamReducer(dreamState(report([cand("c1", "proposed")])), { type: "decided", key: "k", report: null, results: [{ candidateId: "c1", ok: false, error: "x" }] }).touched).toBe(false)
+  })
+})
+
+describe("the Dream card: what it says", () => {
+  const waiting = dreamState(report([cand("c1", "proposed"), cand("c2", "proposed")], { skipped: [{ groupId: G2, groupName: "Reading club", reason: "no_new_notes" }, { groupId: G2, groupName: null, reason: "group_cap" }] }))
+
+  test("the headline, and the three actions of the card", () => {
+    const html = card(waiting)
+    expect(html).toContain("From <strong>Release crew</strong> Builder would like to remember 2 things")
+    expect(buttons(html)).toEqual(["Approve all", "Review", "Not from this group again"])
+    expect(html).toContain('class="approval-dock dream-dock"')
+    expect(html).toContain('class="ask dream-card"')
+    // Candidates are not listed until Review.
+    expect(html).not.toContain("Fact c1")
+  })
+
+  test("groups not looked at are listed quietly with the reason in words", () => {
+    const html = card(waiting)
+    expect(html).toContain("Not looked at (2)")
+    expect(html).toContain("Reading club: nothing new since the last look.")
+    expect(html).toContain("A group: not looked at: the Agent reads the five most recently active groups each night.")
+  })
+
+  test("Review lists each candidate: text, kind in words, who said it and how often, state, and its own Approve and Reject", () => {
+    const html = card({ ...waiting, expanded: [G] })
+    expect(html).toContain("Fact c1")
+    expect(html).toContain("a fact about the project. You said this on 2 days.")
+    expect(html).toContain("Waiting for you.")
+    expect(html).toContain("Not in its memory yet.")
+    expect(buttons(html).filter((label) => label === "Approve")).toHaveLength(2)
+    expect(buttons(html).filter((label) => label === "Reject")).toHaveLength(2)
+    expect(buttons(html)).toContain("Hide")
+    expect(html).toContain("Checked: the group and you allow it; useful outside this group.")
+    expect(html).not.toContain("seen more than once")
+  })
+
+  test("probation says it will be confirmed after it proves useful, or by approving again; confirmed offers who may use it", () => {
+    const html = card(dreamState(report([cand("c1", "probation"), cand("c2", "confirmed"), cand("c3", "rejected"), cand("c4", "proposed", { kind: "person_at_work", people: true })]), { expanded: [G] }))
+    expect(html).toContain("On probation.")
+    expect(html).toContain("It will be confirmed after it proves useful, or approve it again to confirm now.")
+    expect(buttons(html)).toContain("Confirm now")
+    expect(buttons(html)).toContain("Withdraw")
+    expect(html).toContain("Confirmed.")
+    expect(html).toContain("Rejected.")
+    expect(html).toContain("how a colleague works (kept apart, never an instruction)")
+    expect(html).toContain("May be used in groups")
+    expect(html).toContain("<option value=\"none\" selected=\"\">No</option>")
+    expect(html).toContain("<option value=\"groups\">All my groups</option>")
+    expect(html).toContain("Only Release crew")
+    // Only the confirmed entry has the control; the probation one does not (it is not confirmed yet).
+    expect(html.match(/May be used in groups<\/span>/gu)).toHaveLength(1)
+  })
+
+  test("what the owner set is what shows; an automatic entry says so", () => {
+    const html = card(dreamState(report([cand("c2", "confirmed"), cand("c1", "probation", { auto: true })]), { touched: true, expanded: [G], shareable: { "entry-c2": `group:${G}` } }))
+    expect(html).toContain('<option value="this" selected="">Only Release crew</option>')
+    expect(html).toContain("(added automatically)")
+  })
+
+  test("a refusal of one candidate and a refusal of the call are said under it", () => {
+    const html = card(dreamState(report([cand("c1", "proposed")]), { expanded: [G], notes: { c1: "This was decided already." }, error: "VoxLoom did not answer." }))
+    expect(html).toContain("This was decided already.")
+    expect(html).toContain("VoxLoom did not answer.")
+    expect(html.match(/role="alert"/gu)).toHaveLength(2)
+  })
+
+  test("while a decision is on its way every button of the card is off", () => {
+    const html = card({ ...waiting, busy: true, expanded: [G] })
+    const labelled = [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/gu)].filter((m) => ["Approve all", "Not from this group again", "Approve", "Reject"].includes(m[2]!))
+    expect(labelled.length).toBeGreaterThanOrEqual(4)
+    for (const match of labelled) expect(match[1]).toContain('disabled=""')
+  })
+
+  test("a decided group says how many things were decided and offers Done", () => {
+    const html = card(dreamState(report([cand("c1", "probation"), cand("c2", "confirmed")]), { touched: true }))
+    expect(html).toContain("You decided on 2 things from <strong>Release crew</strong>")
+    expect(buttons(html)).toEqual(["Review", "Done"])
+  })
+
+  test("what the Agent proposed is plain text, never markup", () => {
+    const html = card(dreamState(report([cand("c1", "proposed", { text: "<script>alert(1)</script>" })]), { expanded: [G] }))
+    expect(html).not.toContain("<script>")
+    expect(html).toContain("&lt;script&gt;")
+  })
+
+  test("Approve all sends one call with every waiting candidate of the group; Not from this group again sends the policy; one candidate sends its own decision", () => {
+    const calls: unknown[] = []
+    const actions: DreamCardActions = { ...noActions, decide: (input) => calls.push(input) }
+    // The buttons are plain closures: rendering with a recording `decide` and invoking through the element tree.
+    const tree = DreamCard({ state: { ...waiting, expanded: [G] }, agentName: "Builder", actions }) as unknown as { props: { children: { props: { children: unknown } } } }
+    expect(tree).toBeDefined()
+    // Drive the handlers through a minimal walker over the element tree.
+    const found: Array<{ label: string; click: () => void }> = []
+    const walk = (node: unknown): void => {
+      if (node === null || typeof node !== "object") return
+      if (Array.isArray(node)) { node.forEach(walk); return }
+      const element = node as { type?: unknown; props?: { children?: unknown; onClick?: () => void } }
+      if (typeof element.type === "function") { walk((element.type as (props: unknown) => unknown)(element.props)); return }
+      if (element.type === "button" && element.props?.onClick !== undefined) found.push({ label: [element.props.children].flat(5).filter((part) => typeof part === "string").join(""), click: element.props.onClick })
+      walk(element.props?.children)
+    }
+    walk(tree)
+    found.find((item) => item.label === "Approve all")!.click()
+    found.find((item) => item.label === "Not from this group again")!.click()
+    found.filter((item) => item.label === "Reject")[1]!.click()
+    expect(calls).toEqual([
+      { decisions: [{ candidateId: "c1", decision: "approve" }, { candidateId: "c2", decision: "approve" }] },
+      { decisions: [], groupPolicy: "never", groupId: G },
+      { decisions: [{ candidateId: "c2", decision: "reject" }] },
+    ])
+  })
+})

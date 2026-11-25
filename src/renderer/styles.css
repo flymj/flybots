@@ -118,6 +118,23 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .ask-details > summary { cursor: pointer; color: var(--muted); width: fit-content; }
 .ask-details[open] { max-height: 28vh; overflow-y: auto; }
 .ask .note { margin: 4px 0 0; }
+.dream-card { border-color: var(--line); }
+.dream-group + .dream-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.dream-headline { white-space: normal; flex: 1 1 260px; }
+.dream-candidates { list-style: none; margin: 6px 0 0; padding: 0; }
+.dream-candidate { padding: 6px 0; }
+.dream-candidate + .dream-candidate { border-top: 1px solid var(--line); }
+.dream-text { margin: 0 0 2px; overflow-wrap: anywhere; }
+.dream-meta { margin: 0 0 4px; font-size: 12.5px; overflow-wrap: anywhere; }
+.dream-state { font-weight: 600; color: var(--text); }
+.dream-state-proposed { color: var(--warn); }
+.dream-actions { margin-left: 0; }
+.dream-share { margin-top: 4px; }
+.dream-share .field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.dream-share select { max-width: 16em; }
+.dream-share-note { margin: 2px 0 0; font-size: 12px; }
+.dream-skipped { margin-top: 6px; }
+.dream-skipped ul { margin: 2px 0 0; padding-left: 18px; }
 .ask-pointer { display: flex; align-items: baseline; justify-content: flex-end; gap: 6px; margin: 4px 10px 12px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .ask-pointer-dot { align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); flex: none; }
 
