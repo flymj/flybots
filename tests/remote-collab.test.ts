@@ -137,7 +137,7 @@ describe("the engine does not depend on collaboration", () => {
 
   test("without collaboration configured nothing extra is started", async () => {
     const w = world()
-    const m = new SidecarManager(w.config({ remoteA2aPort: undefined }), { freePort: async () => 45_216 })
+    const m = new SidecarManager({ ...w.config(), env: { PATH: "/usr/bin:/bin:/sbin" } }, { freePort: async () => 45_216 })
     await m.start()
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect(w.collabLines()).toHaveLength(0)
