@@ -113,6 +113,8 @@ export interface BotCapabilities {
   a2aInvites?: boolean
   /** The server supports personal MCP OAuth browser loopback authorization (`supportsMcpOAuth`). */
   mcpOAuth?: boolean
+  /** The server pushes account change hints (`supportsAccountEvents`): the page then reads on a hint and polls only as a slow safety net. */
+  accountEvents?: boolean
 }
 
 export interface HostEnvironmentToolView {

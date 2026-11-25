@@ -2,7 +2,7 @@
 // beyond picking channel names: the main process validates everything again, because anything in the renderer can call
 // `ipcRenderer` through this bridge with arbitrary values.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, parseAccountHint, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import type { AppStatus, OpenTarget, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
 
 const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> =>
@@ -120,6 +120,12 @@ const api: FlybotsApi = {
     const wrapped = (_event: IpcRendererEvent, status: AppStatus): void => listener(status)
     ipcRenderer.on(EVENT_STATUS_CHANGED, wrapped)
     return () => { ipcRenderer.removeListener(EVENT_STATUS_CHANGED, wrapped) }
+  },
+  onAccountChanged(listener) {
+    // Only the narrow shape passes; anything else on the channel is dropped.
+    const wrapped = (_event: IpcRendererEvent, raw: unknown): void => { const hint = parseAccountHint(raw); if (hint !== null) listener(hint) }
+    ipcRenderer.on(EVENT_ACCOUNT_CHANGED, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_ACCOUNT_CHANGED, wrapped) }
   },
   onRun(runId, listener) {
     // The page chooses the run id, so it may only name a channel of the run-id shape, never an arbitrary one.

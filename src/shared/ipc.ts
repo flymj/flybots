@@ -173,10 +173,39 @@ export const EVENT_QUICK_SHOWN = "flybots:quick.shown"
 export const EVENT_SECURE_REQUESTED = "flybots:secure.requested"
 /** Main to the chat window: the secure-input window ended for a Change (applied, cancelled, expired, not applied). */
 export const EVENT_SECURE_ENDED = "flybots:secure.ended"
+/**
+ * Main to the chat window: something changed in a bot's account (an Agent, the model list, a Change), so the page reads that list again.
+ * The payload is `AccountHint` and nothing else: no account id, Agent id, token, origin or sequence number ever reaches the page.
+ */
+export const EVENT_ACCOUNT_CHANGED = "flybots:app.accountChanged"
+/** Which pages are sent each event (the main process sends to those windows only). */
+export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
+  [EVENT_STATUS_CHANGED]: ["main", "quick"],
+  [EVENT_OPEN_CONVERSATION]: ["main"],
+  [EVENT_QUICK_SHOWN]: ["quick"],
+  [EVENT_SECURE_REQUESTED]: ["secure"],
+  [EVENT_SECURE_ENDED]: ["main"],
+  [EVENT_ACCOUNT_CHANGED]: ["main"],
+}
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
 
 // ---------------------------------------------------------------- payloads
+
+/** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "reset"] as const
+export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
+export interface AccountHint { botId: string; kind: AccountHintKind }
+/** Rebuilds a hint from whatever arrived on the event channel, or null: a different shape (extra fields included) is dropped, not trimmed. */
+export function parseAccountHint(raw: unknown): AccountHint | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null
+  const keys = Object.keys(raw)
+  if (keys.length !== 2 || !keys.includes("botId") || !keys.includes("kind")) return null
+  const { botId, kind } = raw as Record<string, unknown>
+  if (typeof botId !== "string" || !OPAQUE_ID.test(botId)) return null
+  if (!(ACCOUNT_HINT_KINDS as readonly unknown[]).includes(kind)) return null
+  return { botId, kind: kind as AccountHintKind }
+}
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
 export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
@@ -1061,6 +1090,8 @@ export interface FlybotsApi {
   onOpenConversation(listener: (target: OpenTarget) => void): () => void
   onQuickShown(listener: () => void): () => void
   onStatus(listener: (status: AppStatus) => void): () => void
+  /** Chat window only: a bot's account changed (an Agent, the models, a Change, or "read everything"). Only the narrow `AccountHint`. */
+  onAccountChanged(listener: (hint: AccountHint) => void): () => void
   onRun(runId: string, listener: (message: import("./model.ts").RunStreamMessage) => void): () => void
 }
 

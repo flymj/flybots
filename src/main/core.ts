@@ -5,7 +5,8 @@ import { managedQcaBackend } from "./qca-collaboration.ts"
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
 import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts"
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
-import { BackendRegistry, LocalVoxloomBot } from "./backends.ts"
+import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
+import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
 import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
 import { ServersService } from "./servers.ts"
@@ -19,6 +20,7 @@ import { memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
+import type { AccountHint } from "../shared/ipc.ts"
 import type { A2aInterfaceOption, AppStatus, ProxySettings } from "../shared/model.ts"
 
 export interface CoreOptions {
@@ -50,6 +52,8 @@ export interface CoreOptions {
   a2a?: Pick<A2aBotDeps, "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
   openExternal(url: string): void | Promise<void>
   log?: (message: string, error: unknown) => void
+  /** Timing of the account event streams (tests). */
+  accountEvents?: Pick<AccountEventsOptions, "coalesceMs" | "backoffMs" | "schedule">
 }
 
 export interface Core {
@@ -68,6 +72,8 @@ export interface Core {
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
   refreshStatus(): void
+  /** A bot's account changed (an Agent, the model list, a Change): which list to read again, nothing else. Fed by the engines' account event streams. */
+  onAccountChange(listener: (hint: AccountHint) => void): () => void
   /** Called whenever the sidecar state or the login state changes. */
   onStatus(listener: (status: AppStatus) => void): () => void
   /** Starts the sidecar; resolves when it first settles. */
@@ -150,7 +156,20 @@ export function createCore(options: CoreOptions): Core {
   const status = (): AppStatus => buildStatus(deps)
 
   const listeners = new Set<(status: AppStatus) => void>()
-  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current) }
+  const hintListeners = new Set<(hint: AccountHint) => void>()
+  // The account event streams follow the engines: a state, login or server-list change is when one may start, restart (a new key) or end.
+  const engineOf = (botId: string, sidecar: SidecarManager, keys: KeyHolder): EngineProbe => {
+    const key = keys.current()
+    const origin = sidecar.origin
+    return { botId, generation: origin === null || key === null || key.origin !== origin ? null : `${origin}\n${key.token}` }
+  }
+  const accountEvents = new AccountEventsService({
+    registry,
+    engines: () => [engineOf(LOCAL_VOXLOOM_ID, sidecar, keys), ...registry.list().filter(bot => servers.engine(bot.id) !== undefined).map(bot => { const engine = servers.engine(bot.id)!; return engineOf(bot.id, engine.sidecar, engine.keys) })],
+    emit: (hint) => { for (const listener of [...hintListeners]) listener(hint) },
+    ...options.accountEvents,
+  })
+  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); accountEvents.reconcile() }
   // Once a server is reachable, learn the login state right away so the status line can say what to do about it.
   sidecar.onChange((view) => {
     emit()
@@ -163,8 +182,9 @@ export function createCore(options: CoreOptions): Core {
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
+    onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     async start() { servers.startAll(); await sidecar.start() },
-    async stop() { cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { accountEvents.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
   }
 }
