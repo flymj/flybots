@@ -3,7 +3,7 @@
 Verbatim copy of VoxLoom's `sdk/agent-client` and its Agent API contract. Do not edit; re-run the sync.
 
 - source repository: voxloom (`../voxloom`)
-- source commit: dcd07a1decc88a1e34ed3fde2c77538b847ec642
-- SDK version: 1.4.17
+- source commit: a7e8ae992abdd1c5ebcdfecb7083fd5f6ed444fa
+- SDK version: 1.4.18
 - date: 2026-11-25
 - sync: `bun scripts/sync-agent-client.ts`
