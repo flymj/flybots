@@ -1,7 +1,7 @@
 // The flow of tests/integration-real-model.test.ts as a function, so that the same code path runs against a real provider (opt-in) and against
 // the scripted local endpoint of tests/fake-model.ts (tests/integration-real-model-plumbing.test.ts). That file's header says what is
 // deterministic and what depends on the model: `[model]` marks the latter in the comments below.
-import { chmodSync, writeFileSync } from "node:fs"
+import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect } from "bun:test"
 import type { ChangeInfo } from "../vendor/voxloom-agent-client/src/index.ts"
@@ -93,6 +93,12 @@ export async function runRealModelFlow(cfg: RealModelConfig, options: { allowWor
     expect(ended[0]).toMatchObject({ status: "applied" })
     await waitFor(() => core.sidecar.view.ready?.model === "ready", cfg.budgets.readyMs, `the server to report the model ready (sidecar ${JSON.stringify(core.sidecar.view.ready)}; ended ${JSON.stringify(ended).slice(0, 300)})`)
     step("1", `model ready (${spent()})`)
+    // `model: ready` is VoxLoom's registry; the supervised executor reads its models only when it starts, and `voxloom up` replaces it
+    // on a 2 s watcher tick (+ about 1 s to start). A run dispatched in that window fails with `executor_run_failed` ("model_id is not
+    // authorized for coding"), and one dispatched while the watcher sees the executor busy keeps the replacement deferred (VoxLoom side, reported separately).
+    // The app tells a user "within a few seconds"; this flow waits for the executor's own copy.
+    const executorModels = join(dir, "d", "local-executor", "runtime", "runtime-models.json")
+    await waitFor(() => { try { return readFileSync(executorModels, "utf8").includes(`"model": "${cfg.modelId}"`) } catch { return false } }, 30_000, "VoxLoom's executor to be replaced and read the new model (local-executor/runtime/runtime-models.json)")
 
     // ---- 2. Create an Agent through the app's creation path, no skills. (deterministic)
     step("2", "create the Agent")
