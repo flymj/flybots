@@ -24,6 +24,8 @@ export interface DesktopHooks {
   confirmServer(host: string): Promise<boolean>
   /** The native confirmation before a group is taken over by a machine while its home cannot be reached: it can lose posts the old home had logged and not replicated. */
   confirmTakeover?(input: { group: string; machine: string; cost: string }): Promise<boolean>
+  /** The native confirmation before the entries of an Agent's memory that came from a group are removed with "Forget what it learnt here": irreversible, and the page cannot click it. */
+  confirmForget?(input: { agent: string; group: string }): Promise<boolean>
   confirmCloud?(title: string, detail: string, button: string): Promise<boolean>
   /** The secure-input window (design D4): show it (creating it) and have it read its request; close it; tell the chat window how it ended. */
   showSecureInput(): void

@@ -782,3 +782,62 @@ and forced takeover of the home. This is the desktop side. Design: `2026-11-25-g
   Agent, a mention of B's Agent answered and seen through the merged view, A stopped: group readable through B and a post queued, A restarted: delivered once), `scripts/e2e-smoke.mts` (the
   Groups rail with an A2A bot selected). **Not verified:** the ssh forwards themselves (both engines ran on loopback), a server added over a real ssh, two servers at once against real engines,
   the forced takeover and the graceful move against real engines (covered by the engine's own two-engine test and by fakes here), the native dialogs under Electron.
+
+## Implementation notes (group chat G3: group memory)
+
+Engine side (VoxLoom `0ca05fb0`, SDK 1.4.20, `docs/group-memory-client-wiring.md` there): capability `groupMemory`. What an Agent learns in a group stays in that
+group (L1 notebook on the Agent's engine); the room's agreed facts are pins (`pin.*` events); the only way up into the Agent's memory is the nightly Dream behind
+gates and the owner's decision. This is the desktop side. Design: `2026-11-25-group-chat.md` section 4.
+
+- **Capability and words.** `Features.groupMemory` / `BotCapabilities.groupMemory` (`supportsGroupMemory`). Where it is missing: no Pinned button, no pin rows or dock, no Dream card
+  (there is no report to read), and the Memory section of Members says "This engine does not keep what Agents learn in groups apart yet. Update VoxLoom (voxloom update)..."
+  through `engineWords` (a bundled engine is told to install the latest Flybots, never a bare `voxloom update`), with no control. The calls themselves answer `unsupported` in the
+  same words.
+- **Main** (`main/group-memory.ts`, `GroupMemoryService`, Electron-free, injectable; `core.groupMemory`; pin calls are `GroupsService.pinDecide / pinRemove`). Routing is G2's:
+  the group's own record (pins, `settings.memory`) goes to the group's HOME (`routeHome`); everything that belongs to an Agent (`groupMemorySettings`, `dreamReport`, `decideDream`,
+  `forgetGroupMemory`, `setMemoryShareable`) goes to the engine the AGENT lives on (`routeOwner`, by the owner account), and only YOUR Agents (`isMine`: its owner account is one
+  this app runs an engine for) are asked; another person's Agent is `not_granted` ("Only the owner of an Agent decides what it keeps") before the engine is bothered.
+  The overview (`groups.memory.get`) reads the group once, takes its agent members that are mine, and asks each one's engine for its settings in parallel (one that cannot be
+  asked shows its reason on its own row, the others are unaffected).
+- **Projections** (`main/project-memory.ts`): pins at most 100 and proposals at most 20 (text at most 1,000 characters, ids one token of at most 128), the confirmer is
+  `you` or a person by display name (the member list's, never an account id), a proposal's `sources` is a count; the Dream report keeps at most 10 sections, 50 candidates each
+  and 20 skipped groups, candidate text at most 1,000 characters, `kind`, `state`, gate names and skipped reasons are known enums (`room_logistics`, `held` and anything unknown
+  are dropped, not drawn), provenance is `{ seqs, days, chains, ownerConfirmed, authors: [{ kind: you|person|agent, name }] }` (authors are named by the member list of the
+  candidate's group, read on the Agent's engine; otherwise "Someone" / "An Agent"), no run id, no account id, no seq list. `pin.proposed / added / rejected / removed` are
+  projected log events (`GroupEventView`), who decided is `you` or a person (the event carries no display name: "A member").
+- **IPC** (chat window only; the quick-ask window is refused every one): `groups.pins.decide { botId, groupId, pinId, decision: confirm|reject }` and `groups.pins.remove` (answer
+  the group as it is now), `groups.memory.get { botId, groupId }`, `groups.memory.set` (either `{ policy }` or `{ agent, promote?, onLeave? }`, never both), `groups.memory.forget
+  { botId, groupId, agent, alsoPromoted }`, `dream.report.get { botId, agent }` (null when no night looked at a group), `dream.report.decide { botId, agent, reportId, decisions
+  [≤100], groupPolicy?: "never", groupId? }` (answers the engine's refusal per candidate in words, plus the report as it is now) and `memory.shareable.set { botId, agent, entryId,
+  shareable: null|"groups"|"group:<id>" }`. Account hints gained `pins` (`{ botId, kind: "pins", groupId }`, from `pin.changed`) and `dream` (`{ botId, kind: "dream", agent }`, from
+  `dream.report`; the Agent is named as the page already knows it, the report id does not cross), coalesced per group and per Agent.
+- **Native confirmation.** `groups.memory.forget` with `alsoPromoted: true` removes entries of the Agent's long-term memory, so the main process asks through
+  `DesktopHooks.confirmForget` (a native dialog, `main.ts`) before it calls the engine; refused, or with no hook, nothing is removed ("Nothing was removed: it was not
+  confirmed."). The page asks first in its own words (a checkbox "Also remove what <Agent> already keeps in its memory because of this group"); it cannot skip the dialog.
+  Forgetting only the notebook and proposals needs no native dialog.
+- **Group view.** `GroupDetailView.memory { supported, policy, pins, proposals }`. The header has "Pinned N" (a panel like Members: each pin with who confirmed it, the day when this
+  window saw it, Remove; Remove is off with the reason while the group's home is away). A pin proposal is a compact row in the timeline at its seq ("<Agent> proposes to pin: <text>",
+  Confirm / Reject, the approval dock's `.ask` row) AND is listed in a dock above the composer (`PinDock`) while it waits; where it stands is the group's own list of waiting
+  proposals (the truth), else the log (`GroupTimeline.pinFates`, the newest event of a pin wins in any order); a settled proposal is one quiet line ("<Agent> proposed to pin: ...
+  Pinned by you."). Agent text is plain text everywhere (never Markdown or HTML). A refusal (a proposal decided elsewhere, a limit) is said under the row in the engine's closed words.
+- **Dream card** (`DreamCard.tsx`, `use-dream.ts`, `state/dream.ts`): in the Agent's OWN conversation only, one compact card in the approval dock's mechanism above the composer. It reads
+  `dream.report.get` when the conversation opens and on a `dream` hint naming this Agent, and shows a line per group with something waiting ("From <group> <Agent> would like to
+  remember N things": Approve all = one call with every waiting candidate of that group, Review, Not from this group again = `groupPolicy: "never"`). Review lists each candidate: its
+  text, its kind in words, "You said this on 2 days" / "You and Reviewer said this in 2 separate conversations", its state in words (waiting for you; on probation: "It will be confirmed
+  after it proves useful, or approve it again to confirm now"; confirmed; rejected), "Why it was proposed" (the gates it passed) and its own Approve / Reject (on probation: Confirm
+  now / Withdraw). After the owner decides, the card stays for that report (until Done) so probation and confirmation can be seen and acted on. Groups the Agent did not look at are listed
+  quietly with the reason. Nothing here is drawn from a model's message text (design D9): only the structured report. A group whose policy is `stays_here` or whose owner setting is
+  `never` has nothing to decide and is not drawn.
+- **Memory list (3d).** The app has no UI that lists an Agent's long-term memory (the memory is the engine's, `2026-11-21-agent-memory.md`), so none was built. `shareable` is set from the
+  card on a CONFIRMED candidate that carries its entry: "May be used in groups: No / All my groups / Only <this group>" (`memory.shareable.set`). The report does not say what an entry's
+  `shareable` already is, so the control shows what was set in this window and "No" otherwise.
+- **Members -> Memory** (`GroupMemorySection.tsx`, `use-group-memory.ts`): the group's policy ("What is said here may be learnt by members' Agents" / "stays here", changed at the home;
+  disabled with the reason while the home is away) and per Agent of yours: where its learning goes (Ask me / Automatically for skills and facts / Never, with a sentence), what happens to
+  its notes when it leaves (Keep 30 days / Delete), and "Forget what <Agent> learnt in this group...".
+- **Deviations.** (1) The pin confirmer of another person is shown by their member display name when the group view has it; the event line says "A member". (2) The card's "Approve all" is
+  per group, not per report (one card, one line per group). (3) `dream.report.decide` is capped at 100 decisions (10 sections of at most 50 candidates cannot all be proposed at once by the engine).
+- **Verified:** `tests/group-memory.test.ts` (projections, the pin calls and the memory service against `FakeGroupsBackend`, routing, the owner door, the native confirmation, hints, validators and channel
+  lists), `tests/group-memory-ui.test.tsx` (the pin row, trace, dock and panel, where a proposal stands, the Dream card's states and its handlers, the Memory section, an engine without group memory),
+  `tests/account-events.test.ts` (the `pins` and `dream` hints), and `tests/integration-group-memory.test.ts` against a real `voxloom up` at the vendored commit (see the report of the change for what
+  ran). **Not verified:** the native `confirmForget` dialog under Electron, the cards in a real window beyond `scripts/e2e-smoke.mts`, pins and the Dream across two machines (the engine routes are
+  covered by fakes and by VoxLoom's own tests), the nightly clock (the test plays the scheduler with `dream_now`), a real model's choice to note or pin.

@@ -278,7 +278,7 @@ describe("hint mapping, wire shape and renderer policy", () => {
   })
 
   test("parseAccountHint takes exactly { botId, kind } and nothing else", () => {
-    for (const kind of ACCOUNT_HINT_KINDS) expect(parseAccountHint({ botId: "voxloom", kind })).toEqual({ botId: "voxloom", kind })
+    for (const kind of ACCOUNT_HINT_KINDS.filter((k) => k !== "pins" && k !== "dream")) expect(parseAccountHint({ botId: "voxloom", kind })).toEqual({ botId: "voxloom", kind })
     expect(parseAccountHint({ botId: "voxloom", kind: "agents", seq: 3 })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom", kind: "agents", agentId: "a" })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom" })).toBeNull()
@@ -379,5 +379,29 @@ describe("group hints", () => {
     expect(parseAccountHint({ botId: "voxloom", kind: "groups", groupSeq: 3 })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom", kind: "agents", groupId: G1 })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom", kind: "groups", groupId: G1, seq: 1 })).toBeNull()
+  })
+})
+
+describe("account events: pins and the Dream (group memory)", () => {
+  test("pin.changed names the group and dream.report the Agent; nothing else of the frame crosses; bursts coalesce per group and per Agent", async () => {
+    const G = "A".repeat(26)
+    const H = "B".repeat(26)
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    const pin = (seq: number, groupId: string): AccountEventMessage => ({ type: "pin.changed", seq, at: 1, groupId } as AccountEventMessage)
+    const dream = (seq: number, agentId: string): AccountEventMessage => ({ type: "dream.report", seq, at: 1, ownerAccountId: "acct-1", agentId, reportId: "gdr_secret_report" } as AccountEventMessage)
+    stream.push(ready(), pin(6, G), pin(7, G), pin(8, H), dream(9, "a1"), dream(10, "a2"), { type: "pin.changed", seq: 11, at: 1, groupId: "bad" } as AccountEventMessage, { type: "dream.report", seq: 12, at: 1, ownerAccountId: "acct-1" } as AccountEventMessage)
+    await waitFor(() => t.hints.length === 4)
+    expect(t.hints).toEqual([
+      { botId: "voxloom", kind: "pins", groupId: G }, { botId: "voxloom", kind: "pins", groupId: H },
+      { botId: "voxloom", kind: "dream", agent: { ownerAccountId: "acct-1", agentId: "a1" } }, { botId: "voxloom", kind: "dream", agent: { ownerAccountId: "acct-1", agentId: "a2" } },
+    ])
+    expect(JSON.stringify(t.hints)).not.toMatch(/gdr_secret_report|seq|reportId/u)
+    // The second pin.changed of group G arrived inside the window: it comes once more when the window ends.
+    await t.advance(300)
+    await waitFor(() => t.hints.filter((hint) => hint.kind === "pins" && hint.groupId === G).length === 2)
+    t.service.stop()
   })
 })

@@ -77,7 +77,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     if (message.type === "event") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "events", events: [message.event] } } })
       const t = message.event.type
-      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed" || t === "turn.waiting") refreshDetailSoon(botId, groupId)
+      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed" || t === "turn.waiting" || t === "pin.proposed" || t === "pin.added" || t === "pin.rejected" || t === "pin.removed") refreshDetailSoon(botId, groupId)
     } else if (message.type === "live") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "live", frame: message.frame } } })
     } else {
@@ -134,10 +134,10 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   // ---- hints from the engine's account stream
   const onHint = useCallback((hint: AccountHint) => {
     const asked = groupReadsForHint(hint)
-    if (!asked.list) return
+    if (!asked.list && asked.groupId === undefined) return
     const target = latest.current.bots.find((candidate) => candidate.id === hint.botId)
     if (target?.kind !== "voxloom" || target.capabilities?.groups !== true) return
-    void readListRef.current()
+    if (asked.list) void readListRef.current()
     if (asked.groupId !== undefined && latest.current.groups.selected === asked.groupId) refreshDetailSoon(selectedGroupBot(latest.current) ?? hint.botId, asked.groupId)
   }, [refreshDetailSoon])
 
@@ -214,6 +214,9 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const setWaitSeconds = useCallback((waitSeconds: number) => change((b, g) => window.flybots.updateGroup(b, g, { waitSeconds })), [change])
   const addAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.addGroupAgents(b, g, [agent])), [change])
   const removeAgent = useCallback((agent: AgentTarget) => change((b, g) => window.flybots.removeGroupAgent(b, g, agent)), [change])
+  /** Confirms or rejects an Agent's pin proposal; removes a pin. The answer is the group as it is now. */
+  const decidePin = useCallback((pinId: string, decision: "confirm" | "reject") => change((b, g) => window.flybots.decideGroupPin(b, g, pinId, decision)), [change])
+  const removePin = useCallback((pinId: string) => change((b, g) => window.flybots.removeGroupPin(b, g, pinId)), [change])
   const deleteGroup = useCallback(async (): Promise<IpcError | null> => {
     const s = latest.current
     const bid = selectedGroupBot(s)
@@ -250,7 +253,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const moveGroup = useCallback((to: string) => place((gid) => window.flybots.moveGroup(gid, to))(), [place])
   const takeOverGroup = useCallback((to: string) => place((gid) => window.flybots.takeOverGroup(gid, to))(), [place])
 
-  return { onHint, readList, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup }
+  return { onHint, readList, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup, decidePin, removePin }
 }
 
 export type GroupsApi = ReturnType<typeof useGroups>

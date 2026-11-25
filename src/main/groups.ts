@@ -10,6 +10,7 @@
 //
 // A bot that is not a VoxLoom, or whose engine does not offer `groups`, answers `unsupported` with this app's own sentence.
 import { AgentApiError, type AgentBackend, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { NO_GROUP_MEMORY, PIN_NOT_FOUND, PIN_TOOL_WORDS } from "../shared/group-memory.ts"
 import { GROUP_LIMITS, LEGACY_GROUP_TEXT, NO_GROUPS, NO_LONGER_WAITING, OTHER_COMPUTER, notConnectedText, type GroupPlaceView, type GroupPresenceState, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
 import { EVENT_GROUP, type AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
@@ -366,6 +367,49 @@ export class GroupsService {
       return { events, headSeq: head, hasEarlier: (events[0]?.seq ?? start + 1) > 1 }
     })
   }
+
+  // ---------------------------------------------------------------- pins (phase G3)
+
+  /** A person confirms or rejects an Agent's pin proposal. It goes to the group's home (a decision on the room's own record), and answers the group as it is now. */
+  async pinDecide(botId: string, groupId: string, pinId: string, decision: "confirm" | "reject"): Promise<GroupDetailView> {
+    const home = await this.#homeBot(groupId, botId)
+    return await this.#pinCall(home, groupId, (backend) => backend.decideGroupPin!(groupId, pinId, decision))
+  }
+
+  /** A person takes a pin off the board. */
+  async pinRemove(botId: string, groupId: string, pinId: string): Promise<GroupDetailView> {
+    const home = await this.#homeBot(groupId, botId)
+    return await this.#pinCall(home, groupId, (backend) => backend.removeGroupPin!(groupId, pinId))
+  }
+
+  async #pinCall(bot: string, groupId: string, fn: (backend: GroupsBackend) => Promise<unknown>): Promise<GroupDetailView> {
+    try {
+      await this.#memoryCall(bot, fn)
+    } catch (error) {
+      if (error instanceof AgentApiError && error.toolCode !== undefined && PIN_TOOL_WORDS[error.toolCode] !== undefined) throw new AgentApiError(error.code, PIN_TOOL_WORDS[error.toolCode]!, error.status, error.toolCode)
+      if (error instanceof AgentApiError && error.code === "not_found") throw new AgentApiError("not_found", PIN_NOT_FOUND, 404)
+      throw error
+    }
+    return await this.#detail(bot, await this.#call(bot, (backend) => backend.getGroup(groupId)))
+  }
+
+  /** A call on an engine that has group memory (the capability is read fresh: an older engine says so in the app's words). */
+  async #memoryCall<T>(botId: string, fn: (backend: GroupsBackend) => Promise<T>): Promise<T> {
+    return await this.#call(botId, async (backend) => {
+      if (!(await this.#o.registry.features(botId)).groupMemory || backend.decideGroupPin === undefined || backend.removeGroupPin === undefined) throw new AgentApiError("unsupported", NO_GROUP_MEMORY, 0)
+      return await fn(backend)
+    })
+  }
+
+  // The routes the memory service (main/group-memory.ts) uses: the same engine routing as the group calls above.
+  /** The engine a group's own record is changed on (its home). */
+  routeHome(groupId: string, hint?: string): Promise<string> { return this.#homeBot(groupId, hint) }
+  /** The engine an Agent lives on (its owner's), else the hint. */
+  routeOwner(agent: AgentTarget, hint: string): string { return this.#ownerBot(agent, hint) }
+  /** Whether an Agent is one of this person's (its owner's account is one this app runs an engine for). */
+  isMine(agent: AgentTarget): boolean { return this.#links.botOfAccount(agent.ownerAccountId) !== undefined }
+  /** The group as the engine the group is read through answers, read raw (the memory service projects what it needs). */
+  async groupRaw(botId: string, groupId: string): Promise<GroupView> { const bot = await this.#readBot(groupId, botId); return await this.#call(bot, (backend) => backend.getGroup(groupId)) }
 
   // ---------------------------------------------------------------- turns waiting for the owner
 

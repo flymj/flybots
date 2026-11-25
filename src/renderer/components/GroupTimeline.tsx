@@ -5,6 +5,7 @@ import { sameAgent, turnDetailText, turnOutcomeText, waitingForText, waitingText
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { activityOf, agentNamer, noticeText, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { PinProposalRow, PinTrace, type PinActions } from "./GroupPins.tsx"
 import { Markdown } from "./Markdown.tsx"
 
 export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void; /** Takes back a post that waits for the home. */ withdraw?(eventId: string): void }
@@ -17,6 +18,8 @@ interface Props {
   actions: TimelineActions
   /** The machine the group lives on: what a queued post is waiting for. */
   homeName?: string | null
+  /** Pin proposals in the timeline (group memory): absent for an engine without it. */
+  pins?: PinActions
 }
 
 const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
@@ -48,7 +51,7 @@ function PendingBubble({ post, actions, homeName }: { post: PendingPost; actions
  * line for a turn that ended without a message and for who joined or left, "X is thinking…" while a turn is granted, and the text of a
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
-export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null }: Props) {
+export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins }: Props) {
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -74,6 +77,14 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
           if (item.kind === "waiting") {
             const active = timeline.waits.some((wait) => wait.grantSeq === item.grantSeq)
             return <p key={item.seq} className={`group-outcome group-waiting ${active ? "active" : "past"}`} role="status" data-waiting={item.waitKind}>{waitingText(nameOf(item.agent), item.waitKind, active)}</p>
+          }
+          if (item.kind === "pin") {
+            // Without group memory (an older engine, or the group not read yet) there is nothing to decide here, so nothing is drawn.
+            if (pins === undefined) return null
+            const status = pins.statusOf(item.pinId)
+            return status.state === "pending"
+              ? <PinProposalRow key={item.seq} pinId={item.pinId} agentName={nameOf(item.proposer)} text={item.text} sources={item.sources} busy={pins.busy.has(item.pinId)} error={pins.errors[item.pinId]} onDecide={pins.decide} />
+              : <PinTrace key={item.seq} agentName={nameOf(item.proposer)} text={item.text} status={status} />
           }
           const who = author(item.author)
           if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}><div className="bubble user">{item.text}</div></article>

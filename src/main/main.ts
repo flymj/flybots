@@ -229,6 +229,13 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmForget({ agent, group }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "warning" as const, buttons: ["Forget it all", "Cancel"], defaultId: 1, cancelId: 1, title: "Forget what an Agent learnt in a group", message: `Remove everything ${agent} learnt in “${group}”, including what it already keeps in its memory?`,
+      detail: `${agent}'s private notes about this group, what it proposed from them, and the entries in its long-term memory that came from this group are deleted. This cannot be undone.` }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   launchAtLogin: () => autostart.state(),
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
   get a2aSharing() {

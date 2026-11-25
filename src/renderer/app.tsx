@@ -10,6 +10,8 @@ import { QcaSetupForm } from "./components/QcaSetup.tsx"
 import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
 import { ApprovalDock } from "./components/ApprovalDock.tsx"
+import { DreamCard } from "./components/DreamCard.tsx"
+import { useDream } from "./hooks/use-dream.ts"
 import { ChangesView } from "./components/ChangesView.tsx"
 import { ConversationHeader, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
@@ -243,6 +245,8 @@ export function App() {
     }
   })()
   const conversationId = state.selectedConversation
+  // ---- what the selected Agent would like to remember from its groups (the Dream report), docked above its composer
+  const dream = useDream({ botId, agent: agent !== null && agent.owned ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null, enabled: bot?.kind === "voxloom" && bot.capabilities?.groupMemory === true && state.groups.selected === null, conversationId })
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
   const [schedules, setSchedules] = useState<ScheduleView[]>([])
   const [schedulesError, setSchedulesError] = useState<string | null>(null)
@@ -399,6 +403,7 @@ export function App() {
     if (reads.agents) void readAgents(hint.botId)
     if (reads.changes) void changes.refresh()
     groups.onHint(hint)
+    dream.onHint(hint)
   }
   const accountHintRef = useRef(onAccountHint)
   accountHintRef.current = onAccountHint
@@ -634,6 +639,7 @@ export function App() {
               <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
+              <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </>)}
       </main>

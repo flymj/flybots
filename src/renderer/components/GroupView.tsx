@@ -12,8 +12,13 @@ import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
 import { GroupWaitingDock } from "./GroupWaitingDock.tsx"
 import { useGroupWaiting } from "../hooks/use-group-waiting.ts"
+import { useGroupMemory } from "../hooks/use-group-memory.ts"
 import { GroupMembersPanel } from "./GroupMembersPanel.tsx"
 import { GroupTimeline } from "./GroupTimeline.tsx"
+import { GroupPinsPanel, PinDock, type PinActions } from "./GroupPins.tsx"
+import { engineWords } from "../../shared/engine-words.ts"
+import { managementProblem } from "../state/group-members.ts"
+import { pinStatusOf } from "../state/groups.ts"
 
 interface Props {
   /** The group as the list knows it (shown while its detail is read). */
@@ -27,12 +32,16 @@ interface Props {
   bots?: readonly BotView[]
   /** The bot the group was last read through (a hint: the main process routes by group id; waiting turns are decided through the engine that runs the Agent). */
   botId?: string | null
-  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "withdraw" | "moveGroup" | "takeOverGroup">>
+  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin">>
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
 export function GroupView({ summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null }: Props) {
   const [showMembers, setShowMembers] = useState(false)
+  const [showPins, setShowPins] = useState(false)
+  const [pinBusy, setPinBusy] = useState<ReadonlySet<string>>(new Set())
+  const [pinErrors, setPinErrors] = useState<Record<string, string>>({})
+  const [pinPanelError, setPinPanelError] = useState<string | null>(null)
   const tl = timeline ?? emptyTimeline
   const iconOf = useMemo(() => {
     return (agent: AgentTarget): BuiltinAgentIcon => {
@@ -49,7 +58,22 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const qca = useQcaGroupTargets(showMembers)
   const links = useGroupLinks(showMembers)
   const place = view?.place
+  const groupMemory = useGroupMemory(detail?.botId ?? botId, detail?.groupId ?? null, showMembers)
   const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, tl.waits)
+  const memory = detail?.memory
+  const pinning = async (pinId: string, call: (() => Promise<IpcError | null>) | undefined, panel: boolean): Promise<void> => {
+    if (call === undefined) return
+    setPinBusy((busy) => new Set(busy).add(pinId))
+    setPinErrors(({ [pinId]: _gone, ...rest }) => rest)
+    if (panel) setPinPanelError(null)
+    const error = await call()
+    setPinBusy((busy) => { const next = new Set(busy); next.delete(pinId); return next })
+    if (error !== null) { if (panel) setPinPanelError(engineWords(error.message)); else setPinErrors((errors) => ({ ...errors, [pinId]: engineWords(error.message) })) }
+  }
+  const pinActions: PinActions | undefined = memory?.supported === true ? {
+    statusOf: (pinId) => pinStatusOf(tl, detail, pinId), busy: pinBusy, errors: pinErrors,
+    decide: (pinId, decision) => { void pinning(pinId, api.decidePin === undefined ? undefined : () => api.decidePin!(pinId, decision), false) },
+  } : undefined
   if (view === null && detailError !== null) return <p className="empty" role="alert">{detailError.message}</p>
   return (
     <div className="group-view">
@@ -62,13 +86,19 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
         {place !== undefined && place.homeName !== null && <span className="chip group-machine group-lives-on" title={livesOnText(place.homeName)}>{livesOnText(place.homeName).toLowerCase()}</span>}
         {place !== undefined && place.away && <span className="chip group-away" role="status">home is away</span>}
         <span className="muted group-routing">{detail === undefined ? "" : routingWords(detail.routing, nameOf)}</span>
-        <button type="button" className="header-cap-toggle group-members-toggle" aria-expanded={showMembers} disabled={detail === undefined} onClick={() => setShowMembers(!showMembers)}>Members{detail === undefined ? "" : ` ${detail.memberCount}`}</button>
+        {memory?.supported === true && <button type="button" className="header-cap-toggle group-pins-toggle" aria-expanded={showPins} onClick={() => { setShowPins(!showPins); setShowMembers(false) }}>Pinned {memory.pins.length}</button>}
+        <button type="button" className="header-cap-toggle group-members-toggle" aria-expanded={showMembers} disabled={detail === undefined} onClick={() => { setShowMembers(!showMembers); setShowPins(false) }}>Members{detail === undefined ? "" : ` ${detail.memberCount}`}</button>
       </header>
+      {showPins && detail !== undefined && memory?.supported === true && (
+        <GroupPinsPanel pins={memory.pins} addedAt={(pinId) => tl.pinFates[pinId]?.state === "added" ? tl.pinFates[pinId]!.at : null} removable={api.removePin !== undefined} blocked={managementProblem(detail)} busy={pinBusy} error={pinPanelError}
+          onRemove={(pinId) => { void pinning(pinId, api.removePin === undefined ? undefined : () => api.removePin!(pinId), true) }} onClose={() => setShowPins(false)} />
+      )}
       {showMembers && detail !== undefined && (
         <GroupMembersPanel detail={detail} agents={agents} qca={qca} local={detail.place.homeBotId === LOCAL_ENGINE_ID} machines={links?.machines.filter((machine) => machine.state === "ready") ?? null} agentsOf={(id) => agentsByBot?.[id]?.agents} readBotId={detail.botId} iconOf={iconOf}
           onMove={async (to) => (await api.moveGroup?.(to))?.message ?? null} onTakeOver={async (to) => (await api.takeOverGroup?.(to))?.message ?? null} onClose={() => setShowMembers(false)}
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
           onAdd={async (agent) => (await api.addAgent(agent))?.message ?? null} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
+          memory={{ state: groupMemory.state, setPolicy: (policy) => groupMemory.change({ policy }), setAgent: (agent, patch) => groupMemory.change({ agent, ...patch }), forget: groupMemory.forget }}
           onDelete={async () => { const error = await api.deleteGroup(); if (error === null) setShowMembers(false); return error?.message ?? null }} />
       )}
       {place !== undefined && place.away && (
@@ -78,8 +108,9 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
       )}
       {detailError !== null && detail === undefined && <p className="note warn" role="alert">{detailError.message}</p>}
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
-      <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} />
+      <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} />
       <GroupWaitingDock rows={waiting.rows} nameOf={nameOf} onDecide={waiting.decide} onReply={(wait, message) => { void waiting.reply(wait, message) }} />
+      {pinActions !== undefined && memory !== undefined && <PinDock proposals={memory.proposals} nameOf={nameOf} actions={pinActions} />}
       <GroupComposer key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null} reason={gate.reason}
         iconOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.icon} iconSeedOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.ref ?? `${agent.ownerAccountId}/${agent.agentId}`}
         onSend={(text, mentions) => api.post(text, mentions)} />

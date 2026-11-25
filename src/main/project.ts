@@ -2,6 +2,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
@@ -435,13 +436,13 @@ export function toActivityView(activity: RunActivity): RunActivityView {
 // an Agent's `{ ownerAccountId, agentId }` (which the page also holds from the Agent list) and the group id the page addresses it by.
 
 const AGENT_PART = /^[A-Za-z0-9._:@-]{1,128}$/u
-const seqOf = (value: unknown): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0)
+export const seqOf = (value: unknown): number => (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0)
 /** One line of text: control characters become spaces. */
-const line = (value: unknown, max: number, fallback = ""): string => (typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max) : "") || fallback
+export const line = (value: unknown, max: number, fallback = ""): string => (typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, max) : "") || fallback
 /** Message text keeps its line breaks; only other control characters are dropped. */
-const body = (value: unknown, max: number): string => (typeof value === "string" ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "").slice(0, max) : "")
+export const body = (value: unknown, max: number): string => (typeof value === "string" ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "").slice(0, max) : "")
 
-function agentTarget(raw: unknown): AgentTarget | null {
+export function agentTarget(raw: unknown): AgentTarget | null {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
   return typeof r.ownerAccountId === "string" && typeof r.agentId === "string" && AGENT_PART.test(r.ownerAccountId) && AGENT_PART.test(r.agentId) ? { ownerAccountId: r.ownerAccountId, agentId: r.agentId } : null
 }
@@ -449,7 +450,7 @@ function agentTarget(raw: unknown): AgentTarget | null {
 /** The account(s) that are "you": the signed-in account of the engine read through, or (several engines of one person) the accounts of every engine linked to it. */
 export type Own = string | readonly string[] | null
 /** A human member is "you" when it is one of your accounts (or when that is not known yet: the group has one person). */
-const isYou = (accountId: unknown, own: Own): boolean => own === null || (typeof own === "string" ? accountId === own : own.length === 0 || own.includes(accountId as string))
+export const isYou = (accountId: unknown, own: Own): boolean => own === null || (typeof own === "string" ? accountId === own : own.length === 0 || own.includes(accountId as string))
 
 function memberRef(raw: unknown, own: Own): GroupMemberRefView | null {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
@@ -519,7 +520,7 @@ export function toGroupDetailView(raw: GroupView, own: Own, at: GroupRead): Grou
   const waitSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds >= WAIT_SECONDS.min && seconds <= WAIT_SECONDS.max ? seconds : WAIT_SECONDS.default
   const queued = (Array.isArray(raw.pending) ? raw.pending : []).slice(0, GROUP_LIMITS.groups).flatMap((post): GroupQueuedPostView[] =>
     typeof post?.eventId === "string" && GROUP_EVENT_ID.test(post.eventId) ? [{ eventId: post.eventId, text: body(post.text, GROUP_LIMITS.message), at: seqOf(post.at) }] : [])
-  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued }
+  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own) }
 }
 
 const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
@@ -568,6 +569,10 @@ export function toGroupEventView(raw: GroupEvent, own: Own): GroupEventView | nu
       const agent = agentTarget(b.agent)
       const grantSeq = seqOf(b.grantSeq)
       return agent === null || grantSeq < 1 || !(GROUP_WAIT_KINDS as readonly unknown[]).includes(b.kind) ? { ...base, type: "other" } : { ...base, type: "turn.waiting", agent, grantSeq, kind: b.kind as GroupWaitKind }
+    }
+    case "pin.proposed": case "pin.added": case "pin.rejected": case "pin.removed": {
+      const pin = toPinEvent(raw.type, b, own)
+      return pin === null ? { ...base, type: "other" } : { ...base, ...pin }
     }
     case "turn.ended": {
       const agent = agentTarget(b.agent)

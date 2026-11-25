@@ -9,6 +9,7 @@
 //  - a post is shown at once, keyed by the `eventId` the page chose; the logged event with that id replaces it, a refusal marks it failed
 //    (and the same id is used again by a retry, which the engine treats as the same message).
 import { agentKey, GROUP_LIMITS, sameAgent, type GroupWaitKind, type GroupWaitView, type GroupAuthorView, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupRoutingView, type GroupStreamState, type GroupSummaryView, type GroupTurnOutcome } from "../../shared/groups.ts"
+import type { PinConfirmerView } from "../../shared/group-memory.ts"
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import type { IpcError } from "../../shared/model.ts"
 
@@ -33,6 +34,11 @@ export type TimelineItem =
   /** The logged `turn.waiting`: the turn is parked for its owner. Stays in the log as the line "<Agent> is waiting for you". */
   | { kind: "waiting"; seq: number; at: number; agent: AgentTarget; grantSeq: number; waitKind: GroupWaitKind }
   | { kind: "notice"; seq: number; at: number; notice: Notice }
+  /** An Agent's proposal for the room's pinboard (`pin.proposed`). What became of it is `GroupTimeline.pinFates` / the group's own list (see `pinStatusOf`). */
+  | { kind: "pin"; seq: number; at: number; pinId: string; text: string; proposer: AgentTarget; sources: number }
+
+/** What a person did with a pin (the newest event of that pin the window has seen). */
+export interface PinFate { state: "added" | "rejected" | "removed"; seq: number; at: number; by: PinConfirmerView }
 
 export interface WaitingTurn { agent: AgentTarget; grantSeq: number; kind: GroupWaitKind; sinceSeq: number }
 export interface ActiveTurn { grantSeq: number; agent: AgentTarget; reason?: GroupGrantReason }
@@ -50,6 +56,8 @@ export interface GroupTimeline {
   turns: ActiveTurn[]
   /** Turns parked for the owner, by grant (kept until the turn ends, or until that Agent's turn is seen working again). */
   waits: WaitingTurn[]
+  /** What became of each pin the log showed, by pin id (the newest event wins whatever the order they arrived in). */
+  pinFates: Record<string, PinFate>
   /** Grants whose turn ended: a late seed or live frame must not bring one back. */
   ended: Record<number, true>
   live: LiveText[]
@@ -61,7 +69,7 @@ export interface GroupTimeline {
   loaded: boolean
 }
 
-export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], waits: [], ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
+export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], waits: [], pinFates: {}, ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
 
 /** The limit of the text of one reply being streamed; the logged message replaces it. */
 const LIVE_TEXT_MAX = 64_000
@@ -101,7 +109,8 @@ function itemOf(event: GroupEventView): TimelineItem | null {
     case "member.left": return { kind: "notice", ...base, notice: { type: "left", member: event.member, reason: event.reason } }
     case "member.removed": return { kind: "notice", ...base, notice: { type: "removed", member: event.member } }
     case "settings.changed": return event.name === undefined && event.routing === undefined && event.reason === undefined ? null : { kind: "notice", ...base, notice: { type: "settings", ...(event.name === undefined ? {} : { name: event.name }), ...(event.routing === undefined ? {} : { routing: event.routing }), ...(event.reason === undefined ? {} : { reason: event.reason }) } }
-    case "turn.granted": case "group.deleted": case "other": return null
+    case "pin.proposed": return { kind: "pin", ...base, pinId: event.pinId, text: event.text, proposer: event.proposer, sources: event.sources }
+    case "pin.added": case "pin.rejected": case "pin.removed": case "turn.granted": case "group.deleted": case "other": return null
   }
 }
 
@@ -120,6 +129,10 @@ function fold(tl: GroupTimeline, event: GroupEventView, history: boolean): Group
   let next: GroupTimeline = { ...tl, seen: { ...tl.seen, [event.seq]: true }, applied: Math.max(tl.applied, event.seq), lowest: tl.lowest === null ? event.seq : Math.min(tl.lowest, event.seq) }
   const item = itemOf(event)
   if (item !== null) next = { ...next, items: insert(next.items, item) }
+  if (event.type === "pin.added" || event.type === "pin.rejected" || event.type === "pin.removed") {
+    const known = next.pinFates[event.pinId]
+    if (known === undefined || known.seq < event.seq) next = { ...next, pinFates: { ...next.pinFates, [event.pinId]: { state: event.type === "pin.added" ? "added" : event.type === "pin.rejected" ? "rejected" : "removed", seq: event.seq, at: event.at, by: event.by } } }
+  }
   if (history) return next
   switch (event.type) {
     case "message.posted":
@@ -273,7 +286,7 @@ export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsS
     case "detail": {
       const key = groupKey(action.botId, action.detail.groupId)
       const { [key]: _gone, ...detailErrors } = state.detailErrors
-      const { members: _members, activeTurns: _turns, chain: _chain, waiting: _waiting, waitSeconds: _wait, queued: _queued, ...summary } = action.detail
+      const { members: _members, activeTurns: _turns, chain: _chain, waiting: _waiting, waitSeconds: _wait, queued: _queued, memory: _memory, ...summary } = action.detail
       // The group's own list of turns waiting for the owner is the truth: a window that missed `turn.waiting` (or the end of a wait) learns it here.
       // So is the list of posts the engine holds for the home.
       const known = state.timelines[key]
@@ -310,6 +323,8 @@ export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsS
 /** Which reads a hint asks of the groups: the list (always, for a groups hint or a reset), and the group itself when the hint names it. */
 export function groupReadsForHint(hint: AccountHint): { list: boolean; groupId?: string } {
   if (hint.kind === "reset") return { list: true }
+  // A pin or a pin proposal changed: that group is read again (the list's rows say nothing of pins).
+  if (hint.kind === "pins") return { list: false, groupId: hint.groupId }
   if (hint.kind !== "groups") return { list: false }
   return { list: true, ...(hint.groupId === undefined ? {} : { groupId: hint.groupId }) }
 }
@@ -345,4 +360,34 @@ export function composerGate(tl: GroupTimeline | undefined, detail: GroupDetailV
   if (tl?.stream === "closed" && (tl.closed === "deleted" || tl.closed === "gone")) return { enabled: false, reason: "This group is gone, so nothing can be posted in it." }
   if (detail !== undefined && !detail.members.some((member) => member.kind === "agent")) return { enabled: true, reason: "There is no Agent in this group yet, so nobody will answer. Add one in Members." }
   return { enabled: true, reason: null }
+}
+
+// ---------------------------------------------------------------- pins
+
+/** Where a proposal stands. `decided`: it is no longer waiting and the window has not seen how it ended (it left the tail it holds). */
+export type PinStatus = { state: "pending" } | { state: "added" | "rejected" | "removed"; by: PinConfirmerView | null } | { state: "decided" }
+
+/**
+ * What became of a pin proposal: the group's own list of waiting proposals is the truth when the window has the group (a proposal in it
+ * waits; one that is not was decided, and the log or the pin list says how); without it, the log the window folded.
+ */
+export function pinStatusOf(tl: GroupTimeline, detail: GroupDetailView | undefined, pinId: string): PinStatus {
+  const fate = tl.pinFates[pinId]
+  if (detail !== undefined && detail.memory.supported) {
+    if (detail.memory.proposals.some((proposal) => proposal.pinId === pinId)) return { state: "pending" }
+    if (fate !== undefined) return { state: fate.state, by: fate.by }
+    return detail.memory.pins.some((pin) => pin.pinId === pinId) ? { state: "added", by: null } : { state: "decided" }
+  }
+  return fate === undefined ? { state: "pending" } : { state: fate.state, by: fate.by }
+}
+
+/** The line a pin proposal leaves in the timeline, in words. */
+export function pinTraceText(proposer: string, text: string, status: Exclude<PinStatus, { state: "pending" }>): string {
+  const by = (status.state === "decided" || status.by === null) ? "" : status.by.kind === "you" ? " by you" : ` by ${status.by.name.toLowerCase() === "a member" ? "a member" : status.by.name}`
+  switch (status.state) {
+    case "added": return `${proposer} proposed to pin: “${text}”. Pinned${by}.`
+    case "rejected": return `${proposer} proposed to pin: “${text}”. Not pinned: rejected${by}.`
+    case "removed": return `${proposer} proposed to pin: “${text}”. Pinned, then removed${by}.`
+    case "decided": return `${proposer} proposed to pin: “${text}”. Decided.`
+  }
 }

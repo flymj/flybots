@@ -119,6 +119,14 @@ const api: FlybotsApi = {
   getGroupWaiting: (botId, groupId, wait) => call(CHANNELS.groupsWaitingGet, { botId, groupId, ...wait }),
   decideGroupWaiting: (botId, groupId, wait, input) => call(CHANNELS.groupsWaitingDecide, { botId, groupId, ...wait, ...input }),
   replyGroupWaiting: (botId, groupId, wait, input) => call(CHANNELS.groupsWaitingReply, { botId, groupId, ...wait, ...input }),
+  decideGroupPin: (botId, groupId, pinId, decision) => call(CHANNELS.groupsPinsDecide, { botId, groupId, pinId, decision }),
+  removeGroupPin: (botId, groupId, pinId) => call(CHANNELS.groupsPinsRemove, { botId, groupId, pinId }),
+  getGroupMemory: (botId, groupId) => call(CHANNELS.groupsMemoryGet, { botId, groupId }),
+  setGroupMemory: (botId, groupId, input) => call(CHANNELS.groupsMemorySet, { botId, groupId, ...input }),
+  forgetGroupMemory: (botId, groupId, agent, alsoPromoted) => call(CHANNELS.groupsMemoryForget, { botId, groupId, agent, alsoPromoted }),
+  getDreamReport: (botId, agent) => call(CHANNELS.dreamReportGet, { botId, agent }),
+  decideDream: (botId, agent, input) => call(CHANNELS.dreamReportDecide, { botId, agent, ...input }),
+  setMemoryShareable: (botId, agent, entryId, shareable) => call(CHANNELS.memoryShareableSet, { botId, agent, entryId, shareable }),
   onGroupEvent(listener) {
     // Only the projected shape passes; anything else on the channel is dropped.
     const wrapped = (_event: IpcRendererEvent, raw: unknown): void => { const message = parseGroupStreamView(raw); if (message !== null) listener(message) }

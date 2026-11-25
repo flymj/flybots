@@ -117,6 +117,8 @@ export interface BotCapabilities {
   mcpOAuth?: boolean
   /** The server pushes account change hints (`supportsAccountEvents`): the page then reads on a hint and polls only as a slow safety net. */
   accountEvents?: boolean
+  /** The server keeps group learning apart from the Agent's memory and offers pins and the Dream report's group sections (`supportsGroupMemory`). */
+  groupMemory?: boolean
 }
 
 export interface HostEnvironmentToolView {
