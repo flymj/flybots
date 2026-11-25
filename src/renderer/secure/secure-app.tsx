@@ -3,7 +3,8 @@
 // submit call; every way out of the form empties them (see state/secure-input.ts).
 import { useCallback, useEffect, useReducer, useRef } from "react"
 import { ChangeItems } from "../components/ChangeCard.tsx"
-import { canSubmit, expiryText, initialSecure, secureReducer } from "../state/secure-input.ts"
+import { canSubmit, expiryText, initialSecure, secureReducer, valuesToSend } from "../state/secure-input.ts"
+import { SecureFields } from "./secure-fields.tsx"
 import { useNow } from "../hooks/use-now.ts"
 
 export function SecureApp() {
@@ -23,10 +24,18 @@ export function SecureApp() {
     const current = latest.current
     if (current.phase !== "form" || !canSubmit(current)) return
     const requestId = current.request.requestId
-    const values = current.values
+    // Only what was typed: the content of a chosen file is held by the main process and is merged there.
+    const values = valuesToSend(current)
     dispatch({ type: "submit" })
     const r = await window.flybots.secureSubmit(requestId, values)
     dispatch(r.ok ? { type: "submitted", outcome: r.value } : { type: "submit_failed", error: r.error })
+  }, [])
+
+  const chooseFile = useCallback(async (field: string) => {
+    const current = latest.current
+    if (current.phase !== "form") return
+    const r = await window.flybots.secureChooseFile(current.request.requestId, field)
+    dispatch(r.ok ? { type: "file_chosen", field, outcome: r.value } : { type: "file_failed", error: r.error })
   }, [])
 
   const cancel = useCallback(() => {
@@ -62,16 +71,12 @@ export function SecureApp() {
       <ChangeItems items={request.items} />
       {state.phase === "form" && state.notice !== null && <p className="note warn" role="alert">{state.notice}</p>}
       <form onSubmit={(event) => { event.preventDefault(); void submit() }}>
-        {request.fields.map((field, index) => (
-          <label key={field.name} className="field">
-            <span>{field.label}</span>
-            <input
-              type="password" name={field.name} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} disabled={working}
-              value={state.values[field.name] ?? ""} {...(index === 0 ? { autoFocus: true } : {})}
-              onChange={(event) => dispatch({ type: "edit", name: field.name, value: event.target.value })}
-            />
-          </label>
-        ))}
+        <SecureFields
+          fields={request.fields} values={state.values} files={state.files} working={working}
+          onEdit={(name, value) => dispatch({ type: "edit", name, value })}
+          onChooseFile={(name) => { void chooseFile(name) }}
+          onClearFile={(name) => { dispatch({ type: "file_cleared", field: name }); void window.flybots.secureClearFile(request.requestId, name) }}
+        />
         {state.phase === "form" && state.error !== null && <p className="note warn" role="alert">{state.error}</p>}
         <p className="muted">{expiryText(request.expiresAt, now)}</p>
         <div className="choices">

@@ -694,6 +694,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.secureRequest]: handler(CHANNELS.secureRequest, async () => deps.secure.view()),
     [CHANNELS.secureSubmit]: handler(CHANNELS.secureSubmit, ({ requestId, values }) => deps.secure.submit(requestId, values)),
     [CHANNELS.secureCancel]: handler(CHANNELS.secureCancel, async ({ requestId }) => { deps.secure.cancel(requestId); return null }),
+    // The file is chosen and read here; the page is told its name and size.
+    [CHANNELS.secureChooseFile]: handler(CHANNELS.secureChooseFile, ({ requestId, field }) => deps.secure.chooseFile(requestId, field)),
+    [CHANNELS.secureClearFile]: handler(CHANNELS.secureClearFile, async ({ requestId, field }) => { deps.secure.clearFile(requestId, field); return null }),
     // ---- group chat (chat window only). Every answer is projected in groups.ts; the live events go to this window's sink on EVENT_GROUP.
     [CHANNELS.groupsList]: handler(CHANNELS.groupsList, ({ botId }) => groups().list(botId)),
     [CHANNELS.groupsGet]: handler(CHANNELS.groupsGet, ({ botId, groupId }) => groups().get(botId, groupId)),

@@ -123,7 +123,7 @@ export function ChangeCard({ entry, now, actions, compact = false }: { entry: Ch
           <summary>Details<span className="muted"> · {from}{expiry === "" ? "" : ` · ${expiry}`}</span></summary>
           <ChangeItems items={change.items} />
           {kind === "needs_input" && <p className="card-text">{actions.openSecure === undefined ? engineWords(NEEDS_INPUT_TEXT) : NEEDS_INPUT_SECURE_TEXT}</p>}
-          {kind === "needs_input" && change.fields.length > 0 && <p className="muted">Requested fields: {change.fields.map((field) => field.label).join(", ")}</p>}
+          {kind === "needs_input" && change.fields.length > 0 && <p className="muted">Requested fields: {change.fields.map((field) => field.kind === "file" ? `${field.label} (a file)` : field.label).join(", ")}</p>}
           {standing !== null && <StandingScopeLine scope={standing} />}
         </details>
       </div>
@@ -151,7 +151,7 @@ export function ChangeCard({ entry, now, actions, compact = false }: { entry: Ch
       {kind === "needs_input" && (
         <>
           <p className="card-text">{actions.openSecure === undefined ? engineWords(NEEDS_INPUT_TEXT) : NEEDS_INPUT_SECURE_TEXT}</p>
-          {change.fields.length > 0 && <p className="muted">Requested fields: {change.fields.map((field) => field.label).join(", ")}</p>}
+          {change.fields.length > 0 && <p className="muted">Requested fields: {change.fields.map((field) => field.kind === "file" ? `${field.label} (a file)` : field.label).join(", ")}</p>}
           <p className="muted">{formatExpiry(change.expiresAt, now)}</p>
           <div className="choices">
             {actions.openSecure !== undefined && <button className="primary" disabled={busy !== null} onClick={() => actions.openSecure!(entry)}>Enter in secure window…</button>}

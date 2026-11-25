@@ -149,6 +149,20 @@ function makeTransferFiles(spec: { saveTitle: string; openTitle: string; filterN
   }
 }
 
+/**
+ * The secure-input window's file dialog, for a `file` field (a credential file): modal over that window, one file, read here by the
+ * service (at most 64 KiB, text only). The page never sees the path or the bytes.
+ */
+const secureFiles: Pick<BundleFiles, "chooseOpenPath" | "read"> = {
+  async chooseOpenPath() {
+    const options = { title: "Choose a credential file", buttonLabel: "Use this file", properties: ["openFile" as const] }
+    const parent = secureWindow !== null && !secureWindow.isDestroyed() ? secureWindow : dialogParent()
+    const answer = parent === undefined ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(parent, options)
+    return answer.canceled || answer.filePaths[0] === undefined ? null : answer.filePaths[0]
+  },
+  read: (path, maxBytes) => readBundleFile(path, maxBytes),
+}
+
 /** Native dialogs and files for Agent bundles. The page never sees a path: these run in this process, on the user's own choice. */
 const bundleFiles: BundleFiles = makeTransferFiles({
   saveTitle: "Export Agent", openTitle: "Import Agent", filterName: "Agent bundle",
@@ -232,6 +246,7 @@ let activeCore: Core | null = null
 const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
   bundleFiles,
+  secureFiles,
   a2aFiles,
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),

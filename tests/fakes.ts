@@ -242,13 +242,14 @@ export function fakeSidecar(partial: { state?: string; executor?: string; hasChi
 }
 
 /** The secure-input service and Add a model flow the handlers need, over `registry`, with a shell that records what the window would be told. */
-export function secureDeps(registry: BackendRegistry, sidecar: ReturnType<typeof fakeSidecar> = fakeSidecar(), options: { clock?: { now(): number; setTimeout(handler: () => void, ms: number): unknown; clearTimeout(handle: unknown): void }; log?: (message: string, error: unknown) => void } = {}) {
+export function secureDeps(registry: BackendRegistry, sidecar: ReturnType<typeof fakeSidecar> = fakeSidecar(), options: { clock?: { now(): number; setTimeout(handler: () => void, ms: number): unknown; clearTimeout(handle: unknown): void }; log?: (message: string, error: unknown) => void; files?: ConstructorParameters<typeof SecureInput>[0]["files"] } = {}) {
   const ended: SecureEndedView[] = []
   const shell = { shown: 0, closed: 0, ended }
   let models: ModelSetup
   const secure = new SecureInput({
     registry, shell: { show: () => { shell.shown += 1 }, close: () => { shell.closed += 1 }, ended: (view) => { ended.push(view) } },
     afterModelAdded: () => models.afterApplied(), ...(options.clock === undefined ? {} : { clock: options.clock }), ...(options.log === undefined ? {} : { log: options.log }),
+    ...(options.files === undefined ? {} : { files: options.files }),
   })
   models = new ModelSetup({ registry, secure, sidecar: sidecar as never })
   return { secure, models, shell, sidecar }

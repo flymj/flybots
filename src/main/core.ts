@@ -42,6 +42,8 @@ export interface CoreOptions {
   a2aFiles?: A2aFiles
   bundles?: Pick<BundleServiceOptions, "clock" | "ttlMs" | "maxBytes" | "newHandle">
   desktop?: DesktopHooks
+  /** The native open dialog (over the secure-input window) and bounded read for `file` fields; absent: such a field is filled by pasting only. */
+  secureFiles?: Pick<BundleFiles, "chooseOpenPath" | "read">
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
   imeAssetsDir?: string
   /** Default A2A sharing state when unset in settings.json (packaged builds default true). */
@@ -127,6 +129,7 @@ export function createCore(options: CoreOptions): Core {
     registry, ...(options.log === undefined ? {} : { log: options.log }),
     shell: { show: () => desktop.showSecureInput(), close: () => desktop.closeSecureInput(), ended: (view) => desktop.secureEnded(view) },
     afterModelAdded: (botId) => models.afterApplied(botId),
+    ...(options.secureFiles === undefined ? {} : { files: options.secureFiles }),
   })
   const a2aTransfer = new A2aTransferService({
     registry, sidecar, keys, bots, clipboard,

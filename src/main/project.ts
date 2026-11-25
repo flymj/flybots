@@ -133,7 +133,7 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
   const fields = (Array.isArray(raw.fields) ? raw.fields : []).slice(0, 20).flatMap((field: unknown): ChangeFieldView[] => {
     const f = (typeof field === "object" && field !== null ? field : {}) as Record<string, unknown>
     const name = str(f.name, 128)
-    return name === undefined ? [] : [{ name, label: text(f.label, 200) || name, secret: f.secret === true }]
+    return name === undefined ? [] : [{ name, label: text(f.label, 200) || name, secret: f.secret === true, ...(f.kind === "file" ? { kind: "file" as const } : {}) }]
   })
   // A server that sent fields we could not read still means "needs input": never drop that to look simpler.
   const needsInput = Array.isArray(raw.fields) && raw.fields.length > 0 && fields.length === 0

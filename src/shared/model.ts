@@ -351,7 +351,8 @@ export const CHANGE_STATES: readonly ChangeStateName[] = ["pending", "approved",
 
 export interface ChangeItemView { label: string; action: "set" | "add" | "change" | "remove"; before: string; after: string; /** The full value where `after` was clipped. */ text?: string }
 /** What only the owner can supply: collected in the secure-input window, never in the chat window. */
-export interface ChangeFieldView { name: string; label: string; secret: boolean }
+/** `kind: "file"`: the value is the content of a credential file (multi-line, up to 64 KiB). Only the name, label and kind cross; never a value. */
+export interface ChangeFieldView { name: string; label: string; secret: boolean; kind?: "file" }
 
 /** A Change as the card needs it: host-written fields only, whitelisted and bounded. It carries no tool name and no arguments. */
 export interface ChangeView {
@@ -543,7 +544,21 @@ export interface OnboardingState { conversations: string[] }
  * What the secure-input window shows for the one Change it was opened for: host-written facts only (the Change's summary and items,
  * the field labels). No chat content, no tool name, no arguments, no secret. `requestId` is minted by the main process.
  */
-export interface SecureRequestView { requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat" }
+export interface SecureRequestView {
+  requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat"
+  /** File fields whose content the main process holds (read from a file the user chose): the file's name and size only. */
+  loaded?: Record<string, LoadedFileView>
+}
+/** What the page may know of a file main read: its base name (no path) and its size in bytes. */
+export interface LoadedFileView { name: string; bytes: number }
+
+/** What choosing a file for a `file` field did. The content stays in the main process. */
+export type SecureChooseFileOutcome =
+  | { status: "loaded"; name: string; bytes: number }
+  | { status: "cancelled" }
+  | { status: "too_large"; message: string }
+  | { status: "not_text"; message: string }
+  | { status: "unreadable"; message: string }
 
 /**
  * What a submit did, when the call itself succeeded. `done`: applied (the window clears and closes). `changed`: the Change was re-frozen
