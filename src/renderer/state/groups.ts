@@ -1,0 +1,288 @@
+// Group chat state of the chat window (design 2026-11-25-group-chat.md, G1). Pure: effects (IPC calls, the event subscription) live in
+// hooks/use-groups.ts.
+//
+// A group's timeline is a fold of its logged events by `seq`, plus live frames (who is thinking, the text of a reply being written) and the
+// messages the owner has posted that the log has not confirmed yet:
+//  - folding is idempotent: an event whose seq was folded is ignored, so a replay, a resume, the answer of `groups.post` and the same event
+//    arriving on the stream all meet in one place without a duplicate (and without the order in which they arrive mattering);
+//  - an older page (`history`) adds items only: it can never start or end a turn;
+//  - a post is shown at once, keyed by the `eventId` the page chose; the logged event with that id replaces it, a refusal marks it failed
+//    (and the same id is used again by a retry, which the engine treats as the same message).
+import { agentKey, GROUP_LIMITS, sameAgent, type GroupAuthorView, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupRoutingView, type GroupStreamState, type GroupSummaryView, type GroupTurnOutcome } from "../../shared/groups.ts"
+import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
+import type { IpcError } from "../../shared/model.ts"
+
+export const groupKey = (botId: string, groupId: string): string => `${botId}\0${groupId}`
+
+// ---------------------------------------------------------------- the timeline
+
+export type Notice =
+  | { type: "created"; name: string }
+  | { type: "joined"; member: GroupMemberRefView; name: string }
+  | { type: "left"; member: GroupMemberRefView; reason: "left" | "owner_follows_agent" }
+  | { type: "removed"; member: GroupMemberRefView }
+  | { type: "settings"; name?: string; routing?: GroupRoutingView; reason?: "agent_added" | "facilitator_removed" }
+
+export type TimelineItem =
+  | { kind: "message"; seq: number; at: number; eventId: string; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string }
+  | { kind: "outcome"; seq: number; at: number; agent: AgentTarget; outcome: Exclude<GroupTurnOutcome, "replied">; reason?: string }
+  | { kind: "notice"; seq: number; at: number; notice: Notice }
+
+export interface ActiveTurn { grantSeq: number; agent: AgentTarget; reason?: GroupGrantReason }
+/** The text of a reply being written (it may be empty: "is typing"). One per Agent. */
+export interface LiveText { agent: AgentTarget; grantSeq: number; text: string }
+export interface PendingPost { eventId: string; text: string; mentions: AgentTarget[]; at: number; status: "sending" | "failed"; error?: IpcError }
+
+export interface GroupTimeline {
+  items: TimelineItem[]
+  /** Every seq folded (a plain record: the state stays serialisable). */
+  seen: Record<number, true>
+  applied: number
+  lowest: number | null
+  turns: ActiveTurn[]
+  /** Grants whose turn ended: a late seed or live frame must not bring one back. */
+  ended: Record<number, true>
+  live: LiveText[]
+  pending: PendingPost[]
+  stream: "idle" | GroupStreamState
+  closed: GroupClosedReason | null
+  streamMessage: string | null
+  /** The newest events were read at least once (the empty state may be shown). */
+  loaded: boolean
+}
+
+export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
+
+/** The limit of the text of one reply being streamed; the logged message replaces it. */
+const LIVE_TEXT_MAX = 64_000
+
+export type TimelineAction =
+  /** Logged events going forward: the stream, a catch-up page, the answer of a post. */
+  | { type: "events"; events: readonly GroupEventView[] }
+  /** An older page: items only. `loaded` marks the first page of an opened group. */
+  | { type: "history"; events: readonly GroupEventView[] }
+  | { type: "seed_turns"; turns: ReadonlyArray<{ agent: AgentTarget; grantSeq: number }> }
+  | { type: "live"; frame: GroupLiveView }
+  | { type: "stream"; state: GroupStreamState; closed?: GroupClosedReason | undefined; message?: string | undefined }
+  | { type: "post_start"; post: PendingPost }
+  | { type: "post_failed"; eventId: string; error: IpcError }
+  | { type: "post_retry"; eventId: string }
+  | { type: "post_drop"; eventId: string }
+
+const hasEarlier = (tl: GroupTimeline): boolean => tl.lowest !== null && tl.lowest > 1
+export const timelineHasEarlier = hasEarlier
+
+function itemOf(event: GroupEventView): TimelineItem | null {
+  const base = { seq: event.seq, at: event.at }
+  switch (event.type) {
+    case "message.posted": return { kind: "message", ...base, eventId: event.eventId, author: event.author, text: event.text, mentions: event.mentions, ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }) }
+    case "turn.ended": return event.outcome === "replied" ? null : { kind: "outcome", ...base, agent: event.agent, outcome: event.outcome, ...(event.reason === undefined ? {} : { reason: event.reason }) }
+    case "group.created": return { kind: "notice", ...base, notice: { type: "created", name: event.name } }
+    case "member.joined": return { kind: "notice", ...base, notice: { type: "joined", member: event.member, name: event.name } }
+    case "member.left": return { kind: "notice", ...base, notice: { type: "left", member: event.member, reason: event.reason } }
+    case "member.removed": return { kind: "notice", ...base, notice: { type: "removed", member: event.member } }
+    case "settings.changed": return event.name === undefined && event.routing === undefined && event.reason === undefined ? null : { kind: "notice", ...base, notice: { type: "settings", ...(event.name === undefined ? {} : { name: event.name }), ...(event.routing === undefined ? {} : { routing: event.routing }), ...(event.reason === undefined ? {} : { reason: event.reason }) } }
+    case "turn.granted": case "group.deleted": case "other": return null
+  }
+}
+
+function insert(items: TimelineItem[], item: TimelineItem): TimelineItem[] {
+  const last = items.at(-1)
+  if (last === undefined || last.seq < item.seq) return [...items, item]
+  const at = items.findIndex((existing) => existing.seq > item.seq)
+  return [...items.slice(0, at), item, ...items.slice(at)]
+}
+
+const withoutLive = (live: LiveText[], agent: AgentTarget, grantSeq?: number | null): LiveText[] =>
+  live.filter((entry) => !(sameAgent(entry.agent, agent) && (grantSeq === undefined || grantSeq === null || entry.grantSeq === grantSeq)))
+
+function fold(tl: GroupTimeline, event: GroupEventView, history: boolean): GroupTimeline {
+  if (tl.seen[event.seq] === true) return tl
+  let next: GroupTimeline = { ...tl, seen: { ...tl.seen, [event.seq]: true }, applied: Math.max(tl.applied, event.seq), lowest: tl.lowest === null ? event.seq : Math.min(tl.lowest, event.seq) }
+  const item = itemOf(event)
+  if (item !== null) next = { ...next, items: insert(next.items, item) }
+  if (history) return next
+  switch (event.type) {
+    case "message.posted":
+      if (event.author.kind === "you") next = { ...next, pending: next.pending.filter((post) => post.eventId !== event.eventId) }
+      else if (event.author.kind === "agent") next = { ...next, live: withoutLive(next.live, event.author.agent) }
+      break
+    case "turn.granted":
+      if (next.ended[event.seq] !== true && !next.turns.some((turn) => turn.grantSeq === event.seq)) next = { ...next, turns: [...next.turns, { grantSeq: event.seq, agent: event.agent, reason: event.reason }].sort((a, b) => a.grantSeq - b.grantSeq) }
+      break
+    case "turn.ended":
+      next = {
+        ...next,
+        ended: event.grantSeq === null ? next.ended : { ...next.ended, [event.grantSeq]: true },
+        turns: next.turns.filter((turn) => (event.grantSeq === null ? !sameAgent(turn.agent, event.agent) : turn.grantSeq !== event.grantSeq)),
+        live: withoutLive(next.live, event.agent, event.grantSeq),
+      }
+      break
+    default: break
+  }
+  return next
+}
+
+export function timelineReducer(tl: GroupTimeline, action: TimelineAction): GroupTimeline {
+  switch (action.type) {
+    case "events": {
+      let next = tl
+      for (const event of [...action.events].sort((a, b) => a.seq - b.seq)) next = fold(next, event, false)
+      return next.loaded ? next : { ...next, loaded: true }
+    }
+    case "history": {
+      let next = tl
+      for (const event of [...action.events].sort((a, b) => a.seq - b.seq)) next = fold(next, event, true)
+      return next.loaded ? next : { ...next, loaded: true }
+    }
+    case "seed_turns": {
+      const fresh = action.turns.filter((turn) => tl.ended[turn.grantSeq] !== true && !tl.turns.some((known) => known.grantSeq === turn.grantSeq))
+      return fresh.length === 0 ? tl : { ...tl, turns: [...tl.turns, ...fresh].sort((a, b) => a.grantSeq - b.grantSeq) }
+    }
+    case "live": {
+      const { frame } = action
+      if (tl.ended[frame.grantSeq] === true) return tl
+      const known = tl.live.find((entry) => sameAgent(entry.agent, frame.agent))
+      const base = known !== undefined && known.grantSeq === frame.grantSeq ? known : { agent: frame.agent, grantSeq: frame.grantSeq, text: "" }
+      const entry: LiveText = frame.type === "message.delta" ? { ...base, text: (base.text + frame.delta).slice(0, LIVE_TEXT_MAX) } : base
+      return { ...tl, live: [...tl.live.filter((existing) => !sameAgent(existing.agent, frame.agent)), entry] }
+    }
+    case "stream": return { ...tl, stream: action.state, closed: action.state === "closed" ? action.closed ?? "stopped" : null, streamMessage: action.message ?? null }
+    case "post_start": return { ...tl, pending: [...tl.pending.filter((post) => post.eventId !== action.post.eventId), action.post] }
+    case "post_failed": return { ...tl, pending: tl.pending.map((post) => (post.eventId === action.eventId ? { ...post, status: "failed" as const, error: action.error } : post)) }
+    case "post_retry": return { ...tl, pending: tl.pending.map((post) => { if (post.eventId !== action.eventId) return post; const { error: _error, ...rest } = post; return { ...rest, status: "sending" as const } }) }
+    case "post_drop": return { ...tl, pending: tl.pending.filter((post) => post.eventId !== action.eventId) }
+  }
+}
+
+/** What is happening right now, one entry per Agent: a streamed reply (text), or a turn that was granted and has not written yet. */
+export interface TurnActivity { agent: AgentTarget; grantSeq: number; text: string }
+export function activityOf(tl: GroupTimeline): TurnActivity[] {
+  const out: TurnActivity[] = tl.live.map((entry) => ({ agent: entry.agent, grantSeq: entry.grantSeq, text: entry.text }))
+  for (const turn of tl.turns) if (!out.some((entry) => sameAgent(entry.agent, turn.agent))) out.push({ agent: turn.agent, grantSeq: turn.grantSeq, text: "" })
+  return out
+}
+
+/** A Notice in words. `nameOf` resolves an Agent (the member list; a former member is "An Agent"). */
+export function noticeText(notice: Notice, nameOf: (agent: AgentTarget) => string): string {
+  const who = (member: GroupMemberRefView): string => (member.kind === "agent" ? nameOf(member.agent) : member.kind === "you" ? "You" : "Someone")
+  switch (notice.type) {
+    case "created": return `Group “${notice.name}” was created.`
+    case "joined": return notice.member.kind === "you" ? "You are in this group." : `${notice.name} joined.`
+    case "left": return notice.reason === "owner_follows_agent" ? "You were removed from the list of members: none of your Agents is in the group any more." : `${who(notice.member)} left.`
+    case "removed": return `${who(notice.member)} was removed.`
+    case "settings": {
+      if (notice.name !== undefined) return `The group was renamed to “${notice.name}”.`
+      if (notice.reason === "facilitator_removed") return "The Agent that answered unaddressed messages was removed: now only @mentions are answered."
+      if (notice.reason === "agent_added") return "An Agent was added; unaddressed messages need an @mention now."
+      return notice.routing === undefined ? "Settings changed." : `Unaddressed messages: ${routingWords(notice.routing, nameOf)}.`
+    }
+  }
+}
+
+export function routingWords(routing: GroupRoutingView, nameOf: (agent: AgentTarget) => string): string {
+  switch (routing.policy) {
+    case "single": return "the one Agent answers every message"
+    case "mention_only": return "only @mentioned Agents answer"
+    case "facilitator": return routing.facilitator === undefined ? "one Agent answers" : `${nameOf(routing.facilitator)} answers`
+  }
+}
+
+// ---------------------------------------------------------------- the slice
+
+export interface GroupListState { status: "idle" | "loading" | "ok" | "unsupported" | "failed"; rows: GroupSummaryView[]; error: IpcError | null }
+export const emptyList: GroupListState = { status: "idle", rows: [], error: null }
+
+export interface GroupsState {
+  /** The group list of each bot (by bot id). */
+  lists: Record<string, GroupListState>
+  details: Record<string, GroupDetailView>
+  detailErrors: Record<string, IpcError>
+  timelines: Record<string, GroupTimeline>
+  /** The selected group's id; its bot is the window's selected bot. At most one thing is selected in the rail: this and the selected Agent exclude each other. */
+  selected: string | null
+}
+export const initialGroups: GroupsState = { lists: {}, details: {}, detailErrors: {}, timelines: {}, selected: null }
+
+export type GroupsAction =
+  | { type: "list_loading"; botId: string }
+  | { type: "list"; botId: string; rows: GroupSummaryView[] }
+  | { type: "list_failed"; botId: string; error: IpcError }
+  | { type: "list_unsupported"; botId: string }
+  | { type: "detail"; botId: string; detail: GroupDetailView }
+  | { type: "detail_failed"; botId: string; groupId: string; error: IpcError }
+  | { type: "timeline"; botId: string; groupId: string; action: TimelineAction }
+  | { type: "read"; botId: string; groupId: string; readSeq: number; unread: number }
+  | { type: "forget"; botId: string; groupId: string }
+  | { type: "forget_bot"; botId: string }
+
+const upsertRow = (rows: GroupSummaryView[], row: GroupSummaryView): GroupSummaryView[] => [row, ...rows.filter((existing) => existing.groupId !== row.groupId)].sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+
+export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsState {
+  switch (action.type) {
+    case "list_loading": {
+      const current = state.lists[action.botId] ?? emptyList
+      return current.status === "idle" ? { ...state, lists: { ...state.lists, [action.botId]: { ...current, status: "loading" } } } : state
+    }
+    case "list": return { ...state, lists: { ...state.lists, [action.botId]: { status: "ok", rows: action.rows.slice(0, GROUP_LIMITS.groups), error: null } } }
+    case "list_failed": return { ...state, lists: { ...state.lists, [action.botId]: { status: "failed", rows: (state.lists[action.botId] ?? emptyList).rows, error: action.error } } }
+    case "list_unsupported": return { ...state, lists: { ...state.lists, [action.botId]: { status: "unsupported", rows: [], error: null } } }
+    case "detail": {
+      const key = groupKey(action.botId, action.detail.groupId)
+      const { [key]: _gone, ...detailErrors } = state.detailErrors
+      const list = state.lists[action.botId] ?? emptyList
+      const { members: _members, activeTurns: _turns, chain: _chain, ...summary } = action.detail
+      return { ...state, details: { ...state.details, [key]: action.detail }, detailErrors, lists: { ...state.lists, [action.botId]: { ...list, rows: upsertRow(list.rows, summary) } } }
+    }
+    case "detail_failed": return { ...state, detailErrors: { ...state.detailErrors, [groupKey(action.botId, action.groupId)]: action.error } }
+    case "timeline": {
+      const key = groupKey(action.botId, action.groupId)
+      return { ...state, timelines: { ...state.timelines, [key]: timelineReducer(state.timelines[key] ?? emptyTimeline, action.action) } }
+    }
+    case "read": {
+      const list = state.lists[action.botId]
+      if (list === undefined) return state
+      return { ...state, lists: { ...state.lists, [action.botId]: { ...list, rows: list.rows.map((row) => (row.groupId === action.groupId ? { ...row, readSeq: action.readSeq, unread: action.unread } : row)) } } }
+    }
+    case "forget": {
+      const key = groupKey(action.botId, action.groupId)
+      const { [key]: _detail, ...details } = state.details
+      const { [key]: _timeline, ...timelines } = state.timelines
+      const { [key]: _error, ...detailErrors } = state.detailErrors
+      const list = state.lists[action.botId]
+      return {
+        ...state, details, timelines, detailErrors,
+        selected: state.selected === action.groupId ? null : state.selected,
+        lists: list === undefined ? state.lists : { ...state.lists, [action.botId]: { ...list, rows: list.rows.filter((row) => row.groupId !== action.groupId) } },
+      }
+    }
+    case "forget_bot": {
+      const keep = (key: string): boolean => !key.startsWith(`${action.botId}\0`)
+      const filtered = <T>(record: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(record).filter(([key]) => keep(key)))
+      const { [action.botId]: _list, ...lists } = state.lists
+      return { ...state, lists, details: filtered(state.details), timelines: filtered(state.timelines), detailErrors: filtered(state.detailErrors) }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- reads and selectors
+
+/** Which reads a hint asks of the groups: the list (always, for a groups hint or a reset), and the group itself when the hint names it. */
+export function groupReadsForHint(hint: AccountHint): { list: boolean; groupId?: string } {
+  if (hint.kind === "reset") return { list: true }
+  if (hint.kind !== "groups") return { list: false }
+  return { list: true, ...(hint.groupId === undefined ? {} : { groupId: hint.groupId }) }
+}
+
+/** The unread count the rail shows for a row: none for the group being read, and a count only above zero. */
+export const unreadShown = (row: GroupSummaryView, selectedGroupId: string | null): number => (row.groupId === selectedGroupId ? 0 : row.unread)
+
+/** An Agent's display name in a group: the member list's name; a former member (or one the list does not know yet) is "An Agent". */
+export function agentNamer(detail: GroupDetailView | undefined): (agent: AgentTarget) => string {
+  const names = new Map<string, string>()
+  for (const member of detail?.members ?? []) if (member.kind === "agent") names.set(agentKey(member.agent), member.name)
+  return (agent) => names.get(agentKey(agent)) ?? "An Agent"
+}
+
+/** The newest seq the window has folded for a group: what the read marker is advanced to while it is looked at. */
+export const newestSeq = (tl: GroupTimeline | undefined): number => tl?.applied ?? 0
