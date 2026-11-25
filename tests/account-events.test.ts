@@ -1,0 +1,333 @@
+// The account event service against a fake backend: what it subscribes to, when, how it resumes, and what crosses.
+import { describe, expect, test } from "bun:test"
+import { AccountEventsService, hintKindOf, type EngineProbe } from "../src/main/account-events.ts"
+import { AgentApiError, type AccountEventMessage } from "../vendor/voxloom-agent-client/src/index.ts"
+import { ACCOUNT_HINT_KINDS, CHANNELS, CHANNEL_SURFACES, EVENT_ACCOUNT_CHANGED, EVENT_SURFACES, parseAccountHint, type AccountHint } from "../src/shared/ipc.ts"
+import { agentPollMs, AGENT_POLL_MS, AGENT_POLL_SAFETY_NET_MS, readsForHint } from "../src/renderer/state/account-refresh.ts"
+import { effortChangeText, effortRefusalStale } from "../src/renderer/state/agent-effort.ts"
+import { modelChangeText } from "../src/renderer/state/agent-model.ts"
+import { sleep, waitFor } from "./helpers.ts"
+
+/** A stream the test feeds by hand; `accountEvents` records the cursor it was opened with. */
+class FakeStream {
+  opened: Array<{ after: number | undefined }> = []
+  failWith: Error | null = null
+  #queue: AccountEventMessage[] = []
+  #wake: (() => void) | null = null
+  push(...messages: AccountEventMessage[]): void { this.#queue.push(...messages); this.#wake?.() }
+  async *open(options: { after?: number; signal?: AbortSignal } = {}): AsyncGenerator<AccountEventMessage> {
+    this.opened.push({ after: options.after })
+    if (this.failWith !== null) throw this.failWith
+    for (;;) {
+      while (this.#queue.length > 0) yield this.#queue.shift()!
+      if (options.signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" })
+      await new Promise<void>((resolve) => { this.#wake = resolve; options.signal?.addEventListener("abort", () => resolve(), { once: true }) })
+    }
+  }
+}
+
+function fakeBot(id: string, kind: "voxloom" | "a2a", stream: FakeStream, options: { capable?: boolean } = {}) {
+  const calls = { backend: 0, refresh: 0, meta: 0 }
+  return {
+    id, kind, name: id, calls,
+    async backend() {
+      calls.backend++
+      return {
+        meta: async () => { calls.meta++; return { capabilities: { accountEvents: options.capable !== false } } },
+        accountEvents: (o?: { after?: number; signal?: AbortSignal }) => stream.open(o),
+      } as never
+    },
+    async refreshCredential() { calls.refresh++; return true },
+    async describe() { throw new Error("unused") },
+  }
+}
+
+function setup(bots: ReturnType<typeof fakeBot>[], engines: EngineProbe[]) {
+  const hints: AccountHint[] = []
+  const timers: Array<{ at: number; fn: () => void; live: boolean }> = []
+  let now = 0
+  const byId = new Map(bots.map((bot) => [bot.id, bot]))
+  const waits: number[] = []
+  const service = new AccountEventsService({
+    registry: { get: (id) => byId.get(id) as never, has: (id) => byId.has(id) },
+    engines: () => engines,
+    emit: (hint) => hints.push(hint),
+    coalesceMs: 300,
+    backoffMs: (n) => { waits.push(n); return 1_000 * n },
+    schedule: (fn, ms) => { const timer = { at: now + ms, fn, live: true }; timers.push(timer); return () => { timer.live = false } },
+  })
+  /** Moves the fake clock; fires due timers in order. */
+  const advance = async (ms: number): Promise<void> => {
+    const to = now + ms
+    for (;;) {
+      const due = timers.filter((t) => t.live && t.at <= to).sort((a, b) => a.at - b.at)[0]
+      if (due === undefined) break
+      due.live = false; now = due.at; due.fn(); await sleep(0)
+    }
+    now = to
+  }
+  return { service, hints, advance, waits, byId, engines }
+}
+const ready = (seq = 5): AccountEventMessage => ({ type: "ready", seq })
+const agent = (seq: number): AccountEventMessage => ({ type: "agent.changed", seq, at: 1, ownerAccountId: "acct-secret", agentId: "agent-secret", revision: 2 } as AccountEventMessage)
+
+describe("account events service", () => {
+  test("subscribes when a VoxLoom engine is ready, not before", async () => {
+    const stream = new FakeStream()
+    const bot = fakeBot("voxloom", "voxloom", stream)
+    const engines: EngineProbe[] = [{ botId: "voxloom", generation: null }]
+    const t = setup([bot], engines)
+    t.service.reconcile()
+    await sleep(5)
+    expect(stream.opened).toEqual([])
+    engines[0] = { botId: "voxloom", generation: "g1" }
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    expect(stream.opened[0]).toEqual({ after: undefined })
+    t.service.stop()
+  })
+
+  test("never subscribes for an A2A bot or an engine without the capability", async () => {
+    const a2a = new FakeStream(), old = new FakeStream()
+    const bots = [fakeBot("a2a-1", "a2a", a2a), fakeBot("voxloom", "voxloom", old, { capable: false })]
+    const t = setup(bots, [{ botId: "a2a-1", generation: "g" }, { botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => bots[1]!.calls.meta === 1)
+    await sleep(5)
+    expect(a2a.opened).toEqual([])
+    expect(bots[0]!.calls.backend).toBe(0)
+    expect(old.opened).toEqual([])
+    // Asking again with the same engine does not ask the engine again; a new generation (restart) does.
+    t.service.reconcile()
+    await sleep(5)
+    expect(bots[1]!.calls.meta).toBe(1)
+    t.engines[1] = { botId: "voxloom", generation: "g2" }
+    t.service.reconcile()
+    await waitFor(() => bots[1]!.calls.meta === 2)
+    t.service.stop()
+  })
+
+  test("only the narrow view crosses: no account id, Agent id, revision or sequence number", async () => {
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), agent(6), { type: "models.changed", seq: 7, at: 1 }, { type: "change.pending", seq: 8, at: 1, changeId: "chg-secret" } as AccountEventMessage, { type: "change.settled", seq: 9, at: 1, changeId: "chg-secret", state: "applied" } as AccountEventMessage, { type: "something.new", seq: 10, x: 1 })
+    await waitFor(() => t.hints.length === 3)
+    expect(t.hints).toEqual([{ botId: "voxloom", kind: "agents" }, { botId: "voxloom", kind: "models" }, { botId: "voxloom", kind: "changes" }])
+    const wire = JSON.stringify(t.hints)
+    for (const secret of ["acct-secret", "agent-secret", "chg-secret", "seq", "revision", "token", "origin"]) expect(wire).not.toContain(secret)
+    for (const hint of t.hints) expect(Object.keys(hint).sort()).toEqual(["botId", "kind"])
+    t.service.stop()
+  })
+
+  test("coalesces: at most one hint per kind per bot per window, and a burst is not lost", async () => {
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), agent(6), agent(7), agent(8), { type: "models.changed", seq: 9, at: 1 })
+    await waitFor(() => t.hints.length === 2)
+    expect(t.hints).toEqual([{ botId: "voxloom", kind: "agents" }, { botId: "voxloom", kind: "models" }])
+    await t.advance(300)
+    // The two further agent frames inside the window became one trailing hint.
+    expect(t.hints.filter((h) => h.kind === "agents")).toHaveLength(2)
+    expect(t.hints.filter((h) => h.kind === "models")).toHaveLength(1)
+    await t.advance(300)
+    await t.advance(300)
+    expect(t.hints).toHaveLength(3)
+    // Quiet again: the next one is immediate.
+    stream.push(agent(10))
+    await waitFor(() => t.hints.length === 4)
+    t.service.stop()
+  })
+})
+
+describe("account events service: restarts", () => {
+  /** A backend whose stream ends with an error on demand. */
+  function flaky() {
+    const opened: Array<number | undefined> = []
+    let fail: Error | null = null
+    let nextFrames: AccountEventMessage[][] = []
+    const bot = {
+      id: "voxloom", kind: "voxloom" as const, name: "v", refreshes: 0,
+      async backend() {
+        return {
+          meta: async () => ({ capabilities: { accountEvents: true } }),
+          accountEvents: async function* (o?: { after?: number }) {
+            opened.push(o?.after)
+            for (const frame of nextFrames.shift() ?? []) yield frame
+            if (fail !== null) throw fail
+            await new Promise(() => undefined)
+          },
+        } as never
+      },
+      async refreshCredential() { bot.refreshes++; return true },
+      async describe() { throw new Error("unused") },
+    }
+    return { bot, opened, setFail: (e: Error | null) => { fail = e }, frames: (...f: AccountEventMessage[][]) => { nextFrames = f } }
+  }
+
+  test("after a final error: backoff grows, then it resumes with the last seq it saw", async () => {
+    const f = flaky()
+    f.frames([ready(5), agent(6), agent(7)])
+    f.setFail(new AgentApiError("unavailable", "down", 503))
+    const t = setup([f.bot as never], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => f.opened.length === 1)
+    await waitFor(() => t.waits.length === 1)
+    expect(f.opened).toEqual([undefined])
+    await t.advance(1_000)
+    await waitFor(() => f.opened.length === 2)
+    expect(f.opened[1]).toBe(7)
+    await waitFor(() => t.waits.length === 2)
+    expect(t.waits).toEqual([1, 2])
+    await t.advance(2_000)
+    await waitFor(() => f.opened.length === 3)
+    expect(f.opened[2]).toBe(7)
+    t.service.stop()
+  })
+
+  test("unauthorized refreshes the credential once per failure and retries", async () => {
+    const f = flaky()
+    f.setFail(new AgentApiError("unauthorized", "no", 401))
+    const t = setup([f.bot as never], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => f.bot.refreshes === 1)
+    await t.advance(1_000)
+    await waitFor(() => f.opened.length === 2)
+    t.service.stop()
+  })
+
+  test("a route the engine does not have ends the attempts until it restarts", async () => {
+    const f = flaky()
+    f.setFail(new AgentApiError("not_found", "no route", 404))
+    const engines: EngineProbe[] = [{ botId: "voxloom", generation: "g1" }]
+    const t = setup([f.bot as never], engines)
+    t.service.reconcile()
+    await waitFor(() => f.opened.length === 1)
+    await sleep(5)
+    t.service.reconcile()
+    await t.advance(60_000)
+    expect(f.opened).toHaveLength(1)
+    expect(t.waits).toEqual([])
+    engines[0] = { botId: "voxloom", generation: "g2" }
+    t.service.reconcile()
+    await waitFor(() => f.opened.length === 2)
+    t.service.stop()
+  })
+
+  test("a rotated key (new generation) replaces the subscription and keeps the cursor; a restarted engine's reset is a hint", async () => {
+    const f = flaky()
+    f.frames([ready(5), agent(6)], [{ type: "reset", seq: 2 } as AccountEventMessage])
+    const engines: EngineProbe[] = [{ botId: "voxloom", generation: "g1" }]
+    const t = setup([f.bot as never], engines)
+    t.service.reconcile()
+    await waitFor(() => f.opened.length === 1)
+    await waitFor(() => t.hints.length === 1)
+    engines[0] = { botId: "voxloom", generation: "g2" }
+    t.service.reconcile()
+    await waitFor(() => f.opened.length === 2)
+    expect(f.opened[1]).toBe(6)
+    await waitFor(() => t.hints.some((h) => h.kind === "reset"))
+    t.service.stop()
+  })
+
+  test("stops when the engine stops and when the bot is removed", async () => {
+    const f = flaky()
+    const engines: EngineProbe[] = [{ botId: "voxloom", generation: "g1" }]
+    const t = setup([f.bot as never], engines)
+    t.service.reconcile()
+    await waitFor(() => t.service.active.length === 1)
+    engines[0] = { botId: "voxloom", generation: null }
+    t.service.reconcile()
+    expect(t.service.active).toEqual([])
+    engines[0] = { botId: "voxloom", generation: "g1" }
+    t.service.reconcile()
+    await waitFor(() => t.service.active.length === 1)
+    t.byId.delete("voxloom")
+    t.service.reconcile()
+    expect(t.service.active).toEqual([])
+    t.service.stop()
+  })
+
+  test("a hint pending in the window is dropped with the bot, and stop() cancels timers", async () => {
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), agent(6), agent(7))
+    await waitFor(() => t.hints.length === 1)
+    t.byId.delete("voxloom")
+    t.service.reconcile()
+    await t.advance(1_000)
+    expect(t.hints).toHaveLength(1)
+    t.service.stop()
+  })
+})
+
+describe("hint mapping, wire shape and renderer policy", () => {
+  test("frames map to the four page kinds; control frames and unknown types to none", () => {
+    expect(hintKindOf({ type: "agent.changed", seq: 1 })).toBe("agents")
+    expect(hintKindOf({ type: "models.changed", seq: 1 })).toBe("models")
+    expect(hintKindOf({ type: "change.pending", seq: 1 })).toBe("changes")
+    expect(hintKindOf({ type: "change.settled", seq: 1 })).toBe("changes")
+    expect(hintKindOf({ type: "reset", seq: 1 })).toBe("reset")
+    expect(hintKindOf({ type: "ready", seq: 1 })).toBeNull()
+    expect(hintKindOf({ type: "future.thing", seq: 1 })).toBeNull()
+  })
+
+  test("parseAccountHint takes exactly { botId, kind } and nothing else", () => {
+    for (const kind of ACCOUNT_HINT_KINDS) expect(parseAccountHint({ botId: "voxloom", kind })).toEqual({ botId: "voxloom", kind })
+    expect(parseAccountHint({ botId: "voxloom", kind: "agents", seq: 3 })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom", kind: "agents", agentId: "a" })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom" })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom", kind: "everything" })).toBeNull()
+    expect(parseAccountHint({ botId: "a b", kind: "agents" })).toBeNull()
+    expect(parseAccountHint({ botId: 3, kind: "agents" })).toBeNull()
+    expect(parseAccountHint(null)).toBeNull()
+    expect(parseAccountHint([])).toBeNull()
+    expect(parseAccountHint("agents")).toBeNull()
+  })
+
+  test("the event goes to the chat window only, is not an invoke channel, and every event has a surface list", () => {
+    expect(EVENT_SURFACES[EVENT_ACCOUNT_CHANGED]).toEqual(["main"])
+    expect(Object.values(CHANNELS) as string[]).not.toContain(EVENT_ACCOUNT_CHANGED)
+    expect(Object.keys(CHANNEL_SURFACES)).not.toContain(EVENT_ACCOUNT_CHANGED)
+    for (const [event, surfaces] of Object.entries(EVENT_SURFACES)) { expect(event.startsWith("flybots:")).toBe(true); expect(surfaces.length).toBeGreaterThan(0) }
+    // The secure-input window gets no account news.
+    expect(EVENT_SURFACES[EVENT_ACCOUNT_CHANGED]).not.toContain("secure")
+  })
+
+  test("polling: a slow safety net only for an engine with the account event stream", () => {
+    expect(agentPollMs({ accountEvents: true })).toBe(AGENT_POLL_SAFETY_NET_MS)
+    expect(AGENT_POLL_SAFETY_NET_MS).toBe(120_000)
+    expect(agentPollMs({ accountEvents: false })).toBe(AGENT_POLL_MS)
+    expect(agentPollMs({})).toBe(15_000)
+    expect(agentPollMs(null)).toBe(15_000)
+    expect(agentPollMs(undefined)).toBe(15_000)
+  })
+
+  test("which reads a hint asks for: models and changes only for the selected bot; reset is all", () => {
+    expect(readsForHint({ botId: "a", kind: "agents" }, "b")).toEqual({ agents: true, models: false, changes: false })
+    expect(readsForHint({ botId: "a", kind: "agents" }, "a")).toEqual({ agents: true, models: false, changes: false })
+    expect(readsForHint({ botId: "a", kind: "models" }, "a")).toEqual({ agents: true, models: true, changes: false })
+    expect(readsForHint({ botId: "a", kind: "models" }, "b")).toEqual({ agents: true, models: false, changes: false })
+    expect(readsForHint({ botId: "a", kind: "changes" }, "a")).toEqual({ agents: false, models: false, changes: true })
+    expect(readsForHint({ botId: "a", kind: "changes" }, "b")).toEqual({ agents: false, models: false, changes: false })
+    expect(readsForHint({ botId: "a", kind: "reset" }, "a")).toEqual({ agents: true, models: true, changes: true })
+    expect(readsForHint({ botId: "a", kind: "reset" }, null)).toEqual({ agents: true, models: false, changes: false })
+  })
+
+  test("the save-time refusal shows the server's sentence, not the generic fallback", () => {
+    const sentence = "Model m1 does not offer thinkingEffort high; it offers: low, medium (or null / \"auto\")."
+    const effort = effortChangeText({ code: "invalid_arguments", message: sentence })
+    expect(effort).toContain(sentence)
+    expect(effort).not.toContain("(invalid_arguments)")
+    const model = modelChangeText({ code: "invalid_arguments", message: sentence })
+    expect(model).toContain(sentence)
+    expect(model).not.toContain("(invalid_arguments)")
+    expect(effortRefusalStale({ code: "invalid_arguments", message: "x" })).toBe(true)
+    expect(effortRefusalStale({ code: "revision_conflict", message: "x" })).toBe(false)
+  })
+})

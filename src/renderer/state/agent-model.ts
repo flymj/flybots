@@ -34,6 +34,8 @@ function modelChangeWords(error: IpcError): string {
   switch (error.code) {
     case "model_unavailable": return `${error.message}`
     case "proposal_changed": return error.message
+    // The server's save-time refusal: its own sentence says why (a model the account cannot use, an effort the new model does not offer).
+    case "invalid_arguments": return `${error.message} The model was not changed.`
     case "revision_conflict": case "stale": return "The Agent changed in the meantime, so its model was not changed. Pick the model again."
     case "scope_required": return "This VoxLoom sign-in cannot change Agents: it is a usage key, not the owner's login. Sign in as the owner (voxloom login)."
     case "unavailable": case "timeout": case "network_error": return `${error.message} Check that VoxLoom is running, then pick the model again.`

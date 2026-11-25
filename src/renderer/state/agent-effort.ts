@@ -82,9 +82,13 @@ export function effortChangeText(error: IpcError): string { return engineWords(e
 function effortChangeWords(error: IpcError): string {
   switch (error.code) {
     case "effort_unsupported": case "proposal_changed": case "unsupported": return error.message
+    // The server's save-time refusal (`invalid_arguments`) already names the levels the model offers: say that, and what to do.
+    case "invalid_arguments": return `${error.message} The thinking effort was not changed; pick a level the model offers, or the model default.`
     case "revision_conflict": case "stale": return "The Agent changed in the meantime, so its thinking effort was not changed. Pick the effort again."
     case "scope_required": return "This VoxLoom sign-in cannot change Agents: it is a usage key, not the owner's login. Sign in as the owner (voxloom login)."
     case "unavailable": case "timeout": case "network_error": return `${error.message} Check that VoxLoom is running, then pick the effort again.`
     default: return `The thinking effort was not changed: ${error.message} (${error.code})`
   }
 }
+/** Whether a failed effort change means the levels the control showed were not the ones really offered (the model list is then read again). */
+export const effortRefusalStale = (error: IpcError): boolean => error.code === "invalid_arguments" || error.code === "effort_unsupported"
