@@ -32,6 +32,31 @@ export const remoteBinaryPath = (sha256: string): string => `.flybots/voxloom/${
 /** Where the engine keeps its data on the server (relative to the home directory): Flybots' own, apart from a VoxLoom that machine may already run. */
 export const REMOTE_DATA_DIR = ".flybots/data"
 
+/** How long an engine copy on the server may go unused before the next start removes it. */
+export const REMOTE_KEEP_DAYS = 7
+
+/**
+ * What removes the engine copies this app left on a server, run in its home directory: mark the copy in use as used now, then delete every other
+ * copy not used for a week. The `touch` is what lets two Flybots versions used alternately both keep their copy. Only fixed words and the checksum
+ * (which must be 64 hex digits) are written into it; `find`'s flags used here are the same on GNU and BSD.
+ */
+export function pruneCommand(sha256: string): string {
+  if (!/^[0-9a-f]{64}$/u.test(sha256)) throw new RangeError("A checksum is 64 lowercase hex digits.")
+  const dir = ".flybots/voxloom"
+  const current = sha256.slice(0, 16)
+  return `touch ${dir}/${current} && find ${dir} -mindepth 1 -maxdepth 1 ! -name ${current} -mtime +${REMOTE_KEEP_DAYS} -exec rm -rf {} +`
+}
+
+/**
+ * Runs `pruneCommand` on the server and never throws. Its result is deliberately ignored: this is housekeeping, a failure changes nothing the
+ * user can see or act on, and the next start tries again.
+ */
+export async function pruneRemote(input: { spawn: Spawn; ssh: string; host: string; env: Readonly<Record<string, string | undefined>>; sha256: string; timeoutMs?: number }): Promise<void> {
+  try {
+    await run(input.spawn, input.ssh, sshArgs(input.host, pruneCommand(input.sha256)), { env: input.env, timeoutMs: input.timeoutMs ?? 30_000 })
+  } catch { /* housekeeping: see above */ }
+}
+
 export function sshArgs(host: string, command: string, extra: readonly string[] = []): string[] {
   return [...SSH_OPTIONS, ...extra, host, command]
 }

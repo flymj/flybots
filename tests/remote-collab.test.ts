@@ -67,7 +67,7 @@ describe("the engine does not depend on collaboration", () => {
     expect((await m.start()).state).toBe("running")
     await waitFor(() => m.collaborationReady, 5_000, "collaboration")
     expect(m.collaborationProblem).toBeUndefined()
-    const engine = w.engineLines().at(-1)!
+    const engine = w.engineLines().filter((l) => l.includes(" up --exit-with-parent")).at(-1)! // the prune logs a later line
     expect(engine).toContain("--port 45211")
     expect(engine).toContain(`VOXLOOM_PERSONAL_SSH_A2A_ORIGIN=https://127.0.0.1:${REMOTE}`)
     expect(w.collabLines()).toHaveLength(1)
@@ -113,12 +113,12 @@ describe("the engine does not depend on collaboration", () => {
     await m.start()
     await waitFor(() => m.collaborationReady, 5_000, "collaboration")
     const first = w.collabPids()[0]!
-    const engineStarts = w.engineLines().length
+    const engineStarts = w.engineLines().filter((l) => l.includes(" up --exit-with-parent")).length
     process.kill(first, "SIGKILL")
     await waitFor(() => w.collabPids().length >= 2 && m.collaborationReady, 8_000, "reconnection")
     expect(m.view.state).toBe("running")
     expect(m.collaborationProblem).toBeUndefined()
-    expect(w.engineLines()).toHaveLength(engineStarts) // the engine was not started again
+    expect(w.engineLines().filter((l) => l.includes(" up --exit-with-parent"))).toHaveLength(engineStarts) // the engine was not started again
     await m.stop()
   })
 

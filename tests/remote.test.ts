@@ -1,11 +1,11 @@
 // Bots on a server: the sidecar manager in remote mode, the install step and the servers service, against a fake `ssh`
 // that runs the "remote" command in a directory standing in for the server's home.
 import { afterAll, describe, expect, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { hashFile } from "../src/main/bundled-voxloom.ts"
-import { parseUname, remoteBinaryPath, remoteCommand } from "../src/main/remote.ts"
+import { parseUname, pruneCommand, remoteBinaryPath, remoteCommand } from "../src/main/remote.ts"
 import { Runs } from "../src/main/runs.ts"
 import { ServersService } from "../src/main/servers.ts"
 import { memorySettingsIo, parseSettings, SettingsStore } from "../src/main/settings.ts"
@@ -61,6 +61,11 @@ describe("the server address", () => {
     expect(() => parsers[CHANNELS.sidecarRestart]({ extra: 1 })).toThrow()
     expect(parsers[CHANNELS.sidecarRestart](undefined)).toBeUndefined()
   })
+  test("the prune command is fixed words and the checksum, and refuses anything else", () => {
+    const sha = "ab".repeat(32)
+    expect(pruneCommand(sha)).toBe("touch .flybots/voxloom/abababababababab && find .flybots/voxloom -mindepth 1 -maxdepth 1 ! -name abababababababab -mtime +7 -exec rm -rf {} +")
+    for (const bad of ["", "abc", "AB".repeat(32), `${"ab".repeat(31)}a;`, `${sha}\n`, "../".repeat(22).slice(0, 64)]) expect(() => pruneCommand(bad)).toThrow()
+  })
   test("a remote command takes only words that need no quoting", () => {
     expect(remoteCommand(".flybots/voxloom/abc/voxloom", ["up", "--port", "4000"])).toBe("exec .flybots/voxloom/abc/voxloom up --port 4000")
     expect(remoteCommand(".flybots/voxloom/abc/voxloom", ["up", "a b"])).toBeNull()
@@ -87,7 +92,8 @@ describe("SidecarManager on a server", () => {
     expect(m.dataDir).toBeUndefined() // the local data directory means nothing there
     expect(views.some((v) => v.state === "starting" && v.step === "installing")).toBe(true)
     expect(hashFile(join(w.home, remoteBinaryPath(sha))).sha256).toBe(sha)
-    expect(w.commands().at(-1)).toBe(`devbox: exec ${remoteBinaryPath(sha)} --data-dir .flybots/data up --exit-with-parent --json --no-web-ui --port 45111`)
+    // The prune is fire-and-forget and logs a later command, so the exec line is found by its text rather than by position.
+    expect(w.commands().filter((line) => line.includes(" up --exit-with-parent"))).toEqual([`devbox: exec ${remoteBinaryPath(sha)} --data-dir .flybots/data up --exit-with-parent --json --no-web-ui --port 45111`])
 
     const keys = new KeyHolder({ command: (words) => m.cliCommand(words), env: { PATH: "/usr/bin:/bin:/sbin" } })
     expect(await keys.refresh()).toMatchObject({ ok: true, key: { origin: "http://127.0.0.1:45111", token: TOKEN } })
@@ -147,7 +153,27 @@ describe("SidecarManager on a server", () => {
     const w = world()
     const m = new SidecarManager({ ...w.config("devbox"), binSetting: undefined, env: { PATH: "/usr/bin:/bin:/sbin", FLYBOTS_REMOTE_VOXLOOM_BIN: w.engine } }, { freePort: async () => 45_114 })
     expect((await m.start()).state).toBe("running")
+    await new Promise((resolve) => setTimeout(resolve, 300)) // long enough for a prune to have been logged, were one issued
     expect(w.commands()).toEqual([`devbox: exec ${w.engine} --data-dir .flybots/data up --exit-with-parent --json --no-web-ui --port 45114`])
+    expect(w.commands().some((line) => line.includes("rm -rf"))).toBe(false)
+    await m.stop()
+  })
+
+  test("a start removes engine copies unused for a week, keeps recent ones and the copy in use", async () => {
+    const w = world()
+    const sha = hashFile(w.engine).sha256
+    const root = join(w.home, ".flybots/voxloom")
+    const old = join(root, "0123456789abcdef")
+    const recent = join(root, "fedcba9876543210")
+    for (const dir of [old, recent]) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "voxloom"), "x") }
+    const longAgo = new Date(Date.now() - 30 * 86_400_000)
+    utimesSync(old, longAgo, longAgo)
+    const m = new SidecarManager(w.config("devbox"), { freePort: async () => 45_115 })
+    expect((await m.start()).state).toBe("running")
+    await waitFor(() => !existsSync(old), 3_000, "the old copy to be removed")
+    expect(existsSync(recent)).toBe(true)
+    expect(hashFile(join(w.home, remoteBinaryPath(sha))).sha256).toBe(sha)
+    expect(w.commands().some((line) => line === `devbox: ${pruneCommand(sha)}`)).toBe(true)
     await m.stop()
   })
 })

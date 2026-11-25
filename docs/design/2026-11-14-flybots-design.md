@@ -328,15 +328,23 @@ Electron main ──spawns──▶ ssh -L P:127.0.0.1:P host  exec ~/.flybots/v
   (`confirmServer`): the page alone cannot make the app sign in to a machine.
 - **Never attached.** An engine on a server is always one this app started. `voxloom up` exiting 7 there (another Flybots,
   or a terminal, runs it on the same account) is `already_running_elsewhere` with what to do; sharing it is not done here.
+- **Old copies are removed.** After an engine this app installed has reported ready (so this app holds the server's data
+  directory and no other Flybots runs from another copy), one fire-and-forget ssh call runs `pruneCommand`: `touch` the copy in
+  use, then `find` under `.flybots/voxloom` and `rm -rf` every other copy not used for `REMOTE_KEEP_DAYS` (7) days. The `touch`
+  is why two Flybots versions used alternately within a week both keep theirs. Not run for an engine named by
+  `FLYBOTS_REMOTE_VOXLOOM_BIN` (nothing there is ours to judge) and never in local mode. Its result is ignored: it is
+  housekeeping, a failure changes nothing the person can see or act on, and the next start tries again.
 - **Status.** `AppStatus.servers[botId]` carries each server's sidecar view, login and Console availability;
   `statusFor(status, botId)` is what the chat window, the rail's dots and the status line read, so a bot on a server gets
   its server's line ("Setting up devbox…", "Connected to devbox, but it has no model yet."). Retry and Console take a bot id.
 
 Verified: `tests/remote.test.ts` (fake `ssh` that runs the remote command in a stand-in home directory): install once and
 not again, start on the forwarded port, key through ssh, stop ends the remote process, unreachable host, wrong machine
-kind, checksum mismatch, foreign ready line, exit 7, add/confirm/remove, saved servers. Not verified: a real sshd, a real
+kind, checksum mismatch, foreign ready line, exit 7, add/confirm/remove, saved servers, the prune command's text and its refusal of a
+non-checksum, an old copy removed while a recent one and the copy in use stay, and no prune for a preinstalled engine;
+`tests/bot-rail.test.tsx`: no Share for an Agent on a server. Not verified: a real sshd, a real
 VoxLoom on a second machine, csh/fish as the remote login shell, the UI under Electron.
-Not done: attaching to an engine another Flybots runs there; removing old engine copies under `~/.flybots/voxloom/`;
+Not done: attaching to an engine another Flybots runs there; sharing a server's Agent over A2A with someone else (the rail does not offer Share for it);
 a server that needs a port, a jump host or an IPv6 literal other than through `~/.ssh/config`; a working directory choice.
 
 ## Implementation notes (F10): the packaged app always runs its bundled VoxLoom

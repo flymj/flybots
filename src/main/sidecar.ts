@@ -19,7 +19,7 @@ import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/vox
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
-import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, prepareRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
+import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, prepareRemote, pruneRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -191,6 +191,8 @@ export class SidecarManager {
   readonly #hash: (path: string) => { sha256: string; size: number }
   /** Remote mode: the VoxLoom on the server, once it is known to be there. */
   #remoteBin: string | null = null
+  /** Checksum of the engine copy this app installed on the server; null when none is ours (a preinstalled engine, or local mode). */
+  #pruneSha: string | null = null
   /** The checksum of the local binary, remembered per path (it is tens of megabytes). */
   #hashed: { path: string; sha256: string } | null = null
   readonly #writeShim: (path: string, script: string) => void
@@ -380,6 +382,7 @@ export class SidecarManager {
       this.#set(note === undefined ? { state: "starting" } : { state: "starting", reason: note })
       if (!REMOTE_PATH.test(preinstalled)) { this.#set({ state: "failed", reason: "FLYBOTS_REMOTE_VOXLOOM_BIN is not a plain path (letters, digits, / . _ - only)." }); return }
       this.#remoteBin = preinstalled
+      this.#pruneSha = null // an engine named by hand: nothing under .flybots/voxloom is ours to judge
       void this.#spawnRemote(generation, this.#remote, preinstalled)
       return
     }
@@ -443,6 +446,7 @@ export class SidecarManager {
     if (generation !== this.#generation) return
     if (!prepared.ok) { this.#remoteBin = null; this.#set({ state: "failed", reason: prepared.reason }); return }
     this.#remoteBin = prepared.remoteBin
+    this.#pruneSha = sha256
     await this.#spawnRemote(generation, host, prepared.remoteBin)
   }
 
@@ -503,6 +507,8 @@ export class SidecarManager {
       this.#cancel(readyTimer)
       this.#origin = parsed.origin
       this.#set({ state: "running", ready: parsed.ready })
+      // Only now does this app hold the server's data directory, so no other Flybots runs an engine from another copy there. Fire and forget.
+      if (remote !== undefined && this.#pruneSha !== null) void pruneRemote({ spawn: this.#spawn, ssh: this.#ssh, host: remote.host, env: this.#config.env, sha256: this.#pruneSha })
       if (remote !== undefined && !this.#a2aDisabled && this.#a2aPorts() !== null) { this.#collabAttempts = 0; this.#connectCollaboration(generation, remote.host) }
       stableTimer = this.#after(this.#config.stableMs ?? 15_000, () => { this.#failures = 0 })
     }

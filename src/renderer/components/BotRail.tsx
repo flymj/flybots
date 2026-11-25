@@ -79,9 +79,10 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               {selected && unreadAgents?.has(agent.ref) && <span className="unread-dot" aria-label="New activity" />}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button>
+            {/* Sharing a server's Agent is not built: its A2A listener is reachable only through the ssh forward. */}
             {selected && agent.owned && agent.kind !== "a2a" && <AgentActions name={agent.name}
               onExport={bot.capabilities?.bundles ? () => onExport(agent) : undefined}
-              onShare={agent.callable ? () => onPublish(agent) : undefined} />}
+              onShare={agent.callable && !bot.server ? () => onPublish(agent) : undefined} />}
           </li>)}
           {(bot.problem || group?.error) && <li className="note warn">{bot.problem ?? group?.error?.message}</li>}
           {group && !group.agents.length && !group.error && !bot.problem && <li className="note">
