@@ -21,7 +21,10 @@ import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } 
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
 import { appPaths } from "./paths.ts"
 import { clampQuickHeight, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds } from "./quick-window.ts"
+import type { GroupSink } from "./groups.ts"
 import type { RunSink } from "./runs.ts"
+import type { GroupStreamView } from "../shared/groups.ts"
+import type { RunStreamMessage } from "../shared/model.ts"
 import { denyNavigation, secureWebPreferences } from "./secure-window.ts"
 import { effectiveShortcut, fileSettingsIo, readSettings, resolveDataDir } from "./settings.ts"
 import { ShortcutManager } from "./shortcut.ts"
@@ -251,10 +254,10 @@ const core: Core = createCore({
 activeCore = core
 
 /** What a run stream writes to: one renderer, gone when its WebContents is destroyed. */
-function sinkFor(contents: WebContents): RunSink {
-  return { send: (channel, message) => { if (contents.isDestroyed()) return false; contents.send(channel, message); return true } }
+function sinkFor(contents: WebContents): RunSink & GroupSink {
+  return { send: (channel: string, message: RunStreamMessage | GroupStreamView) => { if (contents.isDestroyed()) return false; contents.send(channel, message); return true } }
 }
-const sinks = new WeakMap<WebContents, RunSink>()
+const sinks = new WeakMap<WebContents, RunSink & GroupSink>()
 
 function createWindow(options: Electron.BrowserWindowConstructorOptions, page: string): BrowserWindow {
   const win = new BrowserWindow({ ...options, show: false, webPreferences: secureWebPreferences(paths.preload) })
@@ -263,8 +266,8 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   sinks.set(contents, sink)
   denyNavigation(contents, openExternal)
   // A closed or reloaded renderer stops the streams it was listening to.
-  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) core.runs.detach(sink) })
-  win.on("closed", () => core.runs.detach(sink))
+  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink) } })
+  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink) })
   void win.loadFile(page)
   return win
 }
@@ -452,7 +455,7 @@ if (singleInstance) {
       refreshTray()
     })
     // What changed in a bot's account, to the chat window only, as the narrow hint and nothing else.
-    core.onAccountChange((hint) => { if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(EVENT_ACCOUNT_CHANGED, { botId: hint.botId, kind: hint.kind }) })
+    core.onAccountChange((hint) => { if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(EVENT_ACCOUNT_CHANGED, hint) })
     tray = createTray()
     // Started by the login item: stay in the tray. Without a tray the flag is ignored, so the app is never invisible and unreachable.
     const hidden = shouldStartHidden({ argv: process.argv, wasOpenedAtLogin: process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin, trayAvailable: tray !== null })

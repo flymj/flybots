@@ -27,5 +27,7 @@ export function readsForHint(hint: AccountHint, selectedBotId: string | null): H
     case "models": return { agents: true, models: selected, changes: false }
     case "changes": return { agents: false, models: false, changes: selected }
     case "reset": return { agents: true, models: selected, changes: selected }
+    // Group hints are read by the groups hook (state/groups.ts `groupReadsForHint`), not here.
+    case "groups": return { agents: false, models: false, changes: false }
   }
 }
