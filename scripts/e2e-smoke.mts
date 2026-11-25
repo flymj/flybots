@@ -273,6 +273,8 @@ async function caseReal(): Promise<void> {
     await page.waitForSelector(".conversation-header:has-text('Fake Agent')", { timeout: 15_000 })
     // The rail's "+" is the engine's New Agent (it creates on the local VoxLoom whatever bot is selected); the A2A bot's own conversation has none.
     check((await page.locator(".conversation-header button[aria-label='New Agent'], .conversation button[aria-label='New Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot's conversation shows no New Agent, no management switch and no setup hint")
+    // Groups belong to the person: with an A2A bot selected, the Groups rail is still there, still lists the person's groups and its + is still enabled (it never depended on the selected bot).
+    check((await page.locator("section.rail-groups[aria-label='Groups']").count()) === 1 && (await page.locator("section.rail-groups button[aria-label='New group']").isEnabled()), "the Groups rail does not depend on the selected bot: with an A2A bot selected it is still there with New group enabled")
     check((await page.locator("button.primary.new").count()) === 0, "an A2A bot's Agent is one conversation too: no New chat, no conversation list")
     check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
     await page.waitForSelector("textarea[aria-label='Message']:not([disabled])", { timeout: 15_000 })

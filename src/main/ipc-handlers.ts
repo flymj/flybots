@@ -815,7 +815,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     // A turn parked for its owner: the page names the wait; main maps it to the run (the run id never crosses) and checks it still waits.
     // Machines and links (phase G2): the machines a group can live on and how each is linked; moving the home; taking it over (the native
     // confirmation is shown by the group links service, never by the page); taking back a post that waits for the home.
-    [CHANNELS.groupsLinks]: handler(CHANNELS.groupsLinks, async () => { const links = groups().links; void links.sync().catch(() => undefined); return await links.view() }),
+    [CHANNELS.groupsLinks]: handler(CHANNELS.groupsLinks, async () => { const links = groups().links; if (!links.settled()) void links.sync().catch(() => undefined); return await links.view() }),
     [CHANNELS.groupsMove]: handler(CHANNELS.groupsMove, ({ groupId, to }) => groups().move(groupId, to)),
     [CHANNELS.groupsTakeover]: handler(CHANNELS.groupsTakeover, ({ groupId, to }) => groups().takeover(groupId, to)),
     [CHANNELS.groupsWithdraw]: handler(CHANNELS.groupsWithdraw, ({ botId, groupId, eventId }) => groups().withdraw(botId, groupId, eventId)),
