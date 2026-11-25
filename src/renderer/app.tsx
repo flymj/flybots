@@ -33,6 +33,7 @@ import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
 import { useAgentExchanges } from "./hooks/use-agent-exchanges.ts"
+import { agentPollMs, readsForHint } from "./state/account-refresh.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
@@ -45,6 +46,7 @@ import { showWelcome, welcome } from "./state/welcome.ts"
 import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
 import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLevels, effortValue, showsEffortControl } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
+import type { AccountHint } from "../shared/ipc.ts"
 import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ScheduleView, SecureEndedView } from "../shared/model.ts"
 
 /** After a change of the model catalog, when the lists are read again (VoxLoom settles within seconds; a busy executor swaps later). */
@@ -158,10 +160,10 @@ export function App() {
       void refreshAgents()
       if (hasList) void refreshConversations()
     }
-    const timer = setInterval(refresh, 15_000)
+    const timer = setInterval(refresh, agentPollMs(bot?.capabilities))
     window.addEventListener("focus", refresh)
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
-  }, [ready, botId, bot?.kind, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
+  }, [ready, botId, bot?.kind, bot?.capabilities?.accountEvents, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
 
   // ---- Agent bundles: an imported Agent shows up in the rail and is selected
   const bundles = useBundles({
@@ -200,7 +202,7 @@ export function App() {
     setRemoteBusy(false)
     setRemoteError(null)
   }, [botId, agent?.ref])
-  const agentEffort = useAgentEffort({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents })
+  const agentEffort = useAgentEffort({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents, onRefused: () => agentModelRef.current?.reload() ?? Promise.resolve() })
   const agentModel = useAgentModel({ botId, enabled: bot?.kind === "voxloom" && bot.capabilities?.models === true, agentRef: agent?.ref ?? null, onChanged: refreshAgents, afterPick: async ({ ref, model, choices }) => {
     // An effort the new model does not offer goes back to the model default (the effort itself cannot have changed during the pick).
     if (agent === null || agent.thinkingEffort === undefined) return
@@ -321,7 +323,8 @@ export function App() {
     for (const timer of modelSettle.current) clearTimeout(timer)
     const read = (): void => { setModelsRefreshKey((k) => k + 1); void agentModelRef.current?.reload(); void refreshAgentsRef.current() }
     read()
-    modelSettle.current = MODEL_SETTLE_MS.map((ms) => setTimeout(read, ms))
+    // An engine that announces model changes (`models.changed`) is read again on that event; the timed settle is for engines that cannot say.
+    modelSettle.current = latest.current.bots.find((b) => b.id === latest.current.selectedBotId)?.capabilities?.accountEvents === true ? [] : MODEL_SETTLE_MS.map((ms) => setTimeout(read, ms))
   }, [])
   useEffect(() => () => { for (const timer of modelSettle.current) clearTimeout(timer) }, [])
   const reloadAfterModel = () => {
@@ -358,6 +361,22 @@ export function App() {
   const secureEndedRef = useRef(onSecureEnded)
   secureEndedRef.current = onSecureEnded
   useEffect(() => window.flybots.onSecureEnded((ended) => secureEndedRef.current(ended)), [])
+
+  // ---- the engine says what changed in the account (capability `accountEvents`): read that list once. The polls above stay as a slow safety net.
+  const onAccountHint = (hint: AccountHint): void => {
+    const reads = readsForHint(hint, latest.current.selectedBotId)
+    if (reads.models) {
+      void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
+      void refreshBots()
+      setModelsRefreshKey((k) => k + 1)
+      void agentModelRef.current?.reload()
+    }
+    if (reads.agents) void readAgents(hint.botId)
+    if (reads.changes) void changes.refresh()
+  }
+  const accountHintRef = useRef(onAccountHint)
+  accountHintRef.current = onAccountHint
+  useEffect(() => window.flybots.onAccountChanged((hint) => accountHintRef.current(hint)), [])
 
   // ---- Agents created or deleted by conversation (a card, the inbox or a run's own report): the rail asks for its list again
   //      A Change of the model catalog (a provider added, removed or edited by conversation, a new default) makes the model lists read again too.

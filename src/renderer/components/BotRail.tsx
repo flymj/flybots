@@ -1,3 +1,4 @@
+import { agentPollMs } from "../state/account-refresh.ts"
 import { Fragment, useEffect } from "react"
 import { engineReady, type AgentView, type AppStatus, type BotView } from "../../shared/model.ts"
 import type { AppState } from "../state/app-state.ts"
@@ -25,14 +26,14 @@ interface Props {
   unreadAgents?: ReadonlySet<string>
 }
 
-function LoadGroup({ id, read }: { id: string; read: Props["onReadGroup"] }) {
+function LoadGroup({ id, read, everyMs }: { id: string; read: Props["onReadGroup"]; everyMs: number }) {
   useEffect(() => {
     void read(id, true)
     const refresh = () => { if (!document.hidden) void read(id) }
-    const timer = setInterval(refresh, 15_000)
+    const timer = setInterval(refresh, everyMs)
     window.addEventListener("focus", refresh)
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
-  }, [id, read])
+  }, [id, read, everyMs])
   return null
 }
 
@@ -66,7 +67,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
           </li>
         }
         return <Fragment key={bot.id}>
-          {!selected && engineReady(status, bot.id) && <LoadGroup id={bot.id} read={onReadGroup} />}
+          {!selected && engineReady(status, bot.id) && <LoadGroup id={bot.id} read={onReadGroup} everyMs={agentPollMs(bot.capabilities)} />}
           {group?.agents.map(agent => <li key={agent.ref} className="agent-line">
             <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
               aria-current={selected && agent.ref === selectedRef || undefined} disabled={!agent.callable}
