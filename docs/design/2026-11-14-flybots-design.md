@@ -509,8 +509,9 @@ Two engine features (VoxLoom `d3c6a654`, SDK 1.4.16; vendored again at SDK 1.4.1
   `tests/secure-file-field.test.tsx` (reducer, projection, strict check, markup), `tests/integration-secret-file.test.ts` (a real `voxloom up` at the
   vendored commit: a stdio server added with one secret file and then rotated through the Change and the secure-input service; the engine lists the
   file as `configured: true`; the content, the chosen path and the directory appear in nothing Flybots projected; a binary file is refused before
-  the engine). **Not verified:** the native dialog and the window under Electron (see the task report for whether a headless run was made), a
-  non-text file on Windows (line endings are kept as the file has them).
+  the engine). **Not verified:** the native open dialog and main-to-page IPC under Electron. The built secure page (`dist/renderer/secure.html`) was rendered in real
+  Electron under xvfb with a stub `window.flybots` and screenshotted with a file field empty and loaded ("client-cert.pem - 2.1 KB loaded" with Clear);
+  that checks the markup and styles only.
 
 ### Placement of new Agents (`agentPlacement`)
 
