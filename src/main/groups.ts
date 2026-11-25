@@ -691,6 +691,12 @@ export class GroupsService {
       if (frame.type === "group.deleted") this.#end(entry, "deleted")
       return
     }
+    // `link.closed` (SDK 1.4.22): the home ended this computer's link (left, removed, group deleted). The copy stays readable; the page says so.
+    if ((frame as { type: string }).type === "link.closed") {
+      const reason = (frame as { reason?: unknown }).reason
+      if (reason === "left" || reason === "removed" || reason === "group_deleted") this.#send(entry, { type: "linkClosed", botId: entry.botId, groupId: entry.groupId, reason })
+      return
+    }
     const live = toGroupLiveView(frame, own)
     if (live !== null) this.#send(entry, { type: "live", botId: entry.botId, groupId: entry.groupId, frame: live })
   }

@@ -78,7 +78,9 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     if (message.type === "event") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "events", events: [message.event] } } })
       const t = message.event.type
-      if (t === "member.joined" || t === "member.left" || t === "member.removed" || t === "settings.changed" || t === "turn.waiting" || t === "pin.proposed" || t === "pin.added" || t === "pin.rejected" || t === "pin.removed" || t === "file.removed" || (message.event.type === "message.posted" && (message.event.attachments?.length ?? 0) > 0)) refreshDetailSoon(botId, groupId)
+      if (t === "member.joined" || t === "member.left" || t === "people.changed" || t === "member.removed" || t === "settings.changed" || t === "turn.waiting" || t === "pin.proposed" || t === "pin.added" || t === "pin.rejected" || t === "pin.removed" || t === "file.removed" || (message.event.type === "message.posted" && (message.event.attachments?.length ?? 0) > 0)) refreshDetailSoon(botId, groupId)
+    } else if (message.type === "linkClosed") {
+      refreshDetailSoon(botId, groupId)
     } else if (message.type === "live") {
       send({ type: "groups", action: { type: "timeline", botId, groupId, action: { type: "live", frame: message.frame } } })
     } else {
