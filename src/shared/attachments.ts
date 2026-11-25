@@ -221,3 +221,6 @@ export function shareApprovalText(agent: string, summary: string): { headline: s
   const who = agent === "" ? "The Agent" : agent
   return { headline: `${who} wants to share ${m[1]} (${formatBytes(Number(m[2]))}) from its files with this group.`, group: m[3] === "" ? null : m[3]! }
 }
+
+/** The view of an engine without group files: nothing is offered. */
+export const NO_FILES_VIEW: GroupFilesView = { supported: false, maxFileBytes: 25 * 1024 * 1024, quotaBytes: 1024 * 1024 * 1024, retention: "forever", usedBytes: 0, blobs: 0 }

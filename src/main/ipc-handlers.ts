@@ -17,6 +17,8 @@ import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
+import type { Attachments } from "./attachments.ts"
+import { NO_VISION } from "../shared/attachments.ts"
 import type { QcaGroupTargetView } from "../shared/groups.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
@@ -103,6 +105,8 @@ export interface HandlerDeps {
   groups?: GroupsService
   /** What Agents keep from groups: pins excepted, which are the group's (absent in tests that have none). */
   groupMemory?: GroupMemoryService
+  /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
+  attachments?: Attachments
   /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
   qcaTargets?: () => QcaGroupTargetView[]
   settings: SettingsService
@@ -387,6 +391,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     if (deps.groupMemory === undefined) throw new AgentApiError("unavailable", "Group memory needs the desktop app.", 0)
     return deps.groupMemory
   }
+  const attach = (): Attachments => {
+    if (deps.attachments === undefined) throw new AgentApiError("unavailable", "Attaching files needs the desktop app.", 0)
+    return deps.attachments
+  }
   /** A window's run sink is its one channel to the page; it carries group messages as well (main.ts `sinkFor` forwards whatever it is given). */
   const groupSinkOf = (sink: RunSink): GroupSink => sink as unknown as GroupSink
   const groups = (): GroupsService => {
@@ -460,7 +468,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         throw honest(error, "This bot cannot list the earlier runs of a conversation.")
       }
     }),
-    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, async ({ botId, attachClipboard, ...input }, { surface }): Promise<RunStartView> => {
+    [CHANNELS.runsStart]: handler(CHANNELS.runsStart, async ({ botId, attachClipboard, images: imageHandles, ...input }, { surface, sink }): Promise<RunStartView> => {
       let context: RunContextItem[] = []
       if (attachClipboard === true) {
         // The clipboard is read here, at send time, and goes to the bot as a context item: the page never sees its text.
@@ -485,8 +493,19 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const machines = botKind === "voxloom" ? machinesNote({ ...machinesFor(botId), placement: features?.placement === true }) : null
       if (machines !== null) house.push({ kind: "note", label: MACHINES_LABEL, text: machines })
       const sent = [...context, ...(attached ? note : []), ...style, ...house]
-      const run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }) })
-      return { ...run, onboarding: attached }
+      // Staged pictures (the chat window only): main reads them, takes location and camera data off, and sends them as the run's `images`. The page gets
+      // back a preview handle per picture for the bubble; the engine returns none later.
+      if (imageHandles !== undefined && surface !== "main") throw new AgentApiError("not_granted", "Only the chat window can attach pictures.", 0)
+      const pictures = imageHandles === undefined ? null : await attach().prepareRunImages(sink, { botId, conversation: input.conversation, handles: imageHandles })
+      let run: RunViewModel
+      try {
+        run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }), ...(pictures === null ? {} : { images: pictures.images }) })
+      } catch (error) {
+        if (pictures !== null && error instanceof AgentApiError && error.toolCode === "model_no_vision") throw new AgentApiError(error.code, NO_VISION, error.status, error.toolCode)
+        throw error
+      }
+      pictures?.consume()
+      return { ...run, onboarding: attached, ...(pictures === null ? {} : { images: pictures.previews }) }
     }),
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),
     [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => {
@@ -812,8 +831,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.groupsDelete]: handler(CHANNELS.groupsDelete, async ({ botId, groupId }) => { await groups().delete(botId, groupId); return null }),
     [CHANNELS.groupsMembersAdd]: handler(CHANNELS.groupsMembersAdd, ({ botId, groupId, agents }) => groups().addAgents(botId, groupId, agents)),
     [CHANNELS.groupsMembersRemove]: handler(CHANNELS.groupsMembersRemove, ({ botId, groupId, agent }) => groups().removeAgent(botId, groupId, agent)),
-    [CHANNELS.groupsPost]: handler(CHANNELS.groupsPost, ({ botId, groupId, eventId, text, mentions, replyTo }) => groups().post(botId, groupId, { eventId, text, mentions: mentions ?? [], ...(replyTo === undefined ? {} : { replyTo }) })),
-    [CHANNELS.groupsHistory]: handler(CHANNELS.groupsHistory, ({ botId, groupId, ...page }) => groups().history(botId, groupId, page)),
+    [CHANNELS.groupsPost]: handler(CHANNELS.groupsPost, async ({ botId, groupId, eventId, text, mentions, replyTo, attachments }, { sink }) => {
+      // The staged files are made ready (hashed, thumbnailed, uploaded to the engine the post goes through) here; the page only named their handles.
+      const files = attachments === undefined ? null : await attach().prepareGroup(sink, { botId, groupId, handles: attachments })
+      try {
+        const posted = await groups().post(botId, groupId, { eventId, text, mentions: mentions ?? [], ...(replyTo === undefined ? {} : { replyTo }), ...(files === null ? {} : { attachments: files.attachments }) }, sink)
+        files?.consume()
+        return posted
+      } catch (error) { throw files === null ? error : attach().wordRefusal(error) }
+    }),
+    [CHANNELS.groupsHistory]: handler(CHANNELS.groupsHistory, ({ botId, groupId, ...page }, { sink }) => groups().history(botId, groupId, page, sink)),
     [CHANNELS.groupsRead]: handler(CHANNELS.groupsRead, ({ botId, groupId, seq }) => groups().read(botId, groupId, seq)),
     [CHANNELS.groupsOpen]: handler(CHANNELS.groupsOpen, async ({ botId, groupId, after }, { sink }) => { await groups().openGroup(botId, groupId, groupSinkOf(sink), after); return null }),
     [CHANNELS.groupsClose]: handler(CHANNELS.groupsClose, async ({ botId, groupId }, { sink }) => { groups().closeGroup(botId, groupId, groupSinkOf(sink)); return null }),
@@ -838,6 +865,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.dreamReportGet]: handler(CHANNELS.dreamReportGet, ({ botId, agent }) => memory().dreamReport(botId, agent)),
     [CHANNELS.dreamReportDecide]: handler(CHANNELS.dreamReportDecide, ({ botId, agent, ...input }) => memory().dreamDecide(botId, agent, input)),
     [CHANNELS.memoryShareableSet]: handler(CHANNELS.memoryShareableSet, ({ botId, agent, entryId, shareable }) => memory().setShareable(botId, agent, entryId, shareable)),
+    // Files and pictures (phase G4). Handles in, words out: no path, hash or byte crosses to the page.
+    [CHANNELS.attachChoose]: handler(CHANNELS.attachChoose, ({ scope }, { sink }) => attach().choose(sink, scope)),
+    [CHANNELS.attachPaste]: handler(CHANNELS.attachPaste, ({ scope }, { sink }) => attach().paste(sink, scope)),
+    [CHANNELS.attachDrop]: handler(CHANNELS.attachDrop, ({ scope, paths }, { sink }) => attach().stagePaths(sink, scope, paths)),
+    [CHANNELS.attachRemove]: handler(CHANNELS.attachRemove, async ({ handle }, { sink }) => { attach().remove(sink, handle); return null }),
+    [CHANNELS.attachList]: handler(CHANNELS.attachList, async ({ scope }, { sink }) => attach().list(sink, scope)),
+    [CHANNELS.attachPrivate]: handler(CHANNELS.attachPrivate, async ({ handle, private: value }, { sink }) => attach().setPrivate(sink, handle, value)),
+    [CHANNELS.attachClear]: handler(CHANNELS.attachClear, async ({ scope }, { sink }) => { attach().clear(sink, scope); return null }),
+    [CHANNELS.attachSave]: handler(CHANNELS.attachSave, ({ handle }, { sink }) => attach().save(sink, handle)),
+    [CHANNELS.attachOpen]: handler(CHANNELS.attachOpen, ({ handle }, { sink }) => attach().open(sink, handle)),
+    [CHANNELS.attachRemoveFile]: handler(CHANNELS.attachRemoveFile, ({ handle }, { sink }) => attach().removeFile(sink, handle)),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

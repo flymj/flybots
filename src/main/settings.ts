@@ -45,6 +45,8 @@ export interface Settings {
   a2aSharing?: A2aSharingSettings
   /** The id of the person link that ties this person's accounts on all their engines together (design group-chat G2). Generated once; a name, not a secret. */
   personId?: string
+  /** Remove location and camera data from JPEG and PNG pictures before they are sent. Absent: on. */
+  stripImageMetadata?: boolean
 }
 
 /** The shape the engine accepts for a person id (`[A-Za-z0-9_-]{8,64}`). */
@@ -162,6 +164,7 @@ export function parseSettings(text: string | null): Settings {
   if (proxy !== undefined) out.proxy = proxy
   const a2aSharing = parseA2aSharing(record.a2aSharing)
   if (a2aSharing !== undefined) out.a2aSharing = a2aSharing
+  if (typeof record.stripImageMetadata === "boolean") out.stripImageMetadata = record.stripImageMetadata
   if (typeof record.personId === "string" && PERSON_ID.test(record.personId)) out.personId = record.personId
   return out
 }

@@ -191,11 +191,22 @@ describe("window security is shared", () => {
     for (const channel of [CHANNELS.runsApprove, CHANNELS.botsAdd, CHANNELS.botsRemove, CHANNELS.botsTest, CHANNELS.settingsUpdate]) expect(CHANNEL_SURFACES[channel]).toEqual(["main"])
   })
 
-  test("the quick-ask CSP is the chat window's", () => {
+  test("the CSPs differ in exactly one word: only the chat window may draw pictures, and only from the flybots-blob scheme", () => {
     const html = (file: string): string => readFileSync(join(import.meta.dir, "..", "src", "renderer", file), "utf8")
     const csp = (text: string): string => /Content-Security-Policy" content="([^"]+)"/u.exec(text)![1]!
-    expect(csp(html("quick/index.html"))).toBe(csp(html("index.html")))
-    expect(csp(html("quick/index.html"))).not.toContain("unsafe-")
+    const chat = csp(html("index.html"))
+    expect(chat).toContain("img-src flybots-blob:;")
+    // The quick-ask window's policy is the chat window's with pictures off; the secure window draws nothing either.
+    expect(csp(html("quick/index.html"))).toBe(chat.replace("img-src flybots-blob:", "img-src 'none'"))
+    expect(csp(html("secure/index.html"))).toContain("img-src 'none'")
+    for (const text of [chat, csp(html("quick/index.html")), csp(html("secure/index.html"))]) {
+      expect(text).not.toContain("unsafe-")
+      expect(text).toContain("default-src 'none'")
+      expect(text).toContain("connect-src 'none'")
+      expect(text).not.toMatch(/(?<![-\w])(?:data|blob|https?|file):|\*/u)
+    }
+    // The scheme appears in no other directive of any page.
+    expect(chat.split("flybots-blob").length - 1).toBe(1)
   })
 
   test("quick-ask IPC payloads are validated", () => {

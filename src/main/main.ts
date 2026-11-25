@@ -1,17 +1,21 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
+import { BLOB_SCHEME } from "../shared/attachments.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import type { ProxySettings } from "../shared/model.ts"
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
 import { A2A_PORT, listA2aHostCandidates, prepareA2aIdentity, resolveA2aPort } from "./a2a-connection.ts"
 import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
+import type { AttachmentFiles } from "./attachments.ts"
+import { serveBlob } from "./blob-handles.ts"
+import { createElectronImageCodec } from "./electron-image-codec.ts"
 import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
 import type { BundleFiles } from "./bundles.ts"
 import { bundledChecker } from "./bundled-voxloom.ts"
@@ -32,6 +36,9 @@ import { closeDecision, trayMenuModel, trayTooltip, type TrayAction } from "./tr
 
 // A test or a second profile can point the app at its own user-data directory.
 if (process.env.FLYBOTS_USER_DATA !== undefined && process.env.FLYBOTS_USER_DATA !== "") app.setPath("userData", process.env.FLYBOTS_USER_DATA)
+
+// The image protocol (phase G4): registered before the app is ready, served by `serveBlob` (src/main/blob-handles.ts), allowed only in the chat window's CSP `img-src`.
+protocol.registerSchemesAsPrivileged([{ scheme: BLOB_SCHEME, privileges: { secure: true } }])
 
 // One instance per user: a second launch only brings the first window forward.
 const singleInstance = app.requestSingleInstanceLock()
@@ -175,6 +182,42 @@ const a2aFiles: A2aFiles = makeTransferFiles({
   saveExtensions: ["json"], openExtensions: ["json"], suffix: A2A_FILE_EXTENSION,
 })
 
+/**
+ * Files and pictures (phase G4): the native parts, run here on the user's own action. The page never sees a path: a chosen, dropped or saved path stays in
+ * this process; a pasted picture is read from the clipboard when asked.
+ */
+const attachmentFiles: AttachmentFiles = {
+  async chooseOpen() {
+    const options = { title: "Attach files", buttonLabel: "Attach", properties: ["openFile" as const, "multiSelections" as const] }
+    const parent = dialogParent()
+    const answer = parent === undefined ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(parent, options)
+    return answer.canceled || answer.filePaths.length === 0 ? null : answer.filePaths
+  },
+  async chooseSave(defaultName) {
+    const options = { title: "Save file", buttonLabel: "Save", defaultPath: join(app.getPath("downloads"), defaultName), properties: ["createDirectory" as const, "showOverwriteConfirmation" as const] }
+    const parent = dialogParent()
+    const answer = parent === undefined ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(parent, options)
+    if (answer.canceled || answer.filePath === "") return null
+    // Only a file the dialog showed (and asked about) may be replaced.
+    return { path: answer.filePath, exists: existsSync(answer.filePath) }
+  },
+  async confirmOpen(confirmation) {
+    const parent = dialogParent()
+    const options = { type: "warning" as const, buttons: [confirmation.button, "Cancel"], defaultId: 1, cancelId: 1, title: confirmation.title, message: confirmation.message, detail: confirmation.detail }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
+  openPath: (path) => shell.openPath(path),
+  async clipboardImage() {
+    for (const item of await clipboard.read()) {
+      if (!item.types.includes("image/png")) continue
+      return new Uint8Array(await (await item.getType("image/png")).arrayBuffer())
+    }
+    return null
+  },
+}
+const imageCodec = createElectronImageCodec()
+
 /** Launch at login: macOS through Electron's login item, Linux through an XDG autostart entry for the installed launcher. */
 const autostart = new Autostart({
   platform: process.platform, packaged: app.isPackaged, env: process.env, home: app.getPath("home"), launcher: process.env.FLYBOTS_LAUNCHER,
@@ -261,6 +304,9 @@ const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
   bundleFiles,
   secureFiles,
+  attachmentFiles,
+  imageCodec,
+  attachmentsTempDir: join(app.getPath("temp"), `flybots-open-${process.getuid?.() ?? "user"}`),
   a2aFiles,
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),
@@ -295,8 +341,9 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   sinks.set(contents, sink)
   denyNavigation(contents, openExternal)
   // A closed or reloaded renderer stops the streams it was listening to.
-  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink) } })
-  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink) })
+  // A window that closes or reloads also drops its staged files and every file handle it was given.
+  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.attachments.windowClosed(sink) } })
+  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink); core.attachments.windowClosed(sink) })
   void win.loadFile(page)
   return win
 }
@@ -479,6 +526,10 @@ if (singleInstance) {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
     registerIpc()
+    // `flybots-blob://<handle>`: pictures of a group, by a handle this process minted for the window. Read only, pictures only, nothing that is a path.
+    protocol.handle(BLOB_SCHEME, (request) => serveBlob({ url: request.url, method: request.method }, { handles: core.attachments.handles, cache: core.attachments.cache, fetch: (ref) => core.attachments.fetchBlob(ref) }))
+    core.attachments.cleanupTemp()
+    core.attachments.onProgress((owner, view) => { (owner as GroupSink).send(EVENT_ATTACH_PROGRESS, view as never) })
     core.onStatus((status) => {
       for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(EVENT_STATUS_CHANGED, status)
       refreshTray()
@@ -513,6 +564,8 @@ if (singleInstance) {
     event.preventDefault()
     quitting = true
     shortcuts.dispose()
+    core.attachments.cleanupTemp()
+    imageCodec.dispose()
     void core.stop().finally(() => app.exit(0))
   })
 }

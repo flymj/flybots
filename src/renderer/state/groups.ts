@@ -12,6 +12,7 @@ import { agentKey, GROUP_LIMITS, sameAgent, type GroupWaitKind, type GroupWaitVi
 import type { PinConfirmerView } from "../../shared/group-memory.ts"
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import type { IpcError } from "../../shared/model.ts"
+import type { GroupAttachmentView, StagedView } from "../../shared/attachments.ts"
 
 /**
  * What a group is filed under: its id alone. Groups belong to the person, not to a bot: the same group read through the home and later through a copy
@@ -29,7 +30,7 @@ export type Notice =
   | { type: "settings"; name?: string; routing?: GroupRoutingView; reason?: "agent_added" | "facilitator_removed" }
 
 export type TimelineItem =
-  | { kind: "message"; seq: number; at: number; eventId: string; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string }
+  | { kind: "message"; seq: number; at: number; eventId: string; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string; attachments?: GroupAttachmentView[] }
   | { kind: "outcome"; seq: number; at: number; agent: AgentTarget; outcome: Exclude<GroupTurnOutcome, "replied">; reason?: string; detail?: string }
   /** The logged `turn.waiting`: the turn is parked for its owner. Stays in the log as the line "<Agent> is waiting for you". */
   | { kind: "waiting"; seq: number; at: number; agent: AgentTarget; grantSeq: number; waitKind: GroupWaitKind }
@@ -45,7 +46,7 @@ export interface ActiveTurn { grantSeq: number; agent: AgentTarget; reason?: Gro
 /** The text of a reply being written (it may be empty: "is typing"). One per Agent. */
 export interface LiveText { agent: AgentTarget; grantSeq: number; text: string }
 /** `queued`: the engine took the post into its outbox while the group's home is away; it is delivered when the home returns, and the logged event with the same id replaces this. */
-export interface PendingPost { eventId: string; text: string; mentions: AgentTarget[]; at: number; status: "sending" | "failed" | "queued"; error?: IpcError }
+export interface PendingPost { eventId: string; text: string; mentions: AgentTarget[]; at: number; status: "sending" | "failed" | "queued"; error?: IpcError; /** The staged files that go with it (their handles are sent again on a retry). */ files?: StagedView[] }
 
 export interface GroupTimeline {
   items: TimelineItem[]
@@ -58,6 +59,9 @@ export interface GroupTimeline {
   waits: WaitingTurn[]
   /** What became of each pin the log showed, by pin id (the newest event wins whatever the order they arrived in). */
   pinFates: Record<string, PinFate>
+  /** Attachments removed from the group, by the handle this window holds for them; and the messages (by seq) that lost a file this window holds no handle for. */
+  removedFiles: Record<string, true>
+  removedInMessage: Record<number, true>
   /** Grants whose turn ended: a late seed or live frame must not bring one back. */
   ended: Record<number, true>
   live: LiveText[]
@@ -69,7 +73,7 @@ export interface GroupTimeline {
   loaded: boolean
 }
 
-export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], waits: [], pinFates: {}, ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
+export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], waits: [], pinFates: {}, removedFiles: {}, removedInMessage: {}, ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
 
 /** The limit of the text of one reply being streamed; the logged message replaces it. */
 const LIVE_TEXT_MAX = 64_000
@@ -101,7 +105,7 @@ export const timelineHasEarlier = hasEarlier
 function itemOf(event: GroupEventView): TimelineItem | null {
   const base = { seq: event.seq, at: event.at }
   switch (event.type) {
-    case "message.posted": return { kind: "message", ...base, eventId: event.eventId, author: event.author, text: event.text, mentions: event.mentions, ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }) }
+    case "message.posted": return { kind: "message", ...base, eventId: event.eventId, author: event.author, text: event.text, mentions: event.mentions, ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }), ...(event.attachments === undefined ? {} : { attachments: event.attachments }) }
     case "turn.waiting": return { kind: "waiting", ...base, agent: event.agent, grantSeq: event.grantSeq, waitKind: event.kind }
     case "turn.ended": return event.outcome === "replied" ? null : { kind: "outcome", ...base, agent: event.agent, outcome: event.outcome, ...(event.reason === undefined ? {} : { reason: event.reason }), ...(event.detail === undefined ? {} : { detail: event.detail }) }
     case "group.created": return { kind: "notice", ...base, notice: { type: "created", name: event.name } }
@@ -110,7 +114,7 @@ function itemOf(event: GroupEventView): TimelineItem | null {
     case "member.removed": return { kind: "notice", ...base, notice: { type: "removed", member: event.member } }
     case "settings.changed": return event.name === undefined && event.routing === undefined && event.reason === undefined ? null : { kind: "notice", ...base, notice: { type: "settings", ...(event.name === undefined ? {} : { name: event.name }), ...(event.routing === undefined ? {} : { routing: event.routing }), ...(event.reason === undefined ? {} : { reason: event.reason }) } }
     case "pin.proposed": return { kind: "pin", ...base, pinId: event.pinId, text: event.text, proposer: event.proposer, sources: event.sources }
-    case "pin.added": case "pin.rejected": case "pin.removed": case "turn.granted": case "group.deleted": case "other": return null
+    case "pin.added": case "pin.rejected": case "pin.removed": case "turn.granted": case "group.deleted": case "file.removed": case "other": return null
   }
 }
 
@@ -133,6 +137,7 @@ function fold(tl: GroupTimeline, event: GroupEventView, history: boolean): Group
     const known = next.pinFates[event.pinId]
     if (known === undefined || known.seq < event.seq) next = { ...next, pinFates: { ...next.pinFates, [event.pinId]: { state: event.type === "pin.added" ? "added" : event.type === "pin.rejected" ? "rejected" : "removed", seq: event.seq, at: event.at, by: event.by } } }
   }
+  if (event.type === "file.removed") next = event.handle !== undefined ? { ...next, removedFiles: { ...next.removedFiles, [event.handle]: true } } : { ...next, removedInMessage: { ...next.removedInMessage, [event.messageSeq]: true } }
   if (history) return next
   switch (event.type) {
     case "message.posted":

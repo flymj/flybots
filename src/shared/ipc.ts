@@ -3,6 +3,7 @@
 // pass through the matching `parse*` function here. This module must stay free of Node and DOM APIs (it is bundled
 // into the preload script and the renderer too).
 import { checkAccelerator } from "./accelerator.ts"
+import { ATTACHMENT_HANDLE, ATTACH_LIMITS, ATTACH_SCOPE, FILE_BOUNDS, FILE_RETENTIONS, type GroupFilesPatch, type StageResultView, type StagedView, type UploadProgressView } from "./attachments.ts"
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
 import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSetting, type DreamDecisionInput, GROUP_MEMORY_POLICIES, PROMOTE_SETTINGS, ON_LEAVE_SETTINGS, type DreamDecisionView, type DreamReportView, type ForgetView, type GroupMemoryOverview } from "./group-memory.ts"
@@ -202,6 +203,21 @@ export const CHANNELS = {
   dreamReportGet: "flybots:dream.report.get",
   dreamReportDecide: "flybots:dream.report.decide",
   memoryShareableSet: "flybots:memory.shareable.set",
+  /**
+   * Files and pictures (phase G4; the chat window only, quick ask has none). The page names a file by an opaque handle main minted for its window, never a path or
+   * bytes: `choose` opens the native dialog in main, `paste` reads the clipboard IMAGE when asked, `drop` carries paths the PRELOAD resolved from dropped `File`s
+   * (the page has no way to name a path), `remove`/`private`/`clear` change what is staged, `save`/`open`/`removeFile` act on a file of a group by its handle.
+   */
+  attachChoose: "flybots:attach.choose",
+  attachPaste: "flybots:attach.paste",
+  attachDrop: "flybots:attach.drop",
+  attachRemove: "flybots:attach.remove",
+  attachList: "flybots:attach.list",
+  attachPrivate: "flybots:attach.private",
+  attachClear: "flybots:attach.clear",
+  attachSave: "flybots:attach.save",
+  attachOpen: "flybots:attach.open",
+  attachRemoveFile: "flybots:attach.removeFile",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -225,6 +241,8 @@ export const EVENT_ACCOUNT_CHANGED = "flybots:app.accountChanged"
  * the stream. The payload is `GroupStreamView` (shared/groups.ts) and nothing else. The quick-ask window gets none.
  */
 export const EVENT_GROUP = "flybots:groups.event"
+/** Main to the chat window: how far one staged file's upload is (`UploadProgressView`: a handle and two numbers). */
+export const EVENT_ATTACH_PROGRESS = "flybots:attach.progress"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -234,6 +252,7 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_SECURE_ENDED]: ["main"],
   [EVENT_ACCOUNT_CHANGED]: ["main"],
   [EVENT_GROUP]: ["main"],
+  [EVENT_ATTACH_PROGRESS]: ["main"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -289,6 +308,7 @@ export interface SettingsPatch {
   launchAtLogin?: boolean
   proxy?: ProxySettings
   a2aSharing?: A2aSharingPatch
+  stripImageMetadata?: boolean
 }
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
@@ -298,7 +318,7 @@ export interface Payloads {
   [CHANNELS.agentsList]: { botId: string }
   [CHANNELS.conversationsList]: { botId: string }
   [CHANNELS.conversationsRuns]: { botId: string; conversationId: string }
-  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true }
+  [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true; /** Handles of staged pictures (the chat window only; at most 8). */ images?: string[] }
   [CHANNELS.runsAttach]: { botId: string; runId: string }
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
@@ -408,12 +428,12 @@ export interface Payloads {
   [CHANNELS.groupsGet]: { botId: string; groupId: string }
   [CHANNELS.groupsCreate]: { botId: string; name: string; agents: AgentTarget[]; routing?: GroupRoutingView }
   /** `waitSeconds`: how long a turn that needs you waits (60 to 86,400). */
-  [CHANNELS.groupsUpdate]: { botId: string; groupId: string; name?: string; routing?: GroupRoutingView; waitSeconds?: number }
+  [CHANNELS.groupsUpdate]: { botId: string; groupId: string; name?: string; routing?: GroupRoutingView; waitSeconds?: number; files?: GroupFilesPatch }
   [CHANNELS.groupsDelete]: { botId: string; groupId: string }
   [CHANNELS.groupsMembersAdd]: { botId: string; groupId: string; agents: AgentTarget[] }
   [CHANNELS.groupsMembersRemove]: { botId: string; groupId: string; agent: AgentTarget }
   /** `eventId`: chosen by the page per message; a retry with the same id never posts twice. `mentions`: member Agents addressed besides the `@names` in the text (checked against the current members in the main process). */
-  [CHANNELS.groupsPost]: { botId: string; groupId: string; eventId: string; text: string; mentions?: AgentTarget[]; replyTo?: string }
+  [CHANNELS.groupsPost]: { botId: string; groupId: string; eventId: string; text: string; mentions?: AgentTarget[]; replyTo?: string; /** Handles of staged files (at most 10); the text may then be empty. */ attachments?: string[] }
   /** A page of the log: the events just before `before`, or after `after`, or neither (the newest). At most `GROUP_LIMITS.page` events. */
   [CHANNELS.groupsHistory]: { botId: string; groupId: string; after?: number; before?: number; limit?: number }
   [CHANNELS.groupsRead]: { botId: string; groupId: string; seq: number }
@@ -444,6 +464,16 @@ export interface Payloads {
   [CHANNELS.dreamReportDecide]: { botId: string; agent: AgentTarget } & DreamDecisionInput
   /** `shareable`: null, "groups" or "group:<groupId>"; `entryId` is the memory entry a confirmed candidate carries. */
   [CHANNELS.memoryShareableSet]: { botId: string; agent: AgentTarget; entryId: string; shareable: string | null }
+  [CHANNELS.attachChoose]: { scope: string }
+  [CHANNELS.attachPaste]: { scope: string }
+  [CHANNELS.attachDrop]: { scope: string; paths: string[] }
+  [CHANNELS.attachRemove]: { handle: string }
+  [CHANNELS.attachList]: { scope: string }
+  [CHANNELS.attachPrivate]: { handle: string; private: boolean }
+  [CHANNELS.attachClear]: { scope: string }
+  [CHANNELS.attachSave]: { handle: string }
+  [CHANNELS.attachOpen]: { handle: string }
+  [CHANNELS.attachRemoveFile]: { handle: string }
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -565,6 +595,16 @@ export interface Responses {
   [CHANNELS.dreamReportGet]: DreamReportView | null
   [CHANNELS.dreamReportDecide]: DreamDecisionView
   [CHANNELS.memoryShareableSet]: { entryId: string; shareable: string | null }
+  [CHANNELS.attachChoose]: StageResultView
+  [CHANNELS.attachPaste]: StageResultView
+  [CHANNELS.attachDrop]: StageResultView
+  [CHANNELS.attachRemove]: null
+  [CHANNELS.attachList]: StagedView[]
+  [CHANNELS.attachPrivate]: StagedView
+  [CHANNELS.attachClear]: null
+  [CHANNELS.attachSave]: { status: "saved"; name: string } | { status: "cancelled" }
+  [CHANNELS.attachOpen]: { status: "opened"; name: string } | { status: "cancelled" }
+  [CHANNELS.attachRemoveFile]: { state: "removed" | "pending"; note: string }
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -617,6 +657,9 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Group memory: the chat window's, like the group itself; the quick-ask window never reads or decides what an Agent keeps from groups.
   [CHANNELS.groupsPinsDecide]: MAIN, [CHANNELS.groupsPinsRemove]: MAIN, [CHANNELS.groupsMemoryGet]: MAIN, [CHANNELS.groupsMemorySet]: MAIN, [CHANNELS.groupsMemoryForget]: MAIN,
   [CHANNELS.dreamReportGet]: MAIN, [CHANNELS.dreamReportDecide]: MAIN, [CHANNELS.memoryShareableSet]: MAIN,
+  // Files and pictures: the chat window's. Quick ask never attaches, stages, saves or opens a file.
+  [CHANNELS.attachChoose]: MAIN, [CHANNELS.attachPaste]: MAIN, [CHANNELS.attachDrop]: MAIN, [CHANNELS.attachRemove]: MAIN, [CHANNELS.attachList]: MAIN, [CHANNELS.attachPrivate]: MAIN,
+  [CHANNELS.attachClear]: MAIN, [CHANNELS.attachSave]: MAIN, [CHANNELS.attachOpen]: MAIN, [CHANNELS.attachRemoveFile]: MAIN,
 }
 
 // ---------------------------------------------------------------- validators
@@ -841,11 +884,41 @@ function groupRouting(raw: unknown): GroupRoutingView {
   return { policy }
 }
 /** A message: 1 to 16,000 characters, well formed, no control characters other than tab and line breaks (the engine's own rule). */
-function groupText(value: unknown): string {
-  const body = text(value, "text", GROUP_LIMITS.message)
+function groupText(value: unknown, options: { empty?: boolean } = {}): string {
+  const body = text(value, "text", GROUP_LIMITS.message, options)
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(body) || /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u.test(body)) throw new IpcValidationError("text must not contain control characters")
   return body
+}
+/** A list of opaque attachment handles (staged files or a group's files): each a handle this process minted, no repeats. */
+function handleList(value: unknown, field: string, max: number): string[] {
+  if (!Array.isArray(value) || value.length > max) throw new IpcValidationError(`${field} must be a list of at most ${max} files`)
+  const handles = value.map((item) => pattern(item, field, ATTACHMENT_HANDLE))
+  if (new Set(handles).size !== handles.length) throw new IpcValidationError(`${field} names a file twice`)
+  return handles
+}
+/** A group's file limits, inside the engine's own bounds (the engine checks them again). */
+function filesPatch(raw: unknown): GroupFilesPatch {
+  const r = record(raw, "files", ["maxFileBytes", "quotaBytes", "retention"])
+  const whole = (value: unknown, field: string, min: number, max: number): number => {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) throw new IpcValidationError(`${field} must be a whole number of bytes from ${min} to ${max}`)
+    return value
+  }
+  if (r.maxFileBytes === undefined && r.quotaBytes === undefined && r.retention === undefined) throw new IpcValidationError("files: nothing to change")
+  if (r.retention !== undefined && !(FILE_RETENTIONS as readonly unknown[]).includes(r.retention)) throw new IpcValidationError("retention must be forever, 90d or 30d")
+  return {
+    ...(r.maxFileBytes === undefined ? {} : { maxFileBytes: whole(r.maxFileBytes, "maxFileBytes", FILE_BOUNDS.maxFileMin, FILE_BOUNDS.maxFileMax) }),
+    ...(r.quotaBytes === undefined ? {} : { quotaBytes: whole(r.quotaBytes, "quotaBytes", FILE_BOUNDS.quotaMin, FILE_BOUNDS.quotaMax) }),
+    ...(r.retention === undefined ? {} : { retention: r.retention as GroupFilesPatch["retention"] & string }),
+  }
+}
+const scopeOf = (value: unknown): string => pattern(value, "scope", ATTACH_SCOPE)
+const attachHandle = (value: unknown): string => pattern(value, "handle", ATTACHMENT_HANDLE)
+/** A path the preload resolved from a dropped file: absolute, one line, no NUL. (The page cannot call this channel with its own words: it has no way to name a path.) */
+const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/]|\\\\)[^\u0000-\u001f]*$/u
+function droppedPaths(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > ATTACH_LIMITS.staged) throw new IpcValidationError(`paths must be a list of 1 to ${ATTACH_LIMITS.staged} files`)
+  return value.map((item) => { if (typeof item !== "string" || item.length > LIMITS.path || !ABSOLUTE_PATH.test(item)) throw new IpcValidationError("a dropped file has no usable path"); return item })
 }
 /** The seq of a `turn.granted` event: a whole number from 1. */
 const grantSeq = (value: unknown): number => {
@@ -867,10 +940,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }
   },
   [CHANNELS.runsStart]: (raw) => {
-    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation", "attachClipboard"])
+    const r = record(raw, "runs.start", ["botId", "agent", "input", "conversation", "attachClipboard", "images"])
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
     if (r.attachClipboard !== undefined && r.attachClipboard !== true) throw new IpcValidationError("attachClipboard must be true when present")
+    const images = r.images === undefined ? undefined : handleList(r.images, "images", ATTACH_LIMITS.runImages)
     return {
+      ...(images === undefined || images.length === 0 ? {} : { images }),
       ...(r.attachClipboard === true ? { attachClipboard: true as const } : {}),
       ...(r.management === undefined ? {} : { management: r.management }),
       botId: opaque(r.botId, "botId"),
@@ -944,7 +1019,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.settingsGet]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
-    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing"])
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "stripImageMetadata"])
     const out: SettingsPatch = {}
     if (r.shortcut !== undefined) {
       const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
@@ -954,6 +1029,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (r.voxloomBin !== undefined) out.voxloomBin = pathOrNull(r.voxloomBin, "voxloomBin", { absolute: false })
     if (r.dataDir !== undefined) out.dataDir = pathOrNull(r.dataDir, "dataDir", { absolute: true })
     if (r.launchAtLogin !== undefined) { if (typeof r.launchAtLogin !== "boolean") throw new IpcValidationError("launchAtLogin must be true or false"); out.launchAtLogin = r.launchAtLogin }
+    if (r.stripImageMetadata !== undefined) { if (typeof r.stripImageMetadata !== "boolean") throw new IpcValidationError("stripImageMetadata must be true or false"); out.stripImageMetadata = r.stripImageMetadata }
     if (r.proxy !== undefined) {
       const checked = checkProxySettings(r.proxy)
       if (!checked.ok) throw new IpcValidationError(checked.message)
@@ -1209,10 +1285,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), name: groupName(r.name), agents: agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }) }
   },
   [CHANNELS.groupsUpdate]: (raw) => {
-    const r = record(raw, "groups.update", ["botId", "groupId", "name", "routing", "waitSeconds"])
-    if (r.name === undefined && r.routing === undefined && r.waitSeconds === undefined) throw new IpcValidationError("groups.update: nothing to change")
+    const r = record(raw, "groups.update", ["botId", "groupId", "name", "routing", "waitSeconds", "files"])
+    if (r.name === undefined && r.routing === undefined && r.waitSeconds === undefined && r.files === undefined) throw new IpcValidationError("groups.update: nothing to change")
     if (r.waitSeconds !== undefined && (typeof r.waitSeconds !== "number" || !Number.isSafeInteger(r.waitSeconds) || r.waitSeconds < WAIT_SECONDS.min || r.waitSeconds > WAIT_SECONDS.max)) throw new IpcValidationError(`waitSeconds must be a whole number from ${WAIT_SECONDS.min} to ${WAIT_SECONDS.max}`)
-    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.name === undefined ? {} : { name: groupName(r.name) }), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }), ...(r.waitSeconds === undefined ? {} : { waitSeconds: r.waitSeconds as number }) }
+    return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), ...(r.name === undefined ? {} : { name: groupName(r.name) }), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }), ...(r.waitSeconds === undefined ? {} : { waitSeconds: r.waitSeconds as number }), ...(r.files === undefined ? {} : { files: filesPatch(r.files) }) }
   },
   [CHANNELS.groupsDelete]: (raw) => { const r = record(raw, "groups.delete", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
   [CHANNELS.groupsMembersAdd]: (raw) => {
@@ -1224,9 +1300,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent") }
   },
   [CHANNELS.groupsPost]: (raw) => {
-    const r = record(raw, "groups.post", ["botId", "groupId", "eventId", "text", "mentions", "replyTo"])
+    const r = record(raw, "groups.post", ["botId", "groupId", "eventId", "text", "mentions", "replyTo", "attachments"])
+    const attachments = r.attachments === undefined ? undefined : handleList(r.attachments, "attachments", ATTACH_LIMITS.perMessage)
     return {
-      botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID), text: groupText(r.text),
+      botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID), text: groupText(r.text, { empty: attachments !== undefined && attachments.length > 0 }),
+      ...(attachments === undefined || attachments.length === 0 ? {} : { attachments }),
       ...(r.mentions === undefined ? {} : { mentions: agentRefs(r.mentions, "mentions", GROUP_LIMITS.mentions, 0) }),
       ...(r.replyTo === undefined ? {} : { replyTo: pattern(r.replyTo, "replyTo", GROUP_EVENT_ID) }),
     }
@@ -1300,6 +1378,20 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const shareable = r.shareable === null ? null : r.shareable === "groups" ? "groups" : pattern(r.shareable, "shareable", /^group:[A-Za-z0-9_-]{26}$/u)
     return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), entryId: pattern(r.entryId, "entryId", MEMORY_ID), shareable }
   },
+  [CHANNELS.attachChoose]: (raw) => ({ scope: scopeOf(record(raw, "attach.choose", ["scope"]).scope) }),
+  [CHANNELS.attachPaste]: (raw) => ({ scope: scopeOf(record(raw, "attach.paste", ["scope"]).scope) }),
+  [CHANNELS.attachDrop]: (raw) => { const r = record(raw, "attach.drop", ["scope", "paths"]); return { scope: scopeOf(r.scope), paths: droppedPaths(r.paths) } },
+  [CHANNELS.attachRemove]: (raw) => ({ handle: attachHandle(record(raw, "attach.remove", ["handle"]).handle) }),
+  [CHANNELS.attachList]: (raw) => ({ scope: scopeOf(record(raw, "attach.list", ["scope"]).scope) }),
+  [CHANNELS.attachPrivate]: (raw) => {
+    const r = record(raw, "attach.private", ["handle", "private"])
+    if (typeof r.private !== "boolean") throw new IpcValidationError("private must be true or false")
+    return { handle: attachHandle(r.handle), private: r.private }
+  },
+  [CHANNELS.attachClear]: (raw) => ({ scope: scopeOf(record(raw, "attach.clear", ["scope"]).scope) }),
+  [CHANNELS.attachSave]: (raw) => ({ handle: attachHandle(record(raw, "attach.save", ["handle"]).handle) }),
+  [CHANNELS.attachOpen]: (raw) => ({ handle: attachHandle(record(raw, "attach.open", ["handle"]).handle) }),
+  [CHANNELS.attachRemoveFile]: (raw) => ({ handle: attachHandle(record(raw, "attach.removeFile", ["handle"]).handle) }),
   [CHANNELS.groupsQcaTargets]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.qcaTargets takes no payload"); return undefined },
   [CHANNELS.groupsWaitingGet]: (raw) => { const r = record(raw, "groups.waiting.get", ["botId", "groupId", "agent", "grantSeq"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), agent: agentRefOf(r.agent, "agent"), grantSeq: grantSeq(r.grantSeq) } },
   [CHANNELS.groupsWaitingDecide]: (raw) => {
@@ -1327,7 +1419,7 @@ export interface FlybotsApi {
   conversations(botId: string): Promise<Result<ConversationView[]>>
   conversationRuns(botId: string, conversationId: string): Promise<Result<TurnView[]>>
   /** `attachClipboard` is served to the quick-ask window only: the main process reads the clipboard at send time. */
-  startRun(botId: string, input: { agent: AgentTarget; input: string; conversation: string; attachClipboard?: true; management?: boolean }): Promise<Result<RunStartView>>
+  startRun(botId: string, input: { agent: AgentTarget; input: string; conversation: string; attachClipboard?: true; management?: boolean; images?: string[] }): Promise<Result<RunStartView>>
   getRun(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** Subscribe with `onRun` first, then `attachRun`: the main process replays the run from its first event. */
   attachRun(botId: string, runId: string): Promise<Result<null>>
@@ -1443,11 +1535,11 @@ export interface FlybotsApi {
   withdrawGroupPost(botId: string, groupId: string, eventId: string): Promise<Result<GroupDetailView>>
   getGroup(botId: string, groupId: string): Promise<Result<GroupDetailView>>
   createGroup(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Result<GroupDetailView>>
-  updateGroup(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number }): Promise<Result<GroupDetailView>>
+  updateGroup(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number; files?: GroupFilesPatch }): Promise<Result<GroupDetailView>>
   deleteGroup(botId: string, groupId: string): Promise<Result<null>>
   addGroupAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<Result<GroupDetailView>>
   removeGroupAgent(botId: string, groupId: string, agent: AgentTarget): Promise<Result<GroupDetailView>>
-  postGroupMessage(botId: string, groupId: string, input: { eventId: string; text: string; mentions?: AgentTarget[]; replyTo?: string }): Promise<Result<GroupPostView>>
+  postGroupMessage(botId: string, groupId: string, input: { eventId: string; text: string; mentions?: AgentTarget[]; replyTo?: string; attachments?: string[] }): Promise<Result<GroupPostView>>
   groupHistory(botId: string, groupId: string, page: { after?: number; before?: number; limit?: number }): Promise<Result<GroupHistoryView>>
   readGroup(botId: string, groupId: string, seq: number): Promise<Result<GroupReadView>>
   /** Subscribe with `onGroupEvent` first, then open: the main process replays the newest events (or those after `after`) and goes on live. */
@@ -1467,6 +1559,19 @@ export interface FlybotsApi {
   getDreamReport(botId: string, agent: AgentTarget): Promise<Result<DreamReportView | null>>
   decideDream(botId: string, agent: AgentTarget, input: DreamDecisionInput): Promise<Result<DreamDecisionView>>
   setMemoryShareable(botId: string, agent: AgentTarget, entryId: string, shareable: string | null): Promise<Result<{ entryId: string; shareable: string | null }>>
+  /** Files and pictures (phase G4). `scope`: `group:<groupId>` or `run:<conversationId>`. The page gets handles and words, never paths or bytes. */
+  attachChoose(scope: string): Promise<Result<StageResultView>>
+  attachPaste(scope: string): Promise<Result<StageResultView>>
+  /** The files of a drop event: the preload turns each into a path for the main process; the page never sees one. */
+  attachDrop(scope: string, files: ReadonlyArray<{ readonly name: string }>): Promise<Result<StageResultView>>
+  attachRemove(handle: string): Promise<Result<null>>
+  attachList(scope: string): Promise<Result<StagedView[]>>
+  attachPrivate(handle: string, value: boolean): Promise<Result<StagedView>>
+  attachClear(scope: string): Promise<Result<null>>
+  saveAttachment(handle: string): Promise<Result<Responses[typeof CHANNELS.attachSave]>>
+  openAttachment(handle: string): Promise<Result<Responses[typeof CHANNELS.attachOpen]>>
+  removeAttachment(handle: string): Promise<Result<Responses[typeof CHANNELS.attachRemoveFile]>>
+  onAttachProgress(listener: (progress: UploadProgressView) => void): () => void
   onGroupEvent(listener: (message: GroupStreamView) => void): () => void
   onSecureRequested(listener: () => void): () => void
   onSecureEnded(listener: (ended: SecureEndedView) => void): () => void

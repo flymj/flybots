@@ -289,6 +289,7 @@ export class Attachments {
 
   /** The inline thumbnail: the best WebP that fits 48 KiB and 1,024 px, or null (the image is then sent without one). */
   async thumbnail(bytes: Uint8Array): Promise<Uint8Array | null> {
+    if (bytes.length > 24 * 1024 * 1024) return null // too big to decode just for a preview: the picture goes without one
     for (const attempt of THUMB_ATTEMPTS) {
       try {
         const made = await this.#codec.webp(bytes, attempt)

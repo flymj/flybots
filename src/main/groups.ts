@@ -9,13 +9,16 @@
 //  - nothing else crosses to the page: projected events and a state word. No token, origin, account id of a person or SDK object.
 //
 // A bot that is not a VoxLoom, or whose engine does not offer `groups`, answers `unsupported` with this app's own sentence.
-import { AgentApiError, type AgentBackend, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type GroupAttachmentInput, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { NO_GROUP_MEMORY, PIN_NOT_FOUND, PIN_TOOL_WORDS } from "../shared/group-memory.ts"
 import { GROUP_LIMITS, LEGACY_GROUP_TEXT, NO_GROUPS, NO_LONGER_WAITING, OTHER_COMPUTER, notConnectedText, type GroupPlaceView, type GroupPresenceState, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
 import { EVENT_GROUP, type AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
 import { GroupLinks } from "./group-links.ts"
+import { BlobHandles } from "./blob-handles.ts"
+import { localizeEvent, withSeq } from "./project-files.ts"
+import type { GroupFilesPatch } from "../shared/attachments.ts"
 import { toGroupDetailView, toGroupWaitingView, toGroupEventView, toGroupLiveView, toGroupSummaryView, type Own } from "./project.ts"
 import { memorySettingsIo, SettingsStore } from "./settings.ts"
 /** One window's end of the group event channel (the same object as its run sink: it forwards any message to its page). */
@@ -30,6 +33,8 @@ export interface GroupsOptions {
   /** The engines as the app sees them: a new `generation` (the local key rotates on every engine start) restarts that bot's streams. */
   engines(): readonly EngineProbe[]
   log?: (message: string, error: unknown) => void
+  /** The handles of the files and pictures the windows are shown (per window). Absent: a registry of its own that nothing serves from. */
+  handles?: BlobHandles
   /** Wait after the n-th failure in a row (n from 1). */
   backoffMs?(failures: number): number
   /** Injectable timer: returns its cancel. */
@@ -89,10 +94,14 @@ export class GroupsService {
   readonly #entries = new Map<string, Entry>()
   readonly #places = new Map<string, Placement>()
   readonly #wait = new Set<() => void>()
+  readonly #handles: BlobHandles
+  /** The owner of handles minted for a call that names no window (tests, diagnostics). */
+  readonly #anonymous = {}
   #stopped = false
 
   constructor(options: GroupsOptions) {
     this.#o = options
+    this.#handles = options.handles ?? new BlobHandles()
     this.#links = options.links ?? new GroupLinks({
       registry: options.registry, engines: options.engines, ownAccount: options.ownAccount,
       machines: () => options.engines().filter((engine) => options.registry.has(engine.botId)).map((engine) => ({ botId: engine.botId, name: engine.botId, local: engine.botId === "voxloom" })),
@@ -236,11 +245,11 @@ export class GroupsService {
     return await this.#detail(botId, view)
   }
 
-  async update(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number }): Promise<GroupDetailView> {
+  async update(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number; files?: GroupFilesPatch }): Promise<GroupDetailView> {
     const home = await this.#homeBot(groupId, botId)
     return await this.#detail(home, await this.#call(home, (backend) => backend.updateGroup(groupId, {
       ...(patch.name === undefined ? {} : { name: patch.name.trim() }), ...(patch.routing === undefined ? {} : { routing: patch.routing }),
-      ...(patch.waitSeconds === undefined ? {} : { settings: { waiting: { ownerTimeoutSeconds: patch.waitSeconds } } }),
+      ...(patch.waitSeconds === undefined && patch.files === undefined ? {} : { settings: { ...(patch.waitSeconds === undefined ? {} : { waiting: { ownerTimeoutSeconds: patch.waitSeconds } }), ...(patch.files === undefined ? {} : { files: patch.files }) } }),
     })))
   }
 
@@ -310,7 +319,7 @@ export class GroupsService {
    * Agents it addressed by the refs the member list gave it; they are checked against the group's CURRENT members here, so a stale or invented
    * ref never reaches the engine as a mention.
    */
-  async post(botId: string, groupId: string, input: { eventId: string; text: string; mentions: AgentTarget[]; replyTo?: string }): Promise<GroupPostView> {
+  async post(botId: string, groupId: string, input: { eventId: string; text: string; mentions: AgentTarget[]; replyTo?: string; attachments?: GroupAttachmentInput[] }, owner: object = this.#anonymous): Promise<GroupPostView> {
     const bot = await this.#readBot(groupId, botId)
     const result = await this.#call(bot, async (backend) => {
       if (input.mentions.length > 0) {
@@ -318,13 +327,14 @@ export class GroupsService {
         const members = (group.members ?? []).flatMap((member) => (member.ref.kind === "agent" ? [{ ownerAccountId: member.ref.ownerAccountId, agentId: member.ref.agentId }] : []))
         if (input.mentions.some((mention) => !members.some((member) => sameAgent(member, mention)))) throw new AgentApiError("invalid_request", NOT_MEMBER_TEXT, 0)
       }
-      return await backend.postGroupMessage(groupId, { eventId: input.eventId, text: input.text, ...(input.mentions.length === 0 ? {} : { mentions: input.mentions }), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) })
+      return await backend.postGroupMessage(groupId, { eventId: input.eventId, text: input.text, ...(input.mentions.length === 0 ? {} : { mentions: input.mentions }), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }), ...(input.attachments === undefined || input.attachments.length === 0 ? {} : { attachments: input.attachments }) })
     })
     // A copy of the group that takes the post into its outbox answers it with seq 0 (it has no place in the log yet): the view keeps that.
     const queued = result.pending !== undefined || result.event.seq === 0
     const projected = toGroupEventView(queued ? { ...result.event, seq: 1 } : result.event, this.#own(bot))
     if (projected === null) throw new AgentApiError("internal_error", "The engine answered with a message this app cannot read.", 0)
-    return { event: queued ? { ...projected, seq: 0 } : projected, replayed: result.replayed === true, queued }
+    const shown = localizeEvent(this.#handles, owner, { botId: bot, groupId }, queued ? withSeq(projected, 0) : projected)
+    return { event: shown, replayed: result.replayed === true, queued }
   }
 
   /** Takes back a post that is still waiting for the home (it is in the outbox of the copy it was posted on). */
@@ -355,7 +365,7 @@ export class GroupsService {
    * A bounded page of the log: the events just before `before`, or after `after`, or (neither) the newest ones. The log has no holes, so a
    * page is exactly the seqs between two bounds; it is read from the engine's own event stream, and the stream is closed at the bound.
    */
-  async history(botId: string, groupId: string, input: { after?: number; before?: number; limit?: number }): Promise<GroupHistoryView> {
+  async history(botId: string, groupId: string, input: { after?: number; before?: number; limit?: number }, owner: object = this.#anonymous): Promise<GroupHistoryView> {
     const limit = Math.min(Math.max(input.limit ?? 50, 1), GROUP_LIMITS.page)
     const bot = await this.#readBot(groupId, botId)
     return await this.#call(bot, async (backend) => {
@@ -363,7 +373,7 @@ export class GroupsService {
       let start: number
       let end: number
       if (input.before !== undefined) { end = Math.min(input.before - 1, head); start = Math.max(0, end - limit) } else if (input.after !== undefined) { start = Math.min(input.after, head); end = Math.min(head, start + limit) } else { end = head; start = Math.max(0, head - limit) }
-      const events = end > start ? await this.#collect(backend, bot, groupId, start, end) : []
+      const events = end > start ? await this.#collect(backend, bot, groupId, start, end, owner) : []
       return { events, headSeq: head, hasEarlier: (events[0]?.seq ?? start + 1) > 1 }
     })
   }
@@ -401,6 +411,8 @@ export class GroupsService {
     })
   }
 
+  /** The engine a group is read through now (its home when connected, else a copy): where its files are fetched from and uploaded to. */
+  routeRead(groupId: string, hint: string): Promise<string> { return this.#readBot(groupId, hint) }
   // The routes the memory service (main/group-memory.ts) uses: the same engine routing as the group calls above.
   /** The engine a group's own record is changed on (its home). */
   routeHome(groupId: string, hint?: string): Promise<string> { return this.#homeBot(groupId, hint) }
@@ -612,7 +624,7 @@ export class GroupsService {
   }
 
   /** The logged events with `start < seq <= end`, read from the engine's stream and projected. */
-  async #collect(backend: GroupsBackend, botId: string, groupId: string, start: number, end: number): Promise<GroupEventView[]> {
+  async #collect(backend: GroupsBackend, botId: string, groupId: string, start: number, end: number, owner: object): Promise<GroupEventView[]> {
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), this.#o.historyTimeoutMs ?? 15_000)
     const events: GroupEventView[] = []
@@ -621,7 +633,7 @@ export class GroupsService {
       for await (const frame of backend.groupEvents(groupId, { after: start, signal: abort.signal })) {
         if (!isLogged(frame)) continue
         const view = toGroupEventView(frame, own)
-        if (view !== null && frame.seq > start && frame.seq <= end) events.push(view)
+        if (view !== null && frame.seq > start && frame.seq <= end) events.push(localizeEvent(this.#handles, owner, { botId, groupId }, view))
         if (frame.seq >= end) break
       }
     } catch (error) {
@@ -684,7 +696,11 @@ export class GroupsService {
   }
 
   #send(entry: Entry, message: GroupStreamView): void {
-    for (const sink of [...entry.sinks]) if (!sink.send(EVENT_GROUP, message)) entry.sinks.delete(sink)
+    for (const sink of [...entry.sinks]) {
+      // Each window is shown its own handles for the files of an event.
+      const shown = message.type === "event" ? { ...message, event: localizeEvent(this.#handles, sink, { botId: entry.botId, groupId: entry.groupId }, message.event) } : message
+      if (!sink.send(EVENT_GROUP, shown)) entry.sinks.delete(sink)
+    }
     if (entry.sinks.size === 0) this.#drop(entry)
   }
 

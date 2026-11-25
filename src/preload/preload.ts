@@ -1,9 +1,10 @@
 // Runs in the sandboxed preload context and exposes a small typed API as `window.flybots`. It adds no logic of its own
 // beyond picking channel names: the main process validates everything again, because anything in the renderer can call
 // `ipcRenderer` through this bridge with arbitrary values.
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, parseAccountHint, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, parseAccountHint, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
+import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
 import type { AppStatus, OpenTarget, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
 
 const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> =>
@@ -127,6 +128,32 @@ const api: FlybotsApi = {
   getDreamReport: (botId, agent) => call(CHANNELS.dreamReportGet, { botId, agent }),
   decideDream: (botId, agent, input) => call(CHANNELS.dreamReportDecide, { botId, agent, ...input }),
   setMemoryShareable: (botId, agent, entryId, shareable) => call(CHANNELS.memoryShareableSet, { botId, agent, entryId, shareable }),
+  attachChoose: (scope) => call(CHANNELS.attachChoose, { scope }),
+  attachPaste: (scope) => call(CHANNELS.attachPaste, { scope }),
+  attachDrop(scope, files) {
+    // The one place a path is learnt from the page's world: `getPathForFile` only answers for a real file the user dropped, and the path goes straight to the
+    // main process. The page gets handles back; it cannot make this function name a path of its own.
+    const paths: string[] = []
+    for (const file of files) { try { const path = webUtils.getPathForFile(file as unknown as File); if (path !== "") paths.push(path) } catch { /* not a file of the system */ } }
+    if (paths.length === 0) return Promise.resolve({ ok: false, error: { code: "invalid_request", message: "Flybots could not read those files from the drop. Use Attach… instead." } })
+    return call(CHANNELS.attachDrop, { scope, paths })
+  },
+  attachRemove: (handle) => call(CHANNELS.attachRemove, { handle }),
+  attachList: (scope) => call(CHANNELS.attachList, { scope }),
+  attachPrivate: (handle, value) => call(CHANNELS.attachPrivate, { handle, private: value }),
+  attachClear: (scope) => call(CHANNELS.attachClear, { scope }),
+  saveAttachment: (handle) => call(CHANNELS.attachSave, { handle }),
+  openAttachment: (handle) => call(CHANNELS.attachOpen, { handle }),
+  removeAttachment: (handle) => call(CHANNELS.attachRemoveFile, { handle }),
+  onAttachProgress(listener) {
+    // Only a handle and two whole numbers pass.
+    const wrapped = (_event: IpcRendererEvent, raw: unknown): void => {
+      const r = raw as Partial<UploadProgressView> | null
+      if (typeof r === "object" && r !== null && typeof r.handle === "string" && ATTACHMENT_HANDLE.test(r.handle) && Number.isSafeInteger(r.sent) && Number.isSafeInteger(r.total)) listener({ handle: r.handle, sent: r.sent as number, total: r.total as number })
+    }
+    ipcRenderer.on(EVENT_ATTACH_PROGRESS, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_ATTACH_PROGRESS, wrapped) }
+  },
   onGroupEvent(listener) {
     // Only the projected shape passes; anything else on the channel is dropped.
     const wrapped = (_event: IpcRendererEvent, raw: unknown): void => { const message = parseGroupStreamView(raw); if (message !== null) listener(message) }

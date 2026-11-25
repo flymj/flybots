@@ -3,6 +3,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 // here is what keeps keys, origins and unknown server fields away from the renderer.
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
+import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
@@ -520,7 +521,7 @@ export function toGroupDetailView(raw: GroupView, own: Own, at: GroupRead): Grou
   const waitSeconds = typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds >= WAIT_SECONDS.min && seconds <= WAIT_SECONDS.max ? seconds : WAIT_SECONDS.default
   const queued = (Array.isArray(raw.pending) ? raw.pending : []).slice(0, GROUP_LIMITS.groups).flatMap((post): GroupQueuedPostView[] =>
     typeof post?.eventId === "string" && GROUP_EVENT_ID.test(post.eventId) ? [{ eventId: post.eventId, text: body(post.text, GROUP_LIMITS.message), at: seqOf(post.at) }] : [])
-  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own) }
+  return { ...summary, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own), files: toGroupFilesView(raw) }
 }
 
 const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
@@ -559,7 +560,11 @@ export function toGroupEventView(raw: GroupEvent, own: Own): GroupEventView | nu
     case "message.posted": {
       const mentions = (Array.isArray(b.mentions) ? b.mentions : []).slice(0, GROUP_LIMITS.mentions).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
       const replyTo = typeof b.replyTo === "string" && LOGGED_EVENT_ID.test(b.replyTo) ? b.replyTo : undefined
-      return { ...base, type: "message.posted", author: authorView(raw.author, own), text: body(b.text, GROUP_LIMITS.message), mentions, ...(replyTo === undefined ? {} : { replyTo }) }
+      return withRawFiles({ ...base, type: "message.posted", author: authorView(raw.author, own), text: body(b.text, GROUP_LIMITS.message), mentions, ...(replyTo === undefined ? {} : { replyTo }) }, toRawAttachments(b.attachments))
+    }
+    case "file.removed": {
+      const sha = typeof b.sha256 === "string" && /^[a-f0-9]{64}$/u.test(b.sha256) ? b.sha256 : null
+      return seqOf(b.messageSeq) < 1 || sha === null ? { ...base, type: "other" } : withRemovedSha({ ...base, type: "file.removed", messageSeq: seqOf(b.messageSeq) }, sha)
     }
     case "turn.granted": {
       const agent = agentTarget(b.agent)
