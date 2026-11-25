@@ -461,7 +461,7 @@ the account stream). The process model and the credential rule are unchanged: th
   (`GroupMembersPanel.tsx`) names who is in the group and why, renames, sets the routing, adds and removes your Agents (those that cannot be added
   are listed with the reason) and deletes after a confirmation that says what stays on the engine.
 - **Limits surfaced, not hidden**: one engine and one person (an A2A or imported Agent cannot be added; Qoder cloud Agents cannot be added yet);
-  a turn that needs an approval or a question ends `failed` with `waiting_for_approval` / `waiting_for_input`; no attachments, edit, delete of a
+  a turn that needs an approval or a question ends `failed` with `waiting_for_approval` / `waiting_for_input` (**superseded for engines with SDK 1.4.18: the turn waits for the owner, see "waiting turns in groups" below**); no attachments, edit, delete of a
   message, invitations or presence. Quick ask neither shows nor posts to a group.
 - **Deviations from the design**: (1) unread is the engine's count re-read on a hint, not counted in the main process from `groupSeq` (a sequence
   number would have to cross, or be kept per group in main, for no gain). (2) The engine's event ids for the events it writes itself (a turn's grant
@@ -476,6 +476,39 @@ the account stream). The process model and the credential rule are unchanged: th
   answers in a group, approvals in a group (refused by the engine), two machines, a server over ssh, keyboard behaviour of a system input method
   (only the built-in one was driven), the packaged build. Since the engine (SDK 1.4.17) holds a run admitted while its executor reloads models,
   the integration test asserts the Agent's reply every time (the earlier warm-up fallback is gone).
+
+## Implementation notes (waiting turns in groups)
+
+Engine side (VoxLoom `a7e8ae99`, SDK 1.4.18): a group turn whose run needs its Agent's owner is parked, not failed. The log gets
+`turn.waiting { agent, chainId, grantSeq, kind: "approval" | "input" }` (no run id); the owner-only `GET /groups/:id` carries `waiting: [{ agent,
+grantSeq, runId, kind, sinceSeq }]`; the owner decides through the ordinary run routes (`approve`, `reply`); `turn.ended` follows (replied, failed,
+cancelled, or `failed` / `owner_timeout` after `settings.waiting.ownerTimeoutSeconds`, default 1800, 60 to 86,400). A group run takes no standing approval.
+
+- **The run id stays in main.** `GroupDetailView.waiting` is `[{ agent, grantSeq, kind, sinceSeq }]` (`project.ts#toGroupDetailView`); the page
+  addresses a wait by `{ botId, groupId, agent, grantSeq }`. `GroupsService.waitingGet / waitingDecide / waitingReply` read the group's own `waiting`
+  list again for every call (a stale or invented grant, another Agent's grant or another group is `not_found`: "This Agent is not waiting for you any
+  more"), take the run id from the entry, and call `getRun`, `approve` and `reply`. A question cannot be approved and an approval cannot be replied to
+  (`invalid_request`). The answer is `GroupWaitingView` (`toGroupWaitingView`): the run as `toRunView` projects it (approvals exactly as for an
+  ordinary run, each with its own revision) without run id, conversation, Changes, `standingEligible` / `standingScope` or `placement`.
+- **IPC** (chat window only): `groups.waiting.get { botId, groupId, agent, grantSeq }`, `groups.waiting.decide { ..., approvalId, expectedRevision,
+  decision: "approve" | "reject" }` (no `approve_always`, no `where`: the validator refuses both), `groups.waiting.reply { ..., expectedRevision,
+  message }`, and `groups.update` gains `waitSeconds` (60 to 86,400). The expected revision is the approval's own when it has one, else the run's, as the
+  Agent conversation does it; the engine's CAS refusal comes back with its code and the dock reads the wait again.
+- **Timeline** (`state/groups.ts`): `turn.waiting` is a timeline line ("Builder is waiting for you" / "Reviewer asked you a question"; past tense once
+  the wait is over) and a `waits` entry until `turn.ended` for that grant or the live `turn.typing` / delta frame of the resumed turn (the log shows
+  nothing between the decision and `turn.ended`). The group view's `waiting` list seeds and prunes `waits` (a window that was away); a wait the log
+  showed after the list was read is kept. A parked turn is not drawn as "thinking". `owner_timeout` and the old `waiting_for_*` endings are in words
+  (the latter now says the engine is too old to ask inside a group, instead of "groups do not support this").
+- **Dock** (`GroupWaitingDock.tsx`, `use-group-waiting.ts`, `state/group-waiting.ts`): the same compact `ApprovalCard` and `QuestionCard` as an
+  Agent's conversation, above the composer, one block per waiting turn. `ApprovalCard` gets `noStanding`: "Always allow" is never offered (and the
+  projection carries no offer). After a decision the dock says "Sent. Waiting for <Agent> to carry on..." until the log's `turn.ended`; a refusal
+  keeps its sentence under the card.
+- **Members panel**: "Wait for me up to" (5 minutes, 30 minutes, 2 hours, 24 hours; another value the engine holds is shown as it is).
+- **Verified**: `tests/group-waiting.test.ts` (projection, service against `FakeGroupsBackend.parkTurn`, validators and channel lists, timeline fold,
+  dock state, words), `tests/groups-ui.test.tsx` (dock, timeline lines, members setting, dialog sentence), and `tests/integration-groups.test.ts`
+  against a real `voxloom up` at the vendored commit: a scripted model asks a question, the wait is read and answered through the new calls, the
+  Agent's answer and `turn.ended` follow, no run id appears in anything the window received. **Not verified**: an approval wait against a real engine
+  (the scripted model has no tool that needs one), `owner_timeout` against a real engine (the minimum is a minute), the dock under Electron.
 
 ## Implementation notes (credential file fields, placement of new Agents)
 

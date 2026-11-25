@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
-import { ROUTING_LABELS, type GroupDetailView, type GroupRoutingView } from "../../shared/groups.ts"
+import { ROUTING_LABELS, WAIT_CHOICES, waitWords, type GroupDetailView, type GroupRoutingView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView } from "../../shared/model.ts"
 import { addableRows, atMemberLimit, deleteWarning, youExplanation } from "../state/group-members.ts"
@@ -15,6 +15,8 @@ interface Props {
   /** Each answers the error to show, or null when it worked. */
   onRename(name: string): Promise<string | null>
   onRouting(routing: GroupRoutingView): Promise<string | null>
+  /** How long a turn that needs you (an approval, a question) waits before it ends. */
+  onWaitSeconds(seconds: number): Promise<string | null>
   onAdd(agent: AgentTarget): Promise<string | null>
   onRemove(agent: AgentTarget): Promise<string | null>
   onDelete(): Promise<string | null>
@@ -22,7 +24,7 @@ interface Props {
 }
 
 /** Who is in the group and why, rename, routing, add and remove your Agents, and delete (after a confirmation). */
-export function GroupMembersPanel({ detail, agents, iconOf, onRename, onRouting, onAdd, onRemove, onDelete, onClose }: Props) {
+export function GroupMembersPanel({ detail, agents, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -96,6 +98,15 @@ export function GroupMembersPanel({ detail, agents, iconOf, onRename, onRouting,
           <button disabled={!routingChanged || (policy === "facilitator" && chosen === undefined)} onClick={() => void run(() => onRouting(policy === "facilitator" && chosen !== undefined ? { policy, facilitator: chosen.agent } : { policy: "mention_only" }))}>Save routing</button>
         </fieldset>
       )}
+      <h3 className="card-title">When an Agent needs you</h3>
+      <label className="field group-wait-setting">
+        <span>Wait for me up to</span>
+        <select aria-label="Wait for me up to" value={detail.waitSeconds} disabled={busy} onChange={(event) => void run(() => onWaitSeconds(Number(event.target.value)))}>
+          {!WAIT_CHOICES.some((choice) => choice.seconds === detail.waitSeconds) && <option value={detail.waitSeconds}>{waitWords(detail.waitSeconds)}</option>}
+          {WAIT_CHOICES.map((choice) => <option key={choice.seconds} value={choice.seconds}>{choice.label}</option>)}
+        </select>
+      </label>
+      <p className="muted">A turn that needs your approval or your answer stays open this long. After that it ends and the Agent says so; you can ask again.</p>
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       <div className="group-delete">
         {!confirming ? <button className="danger-quiet" disabled={busy} onClick={() => setConfirming(true)}>Delete group…</button> : (

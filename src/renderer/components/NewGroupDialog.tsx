@@ -75,7 +75,7 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
         </fieldset>
       )}
       {picked.length === 1 && <p className="muted">With one Agent, every message goes to it. Add more Agents later in Members.</p>}
-      <p className="muted">Groups cannot take approvals, questions or attachments yet: a turn that needs one ends with a note.</p>
+      <p className="muted">If an Agent needs your approval or has a question, it waits for you in the group.</p>
       {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
       {working && <p role="status">Creating the group…</p>}
       <div className="choices">

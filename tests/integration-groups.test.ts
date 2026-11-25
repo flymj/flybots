@@ -11,7 +11,7 @@ import { chmodSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createCore } from "../src/main/core.ts"
 import { noDesktop, type DesktopHooks } from "../src/main/desktop.ts"
-import type { GroupDetailView, GroupHistoryView, GroupPostView, GroupReadView, GroupStreamView, GroupSummaryView } from "../src/shared/groups.ts"
+import type { GroupDetailView, GroupHistoryView, GroupPostView, GroupReadView, GroupStreamView, GroupSummaryView, GroupWaitingView } from "../src/shared/groups.ts"
 import { CHANNELS, EVENT_GROUP, type AccountHint } from "../src/shared/ipc.ts"
 import type { ModelAddOutcome, NewAgentOutcome, Result, SecureRequestView } from "../src/shared/model.ts"
 import { cleanup, tempDir, waitFor } from "./helpers.ts"
@@ -143,6 +143,74 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       expect(received.at(-1)).toMatchObject({ type: "state", state: "closed", closed: "deleted" })
       expect(ok<GroupSummaryView[]>(await main(CHANNELS.groupsList, { botId: "voxloom" }))).toEqual([])
       expect(core.groups.open).toEqual([])
+    } finally {
+      model.stop()
+      await core.stop()
+    }
+  }, 240_000)
+
+  test("a turn that asks the owner a question parks: turn.waiting, the wait read and answered through groups.waiting.* (no run id crosses), then the Agent's answer and turn.ended", async () => {
+    const model = startFakeModel({ selfName: "Builder" })
+    const source = extractVoxloomForTest(options)
+    const dir = tempDir()
+    const bin = join(dir, "voxloom")
+    writeFileSync(bin, `#!/bin/sh\nexec ${process.execPath} ${source} "$@"\n`)
+    chmodSync(bin, 0o755)
+    const env = { ...process.env, HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: undefined, FLYBOTS_VOXLOOM_BIN: undefined, FLYBOTS_VOXLOOM_DATA_DIR: undefined }
+    const desktop: DesktopHooks = { ...noDesktop, showSecureInput: () => undefined, closeSecureInput: () => undefined, secureEnded: () => undefined }
+    const core = createCore({ sidecar: { binSetting: bin, dataDir: join(dir, "d"), env, readyTimeoutMs: 60_000 }, appVersion: "test", openExternal: () => undefined, desktop })
+    const received: GroupStreamView[] = []
+    const sink = { send: (channel: string, message: unknown) => { if (channel === EVENT_GROUP) received.push(message as GroupStreamView); return true } }
+    const main = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: sink as never, surface: "main" })
+    const secure = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: { send: () => true }, surface: "secure" })
+    try {
+      await core.start()
+      await waitFor(() => core.keys.login === "ok", 60_000, `login (sidecar ${JSON.stringify(core.sidecar.view)})`)
+      const added = ok<ModelAddOutcome>(await main(CHANNELS.modelsAdd, { botId: "voxloom", values: { providerId: "scripted", label: "Scripted", baseUrl: model.url, models: ["fake-1"] } }))
+      expect(added.status).toBe("awaiting_key")
+      const view = ok<SecureRequestView>(await secure(CHANNELS.secureRequest))
+      expect(ok<{ status: string }>(await secure(CHANNELS.secureSubmit, { requestId: view.requestId, values: { apiKey: KEY } }))).toEqual({ status: "done" })
+      await core.secure.whenIdle()
+      await waitFor(() => core.sidecar.view.ready?.model === "ready", 60_000, "the model to be ready")
+      const builder = ok<NewAgentOutcome>(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "6a0b0000-0000-4000-8000-000000000011", name: "Builder", skills: [] }))
+      if (builder.status !== "done") throw new Error(`Agent was not created: ${builder.status}`)
+      const B = { ownerAccountId: builder.agent.ownerAccountId, agentId: builder.agent.agentId }
+      const gid = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, { botId: "voxloom", name: "Crew", agents: [B] })).groupId
+      ok(await main(CHANNELS.groupsOpen, { botId: "voxloom", groupId: gid }))
+      const kinds = (): string[] => received.flatMap((m) => (m.type === "event" ? [m.event.type] : []))
+      await waitFor(() => received.some((m) => m.type === "state" && m.state === "live"), 20_000, "the opened group")
+      ok(await main(CHANNELS.groupsPost, { botId: "voxloom", groupId: gid, eventId: "fb-integration-0101", text: "@Builder please ask me which environment to deploy to", mentions: [B] }))
+
+      // The log says the turn is parked; it carries no run id.
+      await waitFor(() => kinds().includes("turn.waiting"), 90_000, `turn.waiting (events so far: ${kinds().join(", ")})`)
+      const waitEvent = received.flatMap((m) => (m.type === "event" && m.event.type === "turn.waiting" ? [m.event] : []))[0]!
+      expect(waitEvent).toMatchObject({ type: "turn.waiting", agent: B, kind: "input" })
+      expect(kinds()).not.toContain("turn.ended")
+      // The group's own view lists the wait (without a run id) and the turn is still active.
+      let detail = ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: gid }))
+      for (let i = 0; i < 300 && detail.waiting.length !== 1; i++) { await new Promise((resolve) => setTimeout(resolve, 100)); detail = ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: gid })) }
+      expect(detail.waiting).toEqual([{ agent: B, grantSeq: (waitEvent as { grantSeq: number }).grantSeq, kind: "input", sinceSeq: waitEvent.seq }])
+      expect(detail.activeTurns).toHaveLength(1)
+      // The page reads the wait: the question, as an ordinary run view without its id.
+      const wait = ok<GroupWaitingView>(await main(CHANNELS.groupsWaitingGet, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq }))
+      expect(wait).toMatchObject({ kind: "input", question: "Which environment?", status: "waiting_for_input", approvals: [] })
+      expect(JSON.stringify([wait, detail, received])).not.toMatch(/"runId"|"taskId"/u)
+      // A wait that does not exist is refused in words before any run is touched.
+      expect(await main(CHANNELS.groupsWaitingGet, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq + 1 })).toMatchObject({ ok: false, error: { code: "not_found" } })
+      // An approval decision on a question is refused.
+      expect(await main(CHANNELS.groupsWaitingDecide, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq, approvalId: "x", expectedRevision: wait.revision, decision: "approve" })).toMatchObject({ ok: false, error: { code: "invalid_request" } })
+      // The owner answers; the turn goes on and ends as an ordinary one.
+      ok(await main(CHANNELS.groupsWaitingReply, { botId: "voxloom", groupId: gid, agent: B, grantSeq: detail.waiting[0]!.grantSeq, expectedRevision: wait.revision, message: "staging please" }))
+      await waitFor(() => kinds().includes("turn.ended"), 90_000, `turn.ended (events so far: ${kinds().join(", ")})`)
+      const tail = received.flatMap((m) => (m.type === "event" && m.event.seq >= waitEvent.seq ? [m.event] : []))
+      expect(tail.map((e) => e.type)).toEqual(["turn.waiting", "message.posted", "turn.ended"])
+      expect(tail[1]).toMatchObject({ author: { kind: "agent", agent: B } })
+      expect((tail[1] as { text: string }).text).toContain("staging")
+      expect(tail[2]).toMatchObject({ outcome: "replied", grantSeq: waitEvent.grantSeq })
+      expect(ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: gid })).waiting).toEqual([])
+      expect(await main(CHANNELS.groupsWaitingGet, { botId: "voxloom", groupId: gid, agent: B, grantSeq: waitEvent.grantSeq })).toMatchObject({ ok: false, error: { code: "not_found" } })
+      // The owner's setting reaches the engine and comes back.
+      expect(ok<GroupDetailView>(await main(CHANNELS.groupsUpdate, { botId: "voxloom", groupId: gid, waitSeconds: 300 })).waitSeconds).toBe(300)
     } finally {
       model.stop()
       await core.stop()

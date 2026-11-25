@@ -16,6 +16,18 @@ const toolNamed = (request: Request, name: string): string | undefined => reques
 
 export function startFakeModel(options: { selfName: string; log?: string }): FakeModel {
   const state = { requests: 0 }
+  /** The final delivery of a group turn is a second model call (no tools) that rephrases the checked answer: hand it back as it is, as the engine's own tests do. */
+  const delivery = (request: Request): string | null => {
+    for (const message of request.messages) {
+      const raw = text(message.content)
+      if (!raw.includes("checked_task_answer")) continue
+      try {
+        const task = JSON.parse(raw) as { objective?: string; checked_task_answer?: string }
+        if (task.objective?.includes("a member of the group chat") && typeof task.checked_task_answer === "string") return task.checked_task_answer
+      } catch { /* not a task document */ }
+    }
+    return null
+  }
   const decide = (request: Request): { content: string } | { call: { name: string; args: unknown } } => {
     const last = request.messages.map((m, i) => ({ m, i })).filter(({ m }) => m.role === "user").at(-1)
     const ask = text(last?.m.content)
@@ -71,6 +83,13 @@ export function startFakeModel(options: { selfName: string; log?: string }): Fak
       if (!searched) return { call: { name: toolNamed(request, "search") ?? "search", args: { query: "add a model provider", area: "models" } } }
       return { call: { name: toolNamed(request, "invoke") ?? "invoke", args: { tool: "add_model_provider", args: { providerId: "backup-provider", label: "Backup", baseUrl: "https://backup.example.invalid/v1", apiFormat: "openai", models: ["backup-1"] } } } }
     }
+    // A group turn that needs its owner: the Agent asks a question through the engine's own question tool and goes on with the answer (tests/integration-groups.test.ts).
+    if (/please ask me which environment/u.test(ask)) {
+      const tool = request.tools?.map((t) => t.function.name).find((n) => /ask_user_question/u.test(n))
+      if (tool === undefined) return done(`no ask_user_question tool among: ${(request.tools ?? []).map((t) => t.function.name).join(", ")}`)
+      const called = trail.some((m) => m.tool_calls?.some((c) => c.function.name === tool))
+      return called ? done(`Deployed to ${/staging/u.test(results.join(" ")) ? "staging" : "?"}.`) : { call: { name: tool, args: { prompt: "Which environment?" } } }
+    }
     return done("Understood.")
   }
 
@@ -82,7 +101,8 @@ export function startFakeModel(options: { selfName: string; log?: string }): Fak
       if (options.log !== undefined) appendFileSync(options.log, `${body}\n----\n`)
       const request = JSON.parse(body) as Request
       state.requests += 1
-      const decision = request.tools === undefined || request.tools.length === 0 ? { content: "Understood." } : decide(request)
+      const handed = delivery(request)
+      const decision = handed !== null ? { content: handed } : request.tools === undefined || request.tools.length === 0 ? { content: "Understood." } : decide(request)
       const calls = "call" in decision ? [{ index: 0, id: `call_${state.requests}`, type: "function", function: { name: decision.call.name, arguments: JSON.stringify(decision.call.args) } }] : undefined
       const delta = calls === undefined ? { role: "assistant", content: (decision as { content: string }).content } : { role: "assistant", content: null, tool_calls: calls }
       const finish = calls === undefined ? "stop" : "tool_calls"

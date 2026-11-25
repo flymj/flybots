@@ -6,7 +6,8 @@ import { approvalStandingOffer, placementChoice } from "../state/changes.ts"
 import { PlacementButtons, PlacementLine, StandingScopeLine } from "./ChangeCard.tsx"
 
 interface Props {
-  run: RunViewModel | null
+  /** Only the approvals are read: a group wait passes its own projection (no run id). */
+  run: Pick<RunViewModel, "approvals"> | null
   busy: boolean
   /** Fetches the run's current view (the list of pending approvals). Called once when the card appears. */
   onNeedView(): void
@@ -15,6 +16,8 @@ interface Props {
   agentName?: string | undefined
   /** In the dock above the composer: one line and the buttons per approval, the rest behind "Details". */
   compact?: boolean
+  /** Never offer "Always allow": standing approvals do not apply to a group turn. */
+  noStanding?: boolean
 }
 
 const LEVEL: Record<"write" | "high", string> = { write: "Changes data", high: "High impact" }
@@ -53,7 +56,7 @@ function headline(item: ApprovalView): string {
   return item.effect ?? "An approval"
 }
 
-export function ApprovalCard({ run, busy, onNeedView, onDecide, compact = false, agentName }: Props) {
+export function ApprovalCard({ run, busy, onNeedView, onDecide, compact = false, agentName, noStanding = false }: Props) {
   // Approvals an older server refused to take here (`confirmation_required`) need a newer VoxLoom (`voxloom update`).
   const [refused, setRefused] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => { onNeedView() }, [])
@@ -66,7 +69,7 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide, compact = false,
       <div className="ask approval" role="group" aria-label="Approval needed">
         {decidable.map((item) => {
           const choice = placementChoice(item.placement)
-          const standing = choice === null ? approvalStandingOffer(item) : null
+          const standing = choice === null && !noStanding ? approvalStandingOffer(item) : null
           const more = item.effect !== undefined || item.detail !== undefined || standing !== null
           return (
             <div className="approval-item" key={item.approvalId}>
@@ -107,7 +110,7 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide, compact = false,
       <p className="card-title">The Agent needs your approval</p>
       {decidable.map((item) => {
         const choice = placementChoice(item.placement)
-        const standing = choice === null ? approvalStandingOffer(item) : null
+        const standing = choice === null && !noStanding ? approvalStandingOffer(item) : null
         return (
           <div className="approval-item" key={item.approvalId}>
             {item.target !== undefined && <p className="card-text">{item.target}</p>}

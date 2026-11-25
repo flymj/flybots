@@ -130,9 +130,10 @@ describe("optimistic posts", () => {
 
 describe("words", () => {
   const nameOf = (agent: { agentId: string }): string => (agent.agentId === "a1" ? "Builder" : "Reviewer")
-  test("outcomes name the Agent and the reason; approvals and questions say they are not supported in groups yet", () => {
-    expect(turnOutcomeText("Builder", "failed", "waiting_for_approval")).toBe("Builder needs your approval, which groups do not support yet — ask it in its own conversation.")
-    expect(turnOutcomeText("Builder", "failed", "waiting_for_input")).toContain("has a question for you, which groups do not support yet")
+  test("outcomes name the Agent and the reason; an old engine's approval and question endings point at updating, not at a limit of groups", () => {
+    expect(turnOutcomeText("Builder", "failed", "waiting_for_approval")).toBe("Builder needed your approval, and this VoxLoom cannot ask for it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation.")
+    expect(turnOutcomeText("Builder", "failed", "waiting_for_input")).toContain("had a question for you, and this VoxLoom cannot ask it inside a group")
+    expect(turnOutcomeText("Builder", "failed", "waiting_for_approval")).not.toContain("do not support")
     expect(turnOutcomeText("Builder", "silent")).toBe("Builder had nothing to add.")
     expect(turnOutcomeText("Builder", "cancelled")).toBe("Builder's turn was cancelled.")
     expect(turnOutcomeText("Builder", "unavailable", "executor_unavailable")).toContain("model is not ready")
@@ -160,7 +161,7 @@ const members: GroupMemberView[] = [
   { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
   { kind: "agent", agent: A2, name: "Code Reviewer", handle: "Code Reviewer", role: "member" },
 ]
-const detail = (groupId = G): GroupDetailView => ({ ...summary(groupId), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, members, activeTurns: [] })
+const detail = (groupId = G): GroupDetailView => ({ ...summary(groupId), chain: { maxRuns: 12, maxRunsPerAgent: 3 }, waitSeconds: 1800, members, activeTurns: [], waiting: [] })
 const bot = (id: string, groups: boolean): BotView => ({ id, kind: "voxloom", name: id, removable: false, hasKey: false, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true, ...(groups ? { groups: true } : {}) } })
 const run = (state: AppState, ...actions: AppAction[]): AppState => actions.reduce(appReducer, state)
 const base = run(initialState, { type: "bots", bots: [bot("voxloom", true), bot("srv", true)] }, { type: "groups", action: { type: "list", botId: "voxloom", rows: [summary(G), summary("G0000000000000000000000002", { unread: 0 })] } })

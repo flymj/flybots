@@ -9,12 +9,12 @@
 //  - nothing else crosses to the page: projected events and a state word. No token, origin, account id of a person or SDK object.
 //
 // A bot that is not a VoxLoom, or whose engine does not offer `groups`, answers `unsupported` with this app's own sentence.
-import { AgentApiError, type AgentBackend, type GroupEvent, type GroupStreamMessage, type GroupView } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { GROUP_LIMITS, NO_GROUPS, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
+import { AgentApiError, type AgentBackend, type GroupEvent, type GroupStreamMessage, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { GROUP_LIMITS, NO_GROUPS, NO_LONGER_WAITING, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
 import { EVENT_GROUP, type AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
-import { toGroupDetailView, toGroupEventView, toGroupLiveView, toGroupSummaryView } from "./project.ts"
+import { toGroupDetailView, toGroupWaitingView, toGroupEventView, toGroupLiveView, toGroupSummaryView } from "./project.ts"
 /** One window's end of the group event channel (the same object as its run sink: it forwards any message to its page). */
 export interface GroupSink { send(channel: string, message: GroupStreamView): boolean }
 
@@ -83,8 +83,59 @@ export class GroupsService {
     return this.#detail(botId, await this.#call(botId, (backend) => backend.createGroup({ name: input.name.trim(), agents: input.agents, ...(input.routing === undefined ? {} : { routing: input.routing }) })))
   }
 
-  async update(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView }): Promise<GroupDetailView> {
-    return this.#detail(botId, await this.#call(botId, (backend) => backend.updateGroup(groupId, { ...(patch.name === undefined ? {} : { name: patch.name.trim() }), ...(patch.routing === undefined ? {} : { routing: patch.routing }) })))
+  async update(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number }): Promise<GroupDetailView> {
+    return this.#detail(botId, await this.#call(botId, (backend) => backend.updateGroup(groupId, {
+      ...(patch.name === undefined ? {} : { name: patch.name.trim() }), ...(patch.routing === undefined ? {} : { routing: patch.routing }),
+      ...(patch.waitSeconds === undefined ? {} : { settings: { waiting: { ownerTimeoutSeconds: patch.waitSeconds } } }),
+    })))
+  }
+
+  // ---------------------------------------------------------------- turns waiting for the owner
+
+  /**
+   * The run of a turn parked for its owner, as an ordinary run view without its id. The page names `{ groupId, agent, grantSeq }`; the run
+   * id comes from the group's own `waiting` list (owner-scoped) and stays here. A turn that no longer waits is `not_found`, in words.
+   */
+  async waitingGet(botId: string, groupId: string, agent: AgentTarget, grantSeq: number): Promise<GroupWaitingView> {
+    return await this.#call(botId, async (backend) => {
+      const wait = await this.#waitOf(backend, groupId, agent, grantSeq)
+      return await this.#waitingView(botId, wait, await backend.getRun(wait.runId))
+    })
+  }
+
+  /** Decides one approval of a waiting turn through the ordinary run door (`approve`). Only approve or reject: a group run takes no standing approval. */
+  async waitingDecide(botId: string, groupId: string, agent: AgentTarget, grantSeq: number, input: { approvalId: string; expectedRevision: number; decision: "approve" | "reject" }): Promise<GroupWaitingView> {
+    return await this.#call(botId, async (backend) => {
+      const wait = await this.#waitOf(backend, groupId, agent, grantSeq)
+      if (wait.kind !== "approval") throw new AgentApiError("invalid_request", NOT_WAITING_APPROVAL, 0)
+      const run = await backend.approve(wait.runId, input.approvalId, { expectedRevision: input.expectedRevision, decision: input.decision })
+      return await this.#waitingView(botId, wait, run)
+    })
+  }
+
+  /** Answers the question of a waiting turn (`reply`). */
+  async waitingReply(botId: string, groupId: string, agent: AgentTarget, grantSeq: number, input: { expectedRevision: number; message: string }): Promise<GroupWaitingView> {
+    return await this.#call(botId, async (backend) => {
+      const wait = await this.#waitOf(backend, groupId, agent, grantSeq)
+      if (wait.kind !== "input") throw new AgentApiError("invalid_request", NOT_WAITING_QUESTION, 0)
+      const run = await backend.reply(wait.runId, { expectedRevision: input.expectedRevision, message: input.message })
+      return await this.#waitingView(botId, wait, run)
+    })
+  }
+
+  /** The group's current waiting entry for the turn the page names, with its run id (which never leaves here). */
+  async #waitOf(backend: GroupsBackend, groupId: string, agent: AgentTarget, grantSeq: number): Promise<{ agent: AgentTarget; grantSeq: number; kind: GroupWaitKind; runId: string }> {
+    const group = await backend.getGroup(groupId)
+    for (const entry of group.waiting ?? []) {
+      if (entry.grantSeq !== grantSeq || entry.agent.ownerAccountId !== agent.ownerAccountId || entry.agent.agentId !== agent.agentId) continue
+      if (typeof entry.runId !== "string" || entry.runId === "" || (entry.kind !== "approval" && entry.kind !== "input")) break
+      return { agent: { ownerAccountId: entry.agent.ownerAccountId, agentId: entry.agent.agentId }, grantSeq: entry.grantSeq, kind: entry.kind, runId: entry.runId }
+    }
+    throw new AgentApiError("not_found", NO_LONGER_WAITING, 404)
+  }
+
+  async #waitingView(botId: string, wait: { agent: AgentTarget; grantSeq: number; kind: GroupWaitKind }, run: RunView): Promise<GroupWaitingView> {
+    return toGroupWaitingView(run, wait, await this.#o.registry.features(botId))
   }
 
   async delete(botId: string, groupId: string): Promise<void> {

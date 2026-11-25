@@ -806,6 +806,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.groupsRead]: handler(CHANNELS.groupsRead, ({ botId, groupId, seq }) => groups().read(botId, groupId, seq)),
     [CHANNELS.groupsOpen]: handler(CHANNELS.groupsOpen, async ({ botId, groupId, after }, { sink }) => { await groups().openGroup(botId, groupId, groupSinkOf(sink), after); return null }),
     [CHANNELS.groupsClose]: handler(CHANNELS.groupsClose, async ({ botId, groupId }, { sink }) => { groups().closeGroup(botId, groupId, groupSinkOf(sink)); return null }),
+    // A turn parked for its owner: the page names the wait; main maps it to the run (the run id never crosses) and checks it still waits.
+    [CHANNELS.groupsWaitingGet]: handler(CHANNELS.groupsWaitingGet, ({ botId, groupId, agent, grantSeq }) => groups().waitingGet(botId, groupId, agent, grantSeq)),
+    [CHANNELS.groupsWaitingDecide]: handler(CHANNELS.groupsWaitingDecide, ({ botId, groupId, agent, grantSeq, ...decision }) => groups().waitingDecide(botId, groupId, agent, grantSeq, decision)),
+    [CHANNELS.groupsWaitingReply]: handler(CHANNELS.groupsWaitingReply, ({ botId, groupId, agent, grantSeq, ...reply }) => groups().waitingReply(botId, groupId, agent, grantSeq, reply)),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
       if (!registry.has(target.botId)) throw new AgentApiError("not_found", "No such bot.", 404)
       desktop.openInFlybots(target)

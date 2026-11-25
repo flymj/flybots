@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
-import { turnOutcomeText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
+import { engineWords } from "../../shared/engine-words.ts"
+import { turnDetailText, turnOutcomeText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { activityOf, agentNamer, noticeText, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
@@ -59,7 +60,12 @@ export function GroupTimeline({ timeline, detail, iconOf, actions }: Props) {
           if (item.kind === "notice") return <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf)}</p>
           if (item.kind === "outcome") {
             const text = turnOutcomeText(nameOf(item.agent), item.outcome, item.reason)
-            return text === null ? null : <p key={item.seq} className={`group-outcome ${item.outcome}`} role="status" data-outcome={item.outcome}>{text}</p>
+            const detail = turnDetailText(item.detail)
+            return text === null ? null : <p key={item.seq} className={`group-outcome ${item.outcome}`} role="status" data-outcome={item.outcome}>{engineWords(text)}{detail !== null && <> <q className="group-detail">{detail}</q></>}</p>
+          }
+          if (item.kind === "waiting") {
+            const active = timeline.waits.some((wait) => wait.grantSeq === item.grantSeq)
+            return <p key={item.seq} className={`group-outcome group-waiting ${active ? "active" : "past"}`} role="status" data-waiting={item.waitKind}>{waitingText(nameOf(item.agent), item.waitKind, active)}</p>
           }
           const who = author(item.author)
           if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}><div className="bubble user">{item.text}</div></article>
