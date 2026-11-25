@@ -34,7 +34,7 @@ export interface MachineNoteInput {
   others: ReadonlyArray<{ name: string; connected: boolean }>
 }
 
-const plain = (name: string): string => name.replace(/[\u0000-\u001f\u007f`]/gu, " ").trim().slice(0, 80)
+export const plain = (name: string): string => name.replace(/[\u0000-\u001f\u007f`]/gu, " ").trim().slice(0, 80)
 
 /**
  * Which machines the app runs bots on, and the one honest way to get an Agent onto another machine. VoxLoom's create tools

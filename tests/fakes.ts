@@ -116,10 +116,14 @@ export class FakeChangesBackend extends FakeBackend {
   }
   /** The `fields` a decision carried, per call: what a test of the secure-input path asserts on (and what the canary test must never find elsewhere). */
   decidedFields: Array<Record<string, string> | undefined> = []
-  async decideChange(id: string, input: { decision: "approve" | "reject"; digest: string; fields?: Record<string, string> }): Promise<ChangeInfo> {
-    this.calls.push("decideChange"); this.fail("decideChange"); this.decisions.push({ id, decision: input.decision, digest: input.digest }); this.decidedFields.push(input.fields)
+  /** The `placement` each decision carried, per call (`agentPlacement`). */
+  decidedPlacements: Array<"here" | undefined> = []
+  async decideChange(id: string, input: { decision: "approve" | "reject"; digest: string; fields?: Record<string, string>; placement?: "here" }): Promise<ChangeInfo> {
+    this.calls.push("decideChange"); this.fail("decideChange"); this.decisions.push({ id, decision: input.decision, digest: input.digest }); this.decidedFields.push(input.fields); this.decidedPlacements.push(input.placement)
     const change = await this.getChange(id)
     if (input.digest !== change.digest) throw new AgentApiError("confirmation_mismatch", "The Change is not what you were shown.", 409)
+    // The engine never creates a placed Agent on the engine it was proposed on unless the decision says `placement: "here"`.
+    if (change.placement !== undefined && input.decision === "approve" && input.placement !== "here") throw new AgentApiError("placement_elsewhere", "This Agent was proposed for another machine.", 409)
     const next = { ...change, state: input.decision === "approve" ? "applied" as const : "rejected" as const, undoable: input.decision === "approve", outcome: input.decision === "approve" ? "Applied." : "Rejected." }
     this.changes.set(id, next)
     return next

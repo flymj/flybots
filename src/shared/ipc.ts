@@ -264,7 +264,8 @@ export interface Payloads {
   [CHANNELS.runsGet]: { botId: string; runId: string }
   [CHANNELS.runsReply]: { botId: string; runId: string; expectedRevision: number; message: string }
   [CHANNELS.runsSteer]: { botId: string; runId: string; inputId: string; message: string }
-  [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: ApprovalDecision }
+  /** `where` (only with `approve`, only for an Agent's proposal to create an Agent on a named machine): `there` creates it on that machine and rejects the proposal here; `here` creates it on the machine it was proposed on. */
+  [CHANNELS.runsApprove]: { botId: string; runId: string; approvalId: string; expectedRevision: number; decision: ApprovalDecision; where?: PlaceChoice }
   [CHANNELS.runsCancel]: { botId: string; runId: string }
   /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
@@ -309,7 +310,8 @@ export interface Payloads {
   [CHANNELS.bundlesImportCancel]: { handle: string }
   [CHANNELS.changesList]: { botId: string; state?: ChangeStateName }
   [CHANNELS.changesGet]: { botId: string; changeId: string }
-  [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: ApprovalDecision; digest: string }
+  /** `where`: see runs.approve. Only with `approve`. */
+  [CHANNELS.changesDecide]: { botId: string; changeId: string; decision: ApprovalDecision; digest: string; where?: PlaceChoice }
   [CHANNELS.changesUndo]: { botId: string; changeId: string }
   /** Standing approvals (design D5). The page names a bot and an approval id, never a control tool; main forwards to VoxLoom. */
   [CHANNELS.standingList]: { botId: string }
@@ -701,6 +703,15 @@ function secretValues(raw: unknown): Record<string, string> {
   return out
 }
 
+/** Where a placed Agent is created when the owner decides: on the other machine, or on the one the proposal lives on. Only an `approve` carries it. */
+export type PlaceChoice = "there" | "here"
+function placeChoice(raw: unknown, decision: string): PlaceChoice | undefined {
+  if (raw === undefined) return undefined
+  if (raw !== "there" && raw !== "here") throw new IpcValidationError("where must be there or here")
+  if (decision !== "approve") throw new IpcValidationError("where can only go with approve")
+  return raw
+}
+
 /** `{ requestId, field }` of a file field: the name must be a `file:` field name. */
 function fileField(raw: unknown, what: string): { requestId: string; field: string } {
   const r = record(raw, what, ["requestId", "field"])
@@ -785,9 +796,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), expectedRevision: revision(r.expectedRevision), message: text(r.message, "message", LIMITS.reply) }
   },
   [CHANNELS.runsApprove]: (raw) => {
-    const r = record(raw, "runs.approve", ["botId", "runId", "approvalId", "expectedRevision", "decision"])
+    const r = record(raw, "runs.approve", ["botId", "runId", "approvalId", "expectedRevision", "decision", "where"])
     if (r.decision !== "approve" && r.decision !== "reject" && r.decision !== "approve_always") throw new IpcValidationError("decision must be approve, reject or approve_always")
-    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), approvalId: opaque(r.approvalId, "approvalId"), expectedRevision: revision(r.expectedRevision), decision: r.decision }
+    const where = placeChoice(r.where, r.decision)
+    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), approvalId: opaque(r.approvalId, "approvalId"), expectedRevision: revision(r.expectedRevision), decision: r.decision, ...(where === undefined ? {} : { where }) }
   },
   [CHANNELS.runsCancel]: (raw) => { const r = record(raw, "runs.cancel", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
   [CHANNELS.runsActivity]: (raw) => {
@@ -960,9 +972,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.changesGet]: (raw) => { const r = record(raw, "changes.get", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.changesDecide]: (raw) => {
-    const r = record(raw, "changes.decide", ["botId", "changeId", "decision", "digest"])
+    const r = record(raw, "changes.decide", ["botId", "changeId", "decision", "digest", "where"])
     if (r.decision !== "approve" && r.decision !== "reject" && r.decision !== "approve_always") throw new IpcValidationError("decision must be approve, reject or approve_always")
-    return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId"), decision: r.decision, digest: pattern(r.digest, "digest", CHANGE_DIGEST) }
+    const where = placeChoice(r.where, r.decision)
+    return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId"), decision: r.decision, digest: pattern(r.digest, "digest", CHANGE_DIGEST), ...(where === undefined ? {} : { where }) }
   },
   [CHANNELS.changesUndo]: (raw) => { const r = record(raw, "changes.undo", ["botId", "changeId"]); return { botId: opaque(r.botId, "botId"), changeId: opaque(r.changeId, "changeId") } },
   [CHANNELS.standingList]: (raw) => { const r = record(raw, "standing.list", ["botId"]); return { botId: opaque(r.botId, "botId") } },
@@ -1160,7 +1173,7 @@ export interface FlybotsApi {
   attachRun(botId: string, runId: string): Promise<Result<null>>
   reply(botId: string, runId: string, input: { expectedRevision: number; message: string }): Promise<Result<RunViewModel>>
   steer(botId: string, runId: string, input: { inputId: string; message: string }): Promise<Result<Responses[typeof CHANNELS.runsSteer]>>
-  approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: ApprovalDecision }): Promise<Result<RunViewModel>>
+  approve(botId: string, runId: string, approvalId: string, input: { expectedRevision: number; decision: ApprovalDecision; where?: PlaceChoice }): Promise<Result<RunViewModel>>
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
@@ -1211,7 +1224,7 @@ export interface FlybotsApi {
   changes(botId: string, state?: ChangeStateName): Promise<Result<ChangeView[]>>
   change(botId: string, changeId: string): Promise<Result<ChangeView>>
   /** `digest` is the one the card showed; the server refuses a decision on anything else (the outcome then carries the current Change). `approve_always` also asks for a standing approval of the shown scope (design D5). */
-  decideChange(botId: string, changeId: string, input: { decision: ApprovalDecision; digest: string }): Promise<Result<ChangeActionOutcome>>
+  decideChange(botId: string, changeId: string, input: { decision: ApprovalDecision; digest: string; where?: PlaceChoice }): Promise<Result<ChangeActionOutcome>>
   undoChange(botId: string, changeId: string): Promise<Result<ChangeActionOutcome>>
   /** Standing approvals of a VoxLoom bot (design D5): listed, revoked and given an expiry in Settings. The page never names a control tool. */
   listStandingApprovals(botId: string): Promise<Result<StandingListOutcome>>

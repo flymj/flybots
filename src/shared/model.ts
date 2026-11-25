@@ -276,6 +276,8 @@ export interface ApprovalView {
   /** The server marked this kind standing-eligible (design D5); the scope says exactly what "always" would cover. Absent: no standing offer. */
   standingEligible?: true
   standingScope?: StandingScopeView
+  /** An Agent's own proposal to create an Agent on a named machine (`agentPlacement`): see PlacementView. */
+  placement?: PlacementView
 }
 
 // ---------------------------------------------------------------- standing approvals (design D5)
@@ -384,11 +386,34 @@ export interface ChangeView {
   /** The server marked this kind standing-eligible (design D5); the scope says exactly what "always" would cover. Absent: no standing offer. */
   standingEligible?: true
   standingScope?: StandingScopeView
+  /** A proposal to create an Agent on a named machine (`agentPlacement`), resolved in the main process: see PlacementView. Absent: the Change names no machine. */
+  placement?: PlacementView
+}
+
+/**
+ * The machine a proposed new Agent is meant for. `name` is what the proposer wrote (data: one line, at most 80 characters).
+ * `target` is decided in the main process from the machines Flybots runs bots on (this computer is "desktop"; a server is named as the
+ * user named it; case does not matter): `here` is the machine the proposal already lives on, `{ botId, name }` another machine Flybots knows
+ * (`name` is the user's name for it), `unknown` a name no machine of Flybots has.
+ */
+export interface PlacementView { name: string; target: "here" | { botId: string; name: string } | "unknown" }
+
+/** An Agent created on another machine for a placed proposal, and what became of the proposal on the engine it was made on. */
+export interface PlacedView {
+  /** The bot (machine) the Agent now lives on, and its name for the user. */
+  botId: string
+  machine: string
+  agent: NewAgentRef
+  /** The proposal on the proposing engine was rejected (the Agent exists only there). False: the Agent exists, the rejection failed; `message` says what to do. */
+  rejected: boolean
+  message?: string
 }
 
 /** What a decision or an undo did. `refreshed`: the server refused it because the Change had moved on; here is its current state, nothing was applied. */
 export type ChangeActionOutcome =
   | { status: "done"; change: ChangeView; /** Present only for `approve_always`: what creating the standing rule did. */ standing?: StandingSetOutcome }
+  /** "Create on <machine>": the Agent was created on the other machine and the proposal here was rejected (see PlacedView). `change` is the proposal as it stands now. */
+  | { status: "placed"; placed: PlacedView; change: ChangeView }
   | { status: "refreshed"; reason: "confirmation_mismatch" | "revision_conflict"; change: ChangeView }
 
 // ---------------------------------------------------------------- management
@@ -414,6 +439,8 @@ export interface RunViewModel {
   completedAt?: number
   /** Present after an `approve_always` decision: what creating the standing rule did (design D5). */
   standing?: StandingSetOutcome
+  /** Present after "Create on <machine>" decided an approval: where the Agent was created (see PlacedView). */
+  placed?: PlacedView
 }
 
 /** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */

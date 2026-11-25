@@ -7,6 +7,7 @@ import { describeFailure } from "../state/failure.ts"
 import { engineKind } from "../../shared/engine-words.ts"
 import { useNow } from "../hooks/use-now.ts"
 import { entryFor, cardKind, needsAnswer, standingCreatedText, standingFailedText, type ChangesState } from "../state/changes.ts"
+import type { PlaceChoice } from "../../shared/ipc.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, ChangeTrace, type ChangeCardActions } from "./ChangeCard.tsx"
 import { Markdown } from "./Markdown.tsx"
@@ -19,7 +20,7 @@ import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-group
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
   loadApprovals(turn: Turn): void
-  decide(turn: Turn, approvalId: string, decision: ApprovalDecision): Promise<{ consoleOnly: boolean }>
+  decide(turn: Turn, approvalId: string, decision: ApprovalDecision, where?: PlaceChoice): Promise<{ consoleOnly: boolean }>
   reload(): void
   openInFlybots(): void
 }
@@ -157,7 +158,7 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
       )}
       {turn.status === "waiting_approval" && approvals === "decide" && asks === "inline" && (
         <ApprovalCard run={turn.run} busy={busy}
-          onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision) => actions.decide(turn, id, decision)} />
+          onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision, where) => actions.decide(turn, id, decision, where)} agentName={agentName ?? undefined} />
       )}
       {/* What an approve_always decision did beyond this one approval (design D5): said plainly, with the way out. */}
       {turn.run?.standing !== undefined && (turn.run.standing.status === "created"

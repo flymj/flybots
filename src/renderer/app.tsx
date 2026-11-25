@@ -188,9 +188,7 @@ export function App() {
   })
 
   // ---- New Agent: the Agent appears in the rail at once and its long-term conversation opens in setup mode
-  const newAgent = useNewAgent({
-    dataDir: status?.dataDir ?? null,
-    onCreated: (created: NewAgentRef, createdBotId: string) => {
+  const openCreatedAgent = (created: NewAgentRef, createdBotId: string): void => {
       void (async () => {
         const id = agentThreadId(created, createdBotId)
         loaded.current.add(id) // a new Agent's conversation has no history to load
@@ -203,8 +201,8 @@ export function App() {
         dispatch({ type: "show_view", view: "chat" })
         dispatch({ type: "select_agent", ref: created.ref })
       })()
-    },
-  })
+  }
+  const newAgent = useNewAgent({ dataDir: status?.dataDir ?? null, onCreated: openCreatedAgent })
 
   const agent = selectedAgent(state)
   // ---- the Agent's model in the conversation header: the owner's own VoxLoom Agents, on a server that lists models
@@ -279,6 +277,8 @@ export function App() {
   const canEnterSecrets = changesSupported && bot?.capabilities?.changeFields === true
   const changes = useChanges({
     botId, supported: changesSupported, secure: canEnterSecrets, dispatch: dispatchChange,
+    // "Create on <machine>": the Agent was made on another machine; the rail selects it there and its setup conversation opens, as after New Agent.
+    onPlaced: (placed) => openCreatedAgent(placed.agent, placed.botId),
     // An approved instructions Change ends setup mode in the main process; learn it.
     onDecided: (change) => { if (change.affects === "instructions") void refreshOnboarding() },
   })
@@ -444,6 +444,7 @@ export function App() {
   const chatDispatch = useCallback((action: ChatAction) => { if (conversationId !== null) dispatch({ type: "chat", conversationId, action }) }, [conversationId])
   const { actions, busyKeys, cancel } = useTurnActions({
     botId, conversationId, dispatchChat: chatDispatch,
+    onPlaced: (placed) => openCreatedAgent(placed.agent, placed.botId),
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
@@ -608,9 +609,9 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain } } } : {})} />
+              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
-              <ApprovalDock decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain } } : undefined} />
+              <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </>)}
       </main>
