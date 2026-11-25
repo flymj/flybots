@@ -9,10 +9,24 @@ interface Request { model?: string; stream?: boolean; messages: Message[]; tools
 
 export interface FakeModel { url: string; requests: number; stop(): void }
 
+/** The sentences a group-memory test says to make the scripted model call `memory_note` (a note, or with `pin: true` a proposal for the room's pinboard) in a group turn. */
+export const NOTE_SENTINEL = "NOTE-PLEASE"
+export const PIN_SENTINEL = "PIN-PLEASE"
+/** What the scripted model notes and proposes (tests/integration-group-memory.test.ts asserts these come back through the app). */
+export const SCRIPTED_NOTE = "Team convention: builds use bun, not npm"
+export const SCRIPTED_PIN = "The release window is Wednesday afternoon"
+
 const text = (content: unknown): string => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (typeof part === "object" && part !== null && "text" in part ? String((part as { text: unknown }).text) : "")).join("\n") : "")
 
 /** VoxLoom names control tools `voxloom_admin_<tool>_<12 hex>`. */
 const toolNamed = (request: Request, name: string): string | undefined => request.tools?.map((t) => t.function.name).find((n) => new RegExp(`^voxloom_admin_${name}_[0-9a-f]{12}$`, "u").test(n))
+
+/** The checked answer a final-delivery pass is asked to restate (the same helper VoxLoom's own tests use). */
+function checkedAnswer(request: Request): string | null {
+  const last = request.messages.findLast((message) => message.role === "user")
+  if (typeof last?.content !== "string") return null
+  try { const value = JSON.parse(last.content) as { checked_task_answer?: unknown }; return typeof value?.checked_task_answer === "string" ? value.checked_task_answer : null } catch { return null }
+}
 
 export function startFakeModel(options: { selfName: string; log?: string }): FakeModel {
   const state = { requests: 0 }
@@ -83,6 +97,19 @@ export function startFakeModel(options: { selfName: string; log?: string }): Fak
       if (!searched) return { call: { name: toolNamed(request, "search") ?? "search", args: { query: "add a model provider", area: "models" } } }
       return { call: { name: toolNamed(request, "invoke") ?? "invoke", args: { tool: "add_model_provider", args: { providerId: "backup-provider", label: "Backup", baseUrl: "https://backup.example.invalid/v1", apiFormat: "openai", models: ["backup-1"] } } } }
     }
+    // Group memory (SDK 1.4.20): a group turn that says NOTE-PLEASE or PIN-PLEASE calls the engine's own `memory_note` (a note for the Agent's notebook of the
+    // group, or, with `pin: true`, a proposal for the room's pinboard). Once per conversation: the tool result ends the turn with a short answer.
+    const joined = JSON.stringify(request.messages)
+    if (/a member of the group chat/u.test(joined)) {
+      const noteTool = request.tools?.map((t) => t.function.name).find((n) => /agent.?self.*memory.?note/iu.test(n))
+      // The conversation replays earlier turns' inputs: the newest "Answer message #N" is this turn's.
+      const seq = [...joined.matchAll(/Answer message #(\d+) as one message/gu)].at(-1)?.[1]
+      const which = seq === undefined ? null : new RegExp(`^#${seq} [^:\\n]+: (${NOTE_SENTINEL}|${PIN_SENTINEL})`, "mu").exec(joined.replace(/\\n/gu, "\n"))?.[1] ?? null
+      if (noteTool !== undefined && which !== null && !request.messages.some((m) => m.role === "tool")) {
+        return { call: { name: noteTool, args: which === PIN_SENTINEL ? { text: SCRIPTED_PIN, idempotency_key: `fake-pin-${seq}`, seqs: [Number(seq)], pin: true } : { text: SCRIPTED_NOTE, idempotency_key: `fake-note-${seq}`, seqs: [Number(seq)] } } }
+      }
+      if (which !== null && request.messages.some((m) => m.role === "tool")) return done("Noted.")
+    }
     // A group turn that needs its owner: the Agent asks a question through the engine's own question tool and goes on with the answer (tests/integration-groups.test.ts).
     if (/please ask me which environment/u.test(ask)) {
       const tool = request.tools?.map((t) => t.function.name).find((n) => /ask_user_question/u.test(n))
@@ -102,7 +129,16 @@ export function startFakeModel(options: { selfName: string; log?: string }): Fak
       const request = JSON.parse(body) as Request
       state.requests += 1
       const handed = delivery(request)
-      const decision = handed !== null ? { content: handed } : request.tools === undefined || request.tools.length === 0 ? { content: "Understood." } : decide(request)
+      const plain = request.tools === undefined || request.tools.length === 0
+      const joinedAll = plain ? JSON.stringify(request.messages) : ""
+      // Tool-less passes: the final delivery of a checked answer (a Dream's verdict JSON included) is handed back as it is; the Dream's own judgement of a group's notes
+      // (ids c1, c2 ...) gets a structured verdict that all of them are general project facts; the nightly self-review has nothing to say.
+      const checked = plain ? checkedAnswer(request) : null
+      const decision = handed !== null ? { content: handed }
+        : checked !== null ? { content: checked }
+        : plain && joinedAll.includes("群聊记忆") ? { content: JSON.stringify({ verdicts: [...new Set([...joinedAll.matchAll(/(?:\\n|^|")(c\d+): /gu)].map((match) => match[1]!))].map((id) => ({ id, kind: "project_fact", general: true, about_other_person_private: false })) }) }
+        : plain && joinedAll.includes("每日自省") ? { content: JSON.stringify({ summary: "Nothing to refine.", entries: [] }) }
+        : plain ? { content: "Understood." } : decide(request)
       const calls = "call" in decision ? [{ index: 0, id: `call_${state.requests}`, type: "function", function: { name: decision.call.name, arguments: JSON.stringify(decision.call.args) } }] : undefined
       const delta = calls === undefined ? { role: "assistant", content: (decision as { content: string }).content } : { role: "assistant", content: null, tool_calls: calls }
       const finish = calls === undefined ? "stop" : "tool_calls"
