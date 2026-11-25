@@ -514,7 +514,7 @@ export function toGroupDetailView(raw: GroupView, own: Own, at: GroupRead): Grou
   })
   const waiting = (Array.isArray(raw.waiting) ? raw.waiting : []).slice(0, GROUP_LIMITS.members).flatMap((turn): GroupWaitView[] => {
     const agent = agentTarget(turn?.agent)
-    const kind = (GROUP_WAIT_KINDS as readonly unknown[]).includes(turn?.kind) ? turn.kind : null
+    const kind = (GROUP_WAIT_KINDS as readonly unknown[]).includes(turn?.kind) ? (turn.kind as GroupWaitKind) : null
     return agent === null || kind === null || seqOf(turn.grantSeq) < 1 ? [] : [{ agent, grantSeq: seqOf(turn.grantSeq), kind, sinceSeq: seqOf(turn.sinceSeq) }]
   })
   const seconds = raw.settings?.waiting?.ownerTimeoutSeconds

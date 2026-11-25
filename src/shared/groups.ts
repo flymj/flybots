@@ -88,8 +88,9 @@ export type GroupMemberView =
   | { kind: "person"; name: string; handle: string; role: "admin" | "member" }
 
 /** What a turn waits for from its Agent's owner: a decision on an approval, or the answer to a question. */
-export type GroupWaitKind = "approval" | "input"
-export const GROUP_WAIT_KINDS: readonly GroupWaitKind[] = ["approval", "input"]
+export type GroupWaitKind = "approval" | "input" | "draft"
+/** The waits the owner answers through the ordinary run door. A `draft` is the reply held for the owner (`reply: "ask_me"`): it has no run and is read through the drafts of its Agent. */
+export const GROUP_WAIT_KINDS: readonly GroupWaitKind[] = ["approval", "input", "draft"]
 
 /** A turn parked for you. No run id: it stays in the main process, which maps `{ groupId, agent, grantSeq }` to the run. */
 export interface GroupWaitView { agent: AgentTarget; grantSeq: number; kind: GroupWaitKind; sinceSeq: number }
@@ -287,6 +288,7 @@ export function turnOutcomeText(name: string, outcome: GroupTurnOutcome, reason?
 /** What the timeline says where a turn is parked for you. */
 export function waitingText(name: string, kind: GroupWaitKind, active = true): string {
   if (kind === "input") return `${name} asked you a question`
+  if (kind === "draft") return active ? `${name} drafted a reply and is waiting for you` : `${name} drafted a reply for you to decide`
   return active ? `${name} is waiting for you` : `${name} waited for your approval`
 }
 
