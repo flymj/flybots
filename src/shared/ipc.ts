@@ -7,6 +7,7 @@ import { ATTACHMENT_HANDLE, ATTACH_LIMITS, ATTACH_SCOPE, FILE_BOUNDS, FILE_RETEN
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, ProxySettings } from "./model.ts"
 import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSetting, type DreamDecisionInput, GROUP_MEMORY_POLICIES, PROMOTE_SETTINGS, ON_LEAVE_SETTINGS, type DreamDecisionView, type DreamReportView, type ForgetView, type GroupMemoryOverview } from "./group-memory.ts"
+import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, type PersonalMemoryListView, type PersonalMemoryMutationView, type PersonalMemoryScopeChoice, type PersonalMemoryUse } from "./personal-memory.ts"
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
 import { checkAgentUrl } from "./agent-url.ts"
@@ -225,6 +226,12 @@ export const CHANNELS = {
   dreamReportGet: "flybots:dream.report.get",
   dreamReportDecide: "flybots:dream.report.decide",
   memoryShareableSet: "flybots:memory.shareable.set",
+  /** Personal memory inspection & management (chat window only). */
+  personalMemoryList: "flybots:personalMemory.list",
+  personalMemoryRemember: "flybots:personalMemory.remember",
+  personalMemoryEdit: "flybots:personalMemory.edit",
+  personalMemoryConfirm: "flybots:personalMemory.confirm",
+  personalMemoryForget: "flybots:personalMemory.forget",
   /**
    * Files and pictures (phase G4; the chat window only, quick ask has none). The page names a file by an opaque handle main minted for its window, never a path or
    * bytes: `choose` opens the native dialog in main, `paste` reads the clipboard IMAGE when asked, `drop` carries paths the PRELOAD resolved from dropped `File`s
@@ -507,6 +514,11 @@ export interface Payloads {
   [CHANNELS.dreamReportDecide]: { botId: string; agent: AgentTarget } & DreamDecisionInput
   /** `shareable`: null, "groups" or "group:<groupId>"; `entryId` is the memory entry a confirmed candidate carries. */
   [CHANNELS.memoryShareableSet]: { botId: string; agent: AgentTarget; entryId: string; shareable: string | null }
+  [CHANNELS.personalMemoryList]: { botId: string; agent: AgentTarget }
+  [CHANNELS.personalMemoryRemember]: { botId: string; agent: AgentTarget; text: string; scope: PersonalMemoryScopeChoice }
+  [CHANNELS.personalMemoryEdit]: { botId: string; agent: AgentTarget; candidateId: string; content: string; expectedRevision: number }
+  [CHANNELS.personalMemoryConfirm]: { botId: string; agent: AgentTarget; candidateId: string; expectedRevision: number; use?: PersonalMemoryUse }
+  [CHANNELS.personalMemoryForget]: { botId: string; agent: AgentTarget; candidateId: string; expectedRevision: number }
   [CHANNELS.attachChoose]: { scope: string }
   [CHANNELS.attachPaste]: { scope: string }
   [CHANNELS.attachDrop]: { scope: string; paths: string[] }
@@ -657,6 +669,11 @@ export interface Responses {
   [CHANNELS.dreamReportGet]: DreamReportView | null
   [CHANNELS.dreamReportDecide]: DreamDecisionView
   [CHANNELS.memoryShareableSet]: { entryId: string; shareable: string | null }
+  [CHANNELS.personalMemoryList]: PersonalMemoryListView
+  [CHANNELS.personalMemoryRemember]: PersonalMemoryMutationView
+  [CHANNELS.personalMemoryEdit]: PersonalMemoryMutationView
+  [CHANNELS.personalMemoryConfirm]: PersonalMemoryMutationView
+  [CHANNELS.personalMemoryForget]: PersonalMemoryMutationView
   [CHANNELS.attachChoose]: StageResultView
   [CHANNELS.attachPaste]: StageResultView
   [CHANNELS.attachDrop]: StageResultView
@@ -724,6 +741,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Group memory: the chat window's, like the group itself; the quick-ask window never reads or decides what an Agent keeps from groups.
   [CHANNELS.groupsPinsDecide]: MAIN, [CHANNELS.groupsPinsRemove]: MAIN, [CHANNELS.groupsMemoryGet]: MAIN, [CHANNELS.groupsMemorySet]: MAIN, [CHANNELS.groupsMemoryForget]: MAIN,
   [CHANNELS.dreamReportGet]: MAIN, [CHANNELS.dreamReportDecide]: MAIN, [CHANNELS.memoryShareableSet]: MAIN,
+  // Personal memory management belongs strictly to the chat window.
+  [CHANNELS.personalMemoryList]: MAIN, [CHANNELS.personalMemoryRemember]: MAIN, [CHANNELS.personalMemoryEdit]: MAIN, [CHANNELS.personalMemoryConfirm]: MAIN, [CHANNELS.personalMemoryForget]: MAIN,
   // Files and pictures: the chat window's. Quick ask never attaches, stages, saves or opens a file.
   [CHANNELS.attachChoose]: MAIN, [CHANNELS.attachPaste]: MAIN, [CHANNELS.attachDrop]: MAIN, [CHANNELS.attachRemove]: MAIN, [CHANNELS.attachList]: MAIN, [CHANNELS.attachPrivate]: MAIN,
   [CHANNELS.attachClear]: MAIN, [CHANNELS.attachSave]: MAIN, [CHANNELS.attachOpen]: MAIN, [CHANNELS.attachRemoveFile]: MAIN,
@@ -1508,6 +1527,34 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const shareable = r.shareable === null ? null : r.shareable === "groups" ? "groups" : pattern(r.shareable, "shareable", /^group:[A-Za-z0-9_-]{26}$/u)
     return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), entryId: pattern(r.entryId, "entryId", MEMORY_ID), shareable }
   },
+  [CHANNELS.personalMemoryList]: (raw) => {
+    const r = record(raw, "personalMemory.list", ["botId", "agent"])
+    return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent") }
+  },
+  [CHANNELS.personalMemoryRemember]: (raw) => {
+    const r = record(raw, "personalMemory.remember", ["botId", "agent", "text", "scope"])
+    if (!(PERSONAL_MEMORY_SCOPES as readonly unknown[]).includes(r.scope)) throw new IpcValidationError("scope must be agent or person")
+    return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), text: text(r.text, "text", PERSONAL_MEMORY_LIMITS.text), scope: r.scope as PersonalMemoryScopeChoice }
+  },
+  [CHANNELS.personalMemoryEdit]: (raw) => {
+    const r = record(raw, "personalMemory.edit", ["botId", "agent", "candidateId", "content", "expectedRevision"])
+    const rev = revision(r.expectedRevision)
+    if (rev < 1) throw new IpcValidationError("expectedRevision must be a positive integer")
+    return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), candidateId: pattern(r.candidateId, "candidateId", MEMORY_ID), content: text(r.content, "content", PERSONAL_MEMORY_LIMITS.text), expectedRevision: rev }
+  },
+  [CHANNELS.personalMemoryConfirm]: (raw) => {
+    const r = record(raw, "personalMemory.confirm", ["botId", "agent", "candidateId", "expectedRevision", "use"])
+    const rev = revision(r.expectedRevision)
+    if (rev < 1) throw new IpcValidationError("expectedRevision must be a positive integer")
+    if (r.use !== undefined && !(PERSONAL_MEMORY_USES as readonly unknown[]).includes(r.use)) throw new IpcValidationError("use must be profile or retrieval")
+    return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), candidateId: pattern(r.candidateId, "candidateId", MEMORY_ID), expectedRevision: rev, ...(r.use === undefined ? {} : { use: r.use as PersonalMemoryUse }) }
+  },
+  [CHANNELS.personalMemoryForget]: (raw) => {
+    const r = record(raw, "personalMemory.forget", ["botId", "agent", "candidateId", "expectedRevision"])
+    const rev = revision(r.expectedRevision)
+    if (rev < 1) throw new IpcValidationError("expectedRevision must be a positive integer")
+    return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent"), candidateId: pattern(r.candidateId, "candidateId", MEMORY_ID), expectedRevision: rev }
+  },
   [CHANNELS.attachChoose]: (raw) => ({ scope: scopeOf(record(raw, "attach.choose", ["scope"]).scope) }),
   [CHANNELS.attachPaste]: (raw) => ({ scope: scopeOf(record(raw, "attach.paste", ["scope"]).scope) }),
   [CHANNELS.attachDrop]: (raw) => { const r = record(raw, "attach.drop", ["scope", "paths"]); return { scope: scopeOf(r.scope), paths: droppedPaths(r.paths) } },
@@ -1708,6 +1755,12 @@ export interface FlybotsApi {
   getDreamReport(botId: string, agent: AgentTarget): Promise<Result<DreamReportView | null>>
   decideDream(botId: string, agent: AgentTarget, input: DreamDecisionInput): Promise<Result<DreamDecisionView>>
   setMemoryShareable(botId: string, agent: AgentTarget, entryId: string, shareable: string | null): Promise<Result<{ entryId: string; shareable: string | null }>>
+  /** Personal memory inspection & management (chat window only). */
+  listPersonalMemory(botId: string, agent: AgentTarget): Promise<Result<PersonalMemoryListView>>
+  rememberPersonalMemory(botId: string, agent: AgentTarget, input: { text: string; scope: PersonalMemoryScopeChoice }): Promise<Result<PersonalMemoryMutationView>>
+  editPersonalMemory(botId: string, agent: AgentTarget, input: { candidateId: string; content: string; expectedRevision: number }): Promise<Result<PersonalMemoryMutationView>>
+  confirmPersonalMemory(botId: string, agent: AgentTarget, input: { candidateId: string; expectedRevision: number; use?: PersonalMemoryUse }): Promise<Result<PersonalMemoryMutationView>>
+  forgetPersonalMemory(botId: string, agent: AgentTarget, input: { candidateId: string; expectedRevision: number }): Promise<Result<PersonalMemoryMutationView>>
   /** Files and pictures (phase G4). `scope`: `group:<groupId>` or `run:<conversationId>`. The page gets handles and words, never paths or bytes. */
   attachChoose(scope: string): Promise<Result<StageResultView>>
   attachPaste(scope: string): Promise<Result<StageResultView>>

@@ -1,7 +1,7 @@
 // Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
-import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsModels, supportsPlacement, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsGroupFiles, supportsGroupInvitations, supportsGroupMemory, supportsGroups, supportsRunImages, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsModels, supportsPlacement, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsGroupFiles, supportsGroupInvitations, supportsGroupMemory, supportsPersonalMemory, supportsGroups, supportsRunImages, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, HostEnvironmentToolView, HostEnvironmentView, PlacementView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -22,6 +22,8 @@ export interface Features {
   management: boolean; changes: boolean; hostApprovals: boolean; librarySkills: boolean; changeFields: boolean; activity: boolean; groups: boolean
   /** `groupMemory`: pins, the Dream report's group sections, per-group memory settings, forget. */
   groupMemory: boolean
+  /** `personalMemory`: owner-door personal memory inspection and editing. */
+  personalMemory: boolean
   /** `groupFiles`: files and pictures in groups. `runImages`: pictures in an ordinary run. */
   groupFiles: boolean
   /** `groupInvitations` (SDK 1.4.22): groups with other people: invitations, people, presence, the owner's controls and drafts. */
@@ -32,8 +34,8 @@ export interface Features {
   /** Only on what `features()` returns, and only where `placement` is true and the registry knows the machines: how a Change's `placement` string reads on this bot. */
   placementOf?: (raw: unknown) => PlacementView | undefined
 }
-export const NO_FEATURES: Features = { management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, groups: false, groupMemory: false, groupFiles: false, groupInvitations: false, runImages: false, placement: false }
-export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta), groupMemory: supportsGroupMemory(meta), groupFiles: supportsGroupFiles(meta), groupInvitations: supportsGroupInvitations(meta), runImages: supportsRunImages(meta), placement: supportsPlacement(meta) })
+export const NO_FEATURES: Features = { management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, groups: false, groupMemory: false, personalMemory: false, groupFiles: false, groupInvitations: false, runImages: false, placement: false }
+export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta), groupMemory: supportsGroupMemory(meta), personalMemory: supportsPersonalMemory(meta), groupFiles: supportsGroupFiles(meta), groupInvitations: supportsGroupInvitations(meta), runImages: supportsRunImages(meta), placement: supportsPlacement(meta) })
 const FEATURE_TTL_MS = 30_000
 
 export class BackendRegistry {
@@ -185,7 +187,7 @@ export class LocalVoxloomBot implements Bot {
       const hostEnvironment = projectHostEnvironment(meta.hostEnvironment)
       return {
         ...base,
-        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), models: supportsModels(meta), providers: supportsProviders(meta), schedules: supportsSchedules(meta), a2aImport: supportsA2aImport(meta), a2aInvites: supportsA2aInvites(meta), mcpOAuth: supportsMcpOAuth(meta), ...(supportsAccountEvents(meta) ? { accountEvents: true } : {}), ...(supportsGroups(meta) ? { groups: true } : {}), ...(supportsGroupMemory(meta) ? { groupMemory: true } : {}), ...(supportsGroupFiles(meta) ? { groupFiles: true } : {}), ...(supportsGroupInvitations(meta) ? { groupInvitations: true } : {}), ...(supportsRunImages(meta) ? { runImages: true } : {}), ...(meta.capabilities.chatTimeline === true ? { chatTimeline: true } : {}), ...(meta.capabilities.steer === true ? { steer: true } : {}) },
+        capabilities: { conversations, approvals: true, streaming: true, taskGrouping: conversations, bundles: supportsBundles(meta), management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), models: supportsModels(meta), providers: supportsProviders(meta), schedules: supportsSchedules(meta), a2aImport: supportsA2aImport(meta), a2aInvites: supportsA2aInvites(meta), mcpOAuth: supportsMcpOAuth(meta), ...(supportsAccountEvents(meta) ? { accountEvents: true } : {}), ...(supportsGroups(meta) ? { groups: true } : {}), ...(supportsGroupMemory(meta) ? { groupMemory: true } : {}), ...(supportsPersonalMemory(meta) ? { personalMemory: true } : {}), ...(supportsGroupFiles(meta) ? { groupFiles: true } : {}), ...(supportsGroupInvitations(meta) ? { groupInvitations: true } : {}), ...(supportsRunImages(meta) ? { runImages: true } : {}), ...(meta.capabilities.chatTimeline === true ? { chatTimeline: true } : {}), ...(meta.capabilities.steer === true ? { steer: true } : {}) },
         ...(hostEnvironment === undefined ? {} : { hostEnvironment }),
         ...(conversations ? {} : { problem: "This VoxLoom is too old for conversations; update it (voxloom update)." }),
       }

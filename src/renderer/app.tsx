@@ -12,6 +12,7 @@ import { Chat } from "./components/Chat.tsx"
 import { ApprovalDock } from "./components/ApprovalDock.tsx"
 import { DreamCard } from "./components/DreamCard.tsx"
 import { useDream } from "./hooks/use-dream.ts"
+import { usePersonalMemory } from "./hooks/use-personal-memory.ts"
 import { ChangesView } from "./components/ChangesView.tsx"
 import { ConversationHeader, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
@@ -254,6 +255,12 @@ export function App() {
   const conversationId = state.selectedConversation
   // ---- what the selected Agent would like to remember from its groups (the Dream report), docked above its composer
   const dream = useDream({ botId, agent: agent !== null && agent.owned ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null, enabled: bot?.kind === "voxloom" && bot.capabilities?.groupMemory === true && state.groups.selected === null, conversationId })
+  const personalMemoryEnabled = bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && bot.capabilities?.personalMemory === true && state.groups.selected === null
+  const personalMemory = usePersonalMemory({
+    botId,
+    agent: agent !== null && agent.owned ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null,
+    enabled: personalMemoryEnabled,
+  })
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
   const [schedules, setSchedules] = useState<ScheduleView[]>([])
   const [schedulesError, setSchedulesError] = useState<string | null>(null)
@@ -633,6 +640,7 @@ export function App() {
                     onAuthorizeOAuth: (serverId) => { void mcpOAuth.authorize(serverId) },
                   } : {}),
                 } : undefined}
+                memory={personalMemoryEnabled ? personalMemory : undefined}
                 remoteA2a={bot?.kind === "voxloom" && agent !== null && agent.kind === "a2a" && botId !== null ? {
                   summary: agent.a2aSummary ?? { host: "remote provider", auth: "none", pinned: false, allowPrivate: false, skills: [] },
                   busy: remoteBusy,

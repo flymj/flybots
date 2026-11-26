@@ -12,6 +12,7 @@ import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.t
 import { Attachments, type AttachmentFiles, type ImageCodec } from "./attachments.ts"
 import { BlobCache, BlobHandles } from "./blob-handles.ts"
 import { GroupMemoryService } from "./group-memory.ts"
+import { PersonalMemoryService } from "./personal-memory.ts"
 import { GroupPeople } from "./group-people.ts"
 import { GroupLinks } from "./group-links.ts"
 import { PresenceService } from "./presence.ts"
@@ -236,6 +237,7 @@ export function createCore(options: CoreOptions): Core {
     registry, routes: groups,
     ...(desktop.confirmForget === undefined ? {} : { confirmForget: (input) => desktop.confirmForget!(input) }),
   })
+  const personalMemory = new PersonalMemoryService({ registry })
   const groupPeople = new GroupPeople({
     registry, groups, links, clipboard, localBotId: LOCAL_VOXLOOM_ID,
     confirm: { ...(desktop.confirmRemovePerson === undefined ? {} : { removePerson: (input: { person: string; group: string; note: string }) => desktop.confirmRemovePerson!(input) }), ...(desktop.confirmLeaveGroup === undefined ? {} : { leaveGroup: (input: { group: string }) => desktop.confirmLeaveGroup!(input) }) },
@@ -244,7 +246,7 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),

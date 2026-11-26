@@ -18,6 +18,7 @@ import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
+import { PersonalMemoryService } from "./personal-memory.ts"
 import type { Attachments } from "./attachments.ts"
 import { NO_VISION } from "../shared/attachments.ts"
 import type { QcaGroupTargetView } from "../shared/groups.ts"
@@ -106,6 +107,8 @@ export interface HandlerDeps {
   groups?: GroupsService
   /** What Agents keep from groups: pins excepted, which are the group's (absent in tests that have none). */
   groupMemory?: GroupMemoryService
+  /** Personal memory inspection & management for owned local VoxLoom Agents (defaults to a registry-backed instance). */
+  personalMemory?: PersonalMemoryService
   /** Groups with other people: invitations, joining, people, controls, drafts (absent in tests that have none). */
   groupPeople?: GroupPeople
   /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
@@ -398,6 +401,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     if (deps.groupMemory === undefined) throw new AgentApiError("unavailable", "Group memory needs the desktop app.", 0)
     return deps.groupMemory
   }
+  const personalMemory = deps.personalMemory ?? new PersonalMemoryService({ registry })
   const attach = (): Attachments => {
     if (deps.attachments === undefined) throw new AgentApiError("unavailable", "Attaching files needs the desktop app.", 0)
     return deps.attachments
@@ -895,6 +899,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.dreamReportGet]: handler(CHANNELS.dreamReportGet, ({ botId, agent }) => memory().dreamReport(botId, agent)),
     [CHANNELS.dreamReportDecide]: handler(CHANNELS.dreamReportDecide, ({ botId, agent, ...input }) => memory().dreamDecide(botId, agent, input)),
     [CHANNELS.memoryShareableSet]: handler(CHANNELS.memoryShareableSet, ({ botId, agent, entryId, shareable }) => memory().setShareable(botId, agent, entryId, shareable)),
+    // Personal memory inspection & management (chat window only).
+    [CHANNELS.personalMemoryList]: handler(CHANNELS.personalMemoryList, ({ botId, agent }) => personalMemory.list(botId, agent)),
+    [CHANNELS.personalMemoryRemember]: handler(CHANNELS.personalMemoryRemember, ({ botId, agent, text, scope }) => personalMemory.remember(botId, agent, { text, scope })),
+    [CHANNELS.personalMemoryEdit]: handler(CHANNELS.personalMemoryEdit, ({ botId, agent, candidateId, content, expectedRevision }) => personalMemory.edit(botId, agent, { candidateId, content, expectedRevision })),
+    [CHANNELS.personalMemoryConfirm]: handler(CHANNELS.personalMemoryConfirm, ({ botId, agent, candidateId, expectedRevision, use }) => personalMemory.confirm(botId, agent, { candidateId, expectedRevision, ...(use === undefined ? {} : { use }) })),
+    [CHANNELS.personalMemoryForget]: handler(CHANNELS.personalMemoryForget, ({ botId, agent, candidateId, expectedRevision }) => personalMemory.forget(botId, agent, { candidateId, expectedRevision })),
     // Files and pictures (phase G4). Handles in, words out: no path, hash or byte crosses to the page.
     [CHANNELS.attachChoose]: handler(CHANNELS.attachChoose, ({ scope }, { sink }) => attach().choose(sink, scope)),
     [CHANNELS.attachPaste]: handler(CHANNELS.attachPaste, ({ scope }, { sink }) => attach().paste(sink, scope)),
