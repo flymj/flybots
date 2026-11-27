@@ -3,10 +3,12 @@ import { useEffect, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { AgentA2aSummaryView, AgentView, ScheduleView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
+import type { PersonalMemoryApi } from "../hooks/use-personal-memory.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { SchedulesPanel, type ScheduleTarget } from "./SchedulesPanel.tsx"
+import { PersonalMemoryDrawer } from "./PersonalMemoryDrawer.tsx"
 
 /**
  * The conversation's title bar: the Agent with its icon (press it to pick another; only where the app keeps icons), and whether this chat
@@ -38,17 +40,19 @@ export interface HeaderRemoteA2aProps {
   onRemove(): void
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
   const [picking, setPicking] = useState(false)
+  const [openMemory, setOpenMemory] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  useEffect(() => { setPicking(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
+  useEffect(() => { setPicking(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
+  const memoryCount = memory?.data?.supported === true ? memory.data.agent.length + memory.data.person.length : null
   return (
-    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenRemote(false); setConfirmRemove(false) } }}>
+    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) } }}>
       {agentName !== null && (onIcon === undefined
         ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
-        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
+        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenMemory(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
       {model !== undefined && (
         <label className="header-model" title="The model this Agent thinks with. Default follows your default model, also when you change it later.">
@@ -68,6 +72,15 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           {effort.busy && <span className="muted" role="status">Changing…</span>}
         </label>
       )}
+      {memory !== undefined && (
+        <button type="button" className="header-cap-toggle" aria-expanded={openMemory} onClick={() => {
+          const next = !openMemory
+          setPicking(false); setOpenRemote(false); setOpenMemory(next)
+          if (next) void memory.refresh()
+        }}>
+          记忆{memoryCount === null ? "" : ` ${memoryCount}`}
+        </button>
+      )}
       {publicProfile && <details className="agent-public-profile" key={agentRef}>
         <summary>助手名片</summary>
         <div className="agent-public-profile-body">
@@ -82,13 +95,14 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
         </div>
       </details>}
       {remoteA2a !== undefined && (
-        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
+        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenMemory(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
       {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
       {effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
+      {openMemory && memory !== undefined && <PersonalMemoryDrawer api={memory} agentName={agentName ?? "本 Agent"} onClose={() => setOpenMemory(false)} />}
       {openRemote && remoteA2a !== undefined && (
         <section className="header-capabilities card" aria-label="Remote A2A provider">
           <p className="muted">Runs remotely on <strong>{remoteA2a.summary.host}</strong>. Model, skills, and tools stay on that provider.</p>

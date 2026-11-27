@@ -153,6 +153,11 @@ const api: FlybotsApi = {
   getDreamReport: (botId, agent) => call(CHANNELS.dreamReportGet, { botId, agent }),
   decideDream: (botId, agent, input) => call(CHANNELS.dreamReportDecide, { botId, agent, ...input }),
   setMemoryShareable: (botId, agent, entryId, shareable) => call(CHANNELS.memoryShareableSet, { botId, agent, entryId, shareable }),
+  listPersonalMemory: (botId, agent) => call(CHANNELS.personalMemoryList, { botId, agent }),
+  rememberPersonalMemory: (botId, agent, input) => call(CHANNELS.personalMemoryRemember, { botId, agent, ...input }),
+  editPersonalMemory: (botId, agent, input) => call(CHANNELS.personalMemoryEdit, { botId, agent, ...input }),
+  confirmPersonalMemory: (botId, agent, input) => call(CHANNELS.personalMemoryConfirm, { botId, agent, ...input }),
+  forgetPersonalMemory: (botId, agent, input) => call(CHANNELS.personalMemoryForget, { botId, agent, ...input }),
   attachChoose: (scope) => call(CHANNELS.attachChoose, { scope }),
   attachPaste: (scope) => call(CHANNELS.attachPaste, { scope }),
   attachDrop(scope, files) {

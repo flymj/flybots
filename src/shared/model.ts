@@ -119,6 +119,8 @@ export interface BotCapabilities {
   accountEvents?: boolean
   /** The server keeps group learning apart from the Agent's memory and offers pins and the Dream report's group sections (`supportsGroupMemory`). */
   groupMemory?: boolean
+  /** The server exposes owner-door personal memory inspection and editing (`supportsPersonalMemory`). */
+  personalMemory?: boolean
   /** The server takes files and pictures in groups (`supportsGroupFiles`). */
   groupFiles?: boolean
   /** Groups with other people (SDK 1.4.22): invitations, people, presence, the owner's controls and drafts. */
