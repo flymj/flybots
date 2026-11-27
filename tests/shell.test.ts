@@ -176,12 +176,13 @@ describe("window security is shared", () => {
     expect(opened).toEqual(["https://example.com/x"])
   })
 
-  test("both pages are known by exact URL; anything else is no surface; every channel has a surface list", () => {
+  test("the app's pages are known by exact URL; anything else is no surface; every channel has a surface list", () => {
     const paths = appPaths("/app")
-    const pages = { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl }
+    const pages = { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl }
     expect(surfaceOfUrl(paths.rendererUrl, pages)).toBe("main")
     expect(surfaceOfUrl(paths.quickUrl, pages)).toBe("quick")
     expect(surfaceOfUrl(paths.secureUrl, pages)).toBe("secure")
+    expect(surfaceOfUrl(paths.qcaUrl, pages)).toBe("qca")
     expect(surfaceOfUrl(`${paths.secureUrl}?x=1`, pages)).toBeNull()
     expect(surfaceOfUrl("file:///app/dist/renderer/quick.html?x=1", pages)).toBeNull()
     expect(surfaceOfUrl("https://example.com/", pages)).toBeNull()

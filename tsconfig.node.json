@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023"], "types": ["bun", "node"] },
-  "include": ["src/main", "src/preload", "src/shared", "src/renderer/state", "vendor/voxloom-agent-client/src", "scripts", "tests"],
-  "exclude": ["scripts/e2e-smoke.mts", "scripts/package-smoke.mts"]
+  "include": ["src/main", "src/preload", "src/shared", "src/qca-ui", "src/renderer/state", "vendor/voxloom-agent-client/src", "scripts", "tests"],
+  "exclude": ["scripts/e2e-smoke.mts", "scripts/package-smoke.mts", "scripts/qca-ui-smoke.mts", "src/qca-ui/*.tsx"]
 }

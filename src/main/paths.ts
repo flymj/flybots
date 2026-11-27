@@ -14,6 +14,10 @@ export interface AppPaths {
   secureIndex: string
   /** The `file:` URL of the secure-input page: the third frame, served only the calls of the secure window (read its request, submit, cancel). */
   secureUrl: string
+  /** The QCA workspace page: the main window's default surface. */
+  qcaIndex: string
+  /** The `file:` URL of the QCA workspace page: served the QCA shell and the page switch, never the management channels. */
+  qcaUrl: string
   /** The app icon (Linux window icon; the packager takes the platform icons from assets/ itself). */
   appIcon: string
   /** The built-in input method's dictionary and indexes; only the main process reads these files. */
@@ -28,9 +32,12 @@ export function appPaths(appRoot: string): AppPaths {
   const rendererIndex = join(appRoot, "dist", "renderer", "index.html")
   const quickIndex = join(appRoot, "dist", "renderer", "quick.html")
   const secureIndex = join(appRoot, "dist", "renderer", "secure.html")
+  const qcaIndex = join(appRoot, "dist", "renderer", "qca.html")
   return {
     secureIndex,
     secureUrl: pathToFileURL(secureIndex).href,
+    qcaIndex,
+    qcaUrl: pathToFileURL(qcaIndex).href,
     preload: join(appRoot, "dist", "preload.cjs"),
     rendererIndex,
     rendererUrl: pathToFileURL(rendererIndex).href,

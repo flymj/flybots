@@ -1,0 +1,93 @@
+// The typed contract with the native FlybotsQca plugin (Task 5). The PAT is
+// entered in SwiftUI, stored in the Keychain and attached by URLSession — it
+// never crosses this bridge. As defense in depth, every call is rebuilt from
+// its own key whitelist: a PAT, an origin, a URL or a header bag smuggled into
+// an input object is dropped here even if the type system was bypassed.
+//
+// `registerPlugin` is resolved per call through the live module binding, so
+// the plugin is never captured at module-evaluation time (test harnesses swap
+// the core module after this file was first loaded).
+import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
+import type {
+  QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
+  QcaHistory, QcaNotificationState, QcaRegion, QcaSession,
+} from "../qca-ui/model.ts"
+
+/** The native bridge contract. Normalized events arrive on the `qcaEvent` channel. */
+export interface MobileQcaPlugin {
+  credentialState(options: { region: QcaRegion }): Promise<QcaCredentialState>
+  connect(options: { region: QcaRegion }): Promise<QcaCredentialState>
+  disconnect(options: { region: QcaRegion }): Promise<QcaCredentialState>
+  catalog(options: { region?: QcaRegion }): Promise<QcaCatalogView>
+  createBot(options: QcaBotCreate): Promise<QcaBot>
+  sessions(options: { botId: string }): Promise<{ sessions: QcaSession[] }>
+  session(options: { sessionId: string }): Promise<QcaSession>
+  history(options: { sessionId: string; after?: string }): Promise<QcaHistory>
+  createSession(options: { botId: string; title?: string; submission: string }): Promise<QcaSession>
+  send(options: { sessionId: string; text: string; submission: string }): Promise<QcaSession>
+  confirm(options: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<QcaSession>
+  cancel(options: { sessionId: string; submission: string }): Promise<QcaSession>
+  attach(options: { sessionId: string; after?: string }): Promise<void>
+  detach(options: { sessionId: string }): Promise<void>
+  notificationState(): Promise<QcaNotificationState>
+  registerNotifications(): Promise<QcaNotificationState>
+  unregisterNotifications(): Promise<QcaNotificationState>
+  addListener(eventName: "qcaEvent", listenerFunc: (frame: { sessionId: string; event: QcaEvent }) => void): Promise<PluginListenerHandle>
+}
+
+/** The only keys each method may ever send. Anything else never reaches native. */
+const ALLOWED_KEYS = {
+  credentialState: ["region"],
+  connect: ["region"],
+  disconnect: ["region"],
+  catalog: ["region"],
+  createBot: ["region", "name", "purpose", "identityId", "environmentId", "submission"],
+  sessions: ["botId"],
+  session: ["sessionId"],
+  history: ["sessionId", "after"],
+  createSession: ["botId", "title", "submission"],
+  send: ["sessionId", "text", "submission"],
+  confirm: ["sessionId", "toolUseId", "decision", "submission"],
+  cancel: ["sessionId", "submission"],
+  attach: ["sessionId", "after"],
+  detach: ["sessionId"],
+} as const satisfies Record<string, readonly string[]>
+
+type GuardedMethod = keyof typeof ALLOWED_KEYS
+
+/** Rebuilds the payload from own whitelisted keys; undefined optionals stay omitted. */
+function pick(method: GuardedMethod, input: object): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  const source = input as Record<string, unknown>
+  for (const key of ALLOWED_KEYS[method]) {
+    if (Object.hasOwn(source, key) && source[key] !== undefined) out[key] = source[key]
+  }
+  return out
+}
+
+const native = (): MobileQcaPlugin => registerPlugin<MobileQcaPlugin>("FlybotsQca")
+
+const guarded = (method: GuardedMethod) =>
+  (input: object): Promise<unknown> => (native()[method] as (options: Record<string, unknown>) => Promise<unknown>)(pick(method, input))
+
+/** The guarded plugin the mobile gateway calls. Shape matches MobileQcaPlugin exactly. */
+export const FlybotsQca: MobileQcaPlugin = {
+  credentialState: guarded("credentialState") as MobileQcaPlugin["credentialState"],
+  connect: guarded("connect") as MobileQcaPlugin["connect"],
+  disconnect: guarded("disconnect") as MobileQcaPlugin["disconnect"],
+  catalog: guarded("catalog") as MobileQcaPlugin["catalog"],
+  createBot: guarded("createBot") as MobileQcaPlugin["createBot"],
+  sessions: guarded("sessions") as MobileQcaPlugin["sessions"],
+  session: guarded("session") as MobileQcaPlugin["session"],
+  history: guarded("history") as MobileQcaPlugin["history"],
+  createSession: guarded("createSession") as MobileQcaPlugin["createSession"],
+  send: guarded("send") as MobileQcaPlugin["send"],
+  confirm: guarded("confirm") as MobileQcaPlugin["confirm"],
+  cancel: guarded("cancel") as MobileQcaPlugin["cancel"],
+  attach: guarded("attach") as MobileQcaPlugin["attach"],
+  detach: guarded("detach") as MobileQcaPlugin["detach"],
+  notificationState: () => native().notificationState(),
+  registerNotifications: () => native().registerNotifications(),
+  unregisterNotifications: () => native().unregisterNotifications(),
+  addListener: (eventName, listenerFunc) => native().addListener(eventName, listenerFunc),
+}

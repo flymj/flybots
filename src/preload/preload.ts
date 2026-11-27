@@ -2,14 +2,16 @@
 // beyond picking channel names: the main process validates everything again, because anything in the renderer can call
 // `ipcRenderer` through this bridge with arbitrary values.
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, QCA_SESSION_ID, qcaSessionChannel, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import type { AppStatus, OpenTarget, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
+import type { QcaEvent } from "../qca-ui/model.ts"
 
 const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> =>
   ipcRenderer.invoke(channel, payload).catch(() => ({ ok: false, error: { code: "unavailable", message: "The app's main process did not answer." } }))
 
 const api: FlybotsApi = {
   status: () => call(CHANNELS.appStatus),
+  appPage: (page) => call(CHANNELS.appPage, { page }),
   bots: (botId) => call(CHANNELS.botsList, botId === undefined ? {} : { botId }),
   agents: (botId) => call(CHANNELS.agentsList, { botId }),
   conversations: (botId) => call(CHANNELS.conversationsList, { botId }),
@@ -93,6 +95,25 @@ const api: FlybotsApi = {
   secureSubmit: (requestId, values) => call(CHANNELS.secureSubmit, { requestId, values }),
   secureCancel: (requestId) => call(CHANNELS.secureCancel, { requestId }),
   imeAsset: (name) => call(CHANNELS.imeAsset, { name }),
+  qcaShell: {
+    catalog: (input) => call(CHANNELS.qcaShellCatalog, input),
+    createBot: (input) => call(CHANNELS.qcaShellCreateBot, input),
+    sessions: (qcaBotId) => call(CHANNELS.qcaShellSessions, { qcaBotId }),
+    session: (sessionId) => call(CHANNELS.qcaShellSession, { sessionId }),
+    history: (sessionId, after) => call(CHANNELS.qcaShellHistory, { sessionId, ...(after === undefined ? {} : { after }) }),
+    createSession: (input) => call(CHANNELS.qcaShellCreateSession, input),
+    send: (input) => call(CHANNELS.qcaShellSend, input),
+    confirm: (input) => call(CHANNELS.qcaShellConfirm, input),
+    cancel: (sessionId, submission) => call(CHANNELS.qcaShellCancel, { sessionId, submission }),
+    attach: (sessionId, after) => call(CHANNELS.qcaShellAttach, { sessionId, ...(after === undefined ? {} : { after }) }),
+    detach: (sessionId) => call(CHANNELS.qcaShellDetach, { sessionId }),
+    credentialState: (region) => call(CHANNELS.qcaShellCredentialState, { region }),
+    connect: (region) => call(CHANNELS.qcaShellConnect, { region }),
+    disconnect: (region) => call(CHANNELS.qcaShellDisconnect, { region }),
+    notificationState: () => call(CHANNELS.qcaShellNotificationState),
+    registerNotifications: () => call(CHANNELS.qcaShellRegisterNotifications),
+    unregisterNotifications: () => call(CHANNELS.qcaShellUnregisterNotifications),
+  },
   onSecureRequested(listener) {
     const wrapped = (): void => listener()
     ipcRenderer.on(EVENT_SECURE_REQUESTED, wrapped)
@@ -123,6 +144,14 @@ const api: FlybotsApi = {
     if (!OPAQUE_ID.test(runId)) return () => undefined
     const channel = runChannel(runId)
     const wrapped = (_event: IpcRendererEvent, message: RunStreamMessage): void => listener(message)
+    ipcRenderer.on(channel, wrapped)
+    return () => { ipcRenderer.removeListener(channel, wrapped) }
+  },
+  onQcaSession(sessionId, listener) {
+    // Same rule as runs: a session id may only name its own Forward-session channel.
+    if (!QCA_SESSION_ID.test(sessionId)) return () => undefined
+    const channel = qcaSessionChannel(sessionId)
+    const wrapped = (_event: IpcRendererEvent, event: QcaEvent): void => listener(event)
     ipcRenderer.on(channel, wrapped)
     return () => { ipcRenderer.removeListener(channel, wrapped) }
   },

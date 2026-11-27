@@ -1,0 +1,24 @@
+#import <Foundation/Foundation.h>
+#import <Capacitor/Capacitor.h>
+
+// Registers the Swift FlybotsQcaPlugin with the Capacitor bridge (Task 5).
+// Every method is a promise; the PAT never crosses any of them.
+CAP_PLUGIN(FlybotsQcaPlugin, "FlybotsQca",
+    CAP_PLUGIN_METHOD(credentialState, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(connect, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(disconnect, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(catalog, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(createBot, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(sessions, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(session, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(history, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(createSession, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(send, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(confirm, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(cancel, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(attach, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(detach, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(notificationState, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(registerNotifications, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(unregisterNotifications, CAPPluginReturnPromise);
+)

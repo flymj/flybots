@@ -1,0 +1,511 @@
+// UI plumbing smoke for the shared QCA workspace. Loads the REAL built page
+// (dist/renderer/qca.html + qca.js + qca.css) in headless Chromium and injects a
+// deterministic `window.flybots.qcaShell` fixture through addInitScript — the
+// fixture exists only to drive the adapter/gateway plumbing without a network;
+// the app itself never seeds data. Run with NODE (`bun run smoke:qca-ui`):
+// erasable TypeScript only. Run `bun run build` first.
+//
+// Covered: bot selection + auto-open, search, per-session drafts, send while
+// running (draft yes, send no), Cancel, Deny and Allow on a real tool approval,
+// a blocked custom tool (named, no fake resolution), the account panel focus
+// trap + a region-switch race, tablet inspector drawer, phone level-by-level
+// navigation, a new conversation on a session-less bot, creating a bot end to
+// end, the phone FIRST FRAME (never desktop), three-size resize, no console
+// errors and no clipping.
+import { existsSync, mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
+import { chromium, type Page } from "playwright-core"
+
+const root = resolve(import.meta.dirname, "..")
+const shots = mkdtempSync(join(tmpdir(), "qca-ui-smoke-"))
+console.log(`screenshots: ${shots}`)
+const pagePath = join(root, "dist", "renderer", "qca.html")
+for (const file of [pagePath, join(root, "dist", "renderer", "qca.js"), join(root, "dist", "renderer", "qca.css")]) {
+  if (!existsSync(file)) { console.error(`missing ${file}: run \`bun run build\` first`); process.exit(2) }
+}
+
+// The deterministic gateway fixture, serialized into the page before any app
+// script runs. Ids match the real IPC patterns; events are already-normalized
+// frames exactly as the preload delivers them. No PAT, origin or URL anywhere.
+function installFixture(): void {
+  const w = window as unknown as Record<string, unknown>
+  const ok = (value: unknown) => ({ ok: true, value })
+  const now = Date.now()
+  const bots = [
+    { id: "qca-atlas", region: "global", templateId: "tpl_atlas", identityId: "idn_main", name: "Atlas", description: "Research companion for launch planning", accent: "#e8590c" },
+    { id: "qca-nova", region: "global", templateId: "tpl_nova", identityId: "idn_main", name: "Nova", description: "Writes release notes from merged changes", accent: "#1971c2" },
+    { id: "qca-orbit", region: "global", templateId: "tpl_orbit", identityId: "idn_main", name: "Orbit", description: "Renders charts from your weekly metrics", accent: "#e2a416" },
+  ]
+  const sessions: Record<string, Array<Record<string, unknown>>> = {
+    "qca-atlas": [
+      { id: "sess_atlas_one", botId: "qca-atlas", title: "Launch plan", status: "idle", updatedAt: now - 5 * 60000, preview: "The launch plan has three phases.", outcome: "complete" },
+      { id: "sess_atlas_two", botId: "qca-atlas", title: "Earlier draft", status: "idle", updatedAt: now - 2 * 3600000, preview: "Draft outline ready.", outcome: "complete" },
+    ],
+    "qca-nova": [],
+    "qca-orbit": [
+      { id: "sess_orbit_one", botId: "qca-orbit", title: "Chart request", status: "idle", updatedAt: now - 3 * 3600000, preview: "Chart the weekly numbers", outcome: "waiting" },
+    ],
+    "qca-yuan": [],
+  }
+  const orbitTool = { id: "evt_o2", sessionId: "sess_orbit_one", type: "agent.custom_tool_use", at: now - 3 * 3600000 + 1000, tool: { toolUseId: "evt_o2", name: "render_chart", kind: "custom", input: { chart: "weekly-active-users", range: "7d" }, status: "blocked" } }
+  const events: Record<string, Array<Record<string, unknown>>> = {
+    sess_atlas_one: [
+      { id: "evt_a1", sessionId: "sess_atlas_one", type: "user.message", at: now - 6 * 60000, text: "Summarize the launch plan" },
+      { id: "evt_a2", sessionId: "sess_atlas_one", type: "agent.message", at: now - 5 * 60000, text: "The launch plan has three phases: private beta, public beta and general availability." },
+      { id: "evt_a3", sessionId: "sess_atlas_one", type: "session.status_idle", at: now - 5 * 60000, stopReason: "end_turn" },
+    ],
+    sess_atlas_two: [
+      { id: "evt_b1", sessionId: "sess_atlas_two", type: "user.message", at: now - 3 * 3600000, text: "Sketch an earlier draft" },
+      { id: "evt_b2", sessionId: "sess_atlas_two", type: "agent.message", at: now - 2 * 3600000, text: "Draft outline ready." },
+      { id: "evt_b3", sessionId: "sess_atlas_two", type: "session.status_idle", at: now - 2 * 3600000, stopReason: "end_turn" },
+    ],
+    sess_orbit_one: [
+      { id: "evt_o1", sessionId: "sess_orbit_one", type: "user.message", at: now - 3 * 3600000, text: "Chart the weekly numbers" },
+      orbitTool,
+      { id: "evt_o3", sessionId: "sess_orbit_one", type: "session.status_idle", at: now - 3 * 3600000 + 2000, stopReason: "requires_action" },
+    ],
+  }
+  const sinks = new Map<string, Set<(event: unknown) => void>>()
+  const timers = new Map<string, Set<ReturnType<typeof setTimeout>>>()
+  const log: string[] = []
+  let seq = 0
+  const nid = (prefix: string): string => `${prefix}_smoke${++seq}`
+  const emit = (sessionId: string, event: unknown): void => {
+    const set = sinks.get(sessionId)
+    if (set) for (const sink of [...set]) sink(event)
+  }
+  // Every delayed frame belongs to its session, so Cancel can stop the turn's
+  // remaining frames instead of letting them land after the cancellation.
+  const later = (sessionId: string, delay: number, fn: () => void): void => {
+    let set = timers.get(sessionId)
+    if (!set) { set = new Set(); timers.set(sessionId, set) }
+    const handle = setTimeout(() => { set.delete(handle); fn() }, delay)
+    set.add(handle)
+  }
+  const clearTurn = (sessionId: string): void => {
+    const set = timers.get(sessionId)
+    if (set) for (const handle of [...set]) clearTimeout(handle)
+    set?.clear()
+  }
+  const schedule = (sessionId: string, frames: Array<[number, Record<string, unknown>]>): void => {
+    for (const [delay, frame] of frames) later(sessionId, delay, () => emit(sessionId, frame))
+  }
+  const findSession = (sessionId: string): Record<string, unknown> | undefined => {
+    for (const rows of Object.values(sessions)) {
+      const found = rows.find(row => row.id === sessionId)
+      if (found) return found
+    }
+    return undefined
+  }
+  const touch = (sessionId: string, patch: Record<string, unknown>): Record<string, unknown> => {
+    const row = findSession(sessionId)!
+    Object.assign(row, patch, { updatedAt: Date.now() })
+    return { ...row }
+  }
+  const ev = (sessionId: string, type: string, extra: Record<string, unknown>): Record<string, unknown> =>
+    ({ id: nid("evt"), sessionId, type, at: Date.now(), ...extra })
+
+  const shell = {
+    async catalog(input?: { region?: string }) {
+      const region = input?.region ?? "global"
+      log.push(`catalog:${region}`)
+      if (region === "cn") {
+        // Deliberately slow: a switch back to Global must outrun this read.
+        await new Promise(resolve => setTimeout(resolve, 800))
+        return ok({ region: "cn", bots: [{ id: "qca-yuan", region: "cn", templateId: "tpl_yuan", identityId: "idn_cn", name: "Yuan", description: "China-region assistant", accent: "#c2255c" }], identities: [{ id: "idn_cn", name: "Personal (CN)" }], environments: [{ id: "env_cn", name: "Default" }], fetchedAt: Date.now() })
+      }
+      return ok({ region: "global", bots: bots.map(bot => ({ ...bot })), identities: [{ id: "idn_main", name: "Personal" }], environments: [{ id: "env_default", name: "Default" }], fetchedAt: Date.now() })
+    },
+    async createBot(input: { name: string; description?: string; purpose: string }) {
+      log.push("createBot")
+      await new Promise(resolve => setTimeout(resolve, 250))
+      const bot = { id: nid("qca"), region: "global", templateId: nid("tpl"), identityId: "idn_main", name: input.name, description: input.purpose, accent: "#2f9e44" }
+      bots.push(bot)
+      sessions[bot.id] = []
+      return ok({ ...bot })
+    },
+    async sessions(qcaBotId: string) {
+      log.push(`sessions:${qcaBotId}`)
+      return ok((sessions[qcaBotId] ?? []).map(row => ({ ...row })))
+    },
+    async session(sessionId: string) {
+      log.push(`session:${sessionId}`)
+      const row = findSession(sessionId)
+      return row ? ok({ ...row }) : { ok: false, error: { code: "not-found", message: "That conversation no longer exists." } }
+    },
+    async history(sessionId: string, after?: string) {
+      log.push(`history:${sessionId}`)
+      const all = events[sessionId] ?? []
+      const index = after === undefined ? -1 : all.findIndex(event => event.id === after)
+      const page = all.slice(index + 1)
+      const last = page[page.length - 1]
+      return ok({ sessionId, events: page.map(event => ({ ...event })), ...(last !== undefined ? { lastEventId: last.id } : {}), hasMore: false })
+    },
+    async createSession(input: { qcaBotId: string; title?: string }) {
+      log.push(`createSession:${input.qcaBotId}`)
+      const row = { id: nid("sess"), botId: input.qcaBotId, title: input.title ?? "", status: "idle", updatedAt: Date.now(), preview: "", outcome: "unknown" }
+      sessions[input.qcaBotId] = [row, ...(sessions[input.qcaBotId] ?? [])]
+      events[row.id] = []
+      return ok({ ...row })
+    },
+    async send(input: { sessionId: string; text: string }) {
+      log.push(`send:${input.sessionId}`)
+      const row = findSession(input.sessionId)
+      if (!row) return { ok: false, error: { code: "not-found", message: "That conversation no longer exists." } }
+      const sessionId = input.sessionId
+      const reply = ev(sessionId, "agent.message", { text: "Hi! I write release notes from merged changes. Tell me what shipped." })
+      if (row.botId === "qca-nova") {
+        // A plain completed turn: user message, running, streamed reply, end_turn.
+        schedule(sessionId, [
+          [80, ev(sessionId, "user.message", { text: input.text })],
+          [200, ev(sessionId, "session.status_running", {})],
+          [420, { id: nid("evt"), sessionId, type: "event_delta", at: Date.now(), delta: { eventId: reply.id, text: "Hi! I write release notes " } }],
+          [560, { id: nid("evt"), sessionId, type: "event_delta", at: Date.now(), delta: { eventId: reply.id, text: "from merged changes. Tell me what shipped." } }],
+          [760, reply],
+          [900, ev(sessionId, "session.status_idle", { stopReason: "end_turn" })],
+        ])
+        later(sessionId, 950, () => { touch(sessionId, { status: "idle", outcome: "complete", preview: String(reply.text) }) })
+        return ok(touch(sessionId, { status: "running", outcome: "running", preview: input.text }))
+      }
+      // A turn that stops on a real tool decision.
+      const toolUse = ev(sessionId, "agent.tool_use", { tool: { toolUseId: "", name: "run_command", kind: "builtin", input: { command: "npm test" }, status: "waiting" } })
+      ;(toolUse.tool as Record<string, unknown>).toolUseId = toolUse.id
+      schedule(sessionId, [
+        [80, ev(sessionId, "user.message", { text: input.text })],
+        [200, ev(sessionId, "session.status_running", {})],
+        [1000, toolUse],
+        [1200, ev(sessionId, "session.status_idle", { stopReason: "requires_action" })],
+      ])
+      later(sessionId, 1250, () => { touch(sessionId, { status: "idle", outcome: "waiting" }) })
+      return ok(touch(sessionId, { status: "running", outcome: "running", preview: input.text }))
+    },
+    async confirm(input: { sessionId: string; toolUseId: string; decision: "allow" | "deny" }) {
+      log.push(`confirm:${input.decision}`)
+      const sessionId = input.sessionId
+      const allowed = input.decision === "allow"
+      const finalText = allowed ? "All checks passed. The deployment is ready to proceed." : "Understood — I will not run that command."
+      const reply = ev(sessionId, "agent.message", { text: finalText })
+      const frames: Array<[number, Record<string, unknown>]> = [
+        [80, ev(sessionId, "user.tool_confirmation", { tool: { toolUseId: input.toolUseId, name: "", kind: "builtin", input: {}, status: allowed ? "running" : "failed", ...(allowed ? {} : { result: "The user denied this tool call." }) } })],
+        [200, ev(sessionId, "session.status_running", {})],
+      ]
+      if (allowed) {
+        frames.push([420, ev(sessionId, "agent.tool_result", { tool: { toolUseId: input.toolUseId, name: "", kind: "builtin", input: {}, status: "done", result: "42 tests passed, 0 failed." } })])
+        frames.push([600, { id: nid("evt"), sessionId, type: "event_delta", at: Date.now(), delta: { eventId: reply.id, text: "All checks passed. " } }])
+        frames.push([740, { id: nid("evt"), sessionId, type: "event_delta", at: Date.now(), delta: { eventId: reply.id, text: "The deployment is ready to proceed." } }])
+      }
+      frames.push([900, reply])
+      frames.push([1050, ev(sessionId, "session.status_idle", { stopReason: "end_turn" })])
+      schedule(sessionId, frames)
+      later(sessionId, 1100, () => { touch(sessionId, { status: "idle", outcome: "complete", preview: finalText }) })
+      return ok(touch(sessionId, { status: "running", outcome: "running" }))
+    },
+    async cancel(sessionId: string) {
+      log.push(`cancel:${sessionId}`)
+      clearTurn(sessionId)
+      schedule(sessionId, [
+        [80, ev(sessionId, "user.interrupt", {})],
+        [220, ev(sessionId, "session.status_idle", { stopReason: "cancelled" })],
+      ])
+      later(sessionId, 260, () => { touch(sessionId, { status: "idle", outcome: "cancelled" }) })
+      return ok(touch(sessionId, { status: "canceling", outcome: "running" }))
+    },
+    async attach(sessionId: string) { log.push(`attach:${sessionId}`); return ok(null) },
+    async detach(sessionId: string) { log.push(`detach:${sessionId}`); return ok(null) },
+    async credentialState(region: string) {
+      // China deliberately reports a transient storage failure: Connect must stay
+      // actionable so the user can retry instead of facing a dead grey button.
+      if (region === "cn") return ok({ region, state: "unavailable", detail: "Secure storage is unavailable on this device." })
+      return ok({ region, state: "connected" })
+    },
+    async connect(region: string) { return ok({ region, state: "connected" }) },
+    async disconnect(region: string) { return ok({ region, state: "missing" }) },
+    async notificationState() { return ok({ state: "unavailable", detail: "Attention notifications are available in the mobile app." }) },
+    async registerNotifications() { return ok({ state: "unavailable", detail: "Attention notifications are available in the mobile app." }) },
+    async unregisterNotifications() { return ok({ state: "unavailable", detail: "Attention notifications are available in the mobile app." }) },
+  }
+  w.flybots = {
+    qcaShell: shell,
+    async appPage(page: string) { log.push(`appPage:${page}`); return ok({ page }) },
+    onSecureEnded(listener: () => void) {
+      const set = (w.__qcaSecureListeners ??= new Set<() => void>()) as Set<() => void>
+      set.add(listener)
+      return () => { set.delete(listener) }
+    },
+    onQcaSession(sessionId: string, listener: (event: unknown) => void) {
+      let set = sinks.get(sessionId)
+      if (!set) { set = new Set(); sinks.set(sessionId, set) }
+      set.add(listener)
+      return () => { set.delete(listener) }
+    },
+  }
+  w.__qcaSmokeLog = log
+}
+
+// Records every data-layout value the workspace root ever carries, so the
+// first-frame check can prove a phone never painted desktop even once.
+function installLayoutRecorder(): void {
+  const layouts: string[] = []
+  const record = (): void => {
+    const value = document.querySelector(".qca")?.getAttribute("data-layout")
+    if (value && layouts[layouts.length - 1] !== value) layouts.push(value)
+  }
+  new MutationObserver(record).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-layout"] })
+  ;(window as unknown as Record<string, unknown>).__qcaLayouts = layouts
+}
+
+const failures: string[] = []
+function check(name: string, condition: boolean, detail?: string): void {
+  if (condition) console.log(`  ok  ${name}`)
+  else { failures.push(name); console.error(`FAIL  ${name}${detail ? `: ${detail}` : ""}`) }
+}
+
+async function noOverflow(page: Page, label: string): Promise<void> {
+  const report = await page.evaluate(() => {
+    const problems: string[] = []
+    const doc = document.documentElement
+    if (doc.scrollWidth > window.innerWidth + 1) problems.push(`page horizontal overflow ${doc.scrollWidth}>${window.innerWidth}`)
+    if (doc.scrollHeight > window.innerHeight + 1) problems.push(`page vertical overflow ${doc.scrollHeight}>${window.innerHeight}`)
+    for (const selector of [".botlist", ".chat", ".inspector", ".composer", ".timeline", ".chat-head", ".botlist-head", ".qdialog"]) {
+      for (const element of document.querySelectorAll(selector)) {
+        if (element.scrollWidth > element.clientWidth + 1) problems.push(`${selector} clips horizontally (${element.scrollWidth}>${element.clientWidth})`)
+        const box = element.getBoundingClientRect()
+        if (box.width > 0 && (box.right > window.innerWidth + 1 || box.left < -1)) problems.push(`${selector} outside the viewport`)
+      }
+    }
+    return problems
+  })
+  check(`${label}: no clipping or overflow`, report.length === 0, report.join("; "))
+}
+
+const focusInDialog = (page: Page): Promise<boolean> => page.evaluate(() => {
+  const dialog = document.querySelector(".qdialog")
+  return dialog !== null && dialog.contains(document.activeElement)
+})
+
+const browser = await chromium.launch()
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  const consoleErrors: string[] = []
+  page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()) })
+  page.on("pageerror", error => consoleErrors.push(String(error)))
+  await page.addInitScript(installFixture)
+  await page.goto(pathToFileURL(pagePath).href)
+
+  // ---- desktop: home, selection, search, drafts -----------------------------
+  await page.getByRole("heading", { name: "Bots", exact: true }).waitFor()
+  await page.locator(".bot-row").first().waitFor()
+  check("desktop: three bot rows, recency order", await page.locator(".bot-row").count() === 3
+    && (await page.locator(".bot-row .bot-name").first().textContent()) === "Atlas")
+  check("desktop: three columns", await page.locator('.qca[data-layout="desktop"]').count() === 1
+    && await page.locator(".botlist").isVisible() && await page.locator(".inspector").isVisible())
+
+  // ---- desktop: the local-agents entry switches to the VoxLoom app -----------
+  check("desktop: Local agents entry is visible", await page.getByLabel("Local agents", { exact: true }).isVisible())
+  await page.getByLabel("Local agents", { exact: true }).click()
+  check("desktop: Local agents entry asks for the local page", await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.includes("appPage:local")))
+
+  await page.locator(".bot-row", { hasText: "Atlas" }).click()
+  await page.getByText("Summarize the launch plan").waitFor()
+  await page.getByText("The launch plan has three phases", { exact: false }).first().waitFor()
+  check("desktop: selection auto-opens latest conversation with history", await page.locator(".bubble-user").count() === 1)
+  check("desktop: inspector lists both conversations", await page.locator(".session-row").count() === 2)
+  check("desktop: completed turn reads Ready", (await page.locator(".chat-head-status").textContent())?.includes("Ready") === true)
+
+  await page.getByLabel("Search bots").fill("nov")
+  check("desktop: search filters to Nova", await page.locator(".bot-row").count() === 1
+    && (await page.locator(".bot-row .bot-name").textContent()) === "Nova")
+  await page.getByLabel("Search bots").fill("")
+  check("desktop: clearing search restores rows", await page.locator(".bot-row").count() === 3)
+
+  const composer = page.getByLabel("Message", { exact: true })
+  await composer.fill("Keep this draft")
+  await page.locator(".session-row", { hasText: "Earlier draft" }).click()
+  await page.getByText("Sketch an earlier draft").waitFor()
+  check("desktop: switching sessions starts a fresh draft", await composer.inputValue() === "")
+  await page.locator(".session-row", { hasText: "Launch plan" }).click()
+  await page.getByText("Summarize the launch plan").waitFor()
+  check("desktop: per-session draft is kept", await composer.inputValue() === "Keep this draft")
+
+  // ---- desktop: send, running gate, Cancel ----------------------------------
+  await composer.fill("Run the deployment check")
+  await page.getByLabel("Send", { exact: true }).click()
+  await page.locator(".bubble-user", { hasText: "Run the deployment check" }).waitFor()
+  check("desktop: running turn offers Cancel", await page.getByRole("button", { name: "Cancel", exact: true }).isVisible())
+  check("desktop: running turn blocks Send", await page.getByLabel("Send", { exact: true }).isDisabled())
+  await composer.fill("A draft while it works")
+  check("desktop: running turn still accepts a draft", await composer.inputValue() === "A draft while it works")
+  await page.getByRole("button", { name: "Cancel", exact: true }).click()
+  await page.locator(".chat-head-status").filter({ hasText: "Cancelled" }).waitFor({ timeout: 5000 })
+  check("desktop: Cancel ends the turn", (await page.locator(".chat-head-status").textContent())?.includes("Cancelled") === true)
+  check("desktop: after Cancel the composer can send again", await page.getByLabel("Send", { exact: true }).isEnabled())
+  await page.screenshot({ path: join(shots, "desktop-cancelled.png") })
+
+  // ---- desktop: Deny on a real approval -------------------------------------
+  await page.getByLabel("Send", { exact: true }).click()
+  await page.getByText("Allow run_command to run?").waitFor({ timeout: 5000 })
+  const approvalInput = await page.locator(".approval pre").textContent()
+  check("desktop: waiting turn shows the real pending tool", approvalInput?.includes("npm test") === true)
+  check("desktop: header reads Needs your decision", (await page.locator(".chat-head-status").textContent())?.includes("Needs your decision") === true)
+  check("desktop: waiting turn blocks Send", await page.getByLabel("Send", { exact: true }).isDisabled())
+  await page.getByRole("button", { name: "Deny", exact: true }).click()
+  await page.locator(".bubble-agent", { hasText: "Understood — I will not run that command." }).waitFor({ timeout: 5000 })
+  await page.locator(".chat-head-status").filter({ hasText: "Ready" }).waitFor({ timeout: 5000 })
+  check("desktop: Deny resolves the step as failed", await page.locator(".step.state-failed").count() === 1)
+
+  // ---- desktop: Allow completes the turn ------------------------------------
+  await composer.fill("Run the final check")
+  await page.getByLabel("Send", { exact: true }).click()
+  await page.getByText("Allow run_command to run?").waitFor({ timeout: 5000 })
+  await composer.fill("A draft while it works")
+  await page.getByRole("button", { name: "Allow", exact: true }).click()
+  await page.locator(".bubble-agent", { hasText: "All checks passed. The deployment is ready to proceed." }).waitFor({ timeout: 5000 })
+  await page.locator(".chat-head-status").filter({ hasText: "Ready" }).waitFor({ timeout: 5000 })
+  check("desktop: approval completes the turn", (await page.locator(".chat-head-status").textContent())?.includes("Ready") === true)
+  check("desktop: step resolved to done", await page.locator(".step.state-done").count() === 1)
+  check("desktop: draft survived the turn", await composer.inputValue() === "A draft while it works")
+  await composer.fill("")
+  await noOverflow(page, "desktop")
+  await page.screenshot({ path: join(shots, "desktop.png") })
+
+  // ---- desktop: a blocked custom tool is honest ------------------------------
+  await page.locator(".bot-row", { hasText: "Orbit" }).click()
+  await page.locator(".approval.blocked").waitFor({ timeout: 5000 })
+  const blockedText = (await page.locator(".approval.blocked").textContent()) ?? ""
+  check("blocked: card names the custom tool", blockedText.includes("render_chart"))
+  check("blocked: card asks for a client that supports the tool", /client that supports/iu.test(blockedText))
+  check("blocked: no Allow or Deny is offered", await page.locator(".approval.blocked button").count() === 0)
+  check("blocked: Send stays disabled", await page.getByLabel("Send", { exact: true }).isDisabled())
+  const confirmsSoFar = await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.filter(entry => entry.startsWith("confirm:")).length)
+  check("blocked: no confirmation was sent for the custom tool", confirmsSoFar === 2, `confirms=${confirmsSoFar}`)
+  await noOverflow(page, "desktop blocked")
+  await page.screenshot({ path: join(shots, "desktop-blocked.png") })
+
+  // ---- desktop: account panel focus trap + region race -----------------------
+  await page.locator(".account-chip").click()
+  await page.getByRole("dialog", { name: "QCA account" }).waitFor()
+  check("account: initial focus lands inside the panel", await focusInDialog(page))
+  const chinaConnect = page.getByRole("dialog", { name: "QCA account" }).getByRole("button", { name: "Connect Qoder" })
+  check("account: an unavailable credential still offers an enabled Connect", await chinaConnect.count() === 1 && await chinaConnect.isEnabled())
+  for (let i = 0; i < 8; i++) await page.keyboard.press("Tab")
+  check("account: Tab cycles inside the panel", await focusInDialog(page))
+  for (let i = 0; i < 12; i++) await page.keyboard.press("Shift+Tab")
+  check("account: Shift+Tab wraps inside the panel", await focusInDialog(page))
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await page.locator('.qca[data-layout="tablet"]').waitFor()
+  check("account: a resize never pulls focus back to the background", await focusInDialog(page))
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.locator('.qca[data-layout="desktop"]').waitFor()
+  await page.screenshot({ path: join(shots, "desktop-account.png") })
+  // China's catalog is slow on purpose: switching back must win the race.
+  await page.locator('input[name="qca-region"]').nth(1).check()
+  await page.locator('input[name="qca-region"]').nth(0).check()
+  await page.getByRole("button", { name: "Done" }).click()
+  await page.getByRole("dialog", { name: "QCA account" }).waitFor({ state: "detached" })
+  check("account: closing restores focus to the account chip", await page.evaluate(() => document.activeElement?.classList.contains("account-chip") === true))
+  await page.waitForTimeout(1200)
+  check("region: a late China catalog never replaces Global", await page.locator(".bot-row").count() === 3
+    && await page.locator(".bot-row", { hasText: "Yuan" }).count() === 0)
+  await page.locator(".bot-row", { hasText: "Atlas" }).click()
+  await page.getByText("Summarize the launch plan").waitFor()
+
+  // ---- tablet: two columns, inspector on demand ------------------------------
+  await page.setViewportSize({ width: 900, height: 800 })
+  await page.locator('.qca[data-layout="tablet"]').waitFor()
+  check("tablet: bots + chat, inspector closed", await page.locator(".botlist").isVisible()
+    && await page.locator(".chat").isVisible() && await page.locator(".inspector").count() === 0)
+  await page.getByLabel("Bot details").click()
+  await page.locator(".inspector-drawer .inspector").waitFor()
+  check("tablet: inspector opens as a drawer", await page.locator(".inspector-drawer .session-row").count() === 2)
+  await noOverflow(page, "tablet drawer")
+  await page.screenshot({ path: join(shots, "tablet-drawer.png") })
+  await page.keyboard.press("Escape")
+  await page.locator(".inspector-drawer").waitFor({ state: "detached" })
+  check("tablet: Escape closes the drawer", true)
+  await noOverflow(page, "tablet")
+  await page.screenshot({ path: join(shots, "tablet.png") })
+
+  // ---- phone: one level at a time --------------------------------------------
+  await page.setViewportSize({ width: 500, height: 800 })
+  await page.locator('.qca[data-layout="phone"]').waitFor()
+  check("phone: chat level only", await page.locator(".chat").isVisible() && await page.locator(".botlist").count() === 0)
+  await page.getByLabel("Back to Bots").click()
+  await page.locator(".botlist").waitFor()
+  const botsBox = await page.locator(".botlist").boundingBox()
+  check("phone: Bots level fills the viewport from the top", botsBox !== null && botsBox.y < 4 && botsBox.height > 790, JSON.stringify(botsBox))
+  check("phone: back returns to the Bots level", await page.locator(".chat").count() === 0)
+  await noOverflow(page, "phone bots")
+  await page.screenshot({ path: join(shots, "phone-bots.png") })
+
+  await page.locator(".bot-row", { hasText: "Nova" }).click()
+  await page.getByText("No conversations yet. Start one and say hello.").waitFor()
+  check("phone: session-less bot shows a real empty state", true)
+  await page.locator(".qca-placeholder").getByRole("button", { name: "New conversation" }).click()
+  await page.getByText("This is the very beginning", { exact: false }).waitFor()
+  check("phone: new conversation opens an empty timeline", await page.locator(".timeline-empty").count() === 1)
+  await composer.fill("Hello Nova")
+  await page.getByLabel("Send", { exact: true }).click()
+  await page.locator(".bubble-agent", { hasText: "Hi! I write release notes from merged changes." }).waitFor({ timeout: 5000 })
+  await page.locator(".chat-head-status").filter({ hasText: "Ready" }).waitFor({ timeout: 5000 })
+  check("phone: streamed reply completes", (await page.locator(".chat-head-status").textContent())?.includes("Ready") === true)
+  await noOverflow(page, "phone chat")
+  await page.screenshot({ path: join(shots, "phone-chat.png") })
+
+  // New bot dialog renders and closes cleanly at phone size.
+  await page.getByLabel("Back to Bots").click()
+  await page.getByLabel("New bot", { exact: true }).click()
+  await page.getByRole("dialog", { name: "New bot" }).waitFor()
+  check("phone: New bot dialog offers name, purpose and defaults", await page.getByLabel("Name", { exact: true }).isVisible()
+    && await page.getByLabel("Runs as").isVisible() && await page.getByLabel("Environment").isVisible())
+  check("phone: New bot dialog takes initial focus", await focusInDialog(page))
+  await noOverflow(page, "phone dialog")
+  await page.screenshot({ path: join(shots, "phone-dialog.png") })
+  await page.keyboard.press("Escape")
+  await page.getByRole("dialog", { name: "New bot" }).waitFor({ state: "detached" })
+
+  // ---- phone: create a bot end to end ----------------------------------------
+  await page.getByLabel("New bot", { exact: true }).click()
+  await page.getByRole("dialog", { name: "New bot" }).waitFor()
+  await page.getByLabel("Name", { exact: true }).fill("Scout")
+  await page.getByLabel("What should it do?").fill("Finds things worth reading")
+  await page.getByRole("button", { name: "Create bot" }).click()
+  await page.getByRole("dialog", { name: "New bot" }).waitFor({ state: "detached", timeout: 8000 })
+  await page.locator(".timeline-empty").waitFor({ timeout: 8000 })
+  check("phone: created bot opens its first conversation", (await page.locator(".chat-head-name").textContent()) === "Scout")
+  check("phone: a brand-new conversation reads No activity yet", (await page.locator(".chat-head-status").textContent())?.includes("No activity yet") === true)
+  await noOverflow(page, "phone created bot")
+  await page.screenshot({ path: join(shots, "phone-created.png") })
+
+  // ---- first frame: a fresh phone page never paints desktop -------------------
+  const phonePage = await browser.newPage({ viewport: { width: 390, height: 844 } })
+  const phoneErrors: string[] = []
+  phonePage.on("console", message => { if (message.type() === "error") phoneErrors.push(message.text()) })
+  phonePage.on("pageerror", error => phoneErrors.push(String(error)))
+  await phonePage.addInitScript(installFixture)
+  await phonePage.addInitScript(installLayoutRecorder)
+  await phonePage.goto(pathToFileURL(pagePath).href)
+  await phonePage.locator(".bot-row").first().waitFor()
+  const layouts = await phonePage.evaluate(() => (window as unknown as { __qcaLayouts: string[] }).__qcaLayouts)
+  check("first frame: phone opens as phone, never desktop", layouts.length > 0 && layouts.every(value => value === "phone"), JSON.stringify(layouts))
+  check("first frame: Bots level only, no chat or inspector", await phonePage.locator(".botlist").isVisible()
+    && await phonePage.locator(".chat").count() === 0 && await phonePage.locator(".inspector").count() === 0)
+  await noOverflow(phonePage, "phone first frame")
+  await phonePage.screenshot({ path: join(shots, "phone-first-frame.png") })
+  check("first frame: no console errors", phoneErrors.length === 0, phoneErrors.join(" | "))
+  await phonePage.close()
+
+  // ---- stream hygiene + console ----------------------------------------------
+  const log = await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog)
+  const attaches = log.filter(entry => entry.startsWith("attach:")).length
+  const detaches = log.filter(entry => entry.startsWith("detach:")).length
+  check("gateway: exactly one live stream after all the switching", attaches - detaches === 1, `attach=${attaches} detach=${detaches}`)
+  check("gateway: history paged before attaching", log.findIndex(entry => entry.startsWith("history:")) < log.findIndex(entry => entry.startsWith("attach:")))
+  check("no console errors or page errors", consoleErrors.length === 0, consoleErrors.join(" | "))
+} finally {
+  await browser.close()
+}
+
+if (failures.length > 0) { console.error(`\n${failures.length} check(s) failed`); process.exit(1) }
+console.log("\nqca-ui smoke passed")

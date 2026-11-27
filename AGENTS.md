@@ -47,6 +47,32 @@ model, the IPC surface or how credentials are held.
 - A failure always states its reason and what the user can do (no model yet,
   executor not connected, VoxLoom not installed). Nothing is papered over.
 
+## QCA (Qoder Cloud Agents) invariants
+
+- The shared workspace (`src/qca-ui/`) consumes only the typed `QcaGateway`.
+  Desktop implements it in the main process (`src/main/qca-shell.ts` over
+  `src/main/qca.ts`); the renderer never sees a PAT or an origin. The PAT lives
+  in the system keyring, entered through the existing secure Qoder window; the
+  `qca-shell.json` view cache holds no credential and no origin.
+- Forward requests reach only the two official origins (`api.qoder.com`,
+  `api.qoder.com.cn`) on bounded paths built from validated ids; redirects are
+  refused; submissions carry idempotency keys, and a 503 retry reuses the same
+  body and key. One live stream per session; reconnect is history FIRST from
+  the durable complete-event cursor, then SSE with Last-Event-ID; an expired
+  cursor rebuilds history, never a "deleted" session; a 401 stops the region.
+  Cache eviction is deterministic by `updatedAt` (ties by id), keeping
+  live-stream sessions and referenced bots — never insertion/dictionary order.
+- The mobile bridge (`src/mobile/`, `ios/App/App/`) is typed-only: no PAT,
+  origin, URL or header bag crosses the Capacitor bridge. The PAT is typed in
+  a native SwiftUI sheet, stored in the Keychain and attached by URLSession
+  natively; it never reaches JavaScript. The native client mirrors the desktop
+  origin/path/redirect/stream rules and folds history into session summaries.
+- The relay (`relay/`) verifies Forward webhooks by raw-body HMAC
+  (`webhookId.timestamp.rawBody`, base64 secret), stores signing secrets
+  encrypted, and sends content-free APNs alerts (neutral text, opaque session
+  id). No PAT or message body is stored or sent. Missing APNs or encryption
+  configuration fails startup with an actionable message.
+
 ## Dual remote submit
 
 | remote | URL | default branch |
@@ -63,6 +89,9 @@ bun install --frozen-lockfile
 bun test
 bun run typecheck
 bun run build
+bun run mobile:build   # dist/mobile web build + Capacitor iOS sync
+bun run relay:test
+bun run smoke:qca-ui
 ```
 
 Packaging (`bun run package:linux`, `bun run smoke:package`) is described in `docs/release.md`; the VoxLoom binary is

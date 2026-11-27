@@ -18,16 +18,27 @@
     "test": "bun test tests",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.renderer.json && tsc --noEmit -p tsconfig.e2e.json",
     "e2e": "node scripts/e2e-smoke.mts",
+    "smoke:qca-ui": "node scripts/qca-ui-smoke.mts",
+    "accept:qca": "bun scripts/qca-real-acceptance.ts",
+    "mobile:build": "bun scripts/mobile-build.ts",
+    "mobile:sync": "bun scripts/mobile-build.ts --sync-only",
+    "relay:dev": "bun relay/src/main.ts --dev",
+    "relay:start": "bun relay/src/main.ts",
+    "relay:test": "bun test tests/qca-relay.test.ts",
+    "relay:typecheck": "tsc --noEmit -p relay/tsconfig.json",
     "package:linux": "bun scripts/package.ts linux",
     "package:macos": "bun scripts/package.ts macos",
     "smoke:package": "node scripts/package-smoke.mts"
   },
   "dependencies": {
+    "@capacitor/core": "8.6.2",
     "markdown-it": "15.0.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "8.6.2",
+    "@capacitor/ios": "8.6.2",
     "@types/bun": "1.3.14",
     "@types/markdown-it": "14.2.0",
     "@types/node": "22.18.0",

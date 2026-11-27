@@ -10,6 +10,7 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settin
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
+import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
 import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, TurnView } from "./model.ts"
 
 export class IpcValidationError extends Error {
@@ -74,6 +75,7 @@ export const MODEL_LIST_MAX = 32
 
 export const CHANNELS = {
   appStatus: "flybots:app.status",
+  appPage: "flybots:app.page",
   botsList: "flybots:bots.list",
   agentsList: "flybots:agents.list",
   conversationsList: "flybots:conversations.list",
@@ -157,6 +159,25 @@ export const CHANNELS = {
   secureSubmit: "flybots:secure.submit",
   secureCancel: "flybots:secure.cancel",
   imeAsset: "flybots:ime.asset",
+  // The desktop QCA shell (Task 2): main-window only. `qcaBotId` names a projected
+  // Forward bot, never a VoxLoom registry bot; no payload carries a PAT or an origin.
+  qcaShellCatalog: "flybots:qcaShell.catalog",
+  qcaShellCreateBot: "flybots:qcaShell.createBot",
+  qcaShellSessions: "flybots:qcaShell.sessions",
+  qcaShellSession: "flybots:qcaShell.session",
+  qcaShellHistory: "flybots:qcaShell.history",
+  qcaShellCreateSession: "flybots:qcaShell.createSession",
+  qcaShellSend: "flybots:qcaShell.send",
+  qcaShellConfirm: "flybots:qcaShell.confirm",
+  qcaShellCancel: "flybots:qcaShell.cancel",
+  qcaShellAttach: "flybots:qcaShell.attach",
+  qcaShellDetach: "flybots:qcaShell.detach",
+  qcaShellCredentialState: "flybots:qcaShell.credentialState",
+  qcaShellConnect: "flybots:qcaShell.connect",
+  qcaShellDisconnect: "flybots:qcaShell.disconnect",
+  qcaShellNotificationState: "flybots:qcaShell.notificationState",
+  qcaShellRegisterNotifications: "flybots:qcaShell.registerNotifications",
+  qcaShellUnregisterNotifications: "flybots:qcaShell.unregisterNotifications",
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -172,6 +193,11 @@ export const EVENT_SECURE_REQUESTED = "flybots:secure.requested"
 export const EVENT_SECURE_ENDED = "flybots:secure.ended"
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
+/** Forward session and event ids as the API spells them; a session id can therefore never name another channel. */
+export const QCA_SESSION_ID = /^sess_[\w-]{1,128}$/u
+export const QCA_EVENT_ID = /^evt_[\w-]{1,128}$/u
+/** Each attached QCA session streams on its own channel (main window only). */
+export const qcaSessionChannel = (sessionId: string): string => `flybots:qcaSession:${sessionId}`
 
 // ---------------------------------------------------------------- payloads
 
@@ -190,6 +216,8 @@ export interface BundleExportPayload { botId: string; agent: AgentTarget; memory
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
+  /** The main window's two pages: the QCA workspace (default) and the complete local VoxLoom app. The page names one; the main process loads the file. */
+  [CHANNELS.appPage]: { page: AppPage }
   [CHANNELS.botsList]: { botId?: string }
   [CHANNELS.agentsList]: { botId: string }
   [CHANNELS.conversationsList]: { botId: string }
@@ -287,9 +315,27 @@ export interface Payloads {
   [CHANNELS.secureSubmit]: { requestId: string; values: Record<string, string> }
   [CHANNELS.secureCancel]: { requestId: string }
   [CHANNELS.imeAsset]: { name: ImeAssetName }
+  [CHANNELS.qcaShellCatalog]: QcaRegionInput | undefined
+  [CHANNELS.qcaShellCreateBot]: QcaBotCreate
+  [CHANNELS.qcaShellSessions]: { qcaBotId: string }
+  [CHANNELS.qcaShellSession]: { sessionId: string }
+  [CHANNELS.qcaShellHistory]: { sessionId: string; after?: string }
+  [CHANNELS.qcaShellCreateSession]: { qcaBotId: string; title?: string; submission: string }
+  [CHANNELS.qcaShellSend]: { sessionId: string; text: string; submission: string }
+  [CHANNELS.qcaShellConfirm]: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }
+  [CHANNELS.qcaShellCancel]: { sessionId: string; submission: string }
+  [CHANNELS.qcaShellAttach]: { sessionId: string; after?: string }
+  [CHANNELS.qcaShellDetach]: { sessionId: string }
+  [CHANNELS.qcaShellCredentialState]: { region: QcaRegion }
+  [CHANNELS.qcaShellConnect]: { region: QcaRegion }
+  [CHANNELS.qcaShellDisconnect]: { region: QcaRegion }
+  [CHANNELS.qcaShellNotificationState]: undefined
+  [CHANNELS.qcaShellRegisterNotifications]: undefined
+  [CHANNELS.qcaShellUnregisterNotifications]: undefined
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
+  [CHANNELS.appPage]: { page: AppPage }
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
   [CHANNELS.conversationsList]: ConversationView[]
@@ -374,21 +420,42 @@ export interface Responses {
   [CHANNELS.secureSubmit]: SecureSubmitOutcome
   [CHANNELS.secureCancel]: null
   [CHANNELS.imeAsset]: ImeAssetView
+  [CHANNELS.qcaShellCatalog]: QcaCatalogView
+  [CHANNELS.qcaShellCreateBot]: QcaBot
+  [CHANNELS.qcaShellSessions]: QcaSession[]
+  [CHANNELS.qcaShellSession]: QcaSession
+  [CHANNELS.qcaShellHistory]: QcaHistory
+  [CHANNELS.qcaShellCreateSession]: QcaSession
+  [CHANNELS.qcaShellSend]: QcaSession
+  [CHANNELS.qcaShellConfirm]: QcaSession
+  [CHANNELS.qcaShellCancel]: QcaSession
+  [CHANNELS.qcaShellAttach]: null
+  [CHANNELS.qcaShellDetach]: null
+  [CHANNELS.qcaShellCredentialState]: QcaCredentialState
+  [CHANNELS.qcaShellConnect]: QcaCredentialState
+  [CHANNELS.qcaShellDisconnect]: QcaCredentialState
+  [CHANNELS.qcaShellNotificationState]: QcaNotificationState
+  [CHANNELS.qcaShellRegisterNotifications]: QcaNotificationState
+  [CHANNELS.qcaShellUnregisterNotifications]: QcaNotificationState
 }
 
 // ---------------------------------------------------------------- surfaces
 
 /** The pages of the app. A channel is served only to the surfaces listed for it: the quick-ask window cannot add bots or change settings, and only the secure-input window can submit a secret. */
-export type Surface = "main" | "quick" | "secure"
+export type Surface = "main" | "quick" | "secure" | "qca"
+/** The main window's two pages: the QCA workspace (the default surface) and the complete local VoxLoom app ("local"). */
+export type AppPage = "qca" | "local"
 const BOTH: readonly Surface[] = ["main", "quick"]
 const MAIN: readonly Surface[] = ["main"]
 const QUICK: readonly Surface[] = ["quick"]
 const SECURE: readonly Surface[] = ["secure"]
+/** The two pages the main window can show. The QCA workspace gets the QCA shell and the page switch, never the management channels. */
+const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
-  [CHANNELS.appStatus]: BOTH, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
+  [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   [CHANNELS.runsSteer]: MAIN,
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
@@ -413,6 +480,12 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
   [CHANNELS.imeAsset]: BOTH,
+  // The QCA shell belongs to the main window's two pages (the QCA workspace and the local app): credentials, sessions and streams never reach the quick-ask or secure windows.
+  [CHANNELS.qcaShellCatalog]: WORKSPACE, [CHANNELS.qcaShellCreateBot]: WORKSPACE, [CHANNELS.qcaShellSessions]: WORKSPACE, [CHANNELS.qcaShellSession]: WORKSPACE,
+  [CHANNELS.qcaShellHistory]: WORKSPACE, [CHANNELS.qcaShellCreateSession]: WORKSPACE, [CHANNELS.qcaShellSend]: WORKSPACE, [CHANNELS.qcaShellConfirm]: WORKSPACE,
+  [CHANNELS.qcaShellCancel]: WORKSPACE, [CHANNELS.qcaShellAttach]: WORKSPACE, [CHANNELS.qcaShellDetach]: WORKSPACE, [CHANNELS.qcaShellCredentialState]: WORKSPACE,
+  [CHANNELS.qcaShellConnect]: WORKSPACE, [CHANNELS.qcaShellDisconnect]: WORKSPACE, [CHANNELS.qcaShellNotificationState]: WORKSPACE,
+  [CHANNELS.qcaShellRegisterNotifications]: WORKSPACE, [CHANNELS.qcaShellUnregisterNotifications]: WORKSPACE,
 }
 
 // ---------------------------------------------------------------- validators
@@ -547,6 +620,13 @@ function skillNames(value: unknown): string[] {
 
 const bundleHandle = (value: unknown): string => pattern(value, "handle", BUNDLE_HANDLE)
 
+/** A region the call cannot do without (credentialState, connect, disconnect). */
+function qcaRequiredRegion(raw: unknown, what: string): { region: QcaRegion } {
+  const region = qcaRegion(record(raw, what, ["region"]).region).region
+  if (region === undefined) throw new IpcValidationError("Choose the global or China Qoder region.")
+  return { region }
+}
+
 /** The non-secret arguments of Add a model: names from the schema, each a bounded string or a bounded list of strings. */
 function modelValues(raw: unknown): ModelAddValues {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new IpcValidationError("values: an object is required")
@@ -584,6 +664,11 @@ function secretValues(raw: unknown): Record<string, string> {
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
   [CHANNELS.appStatus]: nothing,
+  [CHANNELS.appPage]: (raw) => {
+    const r = record(raw, "app.page", ["page"])
+    if (r.page !== "qca" && r.page !== "local") throw new IpcValidationError("page must be qca or local")
+    return { page: r.page }
+  },
   [CHANNELS.botsList]: optionalBot("bots.list"),
   [CHANNELS.agentsList]: (raw) => ({ botId: opaque(record(raw, "agents.list", ["botId"]).botId, "botId") }),
   [CHANNELS.conversationsList]: (raw) => ({ botId: opaque(record(raw, "conversations.list", ["botId"]).botId, "botId") }),
@@ -920,11 +1005,63 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
     return { botId: opaque(r.botId, "botId"), agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }, conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }
   },
+  // ------------------------------------------------------------ qcaShell (Task 2)
+  [CHANNELS.qcaShellCatalog]: (raw) => raw === undefined || raw === null ? undefined : qcaRegion(record(raw, "qcaShell.catalog", ["region"]).region),
+  [CHANNELS.qcaShellCreateBot]: (raw) => {
+    const r = record(raw, "qcaShell.createBot", ["region", "name", "purpose", "identityId", "environmentId", "submission"])
+    const region = qcaRegion(r.region).region
+    if (region === undefined) throw new IpcValidationError("Choose the global or China Qoder region.")
+    const qcaId = (value: unknown, field: string, prefix: string): string => {
+      const id = opaque(value, field)
+      if (!id.startsWith(prefix) || !/^[A-Za-z0-9_-]+$/u.test(id)) throw new IpcValidationError(`Invalid Qoder ${field}.`)
+      return id
+    }
+    const purpose = text(r.purpose, "purpose", 512).trim()
+    if (purpose === "") throw new IpcValidationError("purpose must not be empty")
+    return { region, name: botName(r.name), purpose, identityId: qcaId(r.identityId, "identityId", "idn_"), environmentId: qcaId(r.environmentId, "environmentId", "env_"), submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+  },
+  [CHANNELS.qcaShellSessions]: (raw) => ({ qcaBotId: opaque(record(raw, "qcaShell.sessions", ["qcaBotId"]).qcaBotId, "qcaBotId") }),
+  [CHANNELS.qcaShellSession]: (raw) => ({ sessionId: pattern(record(raw, "qcaShell.session", ["sessionId"]).sessionId, "sessionId", QCA_SESSION_ID) }),
+  [CHANNELS.qcaShellHistory]: (raw) => {
+    const r = record(raw, "qcaShell.history", ["sessionId", "after"])
+    return { sessionId: pattern(r.sessionId, "sessionId", QCA_SESSION_ID), ...(r.after === undefined ? {} : { after: pattern(r.after, "after", QCA_EVENT_ID) }) }
+  },
+  [CHANNELS.qcaShellCreateSession]: (raw) => {
+    const r = record(raw, "qcaShell.createSession", ["qcaBotId", "title", "submission"])
+    const title = r.title === undefined ? undefined : text(r.title, "title", 200).trim()
+    return { qcaBotId: opaque(r.qcaBotId, "qcaBotId"), ...(title === undefined || title === "" ? {} : { title }), submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+  },
+  [CHANNELS.qcaShellSend]: (raw) => {
+    const r = record(raw, "qcaShell.send", ["sessionId", "text", "submission"])
+    return { sessionId: pattern(r.sessionId, "sessionId", QCA_SESSION_ID), text: text(r.text, "text", LIMITS.input), submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+  },
+  [CHANNELS.qcaShellConfirm]: (raw) => {
+    const r = record(raw, "qcaShell.confirm", ["sessionId", "toolUseId", "decision", "submission"])
+    if (r.decision !== "allow" && r.decision !== "deny") throw new IpcValidationError("decision must be allow or deny")
+    return { sessionId: pattern(r.sessionId, "sessionId", QCA_SESSION_ID), toolUseId: pattern(r.toolUseId, "toolUseId", QCA_EVENT_ID), decision: r.decision, submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+  },
+  [CHANNELS.qcaShellCancel]: (raw) => {
+    const r = record(raw, "qcaShell.cancel", ["sessionId", "submission"])
+    return { sessionId: pattern(r.sessionId, "sessionId", QCA_SESSION_ID), submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+  },
+  [CHANNELS.qcaShellAttach]: (raw) => {
+    const r = record(raw, "qcaShell.attach", ["sessionId", "after"])
+    return { sessionId: pattern(r.sessionId, "sessionId", QCA_SESSION_ID), ...(r.after === undefined ? {} : { after: pattern(r.after, "after", QCA_EVENT_ID) }) }
+  },
+  [CHANNELS.qcaShellDetach]: (raw) => ({ sessionId: pattern(record(raw, "qcaShell.detach", ["sessionId"]).sessionId, "sessionId", QCA_SESSION_ID) }),
+  [CHANNELS.qcaShellCredentialState]: (raw) => qcaRequiredRegion(raw, "qcaShell.credentialState"),
+  [CHANNELS.qcaShellConnect]: (raw) => qcaRequiredRegion(raw, "qcaShell.connect"),
+  [CHANNELS.qcaShellDisconnect]: (raw) => qcaRequiredRegion(raw, "qcaShell.disconnect"),
+  [CHANNELS.qcaShellNotificationState]: nothing,
+  [CHANNELS.qcaShellRegisterNotifications]: nothing,
+  [CHANNELS.qcaShellUnregisterNotifications]: nothing,
 }
 
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
 export interface FlybotsApi {
   status(): Promise<Result<AppStatus>>
+  /** Switches the main window between the QCA workspace ("qca") and the complete local VoxLoom app ("local"). The main process loads the page; the renderer never names a URL. */
+  appPage(page: AppPage): Promise<Result<{ page: AppPage }>>
   bots(activeBotId?: string): Promise<Result<BotView[]>>
   agents(botId: string): Promise<Result<AgentView[]>>
   conversations(botId: string): Promise<Result<ConversationView[]>>
@@ -1030,21 +1167,50 @@ export interface FlybotsApi {
   secureCancel(requestId: string): Promise<Result<null>>
   /** The built-in input method's data files (both chat pages): names are validated here, the bytes come from the main process. */
   imeAsset(name: ImeAssetName): Promise<Result<ImeAssetView>>
+  /**
+   * The desktop QCA shell (main window only). Every call takes typed references and
+   * validated payloads; the PAT and the gateway origin stay in the main process.
+   * `submission` is the caller's idempotency key: an uncertain retry reuses it.
+   */
+  qcaShell: {
+    catalog(input?: QcaRegionInput): Promise<Result<QcaCatalogView>>
+    createBot(input: QcaBotCreate): Promise<Result<QcaBot>>
+    sessions(qcaBotId: string): Promise<Result<QcaSession[]>>
+    session(sessionId: string): Promise<Result<QcaSession>>
+    history(sessionId: string, after?: string): Promise<Result<QcaHistory>>
+    createSession(input: { qcaBotId: string; title?: string; submission: string }): Promise<Result<QcaSession>>
+    send(input: { sessionId: string; text: string; submission: string }): Promise<Result<QcaSession>>
+    confirm(input: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<Result<QcaSession>>
+    cancel(sessionId: string, submission: string): Promise<Result<QcaSession>>
+    /** Subscribe with `onQcaSession` first. `after` is the durable cursor; absent tails the stream after a fresh history read. */
+    attach(sessionId: string, after?: string): Promise<Result<null>>
+    detach(sessionId: string): Promise<Result<null>>
+    credentialState(region: QcaRegion): Promise<Result<QcaCredentialState>>
+    /** Opens the secure Qoder token window and the official token page; the PAT never passes through the page. */
+    connect(region: QcaRegion): Promise<Result<QcaCredentialState>>
+    disconnect(region: QcaRegion): Promise<Result<QcaCredentialState>>
+    notificationState(): Promise<Result<QcaNotificationState>>
+    registerNotifications(): Promise<Result<QcaNotificationState>>
+    unregisterNotifications(): Promise<Result<QcaNotificationState>>
+  }
   onSecureRequested(listener: () => void): () => void
   onSecureEnded(listener: (ended: SecureEndedView) => void): () => void
   onOpenConversation(listener: (target: OpenTarget) => void): () => void
   onQuickShown(listener: () => void): () => void
   onStatus(listener: (status: AppStatus) => void): () => void
   onRun(runId: string, listener: (message: import("./model.ts").RunStreamMessage) => void): () => void
+  /** One attached QCA session's normalized frames; the session id may only name its own channel. */
+  onQcaSession(sessionId: string, listener: (event: import("../qca-ui/model.ts").QcaEvent) => void): () => void
 }
 
 /** Whether the main process sends this frame's calls to the handlers: only the app's own page. */
 export const isTrustedSenderUrl = (frameUrl: string | undefined, pageUrl: string): boolean => frameUrl !== undefined && frameUrl === pageUrl
 
-/** Which of the app's three pages a frame is, or null for anything else. The answer decides which channels are served. */
-export function surfaceOfUrl(frameUrl: string | undefined, pages: { main: string; quick: string; secure: string }): Surface | null {
+/** Which of the app's pages a frame is, or null for anything else. The answer decides which channels are served. */
+export function surfaceOfUrl(frameUrl: string | undefined, pages: { main: string; quick: string; secure: string; qca?: string }): Surface | null {
   if (isTrustedSenderUrl(frameUrl, pages.main)) return "main"
   if (isTrustedSenderUrl(frameUrl, pages.quick)) return "quick"
   if (isTrustedSenderUrl(frameUrl, pages.secure)) return "secure"
+  if (pages.qca !== undefined && isTrustedSenderUrl(frameUrl, pages.qca)) return "qca"
   return null
 }

@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023", "DOM", "DOM.Iterable"], "jsx": "react-jsx", "types": [] },
-  "include": ["src/renderer", "src/shared", "vendor/ime-core"]
+  "include": ["src/renderer", "src/shared", "src/qca-ui", "src/mobile", "vendor/ime-core"]
 }

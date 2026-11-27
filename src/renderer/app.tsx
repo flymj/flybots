@@ -458,6 +458,9 @@ export function App() {
   return (
     <div className="app">
       <aside className="sidebar">
+        <button type="button" className="qca-back" onClick={() => { void window.flybots.appPage("qca") }} title="Back to the QCA workspace">
+          <span aria-hidden="true">←</span> QCA workspace
+        </button>
         <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.selectedAgentRef} status={state.status} unreadAgents={unreadAgentsOf(state)}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgents}
           onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}

@@ -1,7 +1,61 @@
 # Releasing Flybots
 
 Status: Linux x64 packages are produced and smoke-tested here; the macOS package is **unverified**. There is no auto-update, no
-code signing or notarization (macOS packages are signed ad hoc), and no Windows build. Every release is manual.
+code signing or notarization (macOS packages are signed ad hoc), and no Windows build. Every release is manual. The mobile
+(iOS) app builds its web workspace and syncs the Capacitor host here, but has **never been compiled or run** — see
+[Mobile / iOS](#mobile--ios-qca-workspace) below for the exact boundaries.
+
+## Mobile / iOS (QCA workspace)
+
+The shared QCA workspace also ships as a Capacitor iOS app in `ios/App` (native Swift bridge: `FlybotsQcaPlugin`,
+`QcaClient`, `KeychainStore`, `SecureTokenView`, `NotificationCoordinator`). The Qoder PAT is entered in a native SwiftUI
+sheet, stored in the device Keychain and attached by URLSession to the two official origins only; it never crosses the
+Capacitor bridge. The JavaScript side of the bridge is typed-only and tested (`bun test tests/mobile-gateway.test.ts`).
+
+What works here:
+
+- `bun run mobile:build` builds `src/mobile` into `dist/mobile` and syncs it into `ios/App/App/public`. With full Xcode it
+  runs `cap sync ios`; on a CommandLineTools-only machine it falls back to `cap copy ios` + `pod install`, which still
+  syncs assets, config and native dependencies (`bun run mobile:sync` re-syncs an existing build).
+- Deployment target: **iOS/iPadOS 17.0** (`IPHONEOS_DEPLOYMENT_TARGET` in `ios/App/App.xcodeproj/project.pbxproj`,
+  iPhone and iPad). Nothing in the native bridge requires iOS 18+.
+- APNs host configuration is wired: `App/AppDebug.entitlements` (`aps-environment = development`) and
+  `App/AppRelease.entitlements` (`aps-environment = production`) are registered in the Xcode project and set as
+  `CODE_SIGN_ENTITLEMENTS` in the matching target configuration, so `registerForRemoteNotifications` has an entitlement
+  in both build types. The wiring is regression-tested in `tests/mobile-gateway.test.ts`.
+- Attention notifications use the minimal relay (`relay/README.md`). The app reads the relay origin from
+  `FlybotsRelayURL` (HTTPS only) in `ios/App/App/Info.plist`; it is empty in this checkout, so a build reports
+  notifications as *unavailable* until it is set to a deployed relay.
+
+Exact blockers and unverified boundaries:
+
+- **No full Xcode on the build machine.** `xcodebuild` refuses to run (`tool 'xcodebuild' requires Xcode, but active
+  developer directory '/Library/Developer/CommandLineTools' is a command line tools instance`) and the `iphoneos` SDK
+  is absent (`xcrun: error: SDK "iphoneos" cannot be located`). The app has therefore never been compiled for iOS,
+  signed or installed. Native verification here is limited to `swiftc -parse` (syntax) of the Swift sources;
+  UIKit/Capacitor type-checking, linking and runtime behaviour are **unverified**.
+- **Signing needs an Apple Developer team** whose App ID (`family.fly.flybots`) has Push Notifications enabled; no team
+  or provisioning profile is configured in this checkout.
+- **Device APNs end-to-end is unverified**: no signed device build, no deployed relay with an Apple `.p8` provider key,
+  so installation registration, webhook endpoint creation/binding, the test delivery and push receipt have not run on a
+  real device. The relay itself is covered by `bun run relay:test`.
+- The desktop acceptance baseline (`scripts/accept-permissions.ts`) is unrelated to the mobile host and unchanged.
+
+## Desktop surfaces (QCA default)
+
+The main window opens on the QCA workspace (`dist/renderer/qca.html`); the complete local VoxLoom app
+(`dist/renderer/index.html`) is reached through **Local agents · 本地助手** and returns via **← QCA workspace**. The switch
+is a typed IPC call (`flybots:app.page`, payload `{page: "qca"|"local"}`); the main process maps it to its own file and the
+renderer never names a URL. Quick ask / *Open in Flybots* / tray targets load the local page before delivering the
+conversation. Each page is a distinct IPC surface (`CHANNEL_SURFACES`): the QCA page is served the QCA shell and the page
+switch only. Verified here by `bun test` (adoption, shell, IPC), `bun run build` and `bun run smoke:qca-ui` (rendered
+desktop/tablet/phone, no clipping, no console errors). The full headless `bun run e2e` drives the local page after the
+default-page switch.
+
+Real QCA acceptance is opt-in: `VOXLOOM_QCA_PAT=<token> [VOXLOOM_QCA_REGION=global|cn] bun run accept:qca`. Without a token
+it SKIPs (exit 0); it never fabricates a pass. It has **not been run against the live service in this checkout** (no token);
+its logic is proven against a captured Forward backend in `tests/qca-real-acceptance.test.ts`. Live behaviour (model
+latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) remains unverified until a token is supplied.
 
 ## Checklist
 
@@ -9,7 +63,8 @@ code signing or notarization (macOS packages are signed ad hoc), and no Windows 
    read it). Commit on a clean checkout of `main`; `dist/build-info.json` records the commit and whether the tree was dirty.
 2. **Vendored SDK.** `bun scripts/sync-agent-client.ts` against the VoxLoom you are releasing with; commit the result. The
    freshness test must pass.
-3. **Test.** `bun install --frozen-lockfile`, `bun test`, `bun run typecheck`, `bun run build`, `bun run e2e`.
+3. **Test.** `bun install --frozen-lockfile`, `bun test`, `bun run typecheck`, `bun run build`, `bun run e2e`,
+   `bun run smoke:qca-ui`, `bun run mobile:build`, `bun run relay:test`. Optionally, with a token, `bun run accept:qca`.
 4. **Build the VoxLoom binary** with VoxLoom's own script on a clean VoxLoom checkout, for the target platform, **with A2A**
    (a compile-time feature its default build leaves out; without it the app's *Share…* cannot work):
    `cd ../voxloom && VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory bun run compile`
