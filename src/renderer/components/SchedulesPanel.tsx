@@ -108,7 +108,10 @@ function ScheduleForm({ detail, busy, stale = false, onSave, onCancel }: {
     onSave({ message, schedule })
   }
 
-  return <form className="routine-form" aria-label={detail === undefined ? "Create routine" : "Edit routine"} onSubmit={submit} onInput={() => setValidation(null)} noValidate>
+  return <form className="inspector-card routine-form" aria-label={detail === undefined ? "Create routine" : "Edit routine"} onSubmit={submit} onInput={() => setValidation(null)} noValidate>
+    <div className="routine-form-head">
+      <strong>{detail === undefined ? "New routine" : "Edit routine"}</strong>
+    </div>
     <div className="field">
       <label htmlFor={messageId}>Message</label>
       <textarea id={messageId} name="message" rows={3} defaultValue={detail?.message} required disabled={busy} />
@@ -120,7 +123,7 @@ function ScheduleForm({ detail, busy, stale = false, onSave, onCancel }: {
       <option value="once">Once</option><option value="interval">At an interval</option>
       <option value="daily">Daily</option><option value="weekly">Weekly</option>
     </select></label>
-    <div className="muted">Time zone: {timezone}</div>
+    <div className="routine-tz muted">Time zone: {timezone}</div>
     {kind === "interval" && <label className="field">Repeat every (minutes)
       <input name="minutes" type="number" min={15} step="any" required defaultValue={initial?.kind === "interval" ? initial.everySeconds / 60 : 15} disabled={busy} />
     </label>}
@@ -141,7 +144,7 @@ function ScheduleForm({ detail, busy, stale = false, onSave, onCancel }: {
     </fieldset>}
     {validation !== null && <span className="note warn" role="alert" tabIndex={-1} ref={validationRef}>{validation}</span>}
     <div className="routine-actions">
-      <button type="submit" disabled={busy || stale}>Save routine</button>
+      <button type="submit" className="primary" disabled={busy || stale}>Save routine</button>
       <button type="button" className="quiet" disabled={busy} onClick={onCancel}>Cancel</button>
     </div>
   </form>
@@ -219,42 +222,68 @@ export function SchedulesPanel({ target, schedules, listError }: { target: Sched
     void request({ botId, agentId, operation: "create", ...fields, idempotencyKey: createAttempt.current.key })
   }
 
-  return <div className="cap-row routines-panel" aria-busy={busy !== null}>
-    <strong>Routines</strong>
-    <button type="button" disabled={blocked} onClick={() => {
-      setDetail(null)
-      setError(null)
-      createAttempt.current = null
-      setMode("create")
-    }}>Create routine</button>
-    {listError !== null ? <span className="note warn" role="alert">{listError}</span> : rows.length === 0 && <span className="muted">No routines yet.</span>}
-    {rows.length > 0 && <ul className="cap-schedules">
-      {rows.map((row) => <li key={row.scheduleId}>
-        <button type="button" className="quiet routine-name" disabled={blocked} onClick={() => {
-          setDetail(null)
-          void request({ botId, agentId, operation: "get", scheduleId: row.scheduleId })
-        }}>{row.summary || row.scheduleId}</button>{" "}
-        <span className="chip">{row.enabled ? "Active" : "Paused"}</span>
-        <button type="button" className="quiet" disabled={blocked || conflicts.has(row.scheduleId)}
-          aria-label={`${row.enabled ? "Pause" : "Resume"} ${row.summary || row.scheduleId}`} onClick={() => void request({
-            botId, agentId, operation: "set_enabled", scheduleId: row.scheduleId, revision: row.revision, enabled: !row.enabled,
-          })}>{row.enabled ? "Pause" : "Resume"}</button>
-        {row.nextRunAt !== null && <span className="muted"> · Next: <time dateTime={row.nextRunAt}>{localDateTime(row.nextRunAt)}</time></span>}
-        {row.lastDeliveryOutcome !== "" && <span className="muted"> · Last: {row.lastDeliveryOutcome}</span>}
-      </li>)}
-    </ul>}
-    {busy !== null && <span role="status">{busy === "get" ? "Loading routine…" : busy === "delete" ? "Deleting routine…" : "Saving routine…"}</span>}
-    {error !== null && <span className="note warn" role="alert">{error}</span>}
+  function rowLabel(row: ScheduleView): string {
+    return row.title || row.summary || row.scheduleId
+  }
+
+  function rowSubtitle(row: ScheduleView): string {
+    if (!row.enabled) return "Paused"
+    if (row.title && row.summary && row.title !== row.summary) return row.summary
+    if (row.nextRunAt !== null) return localDateTime(row.nextRunAt)
+    return "Active"
+  }
+
+  return <div className="routines-panel" aria-busy={busy !== null}>
+    <section className="sidebar-section">
+      <button type="button" className="sidebar-action-card" disabled={blocked} onClick={() => {
+        setDetail(null)
+        setError(null)
+        createAttempt.current = null
+        setMode("create")
+      }}>
+        <span className="sidebar-action-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <rect x="2" y="3" width="12" height="11" rx="2.5" stroke="currentColor" strokeWidth="1.35" />
+            <path d="M5.25 1.75v2.5M10.75 1.75v2.5M2 6.5h12M8 8.75v3.5M6.25 10.5h3.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+          </svg>
+        </span>
+        <span className="sidebar-action-label">Create routine</span>
+        <span className="sidebar-action-chevron" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+            <path d="M5.25 3.25L9 7l-3.75 3.75" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+      </button>
+    </section>
+
+    {busy !== null && <span className="sidebar-status muted" role="status">{busy === "get" ? "Loading routine…" : busy === "delete" ? "Deleting routine…" : "Saving routine…"}</span>}
+    {error !== null && <span className="sidebar-alert note warn" role="alert">{error}</span>}
+    {!reviewed && <span className="sidebar-alert note warn">This routine has changed. Close the editor or confirmation and open the routine again.</span>}
+
     {mode === "create" && <ScheduleForm busy={busy !== null} onSave={create} onCancel={() => { setMode("view"); setError(null) }} />}
     {detail !== null && mode === "edit" && <ScheduleForm detail={detail} busy={busy !== null} stale={!reviewed} onSave={({ message, schedule }) => {
       if (reviewed) void request({ botId, agentId, operation: "update", scheduleId: detail.scheduleId, revision: detail.revision, message, schedule })
     }} onCancel={() => { setMode("view"); setError(null) }} />}
-    {!reviewed && <span className="note warn">This routine has changed. Close the editor or confirmation and open the routine again.</span>}
-    {detail !== null && mode !== "edit" && <div className="routine-detail">
-      <strong>{detail.summary || detail.scheduleId}</strong>
-      <p>{detail.message}</p>
-      <p>{timingLabel(detail.schedule)} ({detail.schedule.timezone})</p>
-      {mode === "delete" ? <div role="group" aria-label="Delete routine confirmation">
+
+    {detail !== null && mode !== "edit" && <div className="inspector-card routine-detail">
+      <div className="routine-detail-head">
+        <strong>{detail.title || detail.summary || detail.scheduleId}</strong>
+        <button type="button" className="routine-detail-close" disabled={blocked} aria-label="Close details" onClick={() => { setDetail(null); setError(null) }}>
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+      <p className="routine-detail-message">{detail.message}</p>
+      <p className="routine-detail-meta">{timingLabel(detail.schedule)} ({detail.schedule.timezone})</p>
+      {(detail.nextRunAt !== null || detail.lastDeliveryOutcome !== "") && (
+        <p className="routine-detail-meta">
+          {detail.nextRunAt !== null && <>Next: <time dateTime={detail.nextRunAt}>{localDateTime(detail.nextRunAt)}</time></>}
+          {detail.nextRunAt !== null && detail.lastDeliveryOutcome !== "" && " · "}
+          {detail.lastDeliveryOutcome !== "" && <>Last: {detail.lastDeliveryOutcome}</>}
+        </p>
+      )}
+      {mode === "delete" ? <div className="routine-delete-box" role="group" aria-label="Delete routine confirmation">
         <p>Delete this routine? It will stop running.</p>
         <div className="routine-actions">
           <button type="button" className="danger" disabled={busy !== null || !reviewed} onClick={() => void request({
@@ -265,8 +294,39 @@ export function SchedulesPanel({ target, schedules, listError }: { target: Sched
       </div> : <div className="routine-actions">
         <button type="button" disabled={blocked || !reviewed} onClick={() => { setError(null); setMode("edit") }}>Edit routine</button>
         <button type="button" className="danger-quiet" disabled={blocked || !reviewed} onClick={() => { setError(null); setMode("delete") }}>Delete routine</button>
-        <button type="button" className="quiet" disabled={blocked} onClick={() => { setDetail(null); setError(null) }}>Close details</button>
       </div>}
     </div>}
+
+    <section className="sidebar-section">
+      <h3 className="sidebar-section-title">Routines</h3>
+      {listError !== null ? (
+        <div className="inspector-card sidebar-empty"><span className="note warn" role="alert">{listError}</span></div>
+      ) : rows.length === 0 ? (
+        <div className="inspector-card sidebar-empty"><span className="muted">No routines yet.</span></div>
+      ) : (
+        <div className="inspector-card">
+          <ul className="routine-list">
+            {rows.map((row) => {
+              const label = rowLabel(row)
+              return <li key={row.scheduleId} className={`routine-row${detail?.scheduleId === row.scheduleId ? " is-selected" : ""}`}>
+                <div className="routine-row-main">
+                  <button type="button" className="routine-row-title" disabled={blocked} onClick={() => {
+                    setDetail(null)
+                    void request({ botId, agentId, operation: "get", scheduleId: row.scheduleId })
+                  }}>{label}</button>
+                  <span className="routine-row-sub">{rowSubtitle(row)}</span>
+                </div>
+                <button type="button" className="routine-switch" aria-pressed={row.enabled} disabled={blocked || conflicts.has(row.scheduleId)}
+                  aria-label={`${row.enabled ? "Pause" : "Resume"} ${label}`} onClick={() => void request({
+                    botId, agentId, operation: "set_enabled", scheduleId: row.scheduleId, revision: row.revision, enabled: !row.enabled,
+                  })}>
+                  <span className="routine-switch-thumb" aria-hidden="true" />
+                </button>
+              </li>
+            })}
+          </ul>
+        </div>
+      )}
+    </section>
   </div>
 }

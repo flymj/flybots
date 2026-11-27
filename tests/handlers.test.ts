@@ -7,7 +7,7 @@ import { BotKeyStore } from "../src/main/key-store.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { createHandlers } from "../src/main/ipc-handlers.ts"
-import { toRunView, toTurnView } from "../src/main/project.ts"
+import { toRunView, toScheduleView, toTurnView } from "../src/main/project.ts"
 import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
@@ -118,5 +118,35 @@ describe("projection", () => {
 
     const unknownOutcome = toRunView(runView({ outcomeKind: "future_kind" as never }))
     expect(unknownOutcome.outcomeKind).toBeUndefined()
+  })
+
+  test("schedules project an optional title without leaking absent values", () => {
+    const withTitle = toScheduleView({
+      scheduleId: "s1",
+      ownerAccountId: "o",
+      revision: 2,
+      agentId: "a1",
+      title: "Watch voxloom simplification slices",
+      summary: "Every 30 minutes",
+      enabled: true,
+      nextRunAt: "2026-12-01T18:30:00Z",
+      destination: { kind: "agent_thread", conversationId: "c1" },
+      lastDeliveryOutcome: "",
+    })
+    expect(withTitle.title).toBe("Watch voxloom simplification slices")
+    expect(withTitle.summary).toBe("Every 30 minutes")
+
+    const withoutTitle = toScheduleView({
+      scheduleId: "s2",
+      ownerAccountId: "o",
+      revision: 1,
+      agentId: "a1",
+      summary: "Daily at 09:00",
+      enabled: false,
+      nextRunAt: null,
+      destination: { kind: "agent_thread", conversationId: "c1" },
+      lastDeliveryOutcome: "",
+    })
+    expect("title" in withoutTitle).toBe(false)
   })
 })

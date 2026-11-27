@@ -728,6 +728,7 @@ export interface ScheduleView {
   scheduleId: string
   revision: number
   agentId: string
+  title?: string
   summary: string
   enabled: boolean
   nextRunAt: string | null

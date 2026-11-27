@@ -333,10 +333,12 @@ export function toScheduleView(info: ScheduleInfo): ScheduleView {
   const destKind = info.destination?.kind
   const destinationKind: ScheduleView["destinationKind"] =
     destKind === "task_page" || destKind === "agent_thread" || destKind === "conversation" ? destKind : "unknown"
+  const title = str(info.title, 120)
   return {
     scheduleId: text(info.scheduleId, 128),
     revision: Number.isSafeInteger(info.revision) ? info.revision : 0,
     agentId: text(info.agentId, 128),
+    ...(title === undefined ? {} : { title }),
     summary: text(info.summary, 300),
     enabled: info.enabled === true,
     nextRunAt: typeof info.nextRunAt === "string" && info.nextRunAt !== "" ? info.nextRunAt.slice(0, 64) : null,

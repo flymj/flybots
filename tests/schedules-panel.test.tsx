@@ -155,3 +155,62 @@ browserTest("a one-time routine converts the local wall-clock time to UTC", asyn
     } })
   })
 }, 15000)
+
+browserTest("sidebar shows routine titles with paused/active subtitles, Library tab, and close action", async () => {
+  const result = await Bun.build({
+    entrypoints: [import.meta.path],
+    plugins: [{ name: "sidebar-layout-app", setup(build) {
+      build.onLoad({ filter: /schedules-panel\.test\.tsx$/ }, () => ({ loader: "tsx", contents: `
+        import { createRoot } from "react-dom/client"
+        import { ConversationSidebar } from "../src/renderer/components/ConversationHeader.tsx"
+        window.closeCount = 0
+        window.flybots = { schedule: async () => ({ ok: true, value: null }) }
+        createRoot(document.getElementById("root")).render(
+          <ConversationSidebar
+            agentName="Alice"
+            agentRef="o/a1"
+            onClose={() => { window.closeCount++ }}
+            skills={["code-review"]}
+            mcpServers={["github"]}
+            workspaceCount={2}
+            schedules={[
+              { scheduleId: "s1", agentId: "a1", revision: 1, title: "Watch CI status", summary: "Every 30 minutes", enabled: true, nextRunAt: null, destinationKind: "agent_thread", lastDeliveryOutcome: "" },
+              { scheduleId: "s2", agentId: "a1", revision: 1, title: "Watch nightly builds", summary: "Daily at 09:00", enabled: false, nextRunAt: null, destinationKind: "agent_thread", lastDeliveryOutcome: "" },
+            ]}
+            schedulesSupported
+            schedulesError={null}
+            scheduleTarget={{ botId: "b1", agentId: "a1", onChanged() {} }}
+            onQuickFill={() => {}}
+          />
+        )
+      ` }))
+    } }],
+  })
+  const script = await result.outputs[0]!.text()
+  const browser = await chromium.launch({ executablePath })
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(2500)
+    await page.route("http://localhost/**", (route) => route.request().url().endsWith("/app.js")
+      ? route.fulfill({ contentType: "text/javascript", body: script })
+      : route.fulfill({ contentType: "text/html", body: '<div id="root"></div><script type="module" src="/app.js"></script>' }))
+    await page.goto("http://localhost/")
+    await page.getByRole("heading", { name: "Alice" }).waitFor()
+    await page.getByRole("button", { name: "Watch CI status", exact: true }).waitFor()
+    await page.getByText("Every 30 minutes", { exact: true }).waitFor()
+    await page.getByRole("button", { name: "Watch nightly builds", exact: true }).waitFor()
+    await page.getByText("Paused", { exact: true }).waitFor()
+    expect(await page.getByRole("button", { name: "Pause Watch CI status" }).getAttribute("aria-pressed")).toBe("true")
+    expect(await page.getByRole("button", { name: "Resume Watch nightly builds" }).getAttribute("aria-pressed")).toBe("false")
+
+    await page.getByRole("tab", { name: "Library" }).click()
+    await page.getByText("code-review", { exact: true }).waitFor()
+    await page.getByText("github", { exact: true }).waitFor()
+    await page.getByText("2 folders", { exact: true }).waitFor()
+
+    await page.getByRole("button", { name: "Close panel" }).click()
+    expect(await page.evaluate("window.closeCount")).toBe(1)
+  } finally {
+    await browser.close()
+  }
+}, 15000)

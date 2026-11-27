@@ -84,6 +84,7 @@ export function App() {
   const [qoderBusy, setQoderBusy] = useState(false)
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
   const sharingInProgress = useRef(false)
   const [state, dispatch] = useReducer(appReducer, initialState)
   const bot = selectedBot(state)
@@ -658,6 +659,8 @@ export function App() {
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
                 effort={headerEffort}
                 memory={personalMemoryEnabled ? personalMemory : undefined}
+                sidebarOpen={sidebarOpen}
+                onToggleSidebar={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? () => setSidebarOpen((open) => !open) : undefined}
                 remoteA2a={bot?.kind === "voxloom" && agent !== null && agent.kind === "a2a" && botId !== null ? {
                   summary: agent.a2aSummary ?? { host: "remote provider", auth: "none", pinned: false, allowPrivate: false, skills: [] },
                   busy: remoteBusy,
@@ -687,8 +690,9 @@ export function App() {
               {pictureNote !== null && <p className="note warn" role="alert">{pictureNote} <button type="button" className="quiet" onClick={() => setPictureNote(null)}>Dismiss</button></p>}
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </div>
-            {bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (
-              <ConversationSidebar skills={agent.skills} mcpServers={agent.mcpServers} workspaceCount={agent.workspaceCount}
+            {sidebarOpen && bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (
+              <ConversationSidebar agentName={agent.name} agentRef={agent.ref} icon={agent.icon} onClose={() => setSidebarOpen(false)}
+                skills={agent.skills} mcpServers={agent.mcpServers} workspaceCount={agent.workspaceCount}
                 schedules={activeSchedules?.rows ?? []} schedulesSupported={schedulesSupported} schedulesError={activeSchedules?.error ?? null}
                 scheduleTarget={activeSchedules?.canManage === true && botId !== null ? { botId, agentId: agent.agentId, onChanged: refreshSchedules } : undefined}
                 onQuickFill={gate.enabled ? (prompt) => setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) : undefined}

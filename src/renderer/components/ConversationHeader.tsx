@@ -20,6 +20,10 @@ export interface HeaderModelProps { options: ModelOption[]; value: string; busy:
 export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; /** Why levels or "Off" are missing for this model. */ note?: string; onPick(value: string): void }
 /** Agent capabilities and routines with quick-fill actions for the composer. */
 export interface ConversationSidebarProps {
+  agentName?: string | null | undefined
+  agentRef?: string | undefined
+  icon?: string | undefined
+  onClose?: (() => void) | undefined
   skills?: string[] | undefined
   mcpServers?: string[] | undefined
   workspaceCount?: number | undefined
@@ -40,7 +44,7 @@ export interface HeaderRemoteA2aProps {
   onRemove(): void
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
@@ -99,6 +103,11 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
+      {onToggleSidebar !== undefined && sidebarOpen === false && (
+        <button type="button" className="header-cap-toggle header-sidebar-toggle" aria-expanded={false} onClick={onToggleSidebar}>
+          Details
+        </button>
+      )}
       {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
       {effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
@@ -144,93 +153,186 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
 }
 
 export function ConversationSidebar(capabilities: ConversationSidebarProps) {
+  const [tab, setTab] = useState<"details" | "library">("details")
+  useEffect(() => { setTab("details") }, [capabilities.agentRef, capabilities.scheduleTarget?.agentId])
+  const hasHero = capabilities.agentName !== undefined && capabilities.agentName !== null
+  const shown = builtinAgentIcon(capabilities.icon, capabilities.agentRef ?? capabilities.agentName ?? "")
+  const skillList = capabilities.skills
+  const mcpList = capabilities.mcpServers
+  const chevron = (
+    <span className="sidebar-action-chevron" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+        <path d="M5.25 3.25L9 7l-3.75 3.75" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  )
   return (
-        <aside className="conversation-sidebar" aria-label="Agent capabilities and routines">
-          {capabilities.schedulesSupported && capabilities.scheduleTarget !== undefined ? (
-            <SchedulesPanel key={JSON.stringify([capabilities.scheduleTarget.botId, capabilities.scheduleTarget.agentId])}
-              target={capabilities.scheduleTarget} schedules={capabilities.schedules} listError={capabilities.schedulesError} />
-          ) : <div className="cap-row">
-            <strong>Routines</strong>
-            {!capabilities.schedulesSupported ? (
-              <span className="muted">{engineWords("Update VoxLoom (voxloom update) to view scheduled routines.")}</span>
-            ) : capabilities.schedulesError !== null ? (
-              <span className="note warn">{capabilities.schedulesError}</span>
-            ) : capabilities.schedules.length === 0 ? (
-              <span className="muted">No routines yet.</span>
-            ) : (
-              <ul className="cap-schedules">
-                {capabilities.schedules.map((s) => (
-                  <li key={s.scheduleId}>
-                    <span>{s.summary || s.scheduleId}</span>{" "}
-                    <span className="chip">{s.enabled ? "Active" : "Paused"}</span>
-                    {s.nextRunAt !== null && <span className="muted"> · Next: {s.nextRunAt}</span>}
-                    {s.lastDeliveryOutcome !== "" && <span className="muted"> · Last: {s.lastDeliveryOutcome}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
+    <aside className="conversation-sidebar" aria-label="Agent capabilities and routines">
+      {capabilities.onClose !== undefined && (
+        <button type="button" className="sidebar-close" aria-label="Close panel" onClick={capabilities.onClose}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
+      {hasHero && (
+        <div className="sidebar-hero">
+          <div className="sidebar-avatar"><AgentAvatar icon={shown} /></div>
+          <h2 className="sidebar-agent-name">{capabilities.agentName}</h2>
+        </div>
+      )}
+      <div className="sidebar-tabs" role="tablist" aria-label="Agent panel sections">
+        <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "details"} onClick={() => setTab("details")}>Details</button>
+        <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "library"} onClick={() => setTab("library")}>Library</button>
+      </div>
+
+      {tab === "details" ? (
+        capabilities.schedulesSupported && capabilities.scheduleTarget !== undefined ? (
+          <SchedulesPanel key={JSON.stringify([capabilities.scheduleTarget.botId, capabilities.scheduleTarget.agentId])}
+            target={capabilities.scheduleTarget} schedules={capabilities.schedules} listError={capabilities.schedulesError} />
+        ) : (
+          <div className="routines-panel">
             {capabilities.onQuickFill !== undefined && (
-              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Create a routine for this Agent: ")}>Create a routine…</button>
+              <section className="sidebar-section">
+                <button type="button" className="sidebar-action-card" onClick={() => capabilities.onQuickFill?.("Create a routine for this Agent: ")}>
+                  <span className="sidebar-action-icon" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                      <rect x="2" y="3" width="12" height="11" rx="2.5" stroke="currentColor" strokeWidth="1.35" />
+                      <path d="M5.25 1.75v2.5M10.75 1.75v2.5M2 6.5h12M8 8.75v3.5M6.25 10.5h3.5" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+                    </svg>
+                  </span>
+                  <span className="sidebar-action-label">Create a routine…</span>
+                  {chevron}
+                </button>
+              </section>
             )}
-          </div>}
-          <div className="cap-row">
-            <strong>Skills</strong>
-            <span className="muted">{capabilities.skills === undefined ? "This engine does not report an Agent's skills (see Settings → Engine)" : capabilities.skills.length === 0 ? "None attached" : capabilities.skills.join(", ")}</span>
-            {capabilities.onQuickFill !== undefined && (
-              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Install a skill for this Agent: ")}>Install a skill…</button>
-            )}
+            <section className="sidebar-section">
+              <h3 className="sidebar-section-title">Routines</h3>
+              {!capabilities.schedulesSupported ? (
+                <div className="inspector-card sidebar-empty"><span className="muted">{engineWords("Update VoxLoom (voxloom update) to view scheduled routines.")}</span></div>
+              ) : capabilities.schedulesError !== null ? (
+                <div className="inspector-card sidebar-empty"><span className="note warn">{capabilities.schedulesError}</span></div>
+              ) : capabilities.schedules.length === 0 ? (
+                <div className="inspector-card sidebar-empty"><span className="muted">No routines yet.</span></div>
+              ) : (
+                <div className="inspector-card">
+                  <ul className="routine-list">
+                    {capabilities.schedules.map((s) => {
+                      const title = s.title || s.summary || s.scheduleId
+                      const sub = !s.enabled ? "Paused" : (s.title && s.summary && s.title !== s.summary ? s.summary : s.nextRunAt ?? "Active")
+                      return <li key={s.scheduleId} className="routine-row">
+                        <div className="routine-row-main">
+                          <span className="routine-row-title">{title}</span>
+                          <span className="routine-row-sub">{sub}</span>
+                        </div>
+                        <span className={`routine-pill${s.enabled ? " is-on" : ""}`}>{s.enabled ? "Active" : "Paused"}</span>
+                      </li>
+                    })}
+                  </ul>
+                </div>
+              )}
+            </section>
           </div>
-          <div className="cap-row">
-            <strong>MCP servers</strong>
-            <span className="muted">{capabilities.mcpServers === undefined ? "This engine does not report an Agent's MCP servers (see Settings → Engine)" : capabilities.mcpServers.length === 0 ? "None connected" : capabilities.mcpServers.join(", ")}</span>
-            {capabilities.onQuickFill !== undefined && (
-              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Add an MCP server for this Agent: ")}>Add an MCP server…</button>
-            )}
-            {capabilities.onQuickFill !== undefined && (capabilities.mcpServers ?? []).slice(0, 12).map((server) => (
-              <button key={`rotate:${server}`} type="button" className="quiet" title="Ask the Agent to rotate this server's credentials; you enter the new ones in the secure window" onClick={() => capabilities.onQuickFill?.(`Rotate credentials for ${server}: `)}>Rotate credentials for {server}…</button>
-            ))}
-            {capabilities.oauthServers !== undefined && capabilities.oauthServers.length > 0 && capabilities.onAuthorizeOAuth !== undefined && (
-              <ul className="cap-schedules">
-                {capabilities.oauthServers.map(({ serverId, entry }) => {
-                  const st = entry?.status?.status
-                  const configured = entry?.status?.configured === true
-                  const busy = entry?.busy === true
-                  const badge = st === "pending"
-                    ? "Waiting for browser sign-in…"
-                    : (st === "completed" || configured)
-                      ? "OAuth authorized"
-                      : st === "expired"
-                        ? "OAuth expired"
-                        : st === "failed"
-                          ? "OAuth failed"
-                          : "OAuth authorization needed"
-                  return (
-                    <li key={serverId}>
-                      <span>{serverId}</span>{" "}
-                      <span className={`chip ${st === "expired" || st === "failed" ? "chip-bad" : ""}`}>{badge}</span>{" "}
-                      <button type="button" className={configured ? "quiet" : ""} disabled={busy} onClick={() => capabilities.onAuthorizeOAuth?.(serverId)}>
-                        {busy ? "Opening…" : configured ? "Re-authorize…" : "Authorize in browser…"}
-                      </button>
-                      {entry?.error != null && <span className="note warn">{entry.error}</span>}
+        )
+      ) : (
+        <div className="sidebar-library">
+          <section className="sidebar-section">
+            <h3 className="sidebar-section-title">Skills</h3>
+            <div className="inspector-card">
+              {skillList === undefined ? (
+                <div className="sidebar-empty"><span className="muted">This engine does not report an Agent's skills (see Settings → Engine)</span></div>
+              ) : skillList.length === 0 ? (
+                <div className="sidebar-empty"><span className="muted">None attached</span></div>
+              ) : (
+                <div className="library-tags">
+                  {skillList.map((skill) => <span key={skill} className="library-tag">{skill}</span>)}
+                </div>
+              )}
+              {capabilities.onQuickFill !== undefined && (
+                <button type="button" className="library-row-action" onClick={() => capabilities.onQuickFill?.("Install a skill for this Agent: ")}>
+                  <span>Install a skill…</span>
+                  {chevron}
+                </button>
+              )}
+            </div>
+          </section>
+
+          <section className="sidebar-section">
+            <h3 className="sidebar-section-title">MCP servers</h3>
+            <div className="inspector-card">
+              {mcpList === undefined ? (
+                <div className="sidebar-empty"><span className="muted">This engine does not report an Agent's MCP servers (see Settings → Engine)</span></div>
+              ) : mcpList.length === 0 ? (
+                <div className="sidebar-empty"><span className="muted">None connected</span></div>
+              ) : (
+                <ul className="library-list">
+                  {mcpList.slice(0, 12).map((server) => {
+                    const oauth = capabilities.oauthServers?.find((item) => item.serverId === server)
+                    const st = oauth?.entry?.status?.status
+                    const configured = oauth?.entry?.status?.configured === true
+                    const busy = oauth?.entry?.busy === true
+                    const badge = oauth === undefined ? null
+                      : st === "pending" ? "Authorizing…"
+                      : (st === "completed" || configured) ? "Authorized"
+                      : st === "expired" ? "Expired"
+                      : st === "failed" ? "Failed"
+                      : "Needs auth"
+                    return <li key={server} className="library-row">
+                      <div className="library-row-main">
+                        <span className="library-row-name">{server}</span>
+                        {badge !== null && <span className={`library-row-sub${st === "expired" || st === "failed" ? " is-bad" : ""}`}>{badge}</span>}
+                        {oauth?.entry?.error != null && <span className="note warn">{oauth.entry.error}</span>}
+                      </div>
+                      <div className="library-row-actions">
+                        {oauth !== undefined && capabilities.onAuthorizeOAuth !== undefined && (
+                          <button type="button" className="quiet" disabled={busy} onClick={() => capabilities.onAuthorizeOAuth?.(server)}>
+                            {busy ? "Opening…" : configured ? "Re-auth" : "Authorize"}
+                          </button>
+                        )}
+                        {capabilities.onQuickFill !== undefined && (
+                          <button type="button" className="quiet" title="Ask the Agent to rotate this server's credentials; you enter the new ones in the secure window"
+                            onClick={() => capabilities.onQuickFill?.(`Rotate credentials for ${server}: `)}>Rotate</button>
+                        )}
+                      </div>
                     </li>
-                  )
-                })}
-              </ul>
-            )}
-          </div>
+                  })}
+                </ul>
+              )}
+              {capabilities.onQuickFill !== undefined && (
+                <button type="button" className="library-row-action" onClick={() => capabilities.onQuickFill?.("Add an MCP server for this Agent: ")}>
+                  <span>Add an MCP server…</span>
+                  {chevron}
+                </button>
+              )}
+            </div>
+          </section>
+
           {capabilities.workspaceCount !== undefined && (
-            <div className="cap-row">
-              <strong>Workspaces</strong>
-              <span className="muted">{capabilities.workspaceCount === 0 ? "None configured" : `${capabilities.workspaceCount} folder${capabilities.workspaceCount === 1 ? "" : "s"}`}</span>
-            </div>
+            <section className="sidebar-section">
+              <h3 className="sidebar-section-title">Workspaces</h3>
+              <div className="inspector-card sidebar-empty">
+                <span className="muted">{capabilities.workspaceCount === 0 ? "None configured" : `${capabilities.workspaceCount} folder${capabilities.workspaceCount === 1 ? "" : "s"}`}</span>
+              </div>
+            </section>
           )}
+
           {capabilities.onQuickFill !== undefined && (
-            <div className="cap-row">
-              <strong>Workflows</strong>
-              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Design or audit a bot: check existing Agents first, ask 1–2 questions at a time, and set up Skills, MCP tools, and Routines: ")}>Design or audit a bot…</button>
-              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Configure integrations and search keys: ")}>Configure integrations…</button>
-            </div>
+            <section className="sidebar-section">
+              <h3 className="sidebar-section-title">Workflows</h3>
+              <div className="inspector-card">
+                <button type="button" className="library-row-action" onClick={() => capabilities.onQuickFill?.("Design or audit a bot: check existing Agents first, ask 1–2 questions at a time, and set up Skills, MCP tools, and Routines: ")}>
+                  <span>Design or audit a bot…</span>
+                  {chevron}
+                </button>
+                <button type="button" className="library-row-action" onClick={() => capabilities.onQuickFill?.("Configure integrations and search keys: ")}>
+                  <span>Configure integrations…</span>
+                  {chevron}
+                </button>
+              </div>
+            </section>
           )}
-        </aside>
+        </div>
+      )}
+    </aside>
   )
 }
