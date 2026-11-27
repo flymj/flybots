@@ -15,6 +15,7 @@ interface Props {
   status: AppStatus | null
   onSelectBot(id: string): void
   onReadGroup(id: string, reportFailure?: boolean): Promise<void>
+  onReadThreads?(id: string): Promise<void>
   onSelect(id: string, ref: string): void
   /** Agent bundles (VoxLoom only): export an Agent you own, import a file as a new Agent. */
   onExport(agent: AgentView): void
@@ -23,7 +24,7 @@ interface Props {
   onImport(bot: BotView): void
   /** New Agent (VoxLoom only, gated by the server's capabilities): the small + on the bot's row. */
   onNewAgent(bot: BotView): void
-  unreadAgents?: ReadonlySet<string>
+  unreadByBot?: AppState["unreadByBot"]
 }
 
 function LoadGroup({ id, read, everyMs }: { id: string; read: Props["onReadGroup"]; everyMs: number }) {
@@ -37,7 +38,7 @@ function LoadGroup({ id, read, everyMs }: { id: string; read: Props["onReadGroup
   return null
 }
 
-export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadAgents }: Props) {
+export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot }: Props) {
   const selectedBot = bots.find(bot => bot.id === selectedBotId)
   const host = selectedBot?.kind === "voxloom" ? selectedBot : bots.find(bot => bot.id === "voxloom")
   const availability = newAgentAvailability(host ?? null)
@@ -54,6 +55,9 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
       {bots.map(bot => {
         const selected = bot.id === selectedBotId
         const group = groups[bot.id]
+        const unread = unreadByBot?.[bot.id] ?? []
+        const unreadCount = group?.agents.filter(agent => unread.includes(agent.ref)).length ?? 0
+        const botBadge = unreadCount > 0 && <span className="badge group-unread" aria-label={`${bot.name}: unread activity`} title={`${bot.name}: ${unreadCount} unread`}>{unreadCount}</span>
         if (bot.kind === "a2a") {
           const agent = group?.agents[0]
           return <li key={bot.id} className="agent-line">
@@ -62,13 +66,16 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
               <span className="agent-name">{bot.name}</span>
               <span className="chip">A2A</span>
+              {botBadge}
             </button>
             {selected && (group?.error || bot.problem) && <span className="note warn">{group?.error?.message ?? bot.problem}</span>}
           </li>
         }
         return <Fragment key={bot.id}>
           {!selected && engineReady(status, bot.id) && <LoadGroup id={bot.id} read={onReadGroup} everyMs={agentPollMs(bot.capabilities)} />}
-          {group?.agents.map(agent => <li key={agent.ref} className="agent-line">
+          {!selected && engineReady(status, bot.id) && bot.capabilities?.conversations === true && (group?.agents.length ?? 0) > 0 && onReadThreads &&
+            <LoadGroup id={bot.id} read={onReadThreads} everyMs={agentPollMs(bot.capabilities)} />}
+          {group?.agents.map((agent, index) => <li key={agent.ref} className="agent-line">
             <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
               aria-current={selected && agent.ref === selectedRef || undefined} disabled={!agent.callable}
               title={agent.callable ? (bot.server ?? agent.name) : agent.callableReason} onClick={() => onSelect(bot.id, agent.ref)}>
@@ -76,7 +83,8 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               <span className="agent-name">{agent.name}</span>
               {bot.server && <span className="chip">{bot.name}</span>}
               {agent.kind === "a2a" && <span className="chip">A2A</span>}
-              {selected && unreadAgents?.has(agent.ref) && <span className="unread-dot" aria-label="New activity" />}
+              {index === 0 && botBadge}
+              {unread.includes(agent.ref) && <span className="unread-dot" aria-label="New activity" />}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button>
             {/* Sharing a server's Agent is not built: its A2A listener is reachable only through the ssh forward. */}

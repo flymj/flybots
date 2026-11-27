@@ -167,6 +167,7 @@ export const CHANNELS = {
   providersRotateKey: "flybots:providers.rotateKey",
   providersRemove: "flybots:providers.remove",
   schedulesList: "flybots:schedules.list",
+  schedule: "flybots:schedules.manage",
   mcpOAuthStart: "flybots:mcp.oauthStart",
   mcpOAuthStatus: "flybots:mcp.oauthStatus",
   secureOpen: "flybots:secure.open",
@@ -465,6 +466,7 @@ export interface Payloads {
   [CHANNELS.providersRotateKey]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.providersRemove]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
+  [CHANNELS.schedule]: import("./model.ts").ScheduleRequest
   [CHANNELS.mcpOAuthStart]: { botId: string; serverId: string }
   [CHANNELS.mcpOAuthStatus]: { botId: string; serverId: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
@@ -654,6 +656,7 @@ export interface Responses {
   [CHANNELS.providersRotateKey]: ProviderRotateKeyOutcome
   [CHANNELS.providersRemove]: ProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
+  [CHANNELS.schedule]: import("./model.ts").ScheduleDetailView | null
   [CHANNELS.mcpOAuthStart]: McpOAuthStartOutcome
   [CHANNELS.mcpOAuthStatus]: McpOAuthStatusOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
@@ -781,6 +784,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.schedulesList]: MAIN,
+  [CHANNELS.schedule]: MAIN,
   [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.modelsConnectTOne]: MAIN,
@@ -1427,6 +1431,33 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "schedules.list", ["botId", "agentId"])
     return { botId: opaque(r.botId, "botId"), ...(r.agentId === undefined ? {} : { agentId: opaque(r.agentId, "agentId") }) }
   },
+  [CHANNELS.schedule]: (raw) => {
+    const r = record(raw, "schedules.manage", ["botId", "agentId", "operation", "scheduleId", "revision", "enabled", "idempotencyKey", "message", "schedule"])
+    const target = { botId: opaque(r.botId, "botId"), agentId: opaque(r.agentId, "agentId") }
+    const operation = r.operation
+    const timing = (value: unknown): import("./model.ts").ScheduleTiming => {
+      const fields = record(value, "schedule", ["kind", "timezone", "at", "everySeconds", "startAt", "time", "daysOfWeek"])
+      const timezone = text(fields.timezone, "schedule.timezone", 128)
+      if (fields.kind === "once") return { kind: "once", timezone, at: text(fields.at, "schedule.at", 64) }
+      if (fields.kind === "interval") {
+        if (typeof fields.everySeconds !== "number" || !Number.isSafeInteger(fields.everySeconds) || fields.everySeconds < 900) throw new IpcValidationError("schedule.everySeconds must be at least 900")
+        return { kind: "interval", timezone, everySeconds: fields.everySeconds, ...(fields.startAt === undefined ? {} : { startAt: text(fields.startAt, "schedule.startAt", 64) }) }
+      }
+      if (fields.kind !== "daily" && fields.kind !== "weekly") throw new IpcValidationError("schedule.kind must be once, interval, daily or weekly")
+      const time = text(fields.time, "schedule.time", 8)
+      if (fields.kind === "daily") return { kind: "daily", timezone, time }
+      if (!Array.isArray(fields.daysOfWeek) || fields.daysOfWeek.length < 1 || fields.daysOfWeek.length > 7 || fields.daysOfWeek.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new IpcValidationError("schedule.daysOfWeek must contain weekdays 0 through 6")
+      return { kind: "weekly", timezone, time, daysOfWeek: fields.daysOfWeek }
+    }
+    if (operation === "create") return { ...target, operation, idempotencyKey: opaque(r.idempotencyKey, "idempotencyKey"), message: text(r.message, "message", LIMITS.input), schedule: timing(r.schedule) }
+    const scheduleId = opaque(r.scheduleId, "scheduleId")
+    if (operation === "get") return { ...target, operation, scheduleId }
+    const version = revision(r.revision)
+    if (operation === "delete") return { ...target, operation, scheduleId, revision: version }
+    if (operation === "update") return { ...target, operation, scheduleId, revision: version, message: text(r.message, "message", LIMITS.input), ...(r.schedule === undefined ? {} : { schedule: timing(r.schedule) }) }
+    if (operation === "set_enabled" && typeof r.enabled === "boolean") return { ...target, operation, scheduleId, revision: version, enabled: r.enabled }
+    throw new IpcValidationError("Invalid schedule operation or enabled value")
+  },
   [CHANNELS.mcpOAuthStart]: (raw) => {
     const r = record(raw, "mcp.oauthStart", ["botId", "serverId"])
     return { botId: opaque(r.botId, "botId"), serverId: pattern(r.serverId, "serverId", MCP_SERVER_ID) }
@@ -1796,6 +1827,7 @@ export interface FlybotsApi {
   rotateProviderKey(botId: string, providerId: string, revision?: number): Promise<Result<ProviderRotateKeyOutcome>>
   removeProvider(botId: string, providerId: string, revision?: number): Promise<Result<ProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
+  schedule(request: import("./model.ts").ScheduleRequest): Promise<Result<import("./model.ts").ScheduleDetailView | null>>
   startMcpOAuth(botId: string, serverId: string): Promise<Result<McpOAuthStartOutcome>>
   mcpOAuthStatus(botId: string, serverId: string): Promise<Result<McpOAuthStatusOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */

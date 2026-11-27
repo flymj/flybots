@@ -4,7 +4,7 @@ import { engineReady, enginesKey } from "../../shared/model.ts"
 import { Chat } from "../components/Chat.tsx"
 import { useRunFollower } from "../hooks/use-run-follower.ts"
 import { useTurnActions } from "../hooks/use-turn-actions.ts"
-import type { ChatAction } from "../state/chat.ts"
+import { visibleTurns, type ChatAction } from "../state/chat.ts"
 import { shouldSend } from "../state/composer.ts"
 import { botOfConversation, currentChat, currentConversationId, hasRunningTurn, initialQuick, optionKey, quickBlocked, quickGate, quickReducer, selectedOption, startRequest, toPrefs, type QuickOption } from "../state/quick.ts"
 import { describeStatus } from "../state/status-text.ts"
@@ -138,7 +138,7 @@ export function QuickApp() {
 
   const blocked = quickBlocked(state, describeStatus(state.status).text)
   const sessionNote = option?.kind === "a2a" ? "This bot does not keep conversation history." : null
-  const hasTurns = chat.turns.length > 0
+  const hasTurns = visibleTurns(chat).length > 0
   return (
     <div className="quick" ref={root}>
       <div className="quick-bar">

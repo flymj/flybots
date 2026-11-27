@@ -45,7 +45,6 @@ export function readVersion(binary: string, timeoutMs = 10_000): string | null {
  * A2A sharing (Share…, the TLS listener the app asks its sidecar for) is a compile-time feature of VoxLoom that its
  * default build leaves out. The package's default VoxLoom is the build with it: VoxLoom's main line plus `a2a`.
  */
-export const A2A_FEATURE = "a2a"
 export const BUNDLE_FEATURES = ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] as const
 /** How to build it, in VoxLoom's checkout. */
 export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join(",")} bun run compile`
@@ -71,8 +70,8 @@ export function readFeatures(binary: string, timeoutMs = 10_000): string[] | nul
 export interface StageOptions {
   platform: TargetPlatform
   arch: string
-  /** Refuse a binary that does not say it was compiled with A2A (the packager's default; `--allow-no-a2a` turns it off). */
-  requireA2a?: boolean
+  /** Features the binary must report before it can be bundled. */
+  requiredFeatures?: readonly string[]
   features?: (path: string) => string[] | null
   /** Runs on the staged copy before it is hashed (macOS: ad-hoc signing, which rewrites the file). */
   prepare?: ((stagedPath: string) => void) | undefined
@@ -93,10 +92,13 @@ export function stageVoxloom(dir: string, binary: string | null, options: StageO
   copyFileSync(binary, target)
   chmodSync(target, 0o755)
   options.prepare?.(target)
-  if (options.requireA2a === true) {
+  const requiredFeatures = options.requiredFeatures ?? []
+  if (requiredFeatures.length > 0) {
     const features = (options.features ?? readFeatures)(target)
-    if (features === null) throw new Error(`${binary} did not say which features it was compiled with (\`version --json\`), so it cannot be checked for A2A. Build it in VoxLoom's checkout with: ${BUNDLE_COMPILE_COMMAND} (or pass --allow-no-a2a to package it anyway).`)
-    if (!features.includes(A2A_FEATURE)) throw new Error(`${binary} was compiled without A2A (features: ${features.join(", ") || "none"}), so sharing an Agent from the packaged app would not work. Build it in VoxLoom's checkout with: ${BUNDLE_COMPILE_COMMAND} (or pass --allow-no-a2a to package it anyway).`)
+    const buildHint = `Build it in VoxLoom's checkout with: ${BUNDLE_COMPILE_COMMAND}`
+    if (features === null) throw new Error(`${binary} did not say which features it was compiled with (\`version --json\`). ${buildHint}`)
+    const missing = requiredFeatures.filter(feature => !features.includes(feature))
+    if (missing.length > 0) throw new Error(`${binary} is missing required features: ${missing.join(", ")}. ${buildHint}`)
   }
   const { sha256, size } = hashFile(target)
   const version = (options.version ?? readVersion)(target)

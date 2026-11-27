@@ -6,6 +6,7 @@ import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { SchedulesPanel, type ScheduleTarget } from "./SchedulesPanel.tsx"
 
 /**
  * The conversation's title bar: the Agent with its icon (press it to pick another; only where the app keeps icons), and whether this chat
@@ -15,14 +16,15 @@ import { AgentAvatar } from "./AgentAvatar.tsx"
 export interface HeaderModelProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
 /** The Agent's thinking effort, offered only when its model has levels (state/agent-effort.ts). Same shape as the model's. */
 export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; /** Why levels or "Off" are missing for this model. */ note?: string; onPick(value: string): void }
-/** Read-only Agent capability & schedule summary drawer with quick-fill actions for the composer. */
-export interface HeaderCapabilitiesProps {
+/** Agent capabilities and routines with quick-fill actions for the composer. */
+export interface ConversationSidebarProps {
   skills?: string[] | undefined
   mcpServers?: string[] | undefined
   workspaceCount?: number | undefined
   schedules: ScheduleView[]
   schedulesSupported: boolean
   schedulesError: string | null
+  scheduleTarget?: ScheduleTarget | undefined
   onQuickFill?: ((prompt: string) => void) | undefined
   oauthServers?: Array<{ serverId: string; entry?: McpOAuthEntry | undefined }> | undefined
   onAuthorizeOAuth?: ((serverId: string) => void) | undefined
@@ -36,24 +38,17 @@ export interface HeaderRemoteA2aProps {
   onRemove(): void
 }
 
-/** The toggle always names what it opens, with counts where the engine reports them: the same words on every machine. */
-function capabilitiesSummary(cap: HeaderCapabilitiesProps): string {
-  const count = (list: readonly unknown[] | undefined): string => (list === undefined ? "" : ` ${list.length}`)
-  return `Skills${count(cap.skills)} · MCP${count(cap.mcpServers)} · Routines${cap.schedulesSupported ? ` ${cap.schedules.length}` : ""}`
-}
-
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, capabilities, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; capabilities?: HeaderCapabilitiesProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, remoteA2a, publicProfile }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"] }) {
   const [picking, setPicking] = useState(false)
-  const [openCaps, setOpenCaps] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  useEffect(() => { setPicking(false); setOpenCaps(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
+  useEffect(() => { setPicking(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
   return (
-    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenCaps(false); setOpenRemote(false); setConfirmRemove(false) } }}>
+    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenRemote(false); setConfirmRemove(false) } }}>
       {agentName !== null && (onIcon === undefined
         ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
-        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenCaps(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
+        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
       {model !== undefined && (
         <label className="header-model" title="The model this Agent thinks with. Default follows your default model, also when you change it later.">
@@ -73,11 +68,6 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           {effort.busy && <span className="muted" role="status">Changing…</span>}
         </label>
       )}
-      {capabilities !== undefined && (
-        <button type="button" className="header-cap-toggle" aria-expanded={openCaps} onClick={() => { setPicking(false); setOpenRemote(false); setOpenCaps(!openCaps) }}>
-          {capabilitiesSummary(capabilities)}
-        </button>
-      )}
       {publicProfile && <details className="agent-public-profile" key={agentRef}>
         <summary>助手名片</summary>
         <div className="agent-public-profile-body">
@@ -92,7 +82,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
         </div>
       </details>}
       {remoteA2a !== undefined && (
-        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenCaps(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
+        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
@@ -135,23 +125,55 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           </div>
         </section>
       )}
-      {openCaps && capabilities !== undefined && (
-        <section className="header-capabilities card" aria-label="Agent capabilities and routines">
+    </header>
+  )
+}
+
+export function ConversationSidebar(capabilities: ConversationSidebarProps) {
+  return (
+        <aside className="conversation-sidebar" aria-label="Agent capabilities and routines">
+          {capabilities.schedulesSupported && capabilities.scheduleTarget !== undefined ? (
+            <SchedulesPanel key={JSON.stringify([capabilities.scheduleTarget.botId, capabilities.scheduleTarget.agentId])}
+              target={capabilities.scheduleTarget} schedules={capabilities.schedules} listError={capabilities.schedulesError} />
+          ) : <div className="cap-row">
+            <strong>Routines</strong>
+            {!capabilities.schedulesSupported ? (
+              <span className="muted">{engineWords("Update VoxLoom (voxloom update) to view scheduled routines.")}</span>
+            ) : capabilities.schedulesError !== null ? (
+              <span className="note warn">{capabilities.schedulesError}</span>
+            ) : capabilities.schedules.length === 0 ? (
+              <span className="muted">No routines yet.</span>
+            ) : (
+              <ul className="cap-schedules">
+                {capabilities.schedules.map((s) => (
+                  <li key={s.scheduleId}>
+                    <span>{s.summary || s.scheduleId}</span>{" "}
+                    <span className="chip">{s.enabled ? "Active" : "Paused"}</span>
+                    {s.nextRunAt !== null && <span className="muted"> · Next: {s.nextRunAt}</span>}
+                    {s.lastDeliveryOutcome !== "" && <span className="muted"> · Last: {s.lastDeliveryOutcome}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {capabilities.onQuickFill !== undefined && (
+              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Create a routine for this Agent: ")}>Create a routine…</button>
+            )}
+          </div>}
           <div className="cap-row">
             <strong>Skills</strong>
             <span className="muted">{capabilities.skills === undefined ? "This engine does not report an Agent's skills (see Settings → Engine)" : capabilities.skills.length === 0 ? "None attached" : capabilities.skills.join(", ")}</span>
             {capabilities.onQuickFill !== undefined && (
-              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Install a skill for this Agent: ") }}>Install a skill…</button>
+              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Install a skill for this Agent: ")}>Install a skill…</button>
             )}
           </div>
           <div className="cap-row">
             <strong>MCP servers</strong>
             <span className="muted">{capabilities.mcpServers === undefined ? "This engine does not report an Agent's MCP servers (see Settings → Engine)" : capabilities.mcpServers.length === 0 ? "None connected" : capabilities.mcpServers.join(", ")}</span>
             {capabilities.onQuickFill !== undefined && (
-              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Add an MCP server for this Agent: ") }}>Add an MCP server…</button>
+              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Add an MCP server for this Agent: ")}>Add an MCP server…</button>
             )}
             {capabilities.onQuickFill !== undefined && (capabilities.mcpServers ?? []).slice(0, 12).map((server) => (
-              <button key={`rotate:${server}`} type="button" className="quiet" title="Ask the Agent to rotate this server's credentials; you enter the new ones in the secure window" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.(`Rotate credentials for ${server}: `) }}>Rotate credentials for {server}…</button>
+              <button key={`rotate:${server}`} type="button" className="quiet" title="Ask the Agent to rotate this server's credentials; you enter the new ones in the secure window" onClick={() => capabilities.onQuickFill?.(`Rotate credentials for ${server}: `)}>Rotate credentials for {server}…</button>
             ))}
             {capabilities.oauthServers !== undefined && capabilities.oauthServers.length > 0 && capabilities.onAuthorizeOAuth !== undefined && (
               <ul className="cap-schedules">
@@ -188,39 +210,13 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
               <span className="muted">{capabilities.workspaceCount === 0 ? "None configured" : `${capabilities.workspaceCount} folder${capabilities.workspaceCount === 1 ? "" : "s"}`}</span>
             </div>
           )}
-          <div className="cap-row">
-            <strong>Routines</strong>
-            {!capabilities.schedulesSupported ? (
-              <span className="muted">{engineWords("Update VoxLoom (voxloom update) to view scheduled routines.")}</span>
-            ) : capabilities.schedulesError !== null ? (
-              <span className="note warn">{capabilities.schedulesError}</span>
-            ) : capabilities.schedules.length === 0 ? (
-              <span className="muted">No routines yet.</span>
-            ) : (
-              <ul className="cap-schedules">
-                {capabilities.schedules.map((s) => (
-                  <li key={s.scheduleId}>
-                    <span>{s.summary || s.scheduleId}</span>{" "}
-                    <span className="chip">{s.enabled ? "Active" : "Paused"}</span>
-                    {s.nextRunAt !== null && <span className="muted"> · Next: {s.nextRunAt}</span>}
-                    {s.lastDeliveryOutcome !== "" && <span className="muted"> · Last: {s.lastDeliveryOutcome}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
-            {capabilities.onQuickFill !== undefined && (
-              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Create a routine for this Agent: ") }}>Create a routine…</button>
-            )}
-          </div>
           {capabilities.onQuickFill !== undefined && (
             <div className="cap-row">
               <strong>Workflows</strong>
-              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Design or audit a bot: check existing Agents first, ask 1–2 questions at a time, and set up Skills, MCP tools, and Routines: ") }}>Design or audit a bot…</button>
-              <button type="button" className="quiet" onClick={() => { setOpenCaps(false); capabilities.onQuickFill?.("Configure integrations and search keys: ") }}>Configure integrations…</button>
+              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Design or audit a bot: check existing Agents first, ask 1–2 questions at a time, and set up Skills, MCP tools, and Routines: ")}>Design or audit a bot…</button>
+              <button type="button" className="quiet" onClick={() => capabilities.onQuickFill?.("Configure integrations and search keys: ")}>Configure integrations…</button>
             </div>
           )}
-        </section>
-      )}
-    </header>
+        </aside>
   )
 }

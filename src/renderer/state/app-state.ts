@@ -1,5 +1,5 @@
 // The chat window's whole state and its reducer. Pure: effects (IPC calls, subscriptions) live in app.tsx.
-import type { AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget } from "../../shared/model.ts"
+import type { AgentExchangeView, AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget } from "../../shared/model.ts"
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
 import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
 import { agentThreadId, isAgentThread } from "../../shared/agent-thread.ts"
@@ -37,8 +37,9 @@ export interface AppState {
   /** Conversations in setup mode, as the main process holds them (it attaches the interview note; the page only mirrors the list). */
   onboarding: string[]
   /** Latest seen long-term thread activity per bot -> agentRef, used to spot background/scheduled runs on unselected threads. */
-  threadActivityByBot: Record<string, Record<string, { runCount: number; lastActivityAt: number }>>
-  /** Agent refs per bot with unread background or scheduled runs arrived since last viewed. */
+  threadActivityByBot: Record<string, Record<string, ThreadActivity>>
+  exchangeActivityByBot: Record<string, Record<string, AgentExchangeView[]>>
+  /** Agent refs per bot with unread long-term thread activity. */
   unreadByBot: Record<string, string[]>
   /** Group chat: the groups of each bot, the selected one, and the timelines of the groups that were opened. */
   groups: GroupsState
@@ -47,7 +48,14 @@ export interface AppState {
 export const initialState: AppState = {
   status: null, bots: [], selectedBotId: null, view: "chat", agents: [], agentsError: null, selectedAgentRef: null,
   conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, onboarding: [],
-  threadActivityByBot: {}, unreadByBot: {}, railGroups: {}, groups: initialGroups,
+  threadActivityByBot: {}, exchangeActivityByBot: {}, unreadByBot: {}, railGroups: {}, groups: initialGroups,
+}
+
+type ThreadActivity = Pick<ConversationView, "runCount" | "lastActivityAt" | "busy">
+
+export function threadAdvanced(previous: ThreadActivity | undefined, current: ThreadActivity): boolean {
+  return !current.busy && (previous === undefined ? current.runCount > 0 :
+    previous.busy || current.runCount > previous.runCount || current.lastActivityAt > previous.lastActivityAt)
 }
 
 export type AppAction =
@@ -59,7 +67,8 @@ export type AppAction =
   | { type: "agents"; agents: AgentView[] }
   | { type: "agents_failed"; error: IpcError }
   | { type: "select_agent"; ref: string }
-  | { type: "conversations"; conversations: ConversationView[] }
+  | { type: "conversations"; botId?: string; conversations: ConversationView[] }
+  | { type: "agent_exchanges"; botId: string; agent: AgentView; exchanges: AgentExchangeView[] }
   | { type: "select_conversation"; id: string | null }
   /** Back to the selected Agent's long-term conversation (from an earlier conversation). */
   | { type: "open_thread"; now: number }
@@ -84,12 +93,18 @@ function switchBot(state: AppState, id: string): AppState {
 /** Choosing anything that is not a group leaves the group (the rail highlights exactly one thing). */
 const leaveGroup = (state: AppState): AppState => (state.groups.selected === null ? state : { ...state, groups: { ...state.groups, selected: null } })
 
-function clearUnreadFor(state: AppState, ref: string | null): AppState {
+export function viewingAgentThread(state: AppState, botId: string, agent: AgentView): boolean {
+  return state.view === "chat" && state.groups.selected === null && state.selectedBotId === botId &&
+    state.selectedAgentRef === agent.ref && state.selectedConversation === agentThreadId(agent, botId)
+}
+
+function clearViewedUnread(state: AppState): AppState {
   const botId = state.selectedBotId
-  if (botId === null || ref === null) return state
+  const agent = selectedAgent(state)
+  if (botId === null || agent === null || !viewingAgentThread(state, botId, agent)) return state
   const current = state.unreadByBot[botId]
-  if (current === undefined || !current.includes(ref)) return state
-  return { ...state, unreadByBot: { ...state.unreadByBot, [botId]: current.filter((item) => item !== ref) } }
+  if (current === undefined || !current.includes(agent.ref)) return state
+  return { ...state, unreadByBot: { ...state.unreadByBot, [botId]: current.filter((item) => item !== agent.ref) } }
 }
 
 /** The agent a target names, and the state with its conversation selected (the conversation is added as a remote draft unless the bot already lists it). */
@@ -101,7 +116,7 @@ function resolveOpen(state: AppState, now: number): AppState {
   const listed = state.conversations.some((conversation) => conversation.id === target.conversationId)
   const known = state.drafts.some((draft) => draft.id === target.conversationId)
   const drafts = listed || known ? state.drafts : [{ id: target.conversationId, botId: target.botId, agentRef: agent.ref, createdAt: now, remote: true }, ...state.drafts]
-  return clearUnreadFor({ ...state, drafts, selectedAgentRef: agent.ref, selectedConversation: target.conversationId, botOf: { ...state.botOf, [target.conversationId]: target.botId }, pendingOpen: null }, agent.ref)
+  return clearViewedUnread({ ...state, drafts, selectedAgentRef: agent.ref, selectedConversation: target.conversationId, botOf: { ...state.botOf, [target.conversationId]: target.botId }, pendingOpen: null })
 }
 
 /**
@@ -125,10 +140,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const next = { ...state, bots: action.bots }
       return keep ? next : switchBot(next, (action.bots.find((bot) => bot.kind === "voxloom") ?? action.bots[0])?.id ?? "")
     }
-    case "show_view": {
-      const next = { ...state, view: action.view }
-      return action.view === "chat" && !viewingEarlier(next) ? clearUnreadFor(next, next.selectedAgentRef) : next
-    }
+    case "show_view": return clearViewedUnread({ ...state, view: action.view })
     case "select_bot": return { ...switchBot(state, action.id), view: "chat" }
     case "rail_agents": {
       if (state.selectedBotId === action.id || !state.bots.some(bot => bot.id === action.id)) return state
@@ -140,52 +152,68 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const id = state.selectedBotId
       const railGroups = id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: action.agents, error: null } }
       const next = { ...state, railGroups, agents: action.agents, agentsError: null, selectedAgentRef: keep ? state.selectedAgentRef : (callable[0] ?? action.agents[0])?.ref ?? null }
-      return withThread(resolveOpen(next, Date.now()), Date.now())
+      return clearViewedUnread(withThread(resolveOpen(next, Date.now()), Date.now()))
     }
     case "agents_failed": {
       const id = state.selectedBotId
-      return { ...state, agentsError: action.error, agents: [], railGroups: id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: [], error: action.error } } }
+      return { ...state, agentsError: action.error, railGroups: id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: state.agents, error: action.error } } }
     }
     // Choosing an Agent, even the selected one, is choosing its long-term conversation.
-    case "select_agent": return clearUnreadFor(withThread({ ...leaveGroup(state), selectedAgentRef: action.ref, selectedConversation: null }, Date.now()), action.ref)
+    case "select_agent": return clearViewedUnread(withThread({ ...leaveGroup(state), selectedAgentRef: action.ref, selectedConversation: null }, Date.now()))
     case "conversations": {
+      const botId = action.botId ?? state.selectedBotId
+      const isSelected = botId === state.selectedBotId
       const onServer = new Set(action.conversations.map((conversation) => conversation.id))
-      const botId = state.selectedBotId
-      if (botId === null) {
-        return { ...state, conversations: action.conversations, drafts: state.drafts.filter((draft) => !onServer.has(draft.id)) }
-      }
+      const next = isSelected ? { ...state, conversations: action.conversations, drafts: state.drafts.filter((draft) => draft.botId !== botId || !onServer.has(draft.id)) } : state
+      if (botId === null) return next
+      const agents = isSelected ? state.agents : state.railGroups[botId]?.agents
+      if (agents === undefined || agents.length === 0) return next
       const prevBotSnap = state.threadActivityByBot[botId]
-      const nextBotSnap: Record<string, { runCount: number; lastActivityAt: number }> = { ...(prevBotSnap ?? {}) }
+      const nextBotSnap = { ...prevBotSnap }
       const unread = new Set(state.unreadByBot[botId] ?? [])
       for (const conv of action.conversations) {
         if (!isAgentThread(conv.id)) continue
-        const agent = state.agents.find((candidate) => candidate.ownerAccountId === conv.agent.ownerAccountId && candidate.agentId === conv.agent.agentId)
+        const agent = agents.find((candidate) => candidate.ownerAccountId === conv.agent.ownerAccountId && candidate.agentId === conv.agent.agentId)
         if (agent === undefined) continue
-        const entry = { runCount: conv.runCount, lastActivityAt: conv.lastActivityAt }
-        if (prevBotSnap !== undefined) {
-          const prev = prevBotSnap[agent.ref]
-          const advanced = prev === undefined ? conv.runCount > 0 : (conv.runCount > prev.runCount || conv.lastActivityAt > prev.lastActivityAt)
-          const viewingHere = state.view === "chat" && state.selectedAgentRef === agent.ref && !viewingEarlier(state)
-          if (advanced && !viewingHere) unread.add(agent.ref)
-          else if (viewingHere) unread.delete(agent.ref)
-        }
-        nextBotSnap[agent.ref] = entry
+        if (conv.id !== agentThreadId(agent, botId)) continue
+        if (prevBotSnap !== undefined && threadAdvanced(prevBotSnap[agent.ref], conv) && !viewingAgentThread(state, botId, agent)) unread.add(agent.ref)
+        nextBotSnap[agent.ref] = { runCount: conv.runCount, lastActivityAt: conv.lastActivityAt, busy: conv.busy }
       }
       return {
-        ...state,
-        conversations: action.conversations,
-        drafts: state.drafts.filter((draft) => !onServer.has(draft.id)),
+        ...next,
         threadActivityByBot: { ...state.threadActivityByBot, [botId]: nextBotSnap },
         unreadByBot: { ...state.unreadByBot, [botId]: [...unread] },
       }
     }
+    case "agent_exchanges": {
+      const { botId, agent } = action
+      const thread = agentThreadId(agent, botId)
+      const exchanges = action.exchanges
+      const botSnapshots = state.exchangeActivityByBot[botId]
+      const previous = botSnapshots?.[agent.ref]
+      if (previous !== undefined && JSON.stringify(previous) === JSON.stringify(exchanges)) return state
+      const unread = state.unreadByBot[botId] ?? []
+      const byId = new Map(previous?.map(item => [item.id, item]))
+      const advanced = previous !== undefined && exchanges.some(item => {
+        if (item.conversationId !== null && item.conversationId !== thread) return false
+        const seen = byId.get(item.id)
+        return seen === undefined || (seen.conversationId !== null && seen.conversationId !== thread) ||
+          item.count > seen.count || item.lastAt > seen.lastAt || item.state !== seen.state
+      })
+      return {
+        ...state,
+        exchangeActivityByBot: { ...state.exchangeActivityByBot, [botId]: { ...botSnapshots, [agent.ref]: exchanges } },
+        unreadByBot: advanced && !unread.includes(agent.ref) && !viewingAgentThread(state, botId, agent)
+          ? { ...state.unreadByBot, [botId]: [...unread, agent.ref] } : state.unreadByBot,
+      }
+    }
     case "select_conversation": {
       const next = { ...leaveGroup(state), selectedConversation: action.id, botOf: action.id === null || state.selectedBotId === null ? state.botOf : { ...state.botOf, [action.id]: state.botOf[action.id] ?? state.selectedBotId } }
-      return action.id !== null && isAgentThread(action.id) && state.view === "chat" ? clearUnreadFor(next, state.selectedAgentRef) : next
+      return clearViewedUnread(next)
     }
     case "open_thread": {
       const next = withThread({ ...leaveGroup(state), selectedConversation: null }, action.now)
-      return state.view === "chat" ? clearUnreadFor(next, state.selectedAgentRef) : next
+      return clearViewedUnread(next)
     }
     case "open_target": {
       const opened = { ...leaveGroup(switchBot(state, action.target.botId)), view: "chat" as const, pendingOpen: action.target }
@@ -242,7 +270,7 @@ export function conversationRows(state: AppState, now: number): ConversationRow[
     if (draft.agentRef !== agent.ref || draft.botId !== (state.selectedBotId ?? "") || known.has(draft.id) || isAgentThread(draft.id)) continue
     const chat = state.chats[draft.id]
     const first = chat?.turns[0]
-    rows.push({ id: draft.id, title: first === undefined ? (draft.remote === true ? "Conversation" : "New conversation") : first.input.slice(0, 80), lastActivityAt: first === undefined ? draft.createdAt : now, busy: chat !== undefined && activeTurn(chat) !== null, draft: first === undefined })
+    rows.push({ id: draft.id, title: first === undefined ? (draft.remote === true ? "Conversation" : "New conversation") : (first.input.slice(0, 80) || "Conversation"), lastActivityAt: first === undefined ? draft.createdAt : now, busy: chat !== undefined && activeTurn(chat) !== null, draft: first === undefined })
   }
   return rows.sort((a, b) => b.lastActivityAt - a.lastActivityAt)
 }

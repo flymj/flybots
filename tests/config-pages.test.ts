@@ -344,9 +344,11 @@ describe("providers over Agent API (no console-token) and schedules/agent capabi
       ok: true,
       value: {
         status: "ok",
+        canManage: false,
         schedules: [
           {
             scheduleId: "sched-1",
+            revision: 2,
             agentId: "a",
             summary: "Every morning at 9am",
             enabled: true,

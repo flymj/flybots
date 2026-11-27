@@ -7,6 +7,7 @@ import { BackendRegistry } from "../src/main/backends.ts"
 import { ModelCatalog } from "../src/main/model-catalog.ts"
 import { StatusLine } from "../src/renderer/components/StatusLine.tsx"
 import { describeFailure } from "../src/renderer/state/failure.ts"
+import { withManualModel } from "../src/renderer/components/ModelsPage.tsx"
 import { MODEL_LOADING_TEXT, MODEL_PENDING_CODE, MODEL_PENDING_TEXT, modelsLoading } from "../src/renderer/state/models-loading.ts"
 import { readsForHint } from "../src/renderer/state/account-refresh.ts"
 import { turnOutcomeText } from "../src/shared/groups.ts"
@@ -69,5 +70,16 @@ describe("what the page says", () => {
     expect(describeFailure({ code: "failed", reasonCode: "something_else" }, null).title).toContain("did not finish")
     expect(turnOutcomeText("Builder", "failed", "executor_model_pending")).toBe("Builder could not start: the engine is still loading the new model. Ask again in a moment.")
     expect(turnOutcomeText("Builder", "failed", "executor_run_failed")).toContain("executor stopped the run")
+  })
+  test("a refused run names the provider's safety review and says what to do", () => {
+    const d = describeFailure({ code: "failed", reasonCode: "model_refusal" }, null)
+    expect(d.title).toContain("refused")
+    expect(d.fix).toContain("Models")
+    expect(d.title).not.toContain("did not finish")
+  })
+  test("a hand-typed model id joins the selection once; blanks and duplicates only clear the box", () => {
+    expect(withManualModel(["a/x"], " a/y ")).toEqual({ models: ["a/x", "a/y"], manual: "" })
+    expect(withManualModel(["a/x"], "a/x")).toEqual({ models: ["a/x"], manual: "" })
+    expect(withManualModel(["a/x"], "   ")).toEqual({ models: ["a/x"], manual: "" })
   })
 })

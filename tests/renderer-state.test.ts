@@ -1,13 +1,17 @@
 import { describe, expect, test } from "bun:test"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+// @ts-expect-error The Node test project has no JSX option; Bun renders this component and the renderer project checks it.
+import { BotRail } from "../src/renderer/components/BotRail.tsx"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
 import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
-import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, runsToFollow, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
 import { renderMarkdown } from "../src/renderer/state/markdown.ts"
 import { describeStatus } from "../src/renderer/state/status-text.ts"
-import type { AgentView, AppStatus, ConversationView, LoggedRunEvent, RunViewModel } from "../src/shared/model.ts"
+import type { AgentExchangeView, AgentView, AppStatus, BotView, ConversationView, LoggedRunEvent, RunViewModel } from "../src/shared/model.ts"
 
 const text = (state: AnswerState): string[] => displayBlocks(state).map((block) => `${block.kind}${block.streaming ? "~" : ""}:${block.text}`)
 
@@ -155,6 +159,19 @@ describe("chat reducer", () => {
     expect(composerGate(done)).toEqual({ enabled: true, reason: null, canCancel: false })
   })
 
+  test("older runs with unknown outcomes do not intercept new messages", () => {
+    const older = { input: "older", run: view({ runId: "older", status: "unknown" }) }
+    const newest = { input: "newest", run: view({ runId: "newest", status: "completed" }) }
+    const done = chatReducer(emptyChat, { type: "history", turns: [older, newest] })
+    expect(done.turns[0]?.failure?.reasonCode).toBe("run_outcome_unknown")
+    expect(activeTurn(done)).toBeNull()
+    expect(runsToFollow(done)).toEqual([])
+    const live = chatReducer(done, { type: "history", turns: [older, { ...newest, run: { ...newest.run, runId: "live", status: "running" } }] })
+    expect(activeTurn(live)?.runId).toBe("live")
+    const unknown = chatReducer(emptyChat, { type: "history", turns: [older] })
+    expect(activeTurn(unknown)?.runId).toBe("older")
+  })
+
   test("steering: the chat gate stays open while a run is active; quick ask's gate still locks", () => {
     const s = started()
     expect(chatGate(s)).toMatchObject({ enabled: true, canCancel: true })
@@ -251,8 +268,32 @@ describe("composer keys", () => {
 
 const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", ownerAccountId: "o", agentId: "a", name: "Assistant", enabled: true, owned: true, callable: true, ...over })
 const conv = (id: string, last: number, busy = false): ConversationView => ({ id, agent: { ownerAccountId: "o", agentId: "a" }, title: `t-${id}`, runCount: 1, createdAt: 1, lastActivityAt: last, busy })
+const loom: BotView = { id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: null, removable: false, hasKey: false }
+const peer: BotView = { ...loom, id: "peer", name: "Peer" }
+const withAgent = () => appReducer(appReducer(initialState, { type: "bots", bots: [loom, peer] }), { type: "agents", agents: [agent()] })
 
 describe("app state", () => {
+  test("closing-run send starts fresh only after explicit rejection and a terminal status", async () => {
+    const { finishedAfterRejection } = await import("../src/renderer/state/run-input.ts")
+    const read = async (status: RunViewModel["status"]) => ({ ok: true as const, value: view({ status }) })
+    let reads = 0
+    expect(await finishedAfterRejection({ ok: true, value: "deferred" }, () => read(++reads === 1 ? "running" : "completed"))).toEqual(view({ status: "completed" }))
+    expect(reads).toBe(2)
+    expect(await finishedAfterRejection({ ok: true, value: "unsupported" }, () => read("running"))).toBeNull()
+    const unexpected = () => { throw new Error("This receipt must never trigger a retry") }
+    expect(await finishedAfterRejection({ ok: true, value: "accepted" }, unexpected)).toBeNull()
+    expect(await finishedAfterRejection({ ok: false, error: { code: "unavailable", message: "Connection lost" } }, unexpected)).toBeNull()
+  })
+
+  test("a failed Agent refresh leaves the current Agent and its conversation available", () => {
+    const before = withAgent()
+    const error = { code: "unavailable", message: "Refresh interrupted" }
+    const after = appReducer(before, { type: "agents_failed", error })
+    expect(after.agents).toEqual(before.agents)
+    expect(after.selectedConversation).toBe(before.selectedConversation)
+    expect(after.railGroups.voxloom).toEqual({ agents: before.agents, error })
+  })
+
   test("agents: the first callable one is selected and kept across refreshes", () => {
     let s = appReducer(initialState, { type: "agents", agents: [agent({ ref: "x/n", callable: false }), agent()] })
     expect(s.selectedAgentRef).toBe("o/a")
@@ -339,6 +380,76 @@ describe("app state", () => {
     expect([...unreadAgentsOf(s)]).toEqual(["o/b"])
     s = appReducer(s, { type: "show_view", view: "chat" })
     expect(unreadAgentsOf(s).size).toBe(0)
+  })
+
+  test("a scheduled reply finishing on another bot leaves the selected bot's list and identical Agent ref alone", () => {
+    let s = appReducer(withAgent(), { type: "rail_agents", id: peer.id, agents: [agent()], error: null })
+    s = appReducer(s, { type: "conversations", conversations: [conv("old", 10)] })
+    const remoteThread = agentThreadId(agent(), peer.id)
+    s = appReducer(s, { type: "conversations", botId: peer.id, conversations: [conv(remoteThread, 30, true)] })
+    expect(s.unreadByBot[peer.id] ?? []).toEqual([])
+    s = appReducer(s, { type: "conversations", botId: peer.id, conversations: [conv(remoteThread, 30)] })
+    expect(s.unreadByBot[peer.id]).toEqual(["o/a"])
+    expect(unreadAgentsOf(s).size).toBe(0)
+    expect(s.conversations.map(row => row.id)).toEqual(["old"])
+    s = appReducer(s, { type: "select_bot", id: peer.id })
+    expect([...unreadAgentsOf(s)]).toEqual(["o/a"])
+    s = appReducer(s, { type: "select_agent", ref: "o/a" })
+    expect(unreadAgentsOf(s).size).toBe(0)
+  })
+
+  test("Agent selection in Settings and quick ask opening an earlier conversation preserve the unread thread", () => {
+    let s = appReducer(withAgent(), { type: "conversations", conversations: [conv("agent.a", 10)] })
+    s = appReducer(s, { type: "show_view", view: "settings" })
+    s = appReducer(s, { type: "conversations", conversations: [conv("agent.a", 20)] })
+    s = appReducer(s, { type: "select_agent", ref: "o/a" })
+    expect([...unreadAgentsOf(s)]).toEqual(["o/a"])
+    s = appReducer(s, { type: "open_target", target: { botId: loom.id, agent: { ownerAccountId: "o", agentId: "a" }, conversationId: "old" }, now: 20 })
+    expect([...unreadAgentsOf(s)]).toEqual(["o/a"])
+    s = appReducer(s, { type: "open_thread", now: 20 })
+    expect(unreadAgentsOf(s).size).toBe(0)
+  })
+
+  test("a group view preserves scheduled replies on the hidden Agent thread", () => {
+    let s = appReducer(withAgent(), { type: "conversations", conversations: [conv("agent.a", 10)] })
+    s = appReducer(s, { type: "select_group", botId: loom.id, groupId: "group" })
+    s = appReducer(s, { type: "conversations", conversations: [conv("agent.a", 20)] })
+    expect([...unreadAgentsOf(s)]).toEqual(["o/a"])
+    s = appReducer(s, { type: "show_view", view: "chat" })
+    expect([...unreadAgentsOf(s)]).toEqual(["o/a"])
+    s = appReducer(s, { type: "select_agent", ref: "o/a" })
+    expect(unreadAgentsOf(s).size).toBe(0)
+  })
+
+  test("exchange receipts mark a background Agent unread only for new long-term thread activity", () => {
+    const beta = agent({ ref: "o/b", agentId: "b" })
+    let s = appReducer(withAgent(), { type: "agents", agents: [agent(), beta] })
+    const receipt: AgentExchangeView = { id: "receipt", direction: "incoming", conversationId: null, peerRef: "o/a", peerName: "Alpha", firstAt: 1, lastAt: 1, count: 1, state: "completed" }
+    const poll = (exchanges: AgentExchangeView[]) => { s = appReducer(s, { type: "agent_exchanges", botId: loom.id, agent: beta, exchanges }) }
+    poll([receipt])
+    expect(unreadAgentsOf(s).size).toBe(0)
+    poll([receipt, { ...receipt, id: "earlier", conversationId: "old" }])
+    expect(unreadAgentsOf(s).size).toBe(0)
+    const update = { ...receipt, count: 2, lastAt: 2 }
+    poll([update])
+    expect([...unreadAgentsOf(s)]).toEqual(["o/b"])
+    s = appReducer(s, { type: "select_agent", ref: beta.ref })
+    expect(unreadAgentsOf(s).size).toBe(0)
+    poll([{ ...update, id: "while-reading" }, update])
+    s = appReducer(s, { type: "select_agent", ref: "o/a" })
+    poll([{ ...update, id: "while-reading" }, update])
+    expect(unreadAgentsOf(s).size).toBe(0)
+  })
+
+  test("the rail shows unread on the background bot and only on its matching Agent row", () => {
+    const noop = () => {}
+    const groups = { [loom.id]: { agents: [agent({ name: "Local Agent" })], error: null }, [peer.id]: { agents: [agent({ name: "Peer Agent" })], error: null } }
+    const html = renderToStaticMarkup(createElement(BotRail, {
+      bots: [loom, peer], selectedBotId: loom.id, groups, selectedRef: "o/a", status: null, unreadByBot: { [peer.id]: ["o/a"] },
+      onSelectBot: noop, onReadGroup: async () => {}, onReadThreads: async () => {}, onSelect: noop, onExport: noop, onPublish: noop, sharing: null, onImport: noop, onNewAgent: noop,
+    }))
+    expect(html).toMatch(/Peer Agent[^]*?aria-label="Peer: unread activity"[^]*?aria-label="New activity"/u)
+    expect(html.match(/aria-label="New activity"/gu)).toHaveLength(1)
   })
 })
 
@@ -436,4 +547,47 @@ test("an interruption snapshot keeps the previous prefix above the new turn even
     ["New direction", "answer~:Following you."],
   ])
   expect(runsToFollow(state)).toEqual(["r2"])
+})
+
+describe("routine turns in chat state", () => {
+  test("routine turns keep empty input, stay followable while running, and do not block interactive messaging", () => {
+    const runningRoutine = view({ runId: "rt-1", status: "running", input: "" })
+    const state = chatReducer(emptyChat, {
+      type: "history",
+      turns: [{ input: "raw prompt should be dropped", origin: "routine", run: runningRoutine }],
+    })
+    expect(state.turns[0]).toMatchObject({ runId: "rt-1", origin: "routine", input: "", status: "running" })
+    expect(runsToFollow(state)).toEqual(["rt-1"])
+    expect(activeTurn(state)).toBeNull()
+    expect(composerGate(state)).toEqual({ enabled: true, reason: null, canCancel: false })
+    expect(chatGate(state)).toEqual({ enabled: true, reason: null, canCancel: false })
+  })
+
+  test("silent routine outcomes are hidden from visibleTurns and drop NO_REPLY text", () => {
+    const notifyRun = view({ runId: "rt-notify", status: "completed", input: "", outcomeKind: "notify", resultText: "Morning digest ready." })
+    const silentRun = view({ runId: "rt-silent", status: "completed", input: "", outcomeKind: "silent", resultText: "NO_REPLY" })
+    const state = chatReducer(emptyChat, {
+      type: "history",
+      turns: [
+        { input: "", origin: "routine", run: notifyRun },
+        { input: "", origin: "routine", run: silentRun },
+      ],
+    })
+    expect(visibleTurns(state).map(turn => turn.runId)).toEqual(["rt-notify"])
+    expect(text(state.turns[1]!.answer)).toEqual([])
+
+    // Live routine turn finishing silently disappears once end arrives.
+    const live = chatReducer(emptyChat, {
+      type: "history",
+      turns: [{ input: "", origin: "routine", run: view({ runId: "rt-live", status: "running", input: "" }) }],
+    })
+    const streamed = chatReducer(live, { type: "event", runId: "rt-live", event: ev(1, { kind: "body.commit", outputId: "o", text: "NO_REPLY" }) })
+    const ended = chatReducer(streamed, {
+      type: "end",
+      runId: "rt-live",
+      run: view({ runId: "rt-live", status: "completed", input: "", outcomeKind: "silent", resultText: "NO_REPLY" }),
+      error: null,
+    })
+    expect(visibleTurns(ended)).toEqual([])
+  })
 })

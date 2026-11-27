@@ -95,6 +95,7 @@ const api: FlybotsApi = {
   rotateProviderKey: (botId, providerId, revision) => call(CHANNELS.providersRotateKey, { botId, providerId, ...(revision === undefined ? {} : { revision }) }),
   removeProvider: (botId, providerId, revision) => call(CHANNELS.providersRemove, { botId, providerId, ...(revision === undefined ? {} : { revision }) }),
   listSchedules: (botId, agentId) => call(CHANNELS.schedulesList, { botId, ...(agentId === undefined ? {} : { agentId }) }),
+  schedule: (request) => call(CHANNELS.schedule, request),
   startMcpOAuth: (botId, serverId) => call(CHANNELS.mcpOAuthStart, { botId, serverId }),
   mcpOAuthStatus: (botId, serverId) => call(CHANNELS.mcpOAuthStatus, { botId, serverId }),
   openSecureInput: (botId, changeId) => call(CHANNELS.secureOpen, { botId, changeId }),

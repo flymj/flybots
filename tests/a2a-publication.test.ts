@@ -100,6 +100,21 @@ test("resolveA2aPort uses the preferred port when free and falls back to a free 
   expect(available).toBe(occupied)
 })
 
+test("resolveA2aPort falls back when only the loopback address holds the preferred port", async () => {
+  const blocker = createNetServer()
+  await new Promise<void>((resolve, reject) => { blocker.once("error", reject); blocker.listen(0, "127.0.0.1", resolve) })
+  const addr = blocker.address()
+  if (addr === null || typeof addr === "string") throw new Error("No address")
+  const occupied = addr.port
+  try {
+    const fallback = await resolveA2aPort(occupied)
+    expect(fallback).not.toBe(occupied)
+    expect(fallback).toBeGreaterThan(0)
+  } finally {
+    await new Promise<void>(resolve => { blocker.close(() => resolve()) })
+  }
+})
+
 test("prepareA2aIdentity uses the given port instead of hardcoding 47822", () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), "fb-a2a-id-"))
   try {

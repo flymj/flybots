@@ -85,8 +85,8 @@ latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) 
 5. **Package** with the binary as input:
    - Linux: `bun run package:linux` (takes the binary of step 4 from `../voxloom/dist/` by default; `--voxloom PATH` names another)
    - macOS (on an Apple-silicon Mac, macOS 15): `bun run package:macos` (or `--voxloom <darwin-arm64 voxloom>`)
-   The script asks the binary which features it was compiled with (`version --json`) and refuses one without `a2a`
-   (`--allow-no-a2a` packages it anyway; `--no-voxloom` bundles none). It prints the bundled VoxLoom's version and sha256,
+   The script checks `version --json` for `a2a`, `group-memory-basic`, `outcome-memory`, and `personal-memory`.
+   Pass `--allow-no-a2a` to bypass the feature check or `--no-voxloom` to omit the binary. It prints the bundled VoxLoom's version and sha256,
    and says loudly when none is bundled.
 6. **Verify the checksums.** `sha256sum -c release/Flybots-<version>-linux-x64.tar.gz.sha256`; compare the sha256 the script printed
    for the VoxLoom binary with `resources/voxloom/manifest.json` inside the package and with the binary you built.

@@ -126,6 +126,11 @@ export function supportsGroupLinks(meta: Meta): boolean {
   return meta?.capabilities?.groupLinks === true && typeof meta.engine?.id === "string";
 }
 
+/** True when the server can move a group's home by itself (`groupTakeover`, SDK 1.4.23): terms, the lease, `settings.takeover`, `settings.retention`, identity-authenticated links. */
+export function supportsGroupTakeover(meta: Meta): boolean {
+  return meta?.capabilities?.groupTakeover === true && typeof meta.engine?.id === "string";
+}
+
 /** True when the server lets other people join groups (`groupInvitations`, SDK 1.4.22): invitations, roles, leaving, the owner's controls, presence. */
 export function supportsGroupInvitations(meta: Meta): boolean {
   return meta?.capabilities?.groupInvitations === true && typeof meta.engine?.id === "string";
@@ -144,6 +149,11 @@ export function supportsRunImages(meta: Meta): boolean {
 /** True when the server keeps group learning apart from the Agent's memory and offers pins and the Dream report's group sections (`groupMemory`, SDK 1.4.20). */
 export function supportsGroupMemory(meta: Meta): boolean {
   return meta?.capabilities?.groupMemory === true;
+}
+
+/** True when the server exposes owner-door personal memory inspection and management routes (`personalMemory`, SDK 1.4.24). */
+export function supportsPersonalMemory(meta: Meta): boolean {
+  return meta?.capabilities?.personalMemory === true;
 }
 
 /** True when the server offers group chat (the `groups` capability). */

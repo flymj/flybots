@@ -787,7 +787,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
             return { status: "unsupported", reason: "Routine listing needs a newer VoxLoom (voxloom update)." }
           }
           const list = await backend.schedules(agentId === undefined ? undefined : { agentId })
-          return { status: "ok", schedules: list.map(toScheduleView) }
+          return { status: "ok", schedules: list.map(toScheduleView), canManage: meta.capabilities.scheduleManagement === true && backend.schedule !== undefined }
         })
       } catch (error) {
         if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {
@@ -796,6 +796,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         throw error
       }
     }),
+    [CHANNELS.schedule]: handler(CHANNELS.schedule, ({ botId, ...command }) => registry.call(botId, async (backend) => {
+      if (isA2a(botId) || backend.schedule === undefined || (await backend.meta()).capabilities.scheduleManagement !== true) {
+        throw new AgentApiError("unsupported", "Schedule management requires a newer VoxLoom engine.", 0)
+      }
+      const agent = (await backend.agents()).find((row) => row.agentId === command.agentId)
+      if (agent === undefined) throw new AgentApiError("not_found", "Agent not found.", 404)
+      const result = await backend.schedule(command.operation === "create" ? { ...command, ownerAccountId: agent.ownerAccountId } : command)
+      return result === null ? null : { ...toScheduleView(result), message: result.message, schedule: result.schedule }
+    })),
     [CHANNELS.mcpOAuthStart]: handler(CHANNELS.mcpOAuthStart, async ({ botId, serverId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", "MCP OAuth is only available for VoxLoom bots.", 0)
       const started = await registry.call(botId, async (backend) => {

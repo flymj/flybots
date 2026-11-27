@@ -84,7 +84,7 @@ try {
   manifest = stageVoxloom(join(stage, "voxloom"), voxloom, {
     platform,
     arch: platform === "linux" ? "x64" : "arm64",
-    requireA2a: !allowNoA2a,
+    requiredFeatures: allowNoA2a ? [] : BUNDLE_FEATURES,
     // On macOS a binary needs a signature to run on Apple silicon, and signing rewrites the file, so it happens before the manifest hashes it.
     prepare: platform === "macos" && onMac ? (path) => run("/usr/bin/codesign", ["--force", "--sign", identity, path]) : undefined,
   })

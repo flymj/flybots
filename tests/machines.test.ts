@@ -17,7 +17,10 @@ describe("what a run is told", () => {
   test("the house rules stay small and name the one way in for skills and for secrets", () => {
     expect(HOUSE_RULES_NOTE.length).toBeLessThanOrEqual(HOUSE_RULES_MAX)
     expect(HOUSE_RULES_MAX).toBeGreaterThan(CONVERSATION_STYLE_MAX)
-    for (const word of ["host_skills.install", "~/.claude/skills", "add_mcp_server_with_token", "secretEnvNames", "绝对路径"]) expect(HOUSE_RULES_NOTE).toContain(word)
+    for (const phrase of ["host_skills.install", "~/.claude/skills", "绝对路径", "不出现在对话和工具参数里", "安全窗口", "serverId"]) {
+      expect(HOUSE_RULES_NOTE).toContain(phrase)
+    }
+    expect(HOUSE_RULES_NOTE).not.toContain("secretEnvNames")
   })
   test("with one machine there is nothing to say about machines", () => {
     expect(machinesNote({ here: null, others: [] })).toBeNull()

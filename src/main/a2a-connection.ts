@@ -30,13 +30,14 @@ export function readConnection(text: string): A2aConnection {
   return { name: value.name.trim(), agentUrl: address.url, key: value.key, pin: value.pin }
 }
 
-/** Picks `preferred` (47822) when it is free on 0.0.0.0, or any OS-assigned free port when another VoxLoom already holds it. */
+/** Picks `preferred` (47822) when it is free on the loopback and the wildcard address, or any OS-assigned free port when another
+ *  listener already holds it: a loopback-only ingress owns its port even though a wildcard probe still binds. */
 export function resolveA2aPort(preferred = A2A_PORT): Promise<number> {
-  const tryListen = (port: number): Promise<number> =>
+  const tryListen = (port: number, host: string): Promise<number> =>
     new Promise((resolve, reject) => {
       const server = createServer()
       server.once("error", reject)
-      server.listen(port, "0.0.0.0", () => {
+      server.listen(port, host, () => {
         const address = server.address()
         server.close(() => {
           if (typeof address === "object" && address !== null) resolve(address.port)
@@ -44,7 +45,8 @@ export function resolveA2aPort(preferred = A2A_PORT): Promise<number> {
         })
       })
     })
-  return tryListen(preferred).catch(() => tryListen(0))
+  const freeOnBoth = (port: number): Promise<number> => tryListen(port, "127.0.0.1").then(() => tryListen(port, "0.0.0.0"))
+  return freeOnBoth(preferred).catch(() => tryListen(0, "0.0.0.0"))
 }
 
 /** Lists non-loopback, non-link-local IPv4 addresses on this machine (`en0` first when present). */

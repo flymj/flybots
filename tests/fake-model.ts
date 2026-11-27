@@ -2,7 +2,8 @@
 // tests/integration-real-model-plumbing.test.ts. It is NOT a model: it recognises the test's fixed sentences and answers with the tool calls a
 // competent model would make, so that the flow's plumbing (Add a model, creation, run driver, Change polling, approve/undo/reject, leak scan) runs
 // without a key. It proves nothing about how a real model follows the onboarding note or the tool surface.
-import { appendFileSync } from "node:fs"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { dirname } from "node:path"
 
 interface Message { role: string; content?: unknown; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; tool_call_id?: string }
 interface Request { model?: string; stream?: boolean; messages: Message[]; tools?: Array<{ function: { name: string } }> }
@@ -29,6 +30,7 @@ function checkedAnswer(request: Request): string | null {
 }
 
 export function startFakeModel(options: { selfName: string; log?: string }): FakeModel {
+  if (options.log !== undefined) mkdirSync(dirname(options.log), { recursive: true })
   const state = { requests: 0 }
   /** The final delivery of a group turn is a second model call (no tools) that rephrases the checked answer: hand it back as it is, as the engine's own tests do. */
   const delivery = (request: Request): string | null => {

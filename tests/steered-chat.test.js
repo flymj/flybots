@@ -98,3 +98,34 @@ test("a delivery continuation arriving after history attaches only once to the n
   expect(old).not.toContain("Late old token.")
   expect(active).toContain("Reply underway.")
 })
+
+test("a triggered routine renders only the Agent reply with no user bubble and hides silent runs", () => {
+  const routinePrompt = "Check every morning and summarize issues, reply NO_REPLY if none."
+  const chat = chatReducer(emptyChat, {
+    type: "history",
+    turns: [
+      {
+        input: routinePrompt,
+        origin: "routine",
+        run: { ...run, runId: "rt-1", status: "completed", input: "", outcomeKind: "notify", resultText: "2 new issues need attention." },
+      },
+      {
+        input: "",
+        origin: "routine",
+        run: { ...run, runId: "rt-2", status: "completed", input: "", outcomeKind: "silent", resultText: "NO_REPLY" },
+      },
+      {
+        input: "",
+        origin: "routine",
+        run: { ...run, runId: "rt-3", status: "running", input: "", resultText: null },
+      },
+    ],
+  })
+  const html = render(chat)
+  expect(html).not.toContain("bubble user")
+  expect(html).not.toContain(routinePrompt)
+  expect(html).not.toContain("NO_REPLY")
+  expect(html).toContain("2 new issues need attention.")
+  expect(html).toContain("Running routine…")
+  expect(html).toContain('data-origin="routine"')
+})

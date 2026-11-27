@@ -1,5 +1,5 @@
 // State of one conversation's chat and its transitions, as pure functions (tested without a DOM).
-import type { IpcError, LoggedRunEvent, RunActivityView, RunImageView, RunViewModel, TurnView } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, RunActivityView, RunImageView, RunViewModel, TurnOrigin, TurnView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
 import { applyActivityPage, markUnreadable, noActivity, type TurnActivity } from "./activity.ts"
 import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, visibleCommits, type AnswerState, type CommittedBlock, type PendingBody } from "./answer-stream.ts"
@@ -29,6 +29,8 @@ export interface Turn {
   key: string
   runId: string | null
   input: string
+  /** `"routine"` when triggered by a scheduled routine rather than a user message. */
+  origin?: TurnOrigin
   /** Pictures sent with this message (their previews while this window holds them, else only their names: the engine does not return them). */
   images?: readonly RunImageView[]
   answer: AnswerState
@@ -94,15 +96,20 @@ export function statusOfView(status: string): TurnStatus {
 
 const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null, activity: noActivity })
 
-function fromView(turn: TurnView): Turn {
-  const status = statusOfView(turn.run.status)
-  const progress = (turn.progress ?? []).reduce((answer, note) => applyCommit(answer, note.id, note.text, true, note.at), emptyAnswer)
-  const answer = isTerminalTurn(status) && turn.run.resultText ? applyCommit(progress, "result", turn.run.resultText, false, turn.run.completedAt) : progress
+function fromView(turn: TurnView, superseded: boolean): Turn {
+  // Only the newest run in a conversation can still be active.
+  const outcomeUnknown = superseded && turn.run.status === "unknown"
+  const status = outcomeUnknown ? "failed" : statusOfView(turn.run.status)
+  const routine = turn.origin === "routine"
+  const silent = isTerminalTurn(status) && turn.run.outcomeKind === "silent"
+  const progress = silent ? emptyAnswer : (turn.progress ?? []).reduce((answer, note) => applyCommit(answer, note.id, note.text, true, note.at), emptyAnswer)
+  const answer = !silent && isTerminalTurn(status) && turn.run.resultText ? applyCommit(progress, "result", turn.run.resultText, false, turn.run.completedAt) : progress
   return {
-    ...blank(`run:${turn.run.runId}`, turn.input), runId: turn.run.runId, answer, status, run: turn.run,
+    ...blank(`run:${turn.run.runId}`, routine ? "" : turn.input), runId: turn.run.runId, answer, status, run: turn.run,
+    ...(routine ? { origin: "routine" as const } : {}),
     ...(turn.images === undefined || turn.images.length === 0 ? {} : { images: turn.images }),
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
-    failure: status === "failed" ? { code: "failed" } : null,
+    failure: outcomeUnknown ? { code: "failed", reasonCode: "run_outcome_unknown" } : status === "failed" ? { code: "failed" } : null,
     streamEnded: isTerminalTurn(status),
     ...(turn.steers === undefined ? {} : { steers: turn.steers.map(({ id, at, text }) => ({ id, at, input: text })) }),
   }
@@ -188,7 +195,9 @@ function settledAnswer(answer: AnswerState, run: RunViewModel, lastSteer?: Steer
 function applyView(turn: Turn, run: RunViewModel, reconcile = false): Turn {
   const status = isTerminalTurn(turn.status) ? turn.status : statusOfView(run.status)
   let answer = turn.answer
-  if (turn.streamEnded && (status === "completed" || status === "cancelled") && run.resultText) {
+  if (run.outcomeKind === "silent" && isTerminalTurn(status)) {
+    answer = emptyAnswer
+  } else if (turn.streamEnded && (status === "completed" || status === "cancelled") && run.resultText) {
     const lastSteer = turn.steers?.at(-1)
     if (reconcile || lastSteer || !hasAnswer(answer)) answer = settledAnswer(answer, run, lastSteer)
   }
@@ -204,11 +213,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const local = state.turns.filter((turn) => turn.runId === null || (!known.has(turn.runId) && !isTerminalTurn(turn.status)))
       // Steps already read for a run stay with it across a reload, and so does the reason it failed (the history view only says "failed").
       const before = new Map(state.turns.flatMap((turn) => (turn.runId === null ? [] : [[turn.runId, turn] as const])))
-      const loaded = action.turns.map((view) => {
-        const turn = fromView(view)
+      const loaded = action.turns.map((view, index) => {
+        const turn = fromView(view, index < action.turns.length - 1)
         const prior = before.get(view.run.runId)
         if (prior === undefined) return turn
         if (isTerminalTurn(prior.status) && !isTerminalTurn(turn.status)) return prior
+        const origin = turn.origin ?? prior.origin
         const failure = turn.failure !== null && prior.failure !== null ? prior.failure : turn.failure
         const byId = new Map((turn.steers ?? []).map(item => [item.id, item]))
         for (const item of prior.steers ?? []) byId.set(item.id, { ...item, at: byId.get(item.id)?.at ?? item.at })
@@ -217,8 +227,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         const missing = turn.answer.commits.filter(note => note.progress && !prior.answer.commits.some(block => block.outputId === note.outputId && block.at === note.at))
         const commits = [...missing, ...prior.answer.commits]
         let answer = missing.length ? { ...prior.answer, commits, blocks: visibleCommits(commits) } : prior.answer
-        if (isTerminalTurn(turn.status)) answer = settledAnswer(answer, view.run, steers.at(-1))
-        return { ...turn, failure, answer, activity: prior.activity, ...(prior.lastReadSeq === undefined ? {} : { lastReadSeq: prior.lastReadSeq }), ...(steers.length ? { steers } : {}) }
+        if (isTerminalTurn(turn.status)) answer = view.run.outcomeKind === "silent" ? emptyAnswer : settledAnswer(answer, view.run, steers.at(-1))
+        return {
+          ...turn,
+          ...(origin === "routine" ? { origin, input: "" } : origin === undefined ? {} : { origin }),
+          failure, answer, activity: prior.activity,
+          ...(prior.lastReadSeq === undefined ? {} : { lastReadSeq: prior.lastReadSeq }),
+          ...(steers.length ? { steers } : {}),
+        }
       })
       return { notice: state.notice, turns: [...loaded, ...local] }
     }
@@ -256,8 +272,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 /** Turns whose steps should be read now: asked for, not read to the end, and the run has an id. */
 export const turnsWantingActivity = (state: ChatState): Turn[] => state.turns.filter((turn) => turn.runId !== null && turn.activity.wanted && !turn.activity.complete)
 
-/** The turn that is still in progress, if any. */
-export const activeTurn = (state: ChatState): Turn | null => state.turns.find((turn) => !isTerminalTurn(turn.status)) ?? null
+/** A proactive run that ended with nothing worth showing (for example a routine that answered NO_REPLY or was suppressed). */
+export const isSilentTurn = (turn: Turn): boolean =>
+  turn.run?.outcomeKind === "silent" && isTerminalTurn(turn.status) && (turn.steers?.length ?? 0) === 0
+
+/** Turns shown in the conversation (silent proactive runs stay hidden). */
+export const visibleTurns = (state: ChatState): Turn[] => state.turns.filter((turn) => !isSilentTurn(turn))
+
+/** The interactive turn that is still in progress, if any (background routine runs do not block chatting). */
+export const activeTurn = (state: ChatState): Turn | null => state.turns.find((turn) => turn.origin !== "routine" && !isTerminalTurn(turn.status)) ?? null
 
 /** Runs whose stream the renderer should be listening to: until the stream ends (a finished run still delivers its last message). */
 export const runsToFollow = (state: ChatState): string[] => state.turns.flatMap((turn) => (turn.runId !== null && !turn.streamEnded ? [turn.runId] : []))

@@ -432,6 +432,9 @@ export type ChangeActionOutcome =
 
 /** Why a message went without the control plane. `scope_required` is not here: that run is refused, with the reason in the error. */
 
+export type RunOutcomeKind = "notify" | "silent" | "needs_decision" | "failed" | "uncertain"
+export type TurnOrigin = "user" | "routine"
+
 /** A run as the UI needs it. `status` is the server's, unknown values included. */
 export interface RunViewModel {
   runId: string
@@ -449,6 +452,8 @@ export interface RunViewModel {
   /** The Changes this run's model proposed (revision 4). Empty on an older server. */
   changes: ChangeView[]
   completedAt?: number
+  /** What the run came to once final or waiting (`silent` means proactive work with nothing to show). */
+  outcomeKind?: RunOutcomeKind
   /** Present after an `approve_always` decision: what creating the standing rule did (design D5). */
   standing?: StandingSetOutcome
   /** Present after "Create on <machine>" decided an approval: where the Agent was created (see PlacedView). */
@@ -466,7 +471,7 @@ export type RunStartView = RunViewModel & {
 export interface ChatProgressNote { id: string; at: number; text: string }
 /** A picture sent with a run: its name, and a preview handle while this window still holds it (the engine does not return pictures: later, only the name is known). */
 export interface RunImageView { name: string; previewHandle?: string }
-export interface TurnView { input: string; run: RunViewModel; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[] }
+export interface TurnView { input: string; run: RunViewModel; origin?: TurnOrigin; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[] }
 
 export interface AgentExchangeView {
   id: string
@@ -702,8 +707,24 @@ export type ProviderRotateKeyOutcome =
   | { status: "awaiting_key"; changeId: string }
   | { status: "busy"; changeId: string; message: string }
 
+import type { ScheduleTiming } from "../../vendor/voxloom-agent-client/src/types.ts"
+export type { ScheduleTiming }
+
+export type ScheduleRequest = { botId: string; agentId: string } & (
+  | { operation: "get"; scheduleId: string }
+  | { operation: "create"; idempotencyKey: string; message: string; schedule: ScheduleTiming }
+  | { operation: "update"; scheduleId: string; revision: number; message: string; schedule?: ScheduleTiming }
+  | { operation: "set_enabled"; scheduleId: string; revision: number; enabled: boolean }
+  | { operation: "delete"; scheduleId: string; revision: number })
+
+export interface ScheduleDetailView extends ScheduleView {
+  message: string
+  schedule: ScheduleTiming
+}
+
 export interface ScheduleView {
   scheduleId: string
+  revision: number
   agentId: string
   summary: string
   enabled: boolean
@@ -713,7 +734,7 @@ export interface ScheduleView {
 }
 
 export type SchedulesListOutcome =
-  | { status: "ok"; schedules: ScheduleView[] }
+  | { status: "ok"; schedules: ScheduleView[]; canManage?: boolean }
   | { status: "unsupported"; reason: string }
 
 export type A2aPublishOutcome =

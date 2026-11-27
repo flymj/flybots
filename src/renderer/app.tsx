@@ -13,7 +13,7 @@ import { ApprovalDock } from "./components/ApprovalDock.tsx"
 import { DreamCard } from "./components/DreamCard.tsx"
 import { useDream } from "./hooks/use-dream.ts"
 import { ChangesView } from "./components/ChangesView.tsx"
-import { ConversationHeader, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
+import { ConversationHeader, ConversationSidebar, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { GroupRail } from "./components/GroupRail.tsx"
@@ -51,12 +51,13 @@ import { agentPollMs, readsForHint } from "./state/account-refresh.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
-import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, unreadAgentsOf, viewingEarlier, type View } from "./state/app-state.ts"
+import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, type View } from "./state/app-state.ts"
 import { agentChoices, createPayload, hostAgentProblem, machinesFrom, newGroupDialog, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
 import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
-import { agentThreadId, isAgentThread } from "../shared/agent-thread.ts"
-import { activeTurn, chatGate, emptyChat, type ChatAction } from "./state/chat.ts"
+import { agentThreadId } from "../shared/agent-thread.ts"
+import { activeTurn, chatGate, chatReducer, emptyChat, visibleTurns, type ChatAction } from "./state/chat.ts"
+import { finishedAfterRejection } from "./state/run-input.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
@@ -140,31 +141,38 @@ export function App() {
   useEffect(() => { void refreshBots() }, [refreshBots, engines])
 
   // ---- Agents and conversations of the selected bot, once it is reachable
-  const refreshConversations = useCallback(async () => {
-    if (botId === null || !hasList) return
-    const r = await unwrap(window.flybots.conversations(botId))
-    if (!r.ok) return
-    const snap = latest.current.threadActivityByBot[botId]
-    if (snap !== undefined) {
-      for (const conv of r.value) {
-        if (!isAgentThread(conv.id)) continue
-        const match = latest.current.agents.find((a) => a.ownerAccountId === conv.agent.ownerAccountId && a.agentId === conv.agent.agentId)
-        if (match === undefined) continue
-        const prev = snap[match.ref]
-        const advanced = prev === undefined ? conv.runCount > 0 : (conv.runCount > prev.runCount || conv.lastActivityAt > prev.lastActivityAt)
-        if (!advanced) continue
-        const activeChat = latest.current.chats[conv.id] ?? emptyChat
-        if (latest.current.view === "chat" && latest.current.selectedConversation === conv.id && activeTurn(activeChat) === null) {
-          void unwrap(window.flybots.conversationRuns(botId, conv.id)).then((hist) => {
-            if (hist.ok) dispatch({ type: "chat", conversationId: conv.id, action: { type: "history", turns: hist.value } })
-          })
-        } else {
-          loaded.current.delete(conv.id)
+  const conversationReads = useRef(new Set<string>())
+  const readConversations = useCallback(async (id: string) => {
+    if (conversationReads.current.has(id)) return
+    conversationReads.current.add(id)
+    try {
+      const r = await unwrap(window.flybots.conversations(id))
+      if (!r.ok) return
+      const current = latest.current
+      const snap = current.threadActivityByBot[id]
+      if (snap !== undefined) {
+        const agents = current.railGroups[id]?.agents ?? []
+        for (const conv of r.value) {
+          if (conv.id !== agentThreadId(conv.agent, id)) continue
+          const match = agents.find((a) => a.ownerAccountId === conv.agent.ownerAccountId && a.agentId === conv.agent.agentId)
+          if (match === undefined || !threadAdvanced(snap[match.ref], conv)) continue
+          if (viewingAgentThread(current, id, match) && activeTurn(current.chats[conv.id] ?? emptyChat) === null) {
+            void unwrap(window.flybots.conversationRuns(id, conv.id)).then((hist) => {
+              if (hist.ok) dispatch({ type: "chat", conversationId: conv.id, action: { type: "history", turns: hist.value } })
+            })
+          } else {
+            loaded.current.delete(conv.id)
+          }
         }
       }
+      dispatch({ type: "conversations", botId: id, conversations: r.value })
+    } finally {
+      conversationReads.current.delete(id)
     }
-    dispatch({ type: "conversations", conversations: r.value })
-  }, [botId, hasList])
+  }, [])
+  const refreshConversations = useCallback(async () => {
+    if (botId !== null && hasList) await readConversations(botId)
+  }, [botId, hasList, readConversations])
   const agentReads = useRef(new Map<string, number>())
   const readAgents = useCallback(async (id: string, reportFailure = false) => {
     const generation = (agentReads.current.get(id) ?? 0) + 1
@@ -255,40 +263,47 @@ export function App() {
   // ---- what the selected Agent would like to remember from its groups (the Dream report), docked above its composer
   const dream = useDream({ botId, agent: agent !== null && agent.owned ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null, enabled: bot?.kind === "voxloom" && bot.capabilities?.groupMemory === true && state.groups.selected === null, conversationId })
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
-  const [schedules, setSchedules] = useState<ScheduleView[]>([])
-  const [schedulesError, setSchedulesError] = useState<string | null>(null)
+  const [scheduleList, setScheduleList] = useState<{ key: string; rows: ScheduleView[]; error: string | null; canManage: boolean } | null>(null)
+  const latestScheduleRefresh = useRef(0)
   const [composerPrefill, setComposerPrefill] = useState<{ nonce: number; text: string } | undefined>(undefined)
   const schedulesSupported = bot?.kind === "voxloom" && bot.capabilities?.schedules === true
+  const scheduleKey = botId === null || agent === null ? null : JSON.stringify([botId, agent.agentId])
+  const activeSchedules = scheduleList?.key === scheduleKey ? scheduleList : null
   const refreshSchedules = useCallback(async () => {
-    if (botId === null || !ready || agent === null || !agent.owned || agent.kind === "a2a" || !schedulesSupported) {
-      setSchedules([]); setSchedulesError(null); return
-    }
+    const request = ++latestScheduleRefresh.current
+    if (botId === null || scheduleKey === null || !ready || agent === null || !agent.owned || agent.kind === "a2a" || !schedulesSupported) return
     const r = await unwrap(window.flybots.listSchedules(botId, agent.agentId))
-    if (!r.ok) { setSchedulesError(r.error.message); return }
-    if (r.value.status === "unsupported") { setSchedules([]); setSchedulesError(null); return }
-    setSchedules(r.value.schedules); setSchedulesError(null)
-  }, [botId, ready, agent?.agentId, agent?.owned, agent?.kind, schedulesSupported])
+    if (request !== latestScheduleRefresh.current) return
+    if (!r.ok) {
+      setScheduleList((previous) => ({ key: scheduleKey, rows: previous?.key === scheduleKey ? previous.rows : [], canManage: previous?.key === scheduleKey && previous.canManage, error: r.error.message }))
+      return
+    }
+    setScheduleList(r.value.status === "unsupported"
+      ? { key: scheduleKey, rows: [], canManage: false, error: r.value.reason }
+      : { key: scheduleKey, rows: r.value.schedules, canManage: r.value.canManage === true, error: null })
+  }, [botId, ready, agent?.agentId, agent?.owned, agent?.kind, scheduleKey, schedulesSupported])
   useEffect(() => { void refreshSchedules() }, [refreshSchedules])
 
-  const allExchanges = useAgentExchanges(agent?.ownerAccountId, agent?.agentId, state.view === "chat" && agent?.owned === true && agent.kind !== "a2a" && bot?.capabilities?.chatTimeline === true)
-  const threadId = agent === null ? null : agentThreadId(agent)
+  const allExchanges = useAgentExchanges(state, dispatch)
+  const threadId = agent === null || botId === null ? null : agentThreadId(agent, botId)
   const exchanges = useMemo(() => allExchanges.filter(exchange => (exchange.conversationId ?? threadId) === conversationId), [allExchanges, threadId, conversationId])
   const rows = useMemo(() => conversationRows(state, Date.now()), [state])
 
   // ---- history of the selected conversation, loaded once per conversation (chats started here are already current)
   const loaded = useRef(new Set<string>())
+  const showingConversation = state.view === "chat" && state.groups.selected === null
   const loadHistory = useCallback(async (id: string) => {
     if (botId === null) return
     const r = await unwrap(window.flybots.conversationRuns(botId, id))
     if (r.ok) dispatch({ type: "chat", conversationId: id, action: { type: "history", turns: r.value } })
   }, [botId])
   useEffect(() => {
-    if (conversationId === null || loaded.current.has(conversationId) || !ready) return
+    if (!showingConversation || conversationId === null || loaded.current.has(conversationId) || !ready) return
     // A chat started here is current; one opened from quick ask exists on the peer, so its history is worth asking for.
     if (state.drafts.some((draft) => draft.id === conversationId && draft.remote !== true)) { loaded.current.add(conversationId); return }
     loaded.current.add(conversationId)
     void loadHistory(conversationId)
-  }, [conversationId, ready, state.drafts, loadHistory])
+  }, [conversationId, ready, showingConversation, state.drafts, loadHistory])
   // The Agent's conversation is shared with quick ask: coming back to this window, read it again (live turns here are kept).
   useEffect(() => {
     if (conversationId === null || !ready) return
@@ -520,13 +535,21 @@ export function App() {
       return false
     }
     const inputId = crypto.randomUUID()
-    const result = await window.flybots.steer(botId, active.runId, { inputId, message: text })
+    const { runId } = active
+    const result = await window.flybots.steer(botId, runId, { inputId, message: text })
     if (result.ok && typeof result.value === "object") {
       chatDispatch({ type: "continued", previous: result.value.previous, run: result.value.run, input: text })
       void refreshConversations()
       return true
     }
     if (!result.ok || result.value !== "accepted") {
+      const finished = await finishedAfterRejection(result, () => window.flybots.getRun(botId, runId))
+      if (finished !== null) {
+        const current = latest.current.chats[conversationId] ?? emptyChat
+        const reconciled = { type: "reconciled", run: finished } as const
+        chatDispatch(reconciled)
+        if (activeTurn(chatReducer(current, reconciled)) === null) return startMessage(text, { botId, conversationId, agent })
+      }
       const message = !result.ok ? "Could not confirm delivery to this run. Check the conversation before sending again."
         : result.value === "unsupported" ? "This bot cannot accept messages during a run. Your draft is ready to send when it finishes."
         : "This run is closing or not ready for input. Your draft is still here."
@@ -567,8 +590,8 @@ export function App() {
         <button type="button" className="qca-back" onClick={() => { void window.flybots.appPage("qca") }} title="Back to the QCA workspace">
           <span aria-hidden="true">←</span> QCA workspace
         </button>
-        <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadAgents={unreadAgentsOf(state)}
-          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgents}
+        <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={state.unreadByBot}
+          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgents} onReadThreads={readConversations}
           onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={host => { dispatch({ type: "select_bot", id: host.id }); setImportOpen(true) }}
           onNewAgent={host => { dispatch({ type: "select_bot", id: host.id }); newAgent.open(host.id, false, host.capabilities?.changeFields === true) }}
@@ -616,26 +639,17 @@ export function App() {
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
-        {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: chat.turns.length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: visibleTurns(chat).length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
             onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
             onModelEnabled={reloadAfterModel} />
           : conversationId === null
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
-          : <>
+          : <div className="conversation-layout">
+            <div className="conversation-chat">
               <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
                 effort={headerEffort}
-                capabilities={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? {
-                  skills: agent.skills, mcpServers: agent.mcpServers, workspaceCount: agent.workspaceCount,
-                  schedules, schedulesSupported, schedulesError,
-                  onQuickFill: gate.enabled ? (prompt) => setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) : undefined,
-                  ...(mcpOAuthSupported ? {
-                    oauthServers: [...new Set([...(agent.mcpServers ?? []).filter((id) => oauthServerIds.includes(id)), ...oauthServerIds])]
-                      .map((serverId) => ({ serverId, entry: mcpOAuth.entries[serverId] })),
-                    onAuthorizeOAuth: (serverId) => { void mcpOAuth.authorize(serverId) },
-                  } : {}),
-                } : undefined}
                 remoteA2a={bot?.kind === "voxloom" && agent !== null && agent.kind === "a2a" && botId !== null ? {
                   summary: agent.a2aSummary ?? { host: "remote provider", auth: "none", pinned: false, allowPrivate: false, skills: [] },
                   busy: remoteBusy,
@@ -664,7 +678,19 @@ export function App() {
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               {pictureNote !== null && <p className="note warn" role="alert">{pictureNote} <button type="button" className="quiet" onClick={() => setPictureNote(null)}>Dismiss</button></p>}
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
-            </>)}
+            </div>
+            {bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (
+              <ConversationSidebar skills={agent.skills} mcpServers={agent.mcpServers} workspaceCount={agent.workspaceCount}
+                schedules={activeSchedules?.rows ?? []} schedulesSupported={schedulesSupported} schedulesError={activeSchedules?.error ?? null}
+                scheduleTarget={activeSchedules?.canManage === true && botId !== null ? { botId, agentId: agent.agentId, onChanged: refreshSchedules } : undefined}
+                onQuickFill={gate.enabled ? (prompt) => setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) : undefined}
+                {...(mcpOAuthSupported ? {
+                  oauthServers: [...new Set([...(agent.mcpServers ?? []).filter((id) => oauthServerIds.includes(id)), ...oauthServerIds])]
+                    .map((serverId) => ({ serverId, entry: mcpOAuth.entries[serverId] })),
+                  onAuthorizeOAuth: (serverId: string) => { void mcpOAuth.authorize(serverId) },
+                } : {})} />
+            )}
+          </div>)}
       </main>
       <BundleDialogs bundles={bundles} />
       <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />

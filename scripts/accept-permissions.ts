@@ -12,6 +12,7 @@ const ep = execFileSync(bin, ["--data-dir", dataDir, "endpoint", "--json", "--wi
 const key = parseEndpointOutput(ep)
 if (!key) throw new Error("no endpoint token")
 const b = createAgentClient(key)
+if (b.listChanges === undefined || b.getChange === undefined || b.decideChange === undefined || b.createChange === undefined) throw new Error("the sidecar's client lacks the Changes door (listChanges/getChange/decideChange/createChange)")
 const agents = await b.agents()
 const fly = agents.find(a => a.name === "flyclaw")!
 const sla = agents.find(a => a.name === "SLA大屎")!

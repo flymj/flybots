@@ -7,7 +7,7 @@ import { BotKeyStore } from "../src/main/key-store.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { createHandlers } from "../src/main/ipc-handlers.ts"
-import { toRunView } from "../src/main/project.ts"
+import { toRunView, toTurnView } from "../src/main/project.ts"
 import { BundleService } from "../src/main/bundles.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
@@ -96,5 +96,27 @@ describe("projection", () => {
     } as never))
     expect(view.approvals).toEqual([{ approvalId: "a1", target: "Send mail", effect: "Sends to x", consoleOnly: false }, { approvalId: "s1", target: "Change the Agent", consoleOnly: true }])
     expect(JSON.stringify(view)).not.toContain("leak")
+  })
+
+  test("routine turns drop the raw routine prompt and project outcomeKind cleanly", () => {
+    const routineTurn = toTurnView({
+      input: "raw routine prompt that should never appear in chat",
+      origin: "routine",
+      run: runView({ status: "completed", input: "raw routine prompt that should never appear in chat", outcomeKind: "notify", result: { text: "2 new alerts", completedAt: 20 } }),
+    })
+    expect(routineTurn.origin).toBe("routine")
+    expect(routineTurn.input).toBe("")
+    expect(routineTurn.run.input).toBe("")
+    expect(routineTurn.run.outcomeKind).toBe("notify")
+
+    const silentTurn = toTurnView({
+      input: "",
+      origin: "routine",
+      run: runView({ status: "completed", input: "check inbox", outcomeKind: "silent", result: { text: "NO_REPLY", completedAt: 30 } }),
+    })
+    expect(silentTurn.run.outcomeKind).toBe("silent")
+
+    const unknownOutcome = toRunView(runView({ outcomeKind: "future_kind" as never }))
+    expect(unknownOutcome.outcomeKind).toBeUndefined()
   })
 })

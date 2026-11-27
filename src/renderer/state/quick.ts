@@ -9,7 +9,7 @@
 //    shown, and is never part of what is saved. The page only ever learns the clipboard's character count;
 //  - hiding the window changes nothing here: a run in progress keeps streaming into its chat.
 import type { AgentView, AppStatus, BotView, IpcError, QuickPrefs } from "../../shared/model.ts"
-import { chatReducer, composerGate, emptyChat, type ChatAction, type ChatState, type ComposerGate } from "./chat.ts"
+import { activeTurn, chatReducer, composerGate, emptyChat, type ChatAction, type ChatState, type ComposerGate } from "./chat.ts"
 import { agentThreadId } from "../../shared/agent-thread.ts"
 
 export interface QuickOption { key: string; botId: string; botName: string; kind: BotView["kind"]; agent: AgentView }
@@ -82,8 +82,8 @@ export const quickGate = (state: QuickState): ComposerGate => composerGate(curre
 export function botOfConversation(state: QuickState, conversationId: string): string | null {
   return state.options.find((option) => agentThreadId(option.agent, option.botId) === conversationId)?.botId ?? null
 }
-/** The run in progress in the current conversation, for the Cancel control. */
-export const hasRunningTurn = (state: QuickState): boolean => currentChat(state).turns.some((turn) => turn.status !== "completed" && turn.status !== "failed" && turn.status !== "cancelled")
+/** The interactive run in progress in the current conversation, for the Cancel control. */
+export const hasRunningTurn = (state: QuickState): boolean => activeTurn(currentChat(state)) !== null
 
 /** What gets saved: the selection and the conversation ids. The clipboard toggle is deliberately not part of it. */
 export function toPrefs(state: QuickState): QuickPrefs {

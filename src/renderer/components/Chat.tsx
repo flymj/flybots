@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView, ApprovalDecision, RunImageView } from "../../shared/model.ts"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import type { DisplayBlock } from "../state/answer-stream.ts"
-import { isTerminalTurn, type ChatState, type Turn } from "../state/chat.ts"
+import { isTerminalTurn, visibleTurns, type ChatState, type Turn } from "../state/chat.ts"
 import { describeFailure } from "../state/failure.ts"
 import { engineKind } from "../../shared/engine-words.ts"
 import { useNow } from "../hooks/use-now.ts"
@@ -76,17 +76,19 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
   // Follow the stream only while the reader is at the bottom; scrolling up to read stops the following.
   useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [chat, exchanges])
   const notes = useMemo(() => exchangeNotes(exchanges), [exchanges])
-  const firstAt = chat.turns[0]?.run?.createdAt ?? Infinity
+  const turns = visibleTurns(chat)
+  const firstAt = turns[0]?.run?.createdAt ?? Infinity
   return (
     <div className={compact ? "chat chat-compact" : "chat"} ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
-      {chat.turns.length === 0 && notes.length === 0 && !compact && <p className="empty">{agentName === null ? "Pick an Agent." : `Ask ${agentName} anything.`}</p>}
+      {turns.length === 0 && notes.length === 0 && !compact && <p className="empty">{agentName === null ? "Pick an Agent." : `Ask ${agentName} anything.`}</p>}
       {notes.filter(note => note.at < firstAt).map(note => <ExchangeLine key={note.key} note={note} />)}
-      {chat.turns.flatMap((turn, index) => chatReplies(turn).map((reply, i, replies) => {
+      {turns.flatMap((turn, index) => chatReplies(turn).map((reply, i, replies) => {
         const next = replies[i + 1]
-        const until = next?.at ?? chat.turns[index + 1]?.run?.createdAt ?? Infinity
-        return <article className="turn" key={`${turn.key}/${reply.key}`}>
-          {i === 0 && turn.images !== undefined && <TurnImages images={turn.images} />}
-          <div className="bubble user">{reply.input}</div>
+        const until = next?.at ?? turns[index + 1]?.run?.createdAt ?? Infinity
+        const showUserBubble = reply.input !== "" && !(i === 0 && turn.origin === "routine")
+        return <article className="turn" key={`${turn.key}/${reply.key}`} data-origin={turn.origin}>
+          {i === 0 && turn.origin !== "routine" && turn.images !== undefined && <TurnImages images={turn.images} />}
+          {showUserBubble && <div className="bubble user">{reply.input}</div>}
           <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
             blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
@@ -122,7 +124,8 @@ function TurnBody({ notices, blocks, interrupted, ...controls }: TurnControlsPro
   const showPhase = !interrupted && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
   // A working run that sends nothing for a minute says so (presentation only; Stop is the composer's).
   const quiet = useQuiet(`${turn.lastReadSeq ?? 0}|${turn.phase ?? ""}|${turn.status}|${blocks.length}`, showPhase)
-  const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? (turn.status === "starting" ? "Sending…" : `Waiting for ${agentName} to reply…`)}{quiet && <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span>}</p> : null
+  const waitingText = turn.status === "starting" ? "Sending…" : turn.origin === "routine" ? "Running routine…" : `Waiting for ${agentName} to reply…`
+  const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? waitingText}{quiet && <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span>}</p> : null
   // The phase line joins the Agent's last message when that message ends the timeline, so a working run stays one message.
   const phaseJoins = phase !== null && timeline.at(-1)?.kind === "agent"
   return (

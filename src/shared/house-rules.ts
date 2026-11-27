@@ -21,7 +21,6 @@ export const HOUSE_RULES_NOTE = `这是 Flybots 关于技能、工具和凭据�
 - 查找技能先用 skill.search 和技能库列表；装好后用 host_skills 的回执确认，不要凭记忆说"已安装"。
 
 MCP 与凭据
-- 接入 MCP 用对应的工具：有令牌用 add_mcp_server_with_token，自定义请求头用 add_mcp_server_with_headers，OAuth 用 add_oauth_mcp_server，本机命令用 add_stdio_mcp_server（密钥放在 secretEnvNames 里）。
 - 密钥、令牌、密码永远不出现在对话和工具参数里：主人会在 Flybots 弹出的安全窗口里输入，由 VoxLoom 按服务名保存。之后你只用服务名（serverId）引用它。
 - 不要向主人索要绝对路径，也不要让主人把密钥写进某个文件再告诉你路径。命令写命令名（由 PATH 解析）；需要工作目录时用你自己的工作目录。确实只能用凭据文件的服务，如实告诉主人这一点，由主人决定。`
 

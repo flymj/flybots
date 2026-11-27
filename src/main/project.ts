@@ -6,7 +6,7 @@ import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -208,9 +208,12 @@ export function userInput(stored: string): string {
   return at < 0 ? stored : stored.slice(0, at)
 }
 
+const OUTCOME_KINDS: ReadonlySet<string> = new Set(["notify", "silent", "needs_decision", "failed", "uncertain"])
+
 export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunViewModel {
   // Without `hostApprovals` the Agent's own configuration and write-tier tools cannot be decided over Agent API (the server answers `confirmation_required`).
   const consoleOnly = features.hostApprovals !== true
+  const outcomeKind = typeof run.outcomeKind === "string" && OUTCOME_KINDS.has(run.outcomeKind) ? run.outcomeKind as RunOutcomeKind : undefined
   return {
     runId: run.taskId,
     status: String(run.status),
@@ -224,6 +227,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     conversation: typeof run.conversation === "string" ? run.conversation : null,
     createdAt: Number(run.createdAt) || 0,
     ...(typeof run.result?.completedAt === "number" && Number.isFinite(run.result.completedAt) ? { completedAt: run.result.completedAt } : {}),
+    ...(outcomeKind === undefined ? {} : { outcomeKind }),
     changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true, ...(features.placementOf === undefined ? {} : { placementOf: features.placementOf }) })),
   }
 }
@@ -331,6 +335,7 @@ export function toScheduleView(info: ScheduleInfo): ScheduleView {
     destKind === "task_page" || destKind === "agent_thread" || destKind === "conversation" ? destKind : "unknown"
   return {
     scheduleId: text(info.scheduleId, 128),
+    revision: Number.isSafeInteger(info.revision) ? info.revision : 0,
     agentId: text(info.agentId, 128),
     summary: text(info.summary, 300),
     enabled: info.enabled === true,
@@ -371,7 +376,15 @@ export function toTurnView(turn: ConversationTurn, features: ProjectionFeatures 
     const id = str(note?.id, 128), text = str(note?.text, 64_000), at = num(note?.at)
     return id === undefined || text === undefined || at < 1 ? [] : [{ id, text, at }]
   }) : []
-  return { input: turn.input, run: toRunView(turn.run, features), ...(progress.length === 0 ? {} : { progress }), ...(steers.length === 0 ? {} : { steers }) }
+  const routine = turn.origin === "routine"
+  const run = toRunView(turn.run, features)
+  return {
+    input: routine ? "" : turn.input,
+    run: routine ? { ...run, input: "" } : run,
+    ...(routine ? { origin: "routine" as const } : {}),
+    ...(progress.length === 0 ? {} : { progress }),
+    ...(steers.length === 0 ? {} : { steers }),
+  }
 }
 
 /** `{code, message}` only. Anything that is not an AgentApiError is reported as a generic failure (and logged by the caller). */

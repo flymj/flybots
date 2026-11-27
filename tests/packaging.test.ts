@@ -73,6 +73,12 @@ describe("electron-builder configuration", () => {
 
 describe("staging the VoxLoom binary", () => {
   const options = { platform: "linux" as const, arch: "x64", version: () => "0.1.6" }
+  test("a release rejects an A2A-only binary when the full bundle features are required", () => {
+    const dir = tempDir()
+    const input = script(dir, "a2a-only", `echo '{"version":"0.1.7","features":["a2a"]}'`)
+    const releaseOptions = { ...options, requiredFeatures: ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] }
+    expect(() => stageVoxloom(join(dir, "staged"), input, releaseOptions)).toThrow(/missing required features: group-memory-basic, outcome-memory, personal-memory/u)
+  })
   test("copies it 0755 with a manifest the app's own check accepts", () => {
     const dir = tempDir()
     const input = script(dir, "built", "echo hi")
@@ -87,9 +93,10 @@ describe("staging the VoxLoom binary", () => {
     const withA2a = script(dir, "a2a", `[ "$1" = version ] && echo '{"version":"0.1.6","features":["a2a","personal-memory"]}'`)
     const mainLine = script(dir, "plain", `[ "$1" = version ] && echo '{"version":"0.1.6","features":["personal-memory"]}'`)
     const silent = script(dir, "silent", "exit 0")
-    expect(stageVoxloom(join(dir, "s1"), withA2a, { ...options, requireA2a: true })).not.toBeNull()
-    expect(() => stageVoxloom(join(dir, "s2"), mainLine, { ...options, requireA2a: true })).toThrow(/compiled without A2A \(features: personal-memory\).*VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory bun run compile/u)
-    expect(() => stageVoxloom(join(dir, "s3"), silent, { ...options, requireA2a: true })).toThrow(/did not say which features/u)
+    const withRequiredA2a = { ...options, requiredFeatures: ["a2a"] }
+    expect(stageVoxloom(join(dir, "s1"), withA2a, withRequiredA2a)).not.toBeNull()
+    expect(() => stageVoxloom(join(dir, "s2"), mainLine, withRequiredA2a)).toThrow(/missing required features: a2a.*VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory bun run compile/u)
+    expect(() => stageVoxloom(join(dir, "s3"), silent, withRequiredA2a)).toThrow(/did not say which features/u)
     expect(stageVoxloom(join(dir, "s4"), mainLine, options)).not.toBeNull() // --allow-no-a2a
     expect(parseFeaturesOutput("not json")).toBeNull()
     expect(parseFeaturesOutput('{"features":"a2a"}')).toBeNull()

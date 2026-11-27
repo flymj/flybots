@@ -4,6 +4,13 @@ import type { AppStatus, BotView, LocalModelChoice, ModelChoiceView, ProviderDis
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" } as const
 
+/** Merge a hand-typed model id into the editor's selection; a blank or already-selected id only clears the box. */
+export function withManualModel(models: string[], manual: string): { models: string[]; manual: string } {
+  const id = manual.trim()
+  if (id === "" || models.includes(id)) return { models, manual: "" }
+  return { models: [...models, id], manual: "" }
+}
+
 interface Props {
   bot: BotView | null
   status: AppStatus | null
@@ -35,6 +42,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     apiFormat: ProviderView["apiFormat"]
     models: string[]
     discovered: ProviderDiscoveryOutcome | null
+    manual: string
   } | null>(null)
   /** The engine says its executor has not read the current model configuration yet. */
   const [executorLoading, setExecutorLoading] = useState(false)
@@ -111,6 +119,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       apiFormat: p.apiFormat,
       models: [...p.models],
       discovered: null,
+      manual: "",
     })
   }
 
@@ -130,6 +139,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       apiFormat: prev?.providerId === p.providerId ? prev.apiFormat : p.apiFormat,
       models: prev?.providerId === p.providerId ? prev.models : [...p.models],
       discovered: r.value,
+      manual: prev?.providerId === p.providerId ? prev.manual : "",
     }))
   }
 
@@ -243,6 +253,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
         <section className="card" aria-label="Model providers">
           <p className="card-title">Model providers ({providers.length})</p>
           <p className="muted">Refresh and test a provider using its saved API key, choose which models to expose, or delete a provider.</p>
+          <p className="muted">A provider whose endpoint cannot list its models still takes them by hand in the editor.</p>
           {providers.length === 0 && <p className="muted">No providers configured yet.</p>}
           {providers.length > 0 && (
             <ul className="bot-list">
@@ -297,6 +308,14 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
                             <option value="anthropic">anthropic</option>
                           </select>
                         </label>
+                        <div className="field">
+                          <span>Add a model id by hand</span>
+                          <div className="choices">
+                            <input aria-label="Model id to add" type="text" value={editing.manual} disabled={busy} placeholder="model id exactly as the provider expects it" onChange={(e) => setEditing({ ...editing, manual: e.target.value })} />
+                            <button type="button" disabled={busy || editing.manual.trim() === ""} onClick={() => setEditing({ ...editing, ...withManualModel(editing.models, editing.manual) })}>Add</button>
+                          </div>
+                          <span className="muted">For endpoints that cannot list their models; the id is stored exactly as typed and Save keeps it.</span>
+                        </div>
                         {editing.discovered !== null && editing.discovered.status !== "listed" && (
                           <p className="note warn" role="status">{editing.discovered.message}</p>
                         )}
