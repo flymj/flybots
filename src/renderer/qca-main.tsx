@@ -1,0 +1,93 @@
+// Desktop entry for the shared QCA workspace. Adapts the preload's typed
+// `window.flybots.qcaShell` surface to the platform-neutral QcaGateway: every
+// Result is unwrapped, events arrive through `onQcaSession`, and the PAT and
+// origin stay in the main process. A stream the main process could not open is
+// reported to the workspace as a real failure banner, never guessed away.
+import { useRef, useState } from "react"
+import { createRoot } from "react-dom/client"
+import type { FlybotsApi } from "../shared/ipc.ts"
+import type { Result } from "../shared/model.ts"
+import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
+import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
+
+type StreamFailure = { sessionId: string; message: string }
+
+async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
+  const result = await call
+  if (!result.ok) throw new Error(result.error.message)
+  return result.value
+}
+
+function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure | undefined) => void): QcaGateway {
+  const shell = api.qcaShell
+  return {
+    credentialState: input => unwrap(shell.credentialState(input.region)),
+    connect: input => unwrap(shell.connect(input.region)),
+    disconnect: input => unwrap(shell.disconnect(input.region)),
+    catalog: input => unwrap(shell.catalog(input?.region === undefined ? undefined : { region: input.region })),
+    createBot: input => unwrap(shell.createBot(input)),
+    sessions: input => unwrap(shell.sessions(input.botId)),
+    session: input => unwrap(shell.session(input.sessionId)),
+    history: input => unwrap(shell.history(input.sessionId, input.after)),
+    createSession: input => unwrap(shell.createSession({ qcaBotId: input.botId, ...(input.title !== undefined ? { title: input.title } : {}), submission: input.submission })),
+    send: input => unwrap(shell.send(input)),
+    confirm: input => unwrap(shell.confirm(input)),
+    cancel: input => unwrap(shell.cancel(input.sessionId, input.submission)),
+    notificationState: () => unwrap(shell.notificationState()),
+    registerNotifications: () => unwrap(shell.registerNotifications()),
+    unregisterNotifications: () => unwrap(shell.unregisterNotifications()),
+    attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
+      // Subscribe first, then ask the main process to open the stream.
+      const off = api.onQcaSession(sessionId, onEvent)
+      let detached = false
+      void shell.attach(sessionId, after).then(result => {
+        if (detached) { void shell.detach(sessionId); return }
+        if (result.ok) reportStream(undefined)
+        else reportStream({ sessionId, message: result.error.message })
+      }, (error: unknown) => {
+        if (!detached) reportStream({ sessionId, message: error instanceof Error ? error.message : "The event stream could not be opened." })
+      })
+      return () => {
+        detached = true
+        off()
+        reportStream(undefined)
+        void shell.detach(sessionId)
+      }
+    },
+  }
+}
+
+function DesktopRoot({ api }: { api: FlybotsApi }) {
+  const [streamFailure, setStreamFailure] = useState<StreamFailure | undefined>(undefined)
+  const gatewayRef = useRef<QcaGateway | undefined>(undefined)
+  if (gatewayRef.current === undefined) gatewayRef.current = desktopGateway(api, setStreamFailure)
+  return (
+    <QcaWorkspace
+      gateway={gatewayRef.current}
+      {...(streamFailure !== undefined ? { streamFailure } : {})}
+      onOpenLocal={() => { void api.appPage("local") }}
+      onSecureEnded={(listener) => api.onSecureEnded(() => listener())}
+    />
+  )
+}
+
+const api = (window as { flybots?: FlybotsApi }).flybots
+const root = document.getElementById("root")!
+if (!api || !api.qcaShell) {
+  // A real, actionable state: this page only works inside the Flybots desktop app.
+  root.innerHTML = ""
+  const box = document.createElement("div")
+  box.className = "qca"
+  box.dataset.layout = "desktop"
+  const note = document.createElement("div")
+  note.className = "qca-placeholder"
+  const title = document.createElement("h2")
+  title.textContent = "Open this page inside Flybots"
+  const text = document.createElement("p")
+  text.textContent = "The QCA workspace talks to Qoder through the Flybots desktop app. Start Flybots and open it there."
+  note.append(title, text)
+  box.append(note)
+  root.append(box)
+} else {
+  createRoot(root).render(<DesktopRoot api={api} />)
+}

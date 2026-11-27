@@ -1,6 +1,7 @@
 // What the IPC handlers need from the desktop shell (windows, tray, global shortcut). main.ts implements it with
 // Electron; tests pass fakes. Everything is optional-safe: with no shell, the handlers that need one say so.
 import type { LaunchAtLoginView, OpenTarget, SecureEndedView, ShortcutStatus } from "../shared/model.ts"
+import type { AppPage } from "../shared/ipc.ts"
 
 export interface DesktopHooks {
   shortcut(): ShortcutStatus
@@ -10,6 +11,8 @@ export interface DesktopHooks {
   resizeQuick(height: number): void
   /** Brings the main window forward. */
   showMain(): void
+  /** Shows the main window on one of its two pages (the QCA workspace or the local VoxLoom app) and brings it forward. */
+  showPage(page: AppPage): void
   /** Shows the main window on this conversation. */
   openInFlybots(target: OpenTarget): void
   /** A native confirmation that the page cannot click: used before the app is pointed at another binary. */
@@ -47,6 +50,7 @@ export const noDesktop: DesktopHooks = {
   hideQuick: () => undefined,
   resizeQuick: () => undefined,
   showMain: () => undefined,
+  showPage: () => undefined,
   openInFlybots: () => undefined,
   showSecureInput: () => undefined,
   closeSecureInput: () => undefined,

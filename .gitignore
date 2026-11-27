@@ -4,3 +4,8 @@ test-results/
 *.log
 .package/
 release/
+build/
+ios/App/Pods/
+ios/App/App/public/
+ios/App/App.xcodeproj/xcuserdata/
+ios/App/App.xcworkspace/xcuserdata/

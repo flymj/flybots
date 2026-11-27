@@ -47,13 +47,27 @@ export async function build(): Promise<void> {
     entrypoints: [join(root, "src/renderer/secure/main.tsx")], outdir: join(dist, "renderer"), naming: "secure.js", target: "browser", format: "iife",
     define: { "process.env.NODE_ENV": JSON.stringify("production") }, minify: true,
   })
+  await bundle("qca-workspace", {
+    entrypoints: [join(root, "src/renderer/qca-main.tsx")], outdir: join(dist, "renderer"), naming: "qca.js", target: "browser", format: "iife",
+    define: { "process.env.NODE_ENV": JSON.stringify("production") }, minify: true,
+  })
+  // The same shared workspace, bundled for the Capacitor host (Task 5 syncs dist/mobile).
+  mkdirSync(join(dist, "mobile"), { recursive: true })
+  await bundle("qca-mobile", {
+    entrypoints: [join(root, "src/mobile/main.tsx")], outdir: join(dist, "mobile"), naming: "app.js", target: "browser", format: "iife",
+    define: { "process.env.NODE_ENV": JSON.stringify("production") }, minify: true,
+  })
   for (const file of ["index.html", "styles.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
   copyFileSync(join(root, "src/renderer/quick/index.html"), join(dist, "renderer", "quick.html"))
   copyFileSync(join(root, "src/renderer/secure/index.html"), join(dist, "renderer", "secure.html"))
+  copyFileSync(join(root, "src/renderer/qca.html"), join(dist, "renderer", "qca.html"))
+  copyFileSync(join(root, "src/qca-ui/qca.css"), join(dist, "renderer", "qca.css"))
+  copyFileSync(join(root, "src/mobile/index.html"), join(dist, "mobile", "index.html"))
+  copyFileSync(join(root, "src/qca-ui/qca.css"), join(dist, "mobile", "qca.css"))
   writeBuildInfo()
 }
 
 if (import.meta.main) {
   await build()
-  console.log("built dist/main.cjs, dist/preload.cjs, dist/renderer/ (chat + quick ask + secure input)")
+  console.log("built dist/main.cjs, dist/preload.cjs, dist/renderer/ (chat + quick ask + secure input + QCA workspace), dist/mobile/")
 }

@@ -25,6 +25,7 @@ import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
 import { fileImeAssets, noImeAssets } from "./ime-assets.ts"
 import { BotKeyStore } from "./key-store.ts"
+import { QcaShellService } from "./qca-shell.ts"
 import { SettingsService } from "./settings-service.ts"
 import { MAX_RUN_IMAGE_RUNS, memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
@@ -44,6 +45,8 @@ export interface CoreOptions {
   /** Where settings.json lives; in memory when absent (tests). */
   settingsIo?: SettingsIo
   qcaHistory?: SettingsIo
+  /** Where qca-shell.json lives (the QCA view cache); in memory when absent (tests). */
+  qcaShellIo?: SettingsIo
   /** Encrypted bot keys; a store that refuses keys when absent (tests, sessions without one). */
   keyStore?: BotKeyStore
   clipboard?: ClipboardLike
@@ -92,6 +95,7 @@ export interface Core {
   bundles: BundleService
   /** The secure-input window's service (one open request at a time; the typed values never rest here). */
   secure: SecureInput
+
   /** Group chat: calls and live subscriptions of the groups the chat window has open. */
   groups: GroupsService
   /** Groups with other people: invitations, joining, people, the owner's controls, drafts. */
@@ -100,6 +104,10 @@ export interface Core {
   presence: PresenceService
   /** Files and pictures: staging, upload, save, open, remove, and the handles the image protocol serves. */
   attachments: Attachments
+
+  /** The desktop QCA gateway: Forward sessions, streams and the credential health behind the typed IPC. */
+  qcaShell: QcaShellService
+
   handlers: Handlers
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
@@ -161,6 +169,13 @@ export function createCore(options: CoreOptions): Core {
     afterModelAdded: (botId) => models.afterApplied(botId),
     ...(options.secureFiles === undefined ? {} : { files: options.secureFiles }),
   })
+
+
+  const qcaShell = new QcaShellService({
+    env: options.sidecar.env ?? {}, keys: keyStore, bots: () => store.read().bots,
+    io: options.qcaShellIo ?? memorySettingsIo(), secure, openExternal: options.openExternal,
+  })
+
   const a2aTransfer = new A2aTransferService({
     registry, sidecar, keys, bots, clipboard,
     secure, store, botKeys: keyStore,
@@ -244,7 +259,9 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard,
+
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell,
+
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -288,13 +305,17 @@ export function createCore(options: CoreOptions): Core {
   keys.onChange(emit)
 
   return {
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, presence, attachments,
+
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, presence, attachments, qcaShell,
+
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
     onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
+
     async start() { servers.startAll(); presence.start(); await sidecar.start() },
-    async stop() { presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+
   }
 }

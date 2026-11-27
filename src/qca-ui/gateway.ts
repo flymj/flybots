@@ -1,0 +1,66 @@
+// The platform-neutral QCA gateway. Electron implements it in the main process
+// over the typed IPC surface; Capacitor implements it through the native Swift
+// bridge. Every method accepts typed resource references and validated payloads
+// only: no method anywhere accepts a PAT, an arbitrary origin, an arbitrary
+// URL or a header bag. Authentication is attached inside the adapter.
+import type {
+  QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
+  QcaHistory, QcaNotificationState, QcaRegion, QcaSession,
+} from "./model.ts"
+
+/** Receives normalized events for one attached session. */
+export type QcaEventSink = (event: QcaEvent) => void
+
+/** Detaches the stream and removes the sink. Calling it more than once is safe. */
+export type QcaUnsubscribe = () => void
+
+/** Native credential entry and health. The PAT itself never crosses this boundary. */
+export interface QcaCredentialService {
+  credentialState(input: { region: QcaRegion }): Promise<QcaCredentialState>
+  /** Opens the platform's secure credential entry (secure window / SwiftUI sheet). */
+  connect(input: { region: QcaRegion }): Promise<QcaCredentialState>
+  disconnect(input: { region: QcaRegion }): Promise<QcaCredentialState>
+}
+
+/** List, read back and create Bots; the catalog also lists Identities and Environments. */
+export interface QcaBotDirectory {
+  catalog(input: { region?: QcaRegion }): Promise<QcaCatalogView>
+  createBot(input: QcaBotCreate): Promise<QcaBot>
+}
+
+/** Read Sessions and paginated Event history. */
+export interface QcaConversationStore {
+  sessions(input: { botId: string }): Promise<QcaSession[]>
+  session(input: { sessionId: string }): Promise<QcaSession>
+  history(input: { sessionId: string; after?: string }): Promise<QcaHistory>
+}
+
+/** Create a Session, send, confirm or deny a tool, cancel, and open one event stream. */
+export interface QcaConversationTransport {
+  createSession(input: { botId: string; title?: string; submission: string }): Promise<QcaSession>
+  /** `submission` is the client idempotency key; an uncertain retry reuses the same body and key. */
+  send(input: { sessionId: string; text: string; submission: string }): Promise<QcaSession>
+  confirm(input: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<QcaSession>
+  cancel(input: { sessionId: string; submission: string }): Promise<QcaSession>
+  /**
+   * Streams one session's events. `after` is the durable Event cursor used as
+   * Last-Event-ID; `undefined` tails the stream and must be paired with a fresh
+   * history read by the caller. Returns the unsubscribe function.
+   */
+  attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe
+}
+
+/** APNs attention notifications through the minimal relay; health is separate from QCA health. */
+export interface QcaNotificationRegistration {
+  notificationState(): Promise<QcaNotificationState>
+  registerNotifications(): Promise<QcaNotificationState>
+  unregisterNotifications(): Promise<QcaNotificationState>
+}
+
+/** The whole typed surface a shared workspace consumes, divided by responsibility. */
+export interface QcaGateway extends
+  QcaCredentialService,
+  QcaBotDirectory,
+  QcaConversationStore,
+  QcaConversationTransport,
+  QcaNotificationRegistration {}

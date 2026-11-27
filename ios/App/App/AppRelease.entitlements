@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Release builds register against the production APNs gateway. The App ID
+	     (family.fly.flybots) must have Push Notifications enabled in the Apple
+	     Developer portal; a signed build needs a team that owns it. -->
+	<key>aps-environment</key>
+	<string>production</string>
+</dict>
+</plist>

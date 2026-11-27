@@ -30,7 +30,8 @@ import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
 import type { SettingsStore } from "./settings.ts"
-import { MAX_AGENT_ICONS, MAX_ONBOARDING } from "./settings.ts"
+import { MAX_AGENT_ICONS, MAX_ONBOARDING, memorySettingsIo } from "./settings.ts"
+import { QcaShellService } from "./qca-shell.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
 import { bareToolName, changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
@@ -123,6 +124,8 @@ export interface HandlerDeps {
   models: ModelSetup
   /** The built-in input method's data files (read here, never by the page); absent in a build without them. */
   imeAssets?: ImeAssetReader
+  /** The desktop QCA shell (Task 2); tests without one get an in-memory instance. */
+  qcaShell?: QcaShellService
   /** Hands an already validated http(s) URL to the system browser. */
   openExternal(url: string): void | Promise<void>
   restartSidecar?: () => Promise<void>
@@ -192,6 +195,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     },
   })
   const catalog = new ModelCatalog(registry)
+  const qcaShell = deps.qcaShell ?? new QcaShellService({
+    env: deps.hostEnv ?? {}, keys: deps.botKeys, bots: () => deps.store.read().bots,
+    io: memorySettingsIo(), secure: deps.secure, openExternal: deps.openExternal,
+  })
   const a2aTransfer = deps.a2aTransfer ?? new A2aTransferService({
     registry, sidecar, keys: deps.keys, bots: deps.bots, clipboard: deps.clipboard, secure: deps.secure, store: deps.store, getSharing: () => desktop.a2aSharing,
   })
@@ -435,6 +442,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
 
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
+    [CHANNELS.appPage]: handler(CHANNELS.appPage, async ({ page }) => { desktop.showPage(page); return { page } }),
     [CHANNELS.botsList]: handler(CHANNELS.botsList, ({ botId }) => registry.describeAll(botId)),
     [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, async input => {
       const profile = qcaProfile(deps.hostEnv ?? {}, deps.botKeys, deps.store.read().bots, input?.region)
@@ -911,5 +919,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       desktop.openInFlybots(target)
       return null
     }),
+    // ------------------------------------------------------------ qcaShell (Task 2): main-window only, PAT and origin stay here
+    [CHANNELS.qcaShellCatalog]: handler(CHANNELS.qcaShellCatalog, (input) => qcaShell.catalog(input ?? {})),
+    [CHANNELS.qcaShellCreateBot]: handler(CHANNELS.qcaShellCreateBot, (input) => qcaShell.createBot(input)),
+    [CHANNELS.qcaShellSessions]: handler(CHANNELS.qcaShellSessions, ({ qcaBotId }) => qcaShell.sessions({ botId: qcaBotId })),
+    [CHANNELS.qcaShellSession]: handler(CHANNELS.qcaShellSession, (input) => qcaShell.session(input)),
+    [CHANNELS.qcaShellHistory]: handler(CHANNELS.qcaShellHistory, (input) => qcaShell.history(input)),
+    [CHANNELS.qcaShellCreateSession]: handler(CHANNELS.qcaShellCreateSession, ({ qcaBotId, ...input }) => qcaShell.createSession({ botId: qcaBotId, ...input })),
+    [CHANNELS.qcaShellSend]: handler(CHANNELS.qcaShellSend, (input) => qcaShell.send(input)),
+    [CHANNELS.qcaShellConfirm]: handler(CHANNELS.qcaShellConfirm, (input) => qcaShell.confirm(input)),
+    [CHANNELS.qcaShellCancel]: handler(CHANNELS.qcaShellCancel, (input) => qcaShell.cancel(input)),
+    [CHANNELS.qcaShellAttach]: handler(CHANNELS.qcaShellAttach, async ({ sessionId, after }, { sink }) => { qcaShell.attachFor(sink, sessionId, after); return null }),
+    [CHANNELS.qcaShellDetach]: handler(CHANNELS.qcaShellDetach, async ({ sessionId }) => { qcaShell.detachSession(sessionId); return null }),
+    [CHANNELS.qcaShellCredentialState]: handler(CHANNELS.qcaShellCredentialState, (input) => qcaShell.credentialState(input)),
+    [CHANNELS.qcaShellConnect]: handler(CHANNELS.qcaShellConnect, (input) => qcaShell.connect(input)),
+    [CHANNELS.qcaShellDisconnect]: handler(CHANNELS.qcaShellDisconnect, (input) => qcaShell.disconnect(input)),
+    [CHANNELS.qcaShellNotificationState]: handler(CHANNELS.qcaShellNotificationState, () => qcaShell.notificationState()),
+    [CHANNELS.qcaShellRegisterNotifications]: handler(CHANNELS.qcaShellRegisterNotifications, () => qcaShell.registerNotifications()),
+    [CHANNELS.qcaShellUnregisterNotifications]: handler(CHANNELS.qcaShellUnregisterNotifications, () => qcaShell.unregisterNotifications()),
   }
 }

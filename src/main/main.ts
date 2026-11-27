@@ -5,8 +5,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
+
 import { BLOB_SCHEME } from "../shared/attachments.ts"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
+
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import type { ProxySettings } from "../shared/model.ts"
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
@@ -243,6 +245,7 @@ const desktop: DesktopHooks = {
   hideQuick: () => hideQuick(),
   resizeQuick: (height) => resizeQuick(height),
   showMain: () => { showMain(); hideQuick() },
+  showPage: (page) => showPage(page),
   openInFlybots: (target) => openInFlybots(target),
   showSecureInput: () => showSecure(),
   closeSecureInput: () => closeSecure(),
@@ -326,6 +329,7 @@ const core: Core = createCore({
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
   qcaHistory: fileSettingsIo(join(userData, "managed-qca-history.json")),
+  qcaShellIo: fileSettingsIo(join(userData, "qca-shell.json")),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
   clipboard: { readText: () => clipboard.readText(), writeText: (text: string) => clipboard.writeText(text) },
   desktop,
@@ -354,21 +358,29 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   const sink = sinkFor(contents)
   sinks.set(contents, sink)
   denyNavigation(contents, openExternal)
+
   // The owner is here while a chat or quick window is focused or typed in: presence (online/away) for the groups with other people.
   win.on("focus", () => core.presence.used())
   contents.on("before-input-event", () => core.presence.used())
-  // A closed or reloaded renderer stops the streams it was listening to.
+  // A closed or reloaded renderer stops the streams it was listening to (runs, groups and QCA sessions).
   // A window that closes or reloads also drops its staged files and every file handle it was given.
-  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.attachments.windowClosed(sink) } })
-  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink); core.attachments.windowClosed(sink) })
+  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.attachments.windowClosed(sink) } })
+  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.attachments.windowClosed(sink) })
+
   void win.loadFile(page)
   return win
 }
 
 // ---------------------------------------------------------------- chat window
 
-function createMainWindow(options: { show: boolean }): BrowserWindow {
-  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, paths.rendererIndex)
+/** Which of the main window's two pages is loaded. The QCA workspace is the default; the local VoxLoom app is one typed switch away. */
+let mainPage: AppPage = "qca"
+const pageFile = (page: AppPage): string => (page === "qca" ? paths.qcaIndex : paths.rendererIndex)
+
+function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWindow {
+  const page = options.page ?? "qca"
+  mainPage = page
+  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, pageFile(page))
   win.once("ready-to-show", () => { if (options.show) win.show() })
   win.on("close", (event) => {
     const decision = closeDecision({ trayAvailable: tray !== null, quitting })
@@ -387,9 +399,31 @@ function showMain(): BrowserWindow {
   return win
 }
 
-function openInFlybots(target: OpenTarget): void {
-  const win = showMain()
+/** Loads one of the main window's two pages into the existing window (or creates it). The renderer never names a URL: the main process maps the typed page to its own file. */
+function showPage(page: AppPage): void {
   hideQuick()
+  if (mainWindow === null || mainWindow.isDestroyed()) { mainWindow = createMainWindow({ show: true, page }); return }
+  const win = mainWindow
+  if (mainPage !== page) { mainPage = page; void win.loadFile(pageFile(page)) }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+function openInFlybots(target: OpenTarget): void {
+  hideQuick()
+  let win: BrowserWindow
+  if (mainWindow === null || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow({ show: true, page: "local" })
+    win = mainWindow
+  } else {
+    win = mainWindow
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    // A quick-ask or tray target is a VoxLoom conversation: it lives on the local page, never the QCA workspace.
+    if (mainPage !== "local") { mainPage = "local"; void win.loadFile(pageFile("local")) }
+  }
   const send = (): void => { if (!win.isDestroyed()) win.webContents.send(EVENT_OPEN_CONVERSATION, target) }
   if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send); else send()
 }
@@ -526,7 +560,7 @@ function registerIpc(): void {
   for (const channel of Object.values(CHANNELS) as InvokeChannel[]) {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, payload: unknown) => {
       // Only the app's own two pages may call: not a subframe, not another URL. Which page it is decides what is served.
-      const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl }) : null
+      const surface = event.senderFrame === event.sender.mainFrame ? surfaceOfUrl(event.senderFrame?.url.split("#")[0], { main: paths.rendererUrl, quick: paths.quickUrl, secure: paths.secureUrl, qca: paths.qcaUrl }) : null
       if (surface === null) return { ok: false, error: { code: "not_granted", message: "This page may not call the app." } }
       return core.handlers[channel](payload, { sink: sinks.get(event.sender) ?? sinkFor(event.sender), surface })
     })

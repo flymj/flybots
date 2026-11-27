@@ -12,7 +12,7 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-export function qcaProfile(env: Env, keys: BotKeyStore | undefined, bots: readonly BotRecord[], choice?: QcaRegion) {
+export function qcaProfile(env: Env, keys: BotKeyStore | undefined, bots: readonly BotRecord[], choice?: QcaRegion, options?: QcaApiOptions) {
   const endpoint = env.VOXLOOM_QCA_ENDPOINT?.trim().replace(/\/+$/u, "") || "https://api.qoder.com/api/v1/cloud"
   const match = /^(https:\/\/api\.qoder\.com(?:\.cn)?)(?:\/api\/v1\/(?:cloud|forward))?$/u.exec(endpoint)
   if (!match) throw invalid("Set VOXLOOM_QCA_ENDPOINT to the official Qoder global or China gateway for your token and restart Flybots.")
@@ -20,7 +20,7 @@ export function qcaProfile(env: Env, keys: BotKeyStore | undefined, bots: readon
   const region = choice ?? (!env.VOXLOOM_QCA_ENDPOINT && !env.VOXLOOM_QCA_PAT && keys?.has("qoder-account-cn") && !keys.has("qoder-account-global") ? "cn" : envRegion)
   const origin = region === "cn" ? "https://api.qoder.com.cn" : "https://api.qoder.com"
   const slot = "qoder-account-" + region
-  const connection = (pat: string) => qcaApi(origin, pat)
+  const connection = (pat: string) => qcaApi(origin, pat, options)
   function current() {
     let key = keys?.get(slot) ?? (envRegion === region ? env.VOXLOOM_QCA_PAT?.trim() : undefined)
     if (!key && keys) {
@@ -40,21 +40,66 @@ export function qcaProfile(env: Env, keys: BotKeyStore | undefined, bots: readon
   return { region, slot, current, connection }
 }
 
-export function qcaApi(origin: string, key: string) {
+export interface QcaApiOptions {
+  /** Injected wait for the bounded 503 Retry-After loop (tests). */
+  sleep?: (ms: number) => Promise<void>
+  /** Connect-phase deadline for opening the SSE tail (tests); the established stream itself has no timeout. */
+  connectTimeoutMs?: number | undefined
+}
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+export function qcaApi(origin: string, key: string, options: QcaApiOptions = {}) {
   if (origin !== "https://api.qoder.com" && origin !== "https://api.qoder.com.cn") throw invalid("Choose an official Qoder region.")
   const base = origin + "/api/v1/forward"
+  const sleep = options.sleep ?? defaultSleep
+  /**
+   * Maps a refused response to this app's words, following the documented Forward
+   * error envelope `{type:"error",error:{type,code?,message}}`. A 409 without an
+   * error code is the documented "a Turn is already running" conflict; a stream
+   * cursor that expired is its own recoverable case, never a deleted session.
+   */
+  async function failureOf(response: Response): Promise<AgentApiError> {
+    const body = await response.json().catch(() => undefined) as { error?: { code?: unknown; message?: unknown } } | undefined
+    const code = typeof body?.error?.code === "string" ? body.error.code : undefined
+    const message = typeof body?.error?.message === "string" && body.error.message.trim() !== "" ? body.error.message : undefined
+    const status = response.status
+    if (status === 401) return new AgentApiError("qca_credential_required", "Qoder refused the token. Reconnect your Qoder account using the secure token window.", 401)
+    if (status === 503) return new AgentApiError("qca_busy", "Qoder is still preparing this session and did not accept the request in time. Wait a moment, then try again.", 503)
+    if (status === 409) {
+      if (code === "identity_disabled") return new AgentApiError("identity_disabled", "This Qoder identity is disabled. Enable it in Qoder, or choose another identity.", 409)
+      if (code === "session_archived") return new AgentApiError("session_archived", "This session is archived. Start a new session to continue.", 409)
+      if (code === undefined) return new AgentApiError("turn_active", "Qoder is still working on the previous message. Wait for it to finish or cancel the turn, then send again.", 409)
+      return new AgentApiError("conflict", message ?? "Qoder refused this because the session moved on. Refresh it and try again.", 409)
+    }
+    if (status === 404 && code === "event_cursor_not_found") return new AgentApiError("event_cursor_not_found", "The stream position expired. Flybots rebuilds the conversation from history and reconnects.", 404)
+    if (status === 400 && code === "invalid_event_cursor") return new AgentApiError("invalid_event_cursor", "The event cursor is not valid. Flybots rebuilds the conversation from history.", 400)
+    if (status === 404) return new AgentApiError("not_found", message ?? "Qoder no longer has this session or template. Refresh the list.", 404)
+    if (status === 403) return new AgentApiError("not_granted", message ?? "Qoder denied access. Check the token's region and the template's access, then reload.", 403)
+    return new AgentApiError("unavailable", `Qoder returned HTTP ${status}. Check the selected region, token access and template name, then reload.`, status)
+  }
+  /** Retry-After is seconds; the documented busy answer asks for one second. Bounded so a stuck server cannot hold a send forever. */
+  function retryAfterMs(response: Response): number {
+    const seconds = Number(response.headers.get("retry-after"))
+    return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 30) * 1000 : 1000
+  }
   async function request(path: string, init?: { body?: unknown; submission: string }) {
-    const response = await fetch(base + path, {
-      method: init ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(15000),
-      headers: {
-        authorization: `Bearer ${key}`,
-        ...(init && { "idempotency-key": "flybots-" + init.submission }),
-        ...(init?.body !== undefined && { "content-type": "application/json" }),
-      },
-      ...(init?.body !== undefined && { body: JSON.stringify(init.body) }),
-    }).catch(() => { throw new AgentApiError("unavailable", "Qoder did not respond. Reload its templates before retrying.", 0) })
-    if (!response.ok) throw new AgentApiError(response.status === 401 ? "qca_credential_required" : "unavailable", `Qoder returned HTTP ${response.status}. Check the selected region, token access and template name, then reload.`, response.status)
-    return object(await response.json())
+    // A 503 (session materialization busy) is retried with the SAME body and the
+    // SAME idempotency key — an uncertain retry never mints a new key.
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(base + path, {
+        method: init ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(15000),
+        headers: {
+          authorization: `Bearer ${key}`,
+          ...(init && { "idempotency-key": "flybots-" + init.submission }),
+          ...(init?.body !== undefined && { "content-type": "application/json" }),
+        },
+        ...(init?.body !== undefined && { body: JSON.stringify(init.body) }),
+      }).catch(() => { throw new AgentApiError("unavailable", "Qoder did not respond. Check the network, then retry.", 0) })
+      if (response.ok) return object(await response.json().catch(() => undefined)) // a corrupt 2xx body is an unreadable response, never a raw parse crash
+      if (response.status === 503 && attempt < 2) { await sleep(retryAfterMs(response)); continue }
+      throw await failureOf(response)
+    }
   }
   async function list(resource: keyof QcaCatalog): Promise<QcaCatalog["templates"]> {
     const rows: QcaCatalog["templates"] = []
@@ -142,5 +187,161 @@ export function qcaApi(origin: string, key: string) {
     const { identity, template } = sessionAddress(cardAddress)
     return resumeForwardSession(request, identity, template, id, after)
   }
-  return { catalog, setup, openSession, resumeSession }
+  // ------------------------------------------------------------ desktop Forward gateway ops (Task 2)
+
+  const SESSION_ID = /^sess_[\w-]{1,128}$/u
+  const EVENT_ID = /^evt_[\w-]{1,128}$/u
+  const TEMPLATE_ID = /^tmpl_[\w-]{1,128}$/u
+  /** Bounded paging: a server that keeps saying has_more cannot spin this loop forever. */
+  const MAX_PAGES = 5
+
+  function sessionId(value: unknown): string {
+    if (typeof value !== "string" || !SESSION_ID.test(value)) throw invalid("Qoder returned an unreadable session id. Reload the list before retrying.")
+    return value
+  }
+
+  /** Creates a model-auto template with an A2A card, then reads it back: only a template Qoder confirms as A2A-enabled becomes a Bot. */
+  async function createTemplate(input: { name: string; purpose: string; environmentId: string; submission: string }): Promise<{ id: string; name: string; description: string }> {
+    const created = await request("/templates", { submission: input.submission, body: {
+      name: input.name, environment_id: input.environmentId, model: "auto",
+      a2a: { enabled: true, description: input.purpose, skills: [{ id: "primary", name: input.name, description: input.purpose }] },
+    } })
+    const id = created.id
+    if (typeof id !== "string" || !TEMPLATE_ID.test(id)) throw invalid("Qoder did not return a template id. Reload the list before retrying.")
+    const readBack = await request("/templates/" + id)
+    const a2a = readBack.a2a as { enabled?: unknown; description?: unknown } | undefined
+    if (a2a?.enabled !== true) throw invalid("Qoder created the template but its A2A card is not enabled. Enable A2A for it in Qoder, then reload.")
+    const advertised = a2a?.description
+    return {
+      id,
+      name: typeof readBack.name === "string" ? readBack.name : input.name,
+      description: typeof advertised === "string" && advertised.trim() !== "" ? advertised.trim().slice(0, 2048) : input.purpose,
+    }
+  }
+
+  /** One bot's sessions: newest first, filtered to its template and identity, bounded to a few pages. */
+  async function listSessions(input: { templateId: string; identityId: string }): Promise<Record<string, unknown>[]> {
+    const rows: Record<string, unknown>[] = []
+    const seen = new Set<string>()
+    let cursor = ""
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const answer = await request("/sessions?limit=100&order=desc&template_id=" + encodeURIComponent(input.templateId) + "&identity_ids=" + encodeURIComponent(input.identityId) + (cursor ? "&after_id=" + encodeURIComponent(cursor) : ""))
+      if (!Array.isArray(answer.data)) throw invalid("Qoder returned an unreadable session list. Reload to try again.")
+      for (const row of answer.data) rows.push(object(row))
+      if (answer.has_more !== true) return rows
+      if (typeof answer.last_id !== "string" || !answer.last_id || seen.has(answer.last_id)) throw invalid("Qoder returned an incomplete session list. Reload to try again.")
+      cursor = answer.last_id
+      seen.add(cursor)
+    }
+    return rows
+  }
+
+  async function getSession(id: string): Promise<Record<string, unknown>> {
+    if (!SESSION_ID.test(id)) throw invalid("Invalid Qoder session id.")
+    const row = await request("/sessions/" + id)
+    if (row.id !== id) throw invalid("Qoder returned an unexpected session. Reload the list before retrying.")
+    return row
+  }
+
+  async function createSession(input: { identityId: string; templateId: string; title?: string; submission: string }): Promise<Record<string, unknown>> {
+    const row = await request("/sessions", { submission: input.submission, body: {
+      identity_id: input.identityId, template_id: input.templateId,
+      ...(input.title !== undefined && input.title !== "" ? { title: input.title } : {}),
+    } })
+    sessionId(row.id)
+    if (row.identity_id !== input.identityId || object(row.template).id !== input.templateId) {
+      throw invalid("Qoder returned a session for an unexpected identity or template. Nothing was opened; reload the catalog and try again.")
+    }
+    return row
+  }
+
+  /** One ascending history page after the durable cursor; delta stream frames never appear here. */
+  async function events(id: string, after?: string): Promise<{ data: Record<string, unknown>[]; lastId?: string; hasMore: boolean }> {
+    if (!SESSION_ID.test(id) || (after !== undefined && !EVENT_ID.test(after))) throw invalid("Invalid Qoder session checkpoint.")
+    const page = await request("/sessions/" + id + "/events?order=asc&limit=100&include_thinking=false" + (after ? "&after_id=" + encodeURIComponent(after) : ""))
+    if (!Array.isArray(page.data)) throw invalid("Qoder returned an unreadable event page. Reload to try again.")
+    const data = page.data.map(object)
+    const last = data[data.length - 1]
+    // Only a well-formed Event ID may become a cursor: a malformed lastId would
+    // poison the durable checkpoint and every later history/stream resume.
+    return { data, ...(typeof last?.id === "string" && EVENT_ID.test(last.id) ? { lastId: last.id } : {}), hasMore: page.has_more === true }
+  }
+
+  /** Submits user events (a message or a tool confirmation) under the caller's submission key. */
+  async function send(id: string, submitted: readonly Record<string, unknown>[], submission: string): Promise<Record<string, unknown>[]> {
+    if (!SESSION_ID.test(id)) throw invalid("Invalid Qoder session id.")
+    const answer = await request("/sessions/" + id + "/events", { submission, body: { events: submitted } })
+    if (!Array.isArray(answer.data)) throw invalid("Qoder returned an unreadable send receipt. Refresh the session before retrying.")
+    return answer.data.map(object)
+  }
+
+  async function cancel(id: string, submission: string): Promise<Record<string, unknown>> {
+    if (!SESSION_ID.test(id)) throw invalid("Invalid Qoder session id.")
+    const row = await request("/sessions/" + id + "/cancel", { submission })
+    if (row.id !== id) throw invalid("Qoder returned cancellation for an unexpected session.")
+    return row
+  }
+
+  /**
+   * Opens the SSE tail. The connect phase (until response headers arrive) has a
+   * deadline so a stalled handshake recovers through the caller's bounded retry;
+   * once established, the stream lives on the caller's signal alone — a long
+   * quiet tail is never cut by the connect timeout. `after` becomes
+   * Last-Event-ID (absent: tail only, no replay).
+   */
+  async function stream(id: string, after: string | undefined, signal: AbortSignal): Promise<Response> {
+    if (!SESSION_ID.test(id) || (after !== undefined && !EVENT_ID.test(after))) throw invalid("Invalid Qoder session checkpoint.")
+    const connect = new AbortController()
+    const deadline = setTimeout(() => {
+      connect.abort(new AgentApiError("unavailable", "Qoder did not open the event stream in time. Check the network; Flybots reconnects automatically.", 0))
+    }, options.connectTimeoutMs ?? 15000)
+    // One abort forward per connection, removed when the body settles: a
+    // long-lived caller signal must not accumulate a listener per reconnect.
+    const forward = () => { connect.abort(signal.reason) }
+    let listening = false
+    if (signal.aborted) forward()
+    else { signal.addEventListener("abort", forward, { once: true }); listening = true }
+    const unforward = () => { if (listening) { signal.removeEventListener("abort", forward); listening = false } }
+    let response: Response
+    try {
+      response = await fetch(base + "/sessions/" + id + "/events/stream?event_deltas%5B%5D=agent.message&include_thinking=false", {
+        method: "GET", redirect: "error", signal: connect.signal,
+        headers: {
+          authorization: `Bearer ${key}`, accept: "text/event-stream",
+          ...(after !== undefined ? { "last-event-id": after } : {}),
+        },
+      })
+    } catch (error) {
+      unforward()
+      if (error instanceof AgentApiError) throw error
+      if (connect.signal.aborted && connect.signal.reason instanceof AgentApiError) throw connect.signal.reason
+      throw new AgentApiError("unavailable", "Qoder did not respond. Check the network; Flybots reconnects automatically.", 0)
+    } finally {
+      clearTimeout(deadline) // headers settled: the established stream must outlive the connect deadline
+    }
+    if (!response.ok) { unforward(); throw await failureOf(response) }
+    const source = response.body
+    if (source === null) { unforward(); return response }
+    // The caller's abort keeps governing the body for the whole stream lifetime.
+    // The wrapped body removes the forward exactly once: on end, cancel or error.
+    const reader = source.getReader()
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read()
+          if (done) { unforward(); controller.close() } else controller.enqueue(value)
+        } catch (error) {
+          unforward()
+          try { controller.error(error) } catch { /* the consumer already cancelled */ }
+        }
+      },
+      async cancel(reason) {
+        unforward()
+        await reader.cancel(reason).catch(() => undefined)
+      },
+    })
+    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+  }
+
+  return { catalog, setup, openSession, resumeSession, createTemplate, listSessions, getSession, createSession, events, send, cancel, stream }
 }

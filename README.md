@@ -1,10 +1,17 @@
 # Flybots
 
-Desktop app for talking to your personal agents. It is an Electron shell around a local [VoxLoom](../voxloom): it
-starts its own VoxLoom as a sidecar and speaks to it only through the published Agent API,
-via the vendored `@voxloom/agent-client`. The window lists your Agents and their conversations and streams answers,
-questions, approvals and cancellation. The design is in `docs/design/2026-11-14-flybots-design.md`; the binding rules are
-in `AGENTS.md`.
+Desktop app for talking to your personal agents. It opens on the **QCA workspace** — the Grok-Bot-style home for your
+Qoder Cloud Agents (Bots, conversations, streamed answers, inline approvals) — and keeps the complete local
+[VoxLoom](../voxloom) app one click away under **Local agents · 本地助手**. The Electron shell starts its own VoxLoom as a
+sidecar and speaks to it only through the published Agent API, via the vendored `@voxloom/agent-client`; the QCA workspace
+talks to Qoder Forward through the main process. The design is in `docs/design/2026-11-14-flybots-design.md` and
+`docs/superpowers/specs/2026-11-23-flybots-cross-platform-qca-design.md`; the binding rules are in `AGENTS.md`.
+
+The main window has two pages, switched only through a typed IPC call (`app.page`), never a URL the page chooses: the QCA
+workspace (`qca.html`, the default) and the local VoxLoom app (`index.html`). The workspace's **Local agents · 本地助手**
+entry opens the local app; the local app's **← QCA workspace** button returns. Quick ask, *Open in Flybots* and the tray
+still land a VoxLoom conversation on the local page. Each page is its own IPC surface: the QCA page gets the QCA shell and
+the page switch, never the management channels (`CHANNEL_SURFACES` in `src/shared/ipc.ts`).
 
 Status: slices F1 (chat window), F2 (quick-ask window with a global shortcut, tray, A2A bots with encrypted keys, Bots and
 Settings views) and F3 (Linux package with a bundled VoxLoom, launch at login, Agent import/export). The macOS package is
@@ -38,13 +45,20 @@ attach to a VoxLoom that already runs on the data directory.
 
 ## What it does
 
+- **QCA workspace (default).** Bots on the left with their latest conversation and a live activity dot; a centered
+  conversation with dark user bubbles, quiet agent bubbles, collapsible execution steps and inline Allow/Deny approvals;
+  an inspector on the right (desktop) or a drawer (tablet). Responsive: one column on phone, Bots+Chat on tablet, all three
+  on desktop. Search, per-session drafts, New bot and New conversation are real actions against Qoder Forward. The Qoder
+  PAT is entered in the secure window and kept by the OS keyring; it never reaches the page. **Local agents · 本地助手**
+  (bottom left) opens the complete local VoxLoom app.
 - **Agents as files.** An Agent you own can be exported as one `.vxagent` file and imported on another machine (see
   *Move an Agent between machines*). VoxLoom bots only.
 - **Launch at login**, off by default, a switch in Settings (see *Launch at login*). **About** (tray menu) shows the app,
   Electron, SDK, Agent API contract and bundled VoxLoom versions.
 
-- **Chat window.** Bots on the left (the local VoxLoom and any A2A bots you added), their Agents, conversations; streamed
-  answers, questions, approvals (VoxLoom only), cancel. The rail's *Chat / Bots / Settings* switch the view.
+- **Chat window (local app).** Reached via *Local agents*; **← QCA workspace** returns. Bots on the left (the local VoxLoom
+  and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
+  The rail's *Chat / Bots / Settings* switch the view.
 - **Steps of an answer.** With a VoxLoom that reports them (Agent API capability `activity`, SDK 1.4.4), each answer has its
   steps above it: the model's thinking, each tool it used (open a row for the input and the result), what the Agent wrote
   along the way, and a card for every call to another Agent (who was asked, what, what came back, and that Agent's own
@@ -151,6 +165,16 @@ In **Import Agent… → Qoder Cloud Agent**, select an A2A-enabled Forward temp
 
 In a local VoxLoom chat with management enabled, type **帮我连 Qoder，建一个项目助手**. Flybots fills in the name and opens setup. Choose the account region. On first use, open the Qoder token page and enter your PAT in the separate secure window. Confirm the runtime identity and environment to create the assistant. Flybots opens its chat and sends a verification message. Repeat with another name to add another assistant using the saved credential for that region. Existing installations can also use `VOXLOOM_QCA_PAT` from the login environment. For a China account, set `VOXLOOM_QCA_ENDPOINT=https://api.qoder.com.cn/api/v1/cloud` there as well. Restart Flybots after changing these variables. The account needs access to the template, environment and runtime identity. The main process saves the connection credential using the OS keyring. Existing Managed-mode agents and Forward templates have separate catalogs. [Qoder Forward template API](https://docs.qoder.com/cloud-agents/api/forward/templates/create) · [Qoder A2A integration](https://docs.qoder.com/cloud-agents/a2a-integration)
 
+### Mobile (iOS)
+
+The same QCA workspace ships as a Capacitor iOS app (`ios/App`, deployment target iOS/iPadOS 17.0, iPhone and iPad).
+`bun run mobile:build` builds the shared workspace and syncs it into the native host; the Qoder PAT is entered in a
+native SwiftUI sheet and stays in the device Keychain — it never reaches the web view. Attention notifications go
+through the minimal relay (`relay/README.md`) and need `FlybotsRelayURL` set in the iOS build; APNs entitlements
+(development/production) are wired into both build configurations. The native app has **not been compiled or run**:
+the build machine has only CommandLineTools (no Xcode, no iOS SDK), and device APNs delivery is unverified. See
+[docs/release.md → Mobile / iOS](docs/release.md#mobile--ios-qca-workspace) for the exact blockers.
+
 ## Launch at login
 
 Settings has a *Start Flybots when I log in* switch, off by default. It reflects the system's own state, read when the page
@@ -196,6 +220,10 @@ bun run start                   # electron .   (in a container add: -- --no-sand
 bun run dev                     # build, start, rebuild on change (reload the window to see renderer changes)
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)
+bun run smoke:qca-ui            # loads the built QCA workspace in headless Chromium with a deterministic gateway fixture
+bun run mobile:build            # builds the shared workspace into dist/mobile and syncs the Capacitor iOS host
+bun run relay:test              # the minimal notification relay's tests (webhook HMAC, APNs, storage)
+bun run accept:qca              # opt-in REAL QCA acceptance (skips without VOXLOOM_QCA_PAT); see below
 bun scripts/make-tray-icons.ts  # regenerates assets/tray-*.png, assets/icons/*.png and assets/icon.icns (a test checks the committed files equal its output)
 bun run package:linux           # release/Flybots-<version>-linux-x64.tar.gz (see "Build a package")
 bun run smoke:package           # installs that archive into a temp HOME and drives the installed app (node, xvfb)
@@ -221,15 +249,32 @@ at the end the test asserts it is in no captured output, no log line and no file
 assertions are marked `[model]` in `tests/real-model-flow.ts`. `tests/integration-real-model-plumbing.test.ts` runs the same flow against a scripted
 local endpoint (`tests/fake-model.ts`) to check the test's own plumbing; it says nothing about a real model.
 
+### Real QCA acceptance (opt-in)
+
+`scripts/qca-real-acceptance.ts` exercises the live Qoder Forward API with **scratch resources only** (a clearly-named
+scratch Template + Session): create/read-back, send/stream, history restart, idempotent retry, active-turn 409,
+cancel/reuse, Allow/Deny and SSE interruption + cursor recovery. It is the same gateway the desktop uses
+(`QcaShellService` over real fetch). Without a token it prints an explicit SKIP and exits 0 — it never fabricates a pass;
+a scenario the live service does not surface is reported as not-exercised. `tests/qca-real-acceptance.test.ts` drives the
+same sequence against a captured, stateful Forward backend so the assertions are proven without a live token.
+
+```bash
+VOXLOOM_QCA_PAT=<token> [VOXLOOM_QCA_REGION=global|cn] bun run accept:qca
+```
+
+The PAT stays in the script's process and is never printed. The scratch Template is left in the account (the Forward
+client exposes no delete); remove it in Qoder when done.
+
 ## Security model
 
 1. The renderer runs with `contextIsolation`, no Node integration and a sandbox, under a CSP with no remote content and no inline script or style.
 2. The renderer never holds a key or an address it can call: every call goes through the typed IPC surface in `src/shared/ipc.ts`; the main process validates every payload and answers `{code, message}` only.
 3. The VoxLoom key is read with `voxloom endpoint --with-token`, kept in main-process memory, refreshed on `unauthorized`, and never logged or sent over IPC.
 4. Navigation and new windows are denied; only `http(s)` links are opened, in the system browser, through the main process.
-5. Child processes are spawned without a shell; only the app's own two pages (chat, quick ask) may call the IPC handlers,
-   and each is served only its own channels: the quick-ask window cannot add bots, change settings or decide approvals,
-   the chat window cannot use the quick-ask calls (`CHANNEL_SURFACES` in `src/shared/ipc.ts`).
+5. Child processes are spawned without a shell; only the app's own pages (QCA workspace, local chat, quick ask, secure
+   input) may call the IPC handlers, and each is served only its own channels: the quick-ask window cannot add bots, change
+   settings or decide approvals; the QCA workspace gets the QCA shell and the page switch but none of the management
+   channels; the local chat window cannot use the quick-ask calls (`CHANNEL_SURFACES` in `src/shared/ipc.ts`).
 6. The quick-ask window is built from the same `webPreferences`, navigation denial and CSP as the chat window
    (`src/main/secure-window.ts`; a test compares the policies).
 
