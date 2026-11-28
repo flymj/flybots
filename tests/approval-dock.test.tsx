@@ -15,7 +15,7 @@ const change = (partial: Partial<ChangeView> = {}): ChangeView => ({
   changeId: "chg-1", affects: null, origin: "model", summary: "Rename the Agent to Ada", items: [{ label: "Name", action: "change", before: "A", after: "Ada" }], fields: [], tier: "confirm",
   state: "pending", digest: "d1", createdAt: 1_000, expiresAt: 601_000, undoable: false, undoneAt: null, outcome: null, ...partial,
 })
-const run = (partial: Partial<RunViewModel> = {}): RunViewModel => ({ runId: "r1", status: "running", revision: 1, title: "", input: "hi", question: null, resultText: null, approvals: [], cancellationRequested: false, conversation: "c1", createdAt: 1, changes: [], ...partial })
+const run = (partial: Partial<RunViewModel> = {}): RunViewModel => ({ runId: "r1", status: "completed", revision: 1, title: "", input: "hi", question: null, resultText: "Done.", approvals: [], cancellationRequested: false, conversation: "c1", createdAt: 1, changes: [], ...partial })
 const approval = (partial: Partial<ApprovalView> = {}): ApprovalView => ({ approvalId: "ap1", target: "Run send_email on mail", effect: "Sends one email", consoleOnly: false, ...partial })
 const chatOf = (r: RunViewModel) => chatReducer(emptyChat, { type: "history", turns: [{ input: "hi", run: r }] })
 const changesOf = (...list: ChangeView[]) => changesReducer(initialChanges, { type: "seen", changes: list })
@@ -78,11 +78,24 @@ describe("approval dock", () => {
     const a = change(), b = change({ changeId: "chg-3", summary: "Second" })
     expect(dock(run({ changes: [a, b] }), [a, b])).toContain("2 things are waiting for you")
   })
+
+  test("pending Changes stay hidden while the turn is still running so the Agent's explanation lands first", () => {
+    const c = change({ changeId: "chg-live", summary: "Add MCP server coop", fields: [{ name: "header:PRIVATE-TOKEN", label: "请求头 PRIVATE-TOKEN", secret: true }] })
+    expect(dock(run({ status: "running", resultText: null, changes: [c] }), [c])).toBe("")
+    expect(dock(run({ status: "completed", resultText: "Paste only the 20-char token.", changes: [c] }), [c])).toContain("Add MCP server coop")
+  })
 })
 
 describe("Chat with docked asks", () => {
   const render = (r: RunViewModel, list: ChangeView[]) =>
     renderToStaticMarkup(createElement(Chat, { chat: chatOf(r), agentName: "Ada", agentIcon: "indigo-orbit", status: null, busyKeys: new Set<string>(), actions: turnActions, asks: "docked", now: NOW, changes: { state: changesOf(...list), actions: cardActions(true) } } as never))
+
+  test("pending Changes stay out of the chat while the turn is still running", () => {
+    const c = change({ expiresAt: 0 })
+    const html = render(run({ status: "running", resultText: null, changes: [c] }), [c])
+    expect(html).not.toContain("Waiting for you below")
+    expect(html).not.toContain("Rename the Agent to Ada")
+  })
 
   test("pending Changes and approvals leave only a pointer in the history", () => {
     const c = change({ expiresAt: 0 }) // Chat reads the real clock: never expires

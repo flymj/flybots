@@ -2,7 +2,8 @@
 // fields only (design D9); the reducer holds what the server last said about each one and what the user is doing to it.
 import type { ApprovalView, ChangeActionOutcome, ChangeView, IpcError, PlacementView, StandingScopeView } from "../../shared/model.ts"
 import { standingClassDenied } from "../../shared/model.ts"
-import type { ChatState, Turn } from "./chat.ts"
+import { hasAnswer } from "./answer-stream.ts"
+import { isTerminalTurn, type ChatState, type Turn } from "./chat.ts"
 
 /** What the card looks like. `needs_input` is a typed place for Changes with `fields`: this version cannot collect them (F5). */
 export type ChangeCardKind = "receipt" | "confirm" | "needs_input" | "settled"
@@ -226,6 +227,20 @@ export const entryFor = (state: ChangesState, change: ChangeView): ChangeEntry =
 export type PendingAsk = { kind: "approval"; turn: Turn } | { kind: "change"; entry: ChangeEntry }
 
 /**
+ * Whether a turn's pending Changes should be shown to the reader yet.
+ * Unlike a blocking host approval (`turn.status === "waiting_approval"`), a Change is non-blocking: the Agent
+ * proposes it mid-turn and writes its explanation (for example, what format to paste into the secure window) in
+ * the remainder of the same turn. Holding pending Changes while the turn is still starting or running — or while
+ * a finished run's stream has not yet delivered its reply text — ensures the reader sees the Agent's message
+ * before the approval dock or card pops up.
+ */
+export function turnReadyForPendingChanges(turn: Turn): boolean {
+  if (turn.status === "starting" || turn.status === "running") return false
+  if (isTerminalTurn(turn.status) && !turn.streamEnded && Boolean(turn.run?.resultText) && !hasAnswer(turn.answer)) return false
+  return true
+}
+
+/**
  * Everything the conversation waits on the reader for, oldest first: this is what the dock above the composer shows, so the
  * history holds no card. `changes` is null where the window has no Changes (an A2A bot, quick ask).
  */
@@ -234,7 +249,7 @@ export function pendingAsks(chat: ChatState, changes: ChangesState | null, now: 
   const seen = new Set<string>()
   for (const turn of chat.turns) {
     if (turn.status === "waiting_approval") asks.push({ kind: "approval", turn })
-    if (changes === null) continue
+    if (changes === null || !turnReadyForPendingChanges(turn)) continue
     for (const change of turn.run?.changes ?? []) {
       if (seen.has(change.changeId)) continue
       seen.add(change.changeId)

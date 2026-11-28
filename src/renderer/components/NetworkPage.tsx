@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
@@ -47,6 +47,8 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
   const [migrateError, setMigrateError] = useState<string | null>(null)
   const [migrateResult, setMigrateResult] = useState<A2aMigrateOutcome | null>(null)
   const [form, setForm] = useState({ name: "", agentUrl: "", key: "" })
+  const [showKey, setShowKey] = useState(false)
+  const keyInputId = useId()
   const [formError, setFormError] = useState<string | null>(null)
   const [formTest, setFormTest] = useState<BotTestResult | null>(null)
   const [tests, setTests] = useState<Record<string, BotTestResult | "running">>({})
@@ -206,6 +208,7 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
     const r = await window.flybots.addBot({ name: checked.name, agentUrl: checked.agentUrl, ...keyOrNothing() })
     setBusy(false)
     setForm((current) => ({ ...current, key: "", ...(r.ok ? { name: "", agentUrl: "" } : {}) }))
+    setShowKey(false)
     if (r.ok) { setFormTest(null); await refreshBots() } else setFormError(r.error.message)
   }
 
@@ -478,7 +481,13 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
         <form className="form" onSubmit={(event) => { event.preventDefault(); void addExternalBot() }} aria-label="Add an A2A Agent">
           <label>Name<input type="text" value={form.name} maxLength={80} autoComplete="off" onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
           <label>Agent address<input type="text" value={form.agentUrl} placeholder="https://host/a2a/agents/ID" autoComplete="off" spellCheck={false} onChange={(event) => setForm({ ...form, agentUrl: event.target.value })} /></label>
-          <label>Key (optional)<input type="password" value={form.key} autoComplete="off" disabled={keyDisabled} onChange={(event) => setForm({ ...form, key: event.target.value })} /></label>
+          <div className="field">
+            <label htmlFor={keyInputId}>Key (optional)</label>
+            <div className="secret-input-row">
+              <input id={keyInputId} type={showKey ? "text" : "password"} className={showKey ? "secret-text" : undefined} value={form.key} autoComplete="off" spellCheck={false} disabled={keyDisabled} onChange={(event) => setForm({ ...form, key: event.target.value })} />
+              <button type="button" className="quiet secret-toggle" disabled={keyDisabled} aria-pressed={showKey} aria-label={showKey ? "Hide key" : "Show key"} onClick={() => setShowKey((v) => !v)}>{showKey ? "Hide" : "Show"}</button>
+            </div>
+          </div>
           {keyStorage === "unavailable" && <p className="note warn">This session has no secure storage for keys (on Linux a keyring such as GNOME Keyring or KWallet must be running), so a key cannot be saved here. You can still add a bot that needs no key.</p>}
           <p className="muted">Only https addresses are accepted (http only for this machine). The key is sent to that address only, and is stored encrypted by the system.</p>
           {formError !== null && <p className="note warn" role="alert">{formError}</p>}

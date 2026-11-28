@@ -8,7 +8,7 @@ import { isTerminalTurn, visibleTurns, type ChatState, type Turn } from "../stat
 import { describeFailure } from "../state/failure.ts"
 import { engineKind } from "../../shared/engine-words.ts"
 import { useNow } from "../hooks/use-now.ts"
-import { entryFor, cardKind, needsAnswer, standingCreatedText, standingFailedText, type ChangesState } from "../state/changes.ts"
+import { entryFor, cardKind, needsAnswer, standingCreatedText, standingFailedText, turnReadyForPendingChanges, type ChangesState } from "../state/changes.ts"
 import type { PlaceChoice } from "../../shared/ipc.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, ChangeTrace, type ChangeCardActions } from "./ChangeCard.tsx"
@@ -93,11 +93,13 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
             blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
-            return needsAnswer(cardKind(entry.change, now))
-              ? asks === "docked"
+            if (needsAnswer(cardKind(entry.change, now))) {
+              if (!turnReadyForPendingChanges(turn)) return null
+              return asks === "docked"
                 ? <p key={change.changeId} className="ask-pointer" role="status" data-change-id={change.changeId}><span className="ask-pointer-dot" aria-hidden="true" />Waiting for you below: {entry.change.summary}</p>
                 : <ChangeCard key={change.changeId} entry={entry} now={now} actions={changes.actions} />
-              : <ChangeTrace key={change.changeId} entry={entry} now={now} actions={changes.actions} />
+            }
+            return <ChangeTrace key={change.changeId} entry={entry} now={now} actions={changes.actions} />
           })}
         </article>
       }))}

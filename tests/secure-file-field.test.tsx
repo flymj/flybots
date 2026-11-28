@@ -89,7 +89,7 @@ describe("the strict file check (main process)", () => {
 
 describe("the secure window's fields (markup)", () => {
   const html = (props: Partial<Parameters<typeof SecureFields>[0]> = {}) => renderToStaticMarkup(createElement(SecureFields, { fields: [FILE, TOKEN], values: {}, files: {}, working: false, onEdit: noop, onChooseFile: noop, onClearFile: noop, ...props }))
-  test("a file field is a masked monospace textarea with a byte counter and a Choose file button; an ordinary field stays a password input", () => {
+  test("a file field is a masked monospace textarea with a byte counter and a Choose file button; an ordinary field starts masked with a Show toggle", () => {
     const out = html({ values: { "file:cert": "中文\n" } })
     expect(out).toContain("<textarea")
     expect(out).toContain('spellCheck="false"')
@@ -97,8 +97,15 @@ describe("the secure window's fields (markup)", () => {
     expect(out).toContain("secret-file-text masked")
     expect(out).toContain("Choose file…")
     expect(out).toContain("7 B / 64 KiB")
-    expect(out).toMatch(/<input type="password"[^>]* name="env:TOKEN"/)
+    expect(out).toMatch(/<input[^>]*type="password"[^>]* name="env:TOKEN"/)
+    expect(out).toContain('aria-label="Show 环境变量 TOKEN"')
     expect(out).not.toMatch(/<input[^>]* name="file:cert"/)
+  })
+  test("an ordinary secret field reports its length and warns on leading or trailing whitespace", () => {
+    expect(html({ values: { "env:TOKEN": "a".repeat(20) } })).toContain("20 chars")
+    const padded = html({ values: { "env:TOKEN": " secret-token\n" } })
+    expect(padded).toContain("14 chars")
+    expect(padded).toContain("leading or trailing whitespace")
   })
   test("a loaded file shows its name and size and a Clear button, and no textarea and no content", () => {
     const out = html({ files: { "file:cert": { name: "cert.pem", bytes: 2150 } } })
@@ -109,7 +116,7 @@ describe("the secure window's fields (markup)", () => {
   })
   test("while submitting the controls are disabled; a value over the limit is flagged", () => {
     const out = html({ working: true, values: { "file:cert": "a" } })
-    expect(out.match(/<button[^>]*disabled/g)?.length).toBeGreaterThanOrEqual(2)
+    expect(out.match(/<button[^>]*disabled/g)?.length).toBeGreaterThanOrEqual(3)
     expect(html({ values: { "file:cert": "a".repeat(65_537) } })).toContain('aria-invalid="true"')
   })
 })

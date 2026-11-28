@@ -44,7 +44,7 @@ describe("which Changes make a list stale", () => {
 describe("the dock above the composer", () => {
   const change = (over: Partial<ChangeView>): ChangeView => ({ changeId: "c1", affects: null, origin: "model", summary: "Rename the Agent", items: [], fields: [], tier: "confirm", state: "pending", digest: "d", createdAt: 1, expiresAt: 10_000, undoable: false, undoneAt: null, outcome: null, ...over })
   const run = (over: Partial<RunViewModel>): RunViewModel => ({ runId: "r1", status: "completed", revision: 1, title: "", input: "hi", question: null, resultText: "ok", approvals: [], cancellationRequested: false, conversation: "c", createdAt: 1, changes: [], ...over })
-  const chatWith = (view: RunViewModel) => chatReducer(chatReducer(emptyChat, { type: "sending", key: "k", input: "hi" }), { type: "started", key: "k", run: view })
+  const chatWith = (view: RunViewModel) => chatReducer(emptyChat, { type: "history", turns: [{ input: "hi", run: view }] })
 
   test("nothing waits: the dock is empty", () => {
     expect(pendingAsks(emptyChat, initialChanges, 5)).toEqual([])
@@ -54,6 +54,26 @@ describe("the dock above the composer", () => {
     const chat = chatWith(run({ status: "waiting_for_approval", changes: [change({}), change({ changeId: "c2", fields: [{ name: "apiKey", label: "API key", secret: true }] }), change({ changeId: "c3", state: "rejected" })] }))
     const asks = pendingAsks(chat, initialChanges, 5)
     expect(asks.map((ask) => ask.kind === "approval" ? "approval" : ask.entry.change.changeId)).toEqual(["approval", "c1", "c2"])
+  })
+  test("pending Changes wait until a running turn finishes or pauses, and until its reply text has arrived", () => {
+    const c = change({ changeId: "c-mcp", summary: "Add MCP server", fields: [{ name: "header:PRIVATE-TOKEN", label: "PRIVATE-TOKEN", secret: true }] })
+    // Live turn: running with a Change returned by tool_batch_done -> held until the Agent finishes speaking.
+    let live = chatReducer(chatReducer(emptyChat, { type: "sending", key: "k", input: "configure coop" }), { type: "started", key: "k", run: run({ status: "running", resultText: null, changes: [c] }) })
+    expect(pendingAsks(live, initialChanges, 5)).toEqual([])
+    // Early getRun sees completed + resultText before the stream closes or delivers the answer -> still held.
+    live = chatReducer(live, { type: "run", run: run({ status: "completed", resultText: "Only paste the 20-char token.", changes: [c] }) })
+    expect(pendingAsks(live, initialChanges, 5)).toEqual([])
+    // Once the stream ends (committing the reply), the Change enters the dock.
+    const ended = chatReducer(live, { type: "end", runId: "r1", run: run({ status: "completed", resultText: "Only paste the 20-char token.", changes: [c] }), error: null })
+    expect(pendingAsks(ended, initialChanges, 5).map((ask) => ask.kind === "change" ? ask.entry.change.changeId : "approval")).toEqual(["c-mcp"])
+    // Or if the stream already committed the answer before `terminal`, it shows right away.
+    let streamed = chatReducer(chatReducer(emptyChat, { type: "sending", key: "k2", input: "configure coop" }), { type: "started", key: "k2", run: run({ status: "running", resultText: null, changes: [c] }) })
+    streamed = chatReducer(streamed, { type: "event", runId: "r1", event: { readSeq: 1, at: 2, event: { kind: "body.commit", outputId: "o1", text: "Only paste the 20-char token." } } })
+    expect(pendingAsks(streamed, initialChanges, 5)).toEqual([])
+    streamed = chatReducer(streamed, { type: "event", runId: "r1", event: { readSeq: 2, at: 3, event: { kind: "terminal", code: "completed" } } })
+    expect(pendingAsks(streamed, initialChanges, 5).map((ask) => ask.kind === "change" ? ask.entry.change.changeId : "approval")).toEqual(["c-mcp"])
+    // A paused waiting_for_input turn also surfaces its Change.
+    expect(pendingAsks(chatWith(run({ status: "waiting_for_input", question: "Ready?", changes: [c] })), initialChanges, 5).map((ask) => ask.kind === "change" ? ask.entry.change.changeId : "approval")).toEqual(["c-mcp"])
   })
   test("the store's latest word wins: a Change decided elsewhere, or past its expiry, leaves the dock", () => {
     const chat = chatWith(run({ changes: [change({})] }))

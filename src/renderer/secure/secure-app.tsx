@@ -72,6 +72,7 @@ export function SecureApp() {
       {state.phase === "form" && state.notice !== null && <p className="note warn" role="alert">{state.notice}</p>}
       <form onSubmit={(event) => { event.preventDefault(); void submit() }}>
         <SecureFields
+          key={request.requestId}
           fields={request.fields} values={state.values} files={state.files} working={working}
           onEdit={(name, value) => dispatch({ type: "edit", name, value })}
           onChooseFile={(name) => { void chooseFile(name) }}

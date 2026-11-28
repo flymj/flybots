@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import type { useAddModel } from "../hooks/use-add-model.ts"
 import { canAdd, DONE_TEXT, listEntries, SECURE_HINT, type AddModelDialog as Dialog } from "../state/add-model.ts"
 import { Modal } from "./BundleDialogs.tsx"
@@ -30,12 +30,15 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
   const [discovery, setDiscovery] = useState<ProviderDiscoveryOutcome | null>(null)
   const [discoverError, setDiscoverError] = useState<string | null>(null)
   const [discoveryKey, setDiscoveryKey] = useState("")
+  const [showDiscoveryKey, setShowDiscoveryKey] = useState(false)
+  const discoveryKeyId = useId()
 
   useEffect(() => {
     setDiscovering(false)
     setDiscovery(null)
     setDiscoverError(null)
     setDiscoveryKey("")
+    setShowDiscoveryKey(false)
   }, [dialog?.botId, dialog?.preset, dialog === null])
 
   if (dialog === null) return null
@@ -81,10 +84,13 @@ export function AddModelDialogView({ state }: { state: ReturnType<typeof useAddM
           {d.fields.map((field) => <Field key={field.name} field={field} value={d.values[field.name] ?? ""} disabled={d.phase !== "form"} onChange={(value) => dispatch({ type: "edit", name: field.name, value })} />)}
           {d.preset !== "t-one" && d.phase === "form" && d.fields.some((f) => f.name === "baseUrl") && (
             <>
-              <label className="field">
-                <span>API key for listing models (optional)</span>
-                <input type="password" value={discoveryKey} disabled={discovering} placeholder="Used only to fetch /models below; not saved here" autoComplete="off" spellCheck={false} onChange={(e) => setDiscoveryKey(e.target.value)} />
-              </label>
+              <div className="field">
+                <label htmlFor={discoveryKeyId}>API key for listing models (optional)</label>
+                <div className="secret-input-row">
+                  <input id={discoveryKeyId} type={showDiscoveryKey ? "text" : "password"} className={showDiscoveryKey ? "secret-text" : undefined} value={discoveryKey} disabled={discovering} placeholder="Used only to fetch /models below; not saved here" autoComplete="off" spellCheck={false} onChange={(e) => setDiscoveryKey(e.target.value)} />
+                  <button type="button" className="quiet secret-toggle" disabled={discovering} aria-pressed={showDiscoveryKey} aria-label={showDiscoveryKey ? "Hide API key" : "Show API key"} onClick={() => setShowDiscoveryKey((v) => !v)}>{showDiscoveryKey ? "Hide" : "Show"}</button>
+                </div>
+              </div>
               <div className="choices">
                 <button type="button" disabled={discovering || baseUrl === ""} onClick={() => { void discover() }}>
                   {discovering ? "Testing & discovering…" : "Discover models & test URL"}
