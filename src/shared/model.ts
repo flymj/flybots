@@ -109,6 +109,8 @@ export interface BotCapabilities {
   providers?: boolean
   /** The server exposes Agent routine/schedule listing (`supportsSchedules`). */
   schedules?: boolean
+  /** The server supports generic background async monitors (`supportsWatches`). */
+  watches?: boolean
   /** The server can preview/import first-class `kind: "a2a"` Agents (`supportsA2aImport`). */
   a2aImport?: boolean
   /** The server can list/revoke A2A invites (`supportsA2aInvites`). */
@@ -894,3 +896,41 @@ export interface McpOAuthStartOutcome {
 export type McpOAuthStatusOutcome =
   | { status: "ok"; oauth: McpOAuthStatusView }
   | { status: "unsupported"; reason: string }
+
+// ---------------------------------------------------------------- Generic async Watches
+
+export type WatchModeView = "mcp_tool" | "agent_check" | "mcp_task" | "event"
+export type WatchStatusView = "active" | "triggered" | "completed" | "expired" | "cancelled" | "failed"
+
+export interface WatchViewModel {
+  watchId: string
+  ownerAccountId: string
+  agentId: string
+  conversationId: string | null
+  title: string
+  mode: WatchModeView
+  status: WatchStatusView
+  checksRun: number
+  maxChecks: number
+  lastProbeAt: number | null
+  lastProbeSummary: string | null
+  lastError: string | null
+  nextCheckAt: number | null
+  expiresAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type WatchesListOutcome =
+  | { status: "ok"; watches: WatchViewModel[] }
+  | { status: "unsupported"; reason: string }
+
+export interface WatchTriggeredNotice {
+  botId: string
+  watchId: string
+  status: WatchStatusView
+  title: string
+  ownerAccountId: string
+  agentId: string
+  conversationId: string | null
+}

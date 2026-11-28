@@ -16,7 +16,7 @@ import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloo
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
 
@@ -175,6 +175,9 @@ export const CHANNELS = {
   imagegenSetDefault: "flybots:imagegen.setDefault",
   schedulesList: "flybots:schedules.list",
   schedule: "flybots:schedules.manage",
+  watchesList: "flybots:watches.list",
+  watchesCheck: "flybots:watches.check",
+  watchesCancel: "flybots:watches.cancel",
   mcpOAuthStart: "flybots:mcp.oauthStart",
   mcpOAuthStatus: "flybots:mcp.oauthStatus",
   secureOpen: "flybots:secure.open",
@@ -328,7 +331,7 @@ export const qcaSessionChannel = (sessionId: string): string => `flybots:qcaSess
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
@@ -486,6 +489,9 @@ export interface Payloads {
   [CHANNELS.imagegenSetDefault]: { botId: string; providerId?: string; model?: string }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
   [CHANNELS.schedule]: import("./model.ts").ScheduleRequest
+  [CHANNELS.watchesList]: { botId: string; agentId?: string; status?: "active" | "all" }
+  [CHANNELS.watchesCheck]: { botId: string; watchId: string }
+  [CHANNELS.watchesCancel]: { botId: string; watchId: string }
   [CHANNELS.mcpOAuthStart]: { botId: string; serverId: string }
   [CHANNELS.mcpOAuthStatus]: { botId: string; serverId: string }
   /** Opens the secure-input window for a pending Change that has fields (the card's "Enter in secure window…"). */
@@ -687,6 +693,9 @@ export interface Responses {
   [CHANNELS.imagegenSetDefault]: ImagegenProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
   [CHANNELS.schedule]: import("./model.ts").ScheduleDetailView | null
+  [CHANNELS.watchesList]: WatchesListOutcome
+  [CHANNELS.watchesCheck]: WatchViewModel
+  [CHANNELS.watchesCancel]: WatchViewModel
   [CHANNELS.mcpOAuthStart]: McpOAuthStartOutcome
   [CHANNELS.mcpOAuthStatus]: McpOAuthStatusOutcome
   [CHANNELS.secureOpen]: SecureOpenOutcome
@@ -820,6 +829,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.imagegenList]: MAIN, [CHANNELS.imagegenAdd]: MAIN, [CHANNELS.imagegenUpdate]: MAIN, [CHANNELS.imagegenRotateKey]: MAIN, [CHANNELS.imagegenRemove]: MAIN, [CHANNELS.imagegenSetDefault]: MAIN, [CHANNELS.schedulesList]: MAIN,
   [CHANNELS.schedule]: MAIN,
+  [CHANNELS.watchesList]: MAIN, [CHANNELS.watchesCheck]: MAIN, [CHANNELS.watchesCancel]: MAIN,
   [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
   [CHANNELS.modelsConnectTOne]: MAIN,
@@ -1574,6 +1584,23 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "schedules.list", ["botId", "agentId"])
     return { botId: opaque(r.botId, "botId"), ...(r.agentId === undefined ? {} : { agentId: opaque(r.agentId, "agentId") }) }
   },
+  [CHANNELS.watchesList]: (raw) => {
+    const r = record(raw, "watches.list", ["botId", "agentId", "status"])
+    let status: "active" | "all" | undefined
+    if (r.status !== undefined) {
+      if (r.status !== "active" && r.status !== "all") throw new IpcValidationError("status must be active or all.")
+      status = r.status
+    }
+    return { botId: opaque(r.botId, "botId"), ...(r.agentId === undefined ? {} : { agentId: opaque(r.agentId, "agentId") }), ...(status === undefined ? {} : { status }) }
+  },
+  [CHANNELS.watchesCheck]: (raw) => {
+    const r = record(raw, "watches.check", ["botId", "watchId"])
+    return { botId: opaque(r.botId, "botId"), watchId: opaque(r.watchId, "watchId") }
+  },
+  [CHANNELS.watchesCancel]: (raw) => {
+    const r = record(raw, "watches.cancel", ["botId", "watchId"])
+    return { botId: opaque(r.botId, "botId"), watchId: opaque(r.watchId, "watchId") }
+  },
   [CHANNELS.schedule]: (raw) => {
     const r = record(raw, "schedules.manage", ["botId", "agentId", "operation", "scheduleId", "revision", "enabled", "idempotencyKey", "message", "schedule"])
     const target = { botId: opaque(r.botId, "botId"), agentId: opaque(r.agentId, "agentId") }
@@ -2005,6 +2032,9 @@ export interface FlybotsApi {
   setDefaultImagegen(botId: string, providerId?: string, model?: string): Promise<Result<ImagegenProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
   schedule(request: import("./model.ts").ScheduleRequest): Promise<Result<import("./model.ts").ScheduleDetailView | null>>
+  listWatches(botId: string, options?: { agentId?: string; status?: "active" | "all" }): Promise<Result<WatchesListOutcome>>
+  checkWatch(botId: string, watchId: string): Promise<Result<WatchViewModel>>
+  cancelWatch(botId: string, watchId: string): Promise<Result<WatchViewModel>>
   startMcpOAuth(botId: string, serverId: string): Promise<Result<McpOAuthStartOutcome>>
   mcpOAuthStatus(botId: string, serverId: string): Promise<Result<McpOAuthStatusOutcome>>
   /** Opens the secure-input window for a pending Change with fields. */

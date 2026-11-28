@@ -308,15 +308,17 @@ describe("hint mapping, wire shape and renderer policy", () => {
     expect(agentPollMs(undefined)).toBe(15_000)
   })
 
-  test("which reads a hint asks for: models and changes only for the selected bot; reset is all", () => {
-    expect(readsForHint({ botId: "a", kind: "agents" }, "b")).toEqual({ agents: true, models: false, changes: false })
-    expect(readsForHint({ botId: "a", kind: "agents" }, "a")).toEqual({ agents: true, models: false, changes: false })
-    expect(readsForHint({ botId: "a", kind: "models" }, "a")).toEqual({ agents: true, models: true, changes: false })
-    expect(readsForHint({ botId: "a", kind: "models" }, "b")).toEqual({ agents: true, models: false, changes: false })
-    expect(readsForHint({ botId: "a", kind: "changes" }, "a")).toEqual({ agents: false, models: false, changes: true })
-    expect(readsForHint({ botId: "a", kind: "changes" }, "b")).toEqual({ agents: false, models: false, changes: false })
-    expect(readsForHint({ botId: "a", kind: "reset" }, "a")).toEqual({ agents: true, models: true, changes: true })
-    expect(readsForHint({ botId: "a", kind: "reset" }, null)).toEqual({ agents: true, models: false, changes: false })
+  test("which reads a hint asks for: models, changes and watches only for the selected bot; reset is all", () => {
+    expect(readsForHint({ botId: "a", kind: "agents" }, "b")).toEqual({ agents: true, models: false, changes: false, watches: false })
+    expect(readsForHint({ botId: "a", kind: "agents" }, "a")).toEqual({ agents: true, models: false, changes: false, watches: false })
+    expect(readsForHint({ botId: "a", kind: "models" }, "a")).toEqual({ agents: true, models: true, changes: false, watches: false })
+    expect(readsForHint({ botId: "a", kind: "models" }, "b")).toEqual({ agents: true, models: false, changes: false, watches: false })
+    expect(readsForHint({ botId: "a", kind: "changes" }, "a")).toEqual({ agents: false, models: false, changes: true, watches: false })
+    expect(readsForHint({ botId: "a", kind: "changes" }, "b")).toEqual({ agents: false, models: false, changes: false, watches: false })
+    expect(readsForHint({ botId: "a", kind: "watches" }, "a")).toEqual({ agents: false, models: false, changes: false, watches: true })
+    expect(readsForHint({ botId: "a", kind: "watches" }, "b")).toEqual({ agents: false, models: false, changes: false, watches: false })
+    expect(readsForHint({ botId: "a", kind: "reset" }, "a")).toEqual({ agents: true, models: true, changes: true, watches: true })
+    expect(readsForHint({ botId: "a", kind: "reset" }, null)).toEqual({ agents: true, models: false, changes: false, watches: false })
   })
 
   test("the save-time refusal shows the server's sentence, not the generic fallback", () => {

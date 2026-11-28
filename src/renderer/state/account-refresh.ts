@@ -17,17 +17,20 @@ export interface HintReads {
   models: boolean
   /** Read the Change inbox (the selected bot only). */
   changes: boolean
+  /** Read active background Watches (the selected bot only). */
+  watches: boolean
 }
 
 /** Which reads a hint asks for. `models` also re-reads Agents (an Agent's model is part of its row); `reset` is all of it. */
 export function readsForHint(hint: AccountHint, selectedBotId: string | null): HintReads {
   const selected = hint.botId === selectedBotId
   switch (hint.kind) {
-    case "agents": return { agents: true, models: false, changes: false }
-    case "models": return { agents: true, models: selected, changes: false }
-    case "changes": return { agents: false, models: false, changes: selected }
-    case "reset": return { agents: true, models: selected, changes: selected }
+    case "agents": return { agents: true, models: false, changes: false, watches: false }
+    case "models": return { agents: true, models: selected, changes: false, watches: false }
+    case "changes": return { agents: false, models: false, changes: selected, watches: false }
+    case "watches": return { agents: false, models: false, changes: false, watches: selected }
+    case "reset": return { agents: true, models: selected, changes: selected, watches: selected }
     // Group hints are read by the groups hook (state/groups.ts `groupReadsForHint`), and a `dream` hint by the Dream card's hook (hooks/use-dream.ts), not here.
-    case "groups": case "pins": case "dream": return { agents: false, models: false, changes: false }
+    case "groups": case "pins": case "dream": return { agents: false, models: false, changes: false, watches: false }
   }
 }

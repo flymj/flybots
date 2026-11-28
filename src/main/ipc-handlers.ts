@@ -3,7 +3,7 @@
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
 import type { GroupPeople } from "./group-people.ts"
 import { isIPv4, isIPv6 } from "node:net"
-import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
@@ -34,7 +34,7 @@ import type { SettingsStore } from "./settings.ts"
 import { MAX_AGENT_ICONS, MAX_ONBOARDING, memorySettingsIo } from "./settings.ts"
 import { QcaShellService } from "./qca-shell.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
-import { bareToolName, changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView } from "./project.ts"
+import { bareToolName, changeAgentOf, toActivityView, toAgentView, toChangeView, type ItemReading, toConversationView, toIpcError, toMcpOAuthStatusView, toRunView, toScheduleView, toTurnView, toWatchView } from "./project.ts"
 import type { RunSink, Runs } from "./runs.ts"
 import { withStanding } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
@@ -834,6 +834,39 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (agent === undefined) throw new AgentApiError("not_found", "Agent not found.", 404)
       const result = await backend.schedule(command.operation === "create" ? { ...command, ownerAccountId: agent.ownerAccountId } : command)
       return result === null ? null : { ...toScheduleView(result), message: result.message, schedule: result.schedule }
+    })),
+    [CHANNELS.watchesList]: handler(CHANNELS.watchesList, async ({ botId, agentId, status }) => {
+      if (isA2a(botId)) return { status: "unsupported", reason: "Background watches are only available for VoxLoom bots." }
+      try {
+        return await registry.call(botId, async (backend) => {
+          const meta = await backend.meta()
+          if (!supportsWatches(meta) || backend.listWatches === undefined) {
+            return { status: "unsupported", reason: "Background watches need a newer VoxLoom (voxloom update)." }
+          }
+          const rows = await backend.listWatches({
+            ...(agentId === undefined ? {} : { agentId }),
+            ...(status === undefined ? {} : { status }),
+          })
+          return { status: "ok", watches: rows.map(toWatchView) }
+        })
+      } catch (error) {
+        if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {
+          return { status: "unsupported", reason: error.message }
+        }
+        throw error
+      }
+    }),
+    [CHANNELS.watchesCheck]: handler(CHANNELS.watchesCheck, ({ botId, watchId }) => registry.call(botId, async (backend) => {
+      if (isA2a(botId) || backend.checkWatch === undefined || !supportsWatches(await backend.meta())) {
+        throw new AgentApiError("unsupported", "Background watches require a newer VoxLoom engine.", 0)
+      }
+      return toWatchView(await backend.checkWatch(watchId))
+    })),
+    [CHANNELS.watchesCancel]: handler(CHANNELS.watchesCancel, ({ botId, watchId }) => registry.call(botId, async (backend) => {
+      if (isA2a(botId) || backend.cancelWatch === undefined || !supportsWatches(await backend.meta())) {
+        throw new AgentApiError("unsupported", "Background watches require a newer VoxLoom engine.", 0)
+      }
+      return toWatchView(await backend.cancelWatch(watchId))
     })),
     [CHANNELS.mcpOAuthStart]: handler(CHANNELS.mcpOAuthStart, async ({ botId, serverId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", "MCP OAuth is only available for VoxLoom bots.", 0)

@@ -35,7 +35,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
 import type { AccountHint } from "../shared/ipc.ts"
-import type { A2aInterfaceOption, AppStatus, ProxySettings } from "../shared/model.ts"
+import type { A2aInterfaceOption, AppStatus, ProxySettings, WatchTriggeredNotice } from "../shared/model.ts"
 
 export interface CoreOptions {
   sidecar: SidecarConfig
@@ -115,6 +115,8 @@ export interface Core {
   refreshStatus(): void
   /** A bot's account changed (an Agent, the model list, a Change): which list to read again, nothing else. Fed by the engines' account event streams. */
   onAccountChange(listener: (hint: AccountHint) => void): () => void
+  /** Called in the main process when a background Watch triggers, expires or fails (for unfocused desktop notifications). */
+  onWatchTriggered(listener: (notice: WatchTriggeredNotice) => void): () => void
   /** Called whenever the sidecar state or the login state changes. */
   onStatus(listener: (status: AppStatus) => void): () => void
   /** Starts the sidecar; resolves when it first settles. */
@@ -275,11 +277,13 @@ export function createCore(options: CoreOptions): Core {
 
   const listeners = new Set<(status: AppStatus) => void>()
   const hintListeners = new Set<(hint: AccountHint) => void>()
+  const watchTriggeredListeners = new Set<(notice: WatchTriggeredNotice) => void>()
   // The account event streams follow the engines: a state, login or server-list change is when one may start, restart (a new key) or end.
   const accountEvents = new AccountEventsService({
     registry,
     engines,
     emit: (hint) => { for (const listener of [...hintListeners]) listener(hint) },
+    onWatchTriggered: (notice) => { for (const listener of [...watchTriggeredListeners]) listener(notice) },
     ...options.accountEvents,
   })
   // One person, several engines: when the set of connected engines changes, the person link is brought in line (idempotent), a link left behind
@@ -316,6 +320,7 @@ export function createCore(options: CoreOptions): Core {
     status,
     refreshStatus: emit,
     onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
+    onWatchTriggered(listener) { watchTriggeredListeners.add(listener); return () => { watchTriggeredListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
     async start() { servers.startAll(); presence.start(); await sidecar.start() },

@@ -1,12 +1,12 @@
 import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView } from "../shared/model.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -652,5 +652,32 @@ export function toGroupWaitingView(run: RunView, wait: { agent: AgentTarget; gra
   return {
     agent: wait.agent, grantSeq: wait.grantSeq, kind: wait.kind, revision: view.revision, status: view.status.slice(0, 64), question: view.question === null ? null : body(view.question, 4_000),
     approvals: view.approvals.map(({ standingEligible: _e, standingScope: _s, placement: _p, ...item }) => item),
+  }
+}
+
+const WATCH_MODES: ReadonlySet<string> = new Set(["mcp_tool", "agent_check", "mcp_task", "event"])
+const WATCH_STATUSES: ReadonlySet<string> = new Set(["active", "triggered", "completed", "expired", "cancelled", "failed"])
+
+/** Projects one background Watch row: whitelists safe display fields and drops everything else (no wake token, no origin, no raw probe args). */
+export function toWatchView(raw: WatchInfo): WatchViewModel {
+  const mode: WatchModeView = WATCH_MODES.has(raw.mode) ? raw.mode : "mcp_tool"
+  const status: WatchStatusView = WATCH_STATUSES.has(raw.status) ? raw.status : "active"
+  return {
+    watchId: text(raw.watchId, 128),
+    ownerAccountId: text(raw.ownerAccountId, 128),
+    agentId: text(raw.agentId, 128),
+    conversationId: typeof raw.conversationId === "string" && raw.conversationId !== "" ? raw.conversationId.slice(0, 64) : null,
+    title: text(raw.title, 160),
+    mode,
+    status,
+    checksRun: Math.max(0, Math.floor(num(raw.checksRun))),
+    maxChecks: Math.max(1, Math.floor(num(raw.maxChecks) || 1)),
+    lastProbeAt: typeof raw.lastProbeAt === "number" && Number.isFinite(raw.lastProbeAt) ? raw.lastProbeAt : null,
+    lastProbeSummary: str(raw.lastProbeSummary, 300) ?? null,
+    lastError: str(raw.lastError, 240) ?? null,
+    nextCheckAt: typeof raw.nextCheckAt === "number" && Number.isFinite(raw.nextCheckAt) ? raw.nextCheckAt : null,
+    expiresAt: num(raw.expiresAt),
+    createdAt: num(raw.createdAt),
+    updatedAt: num(raw.updatedAt),
   }
 }

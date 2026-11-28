@@ -13,6 +13,7 @@
 import { AgentApiError, subscribeAccountEvents, supportsAccountEvents, type AccountEventMessage } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { GROUP_ID } from "../shared/groups.ts"
 import type { AccountHint, AccountHintKind, AgentTarget } from "../shared/ipc.ts"
+import type { WatchStatusView, WatchTriggeredNotice } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 /** The group a `groups` hint is about, when the frame names a well-formed one. The only identifier a hint carries; no sequence number crosses. */
@@ -41,6 +42,8 @@ export interface AccountEventsOptions {
   registry: Pick<BackendRegistry, "get" | "has">
   engines(): readonly EngineProbe[]
   emit(hint: AccountHint): void
+  /** Optional main-process hook when a background Watch triggers, expires or fails (for unfocused OS notifications). */
+  onWatchTriggered?(notice: WatchTriggeredNotice): void
   /** Minimum gap between two hints of one kind for one bot. */
   coalesceMs?: number
   /** Wait after the n-th failure in a row (n from 1). */
@@ -67,6 +70,7 @@ export function hintKindOf(message: AccountEventMessage): AccountHintKind | null
     case "group.changed": case "group.activity": return "groups"
     case "pin.changed": return "pins"
     case "dream.report": return "dream"
+    case "watch.changed": case "watch.triggered": return "watches"
     case "reset": return "reset"
     default: return null
   }
@@ -178,6 +182,20 @@ export class AccountEventsService {
     }
     const kind = hintKindOf(message)
     if (kind === null) return
+    if (message.type === "watch.triggered" && this.#o.onWatchTriggered !== undefined) {
+      const m = message as Record<string, unknown>
+      const watchId = typeof m.watchId === "string" && ID_PART.test(m.watchId) ? m.watchId : null
+      const status = typeof m.status === "string" ? m.status : "triggered"
+      const title = typeof m.title === "string" ? m.title.slice(0, 160) : ""
+      const ownerAccountId = typeof m.ownerAccountId === "string" && ID_PART.test(m.ownerAccountId) ? m.ownerAccountId : null
+      const agentId = typeof m.agentId === "string" && ID_PART.test(m.agentId) ? m.agentId : null
+      const conversationId = typeof m.conversationId === "string" && m.conversationId !== "" ? m.conversationId.slice(0, 64) : null
+      if (watchId !== null && ownerAccountId !== null && agentId !== null) {
+        try {
+          this.#o.onWatchTriggered({ botId, watchId, status: status as WatchStatusView, title: title || "后台监控", ownerAccountId, agentId, conversationId })
+        } catch { /* notification listener never breaks the event stream */ }
+      }
+    }
     const extra = hintExtraOf(kind, message)
     if (extra !== null) this.#hint(botId, kind, extra)
   }

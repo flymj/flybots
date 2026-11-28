@@ -1,6 +1,6 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
@@ -593,6 +593,25 @@ if (singleInstance) {
     })
     // What changed in a bot's account, to the chat window only, as the narrow hint and nothing else.
     core.onAccountChange((hint) => { if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(EVENT_ACCOUNT_CHANGED, hint) })
+    // Unfocused desktop notification when a background Watch wakes, expires or fails.
+    core.onWatchTriggered((notice) => {
+      const focused = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused()
+      if (focused || !Notification.isSupported()) return
+      const body = notice.status === "expired"
+        ? "后台监控已超时结束，点击查看详情。"
+        : notice.status === "failed"
+          ? "后台监控遇到错误已停止，点击查看详情。"
+          : "后台监控条件已触发，助手正在汇报结果。"
+      const note = new Notification({ title: notice.title, body })
+      note.on("click", () => {
+        if (notice.conversationId !== null) {
+          openInFlybots({ botId: notice.botId, agent: { ownerAccountId: notice.ownerAccountId, agentId: notice.agentId }, conversationId: notice.conversationId })
+        } else {
+          showMain()
+        }
+      })
+      note.show()
+    })
     tray = createTray()
     // Started by the login item: stay in the tray. Without a tray the flag is ignored, so the app is never invisible and unreachable.
     const hidden = shouldStartHidden({ argv: process.argv, wasOpenedAtLogin: process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin, trayAvailable: tray !== null })
