@@ -14,6 +14,7 @@ export const SECRET_WORDS = /origin|token|key/iu
 /** Methods of the bridge whose names contain origin, token or key, and why each is not a leak. */
 export const ALLOWED_SECRET_WORD_METHODS: Readonly<Record<string, string>> = {
   rotateProviderKey: "main window only: sends the new API key the user typed for an existing provider to the main process (providers.rotateKey). It takes a key; it returns the provider list, never a key.",
+  rotateImagegenProviderKey: "main window only: triggers the main-process secure-input window to rotate an imagegen provider's API key (imagegen.rotateKey). It never accepts or returns a key over IPC.",
 }
 
 export interface BridgeMember { name: string; /** `typeof` the property's value; "accessor" for a getter or setter (its value is not read). */ type: string }

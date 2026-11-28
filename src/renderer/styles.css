@@ -671,3 +671,6 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .rail-menu { display: flex; flex-direction: column; gap: 2px; padding: 4px; margin: 2px 8px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel, var(--bg)); } .rail-menu button { text-align: left; } .rail-menu-note { margin: 2px 6px; font-size: 12px; }
 .group-draft-text { margin: 4px 0; padding: 6px 10px; border-left: 3px solid var(--line); white-space: pre-wrap; max-height: 12em; overflow-y: auto; }
 .group-closed-banner { margin: 6px 12px; }
+.markdown-artifact { margin: 8px 0; }
+.markdown-artifact-image { max-width: min(100%, 480px); max-height: 420px; border-radius: 8px; cursor: zoom-in; border: 1px solid var(--line); display: block; }
+.turn-artifacts { margin-top: 6px; }

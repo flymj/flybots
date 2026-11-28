@@ -5,6 +5,7 @@ import { engineKind, engineWords, setEngineKind } from "../shared/engine-words.t
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
+import { AddImagegenDialog } from "./components/AddImagegenDialog.tsx"
 import { qoderSetupRequest } from "./state/qoder-setup.ts"
 import { QcaSetupForm } from "./components/QcaSetup.tsx"
 import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
@@ -79,6 +80,7 @@ export function App() {
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const [addImagegenOpen, setAddImagegenOpen] = useState(false)
   const [qoderRequest, setQoderRequest] = useState<ReturnType<typeof qoderSetupRequest>>(null)
   const [qoderError, setQoderError] = useState<string | null>(null)
   const [qoderBusy, setQoderBusy] = useState(false)
@@ -498,11 +500,23 @@ export function App() {
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
-  const startMessage = async (text: string, target: OpenTarget, images: readonly StagedView[] = []): Promise<boolean> => {
+  const startMessage = async (text: string, target: OpenTarget, staged: readonly StagedView[] = []): Promise<boolean> => {
     const { botId, conversationId, agent } = target
     const key = `local:${counter.current += 1}`
-    dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text, images: images.map((image) => ({ name: image.name, ...(image.previewHandle === undefined ? {} : { previewHandle: image.previewHandle }) })) } })
-    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId, ...(images.length === 0 ? {} : { images: images.map((image) => image.handle) }) }))
+    const imageItems = staged.filter((item) => item.kind === "image")
+    const fileItems = staged.filter((item) => item.kind === "file")
+    dispatch({
+      type: "chat",
+      conversationId,
+      action: {
+        type: "sending",
+        key,
+        input: text,
+        ...(imageItems.length === 0 ? {} : { images: imageItems.map((image) => ({ name: image.name, ...(image.previewHandle === undefined ? {} : { previewHandle: image.previewHandle }) })) }),
+        ...(fileItems.length === 0 ? {} : { files: fileItems.map((file) => ({ name: file.name, mediaType: file.typeWords, sizeBytes: file.size })) }),
+      },
+    })
+    const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId, ...(staged.length === 0 ? {} : { images: staged.map((item) => item.handle) }) }))
     if (!r.ok) { dispatch({ type: "chat", conversationId, action: { type: "send_failed", key, error: r.error } }); return false }
     dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value } })
     if (botId === state.selectedBotId) void refreshConversations()
@@ -572,8 +586,8 @@ export function App() {
   const earlier = viewingEarlier(state)
   const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)
   // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
-  const imagesOk = bot?.kind === "voxloom" && bot.capabilities?.runImages === true && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
-  const imagesReason = bot?.kind === "voxloom" && bot.capabilities?.runImages !== true && agent !== null && agent.kind !== "a2a" ? engineWords(NO_RUN_IMAGES) : null
+  const imagesOk = bot?.kind === "voxloom" && (bot.capabilities?.runImages === true || bot.capabilities?.runUploads === true) && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
+  const imagesReason = bot?.kind === "voxloom" && bot.capabilities?.runImages !== true && bot.capabilities?.runUploads !== true && agent !== null && agent.kind !== "a2a" ? engineWords(NO_RUN_IMAGES) : null
   const staging = useStaging(imagesOk ? `run:${conversationId}` : null)
   const [pictureNote, setPictureNote] = useState<string | null>(null)
   const drop = useDropZone(imagesOk && gate.enabled, (files) => { void staging.drop(files) }, () => setPictureNote(imagesOk ? gate.reason ?? "Pictures cannot be attached right now." : imagesReason ?? "Pictures can be attached to a conversation with an Agent on an engine that takes them."))
@@ -644,7 +658,7 @@ export function App() {
         {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{imagesOk ? "Drop pictures to attach them" : "Pictures cannot be attached here"}</span></div>}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
-        {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
+        {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: visibleTurns(chat).length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
@@ -683,7 +697,7 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
+              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
@@ -740,6 +754,7 @@ export function App() {
           void groups.create(newGroup.botId, payload).then((result) => { if (result.ok) setNewGroup(null); else dispatchNewGroup({ type: "failed", message: result.error.message }) })
         }} />}
       <AddModelDialogView state={addModel} />
+      <AddImagegenDialog open={addImagegenOpen} botId={botId} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />
       <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} modelLoading={bot?.kind === "voxloom" && agentModel.executorLoading} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
       <BuiltinIme />
     </div>

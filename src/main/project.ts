@@ -214,6 +214,15 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
   // Without `hostApprovals` the Agent's own configuration and write-tier tools cannot be decided over Agent API (the server answers `confirmation_required`).
   const consoleOnly = features.hostApprovals !== true
   const outcomeKind = typeof run.outcomeKind === "string" && OUTCOME_KINDS.has(run.outcomeKind) ? run.outcomeKind as RunOutcomeKind : undefined
+  const files = Array.isArray(run.files)
+    ? run.files.slice(0, 16).flatMap((file) => {
+        if (typeof file !== "object" || file === null) return []
+        const f = file as Record<string, unknown>
+        const name = str(f.name, 255)
+        if (name === undefined) return []
+        return [{ name, mediaType: str(f.mediaType, 128) ?? "application/octet-stream", sizeBytes: Math.max(0, num(f.sizeBytes)) }]
+      })
+    : []
   return {
     runId: run.taskId,
     status: String(run.status),
@@ -228,6 +237,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     createdAt: Number(run.createdAt) || 0,
     ...(typeof run.result?.completedAt === "number" && Number.isFinite(run.result.completedAt) ? { completedAt: run.result.completedAt } : {}),
     ...(outcomeKind === undefined ? {} : { outcomeKind }),
+    ...(files.length === 0 ? {} : { files }),
     changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true, ...(features.placementOf === undefined ? {} : { placementOf: features.placementOf }) })),
   }
 }

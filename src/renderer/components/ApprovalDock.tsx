@@ -16,7 +16,7 @@ export function ApprovalDock({ chat, now, busyKeys, turnActions, changes, decide
     <section className="approval-dock" aria-label={`Waiting for you (${asks.length})`}>
       {asks.length > 1 && <p className="approval-dock-count muted">{asks.length} things are waiting for you</p>}
       {asks.map((ask) => ask.kind === "approval"
-        ? <ApprovalCard key={`approval:${ask.turn.key}`} compact run={ask.turn.run} busy={busyKeys.has(ask.turn.key)}
+        ? <ApprovalCard key={`approval:${ask.turn.key}`} compact run={ask.turn.run} busy={busyKeys.has(ask.turn.key)} refreshKey={ask.turn.approvalSignal}
             onNeedView={() => turnActions.loadApprovals(ask.turn as Turn)} onDecide={(id, decision, where) => turnActions.decide(ask.turn as Turn, id, decision, where)} agentName={agentName} />
         : changes === undefined ? null : <ChangeCard key={`change:${ask.entry.change.changeId}`} compact entry={ask.entry} now={now} actions={changes.actions} />)}
     </section>

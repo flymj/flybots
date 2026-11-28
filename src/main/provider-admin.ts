@@ -2,7 +2,7 @@
 // Works uniformly for both local and remote SSH VoxLoom instances without ever reading local auth files or passing
 // plaintext API keys through the renderer on provider edits.
 import { AgentApiError, supportsChangeFields, supportsChanges, supportsProviders, type ProviderListResult, type ProviderSummary } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, ProviderView } from "../shared/model.ts"
+import type { DeclaredModelCapabilities, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, ProviderView } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { ModelSetup } from "./model-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
@@ -13,11 +13,26 @@ export const REMOVE_MODEL_PROVIDER_TOOL = "remove_model_provider"
 
 const NEEDS_NEWER_PROVIDERS = "Model provider management needs a newer VoxLoom (voxloom update)."
 const NOT_VOXLOOM_PROVIDERS = "Model provider management is only available for VoxLoom bots."
-const UPDATE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["provider", "label", "baseUrl", "apiFormat", "models", "sharedModels"])
+const UPDATE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["provider", "label", "baseUrl", "apiFormat", "models", "sharedModels", "modelCapabilities"])
 const REMOVE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["provider", "models", "defaultModel"])
+
+function sanitizeCapabilities(raw: unknown): DeclaredModelCapabilities | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+  const out: DeclaredModelCapabilities = {}
+  for (const [model, value] of Object.entries(raw as Record<string, unknown>).slice(0, 128)) {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) continue
+    const row = value as Record<string, unknown>
+    const item: { imageInput?: boolean; pdfInput?: boolean } = {}
+    if (typeof row.imageInput === "boolean") item.imageInput = row.imageInput
+    if (typeof row.pdfInput === "boolean") item.pdfInput = row.pdfInput
+    if (Object.keys(item).length > 0) out[model] = item
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
 
 function toProviderView(row: ProviderSummary): ProviderView {
   const apiFormat = row.apiFormat === "openai" || row.apiFormat === "openai-responses" || row.apiFormat === "anthropic" ? row.apiFormat : "openai"
+  const modelCapabilities = sanitizeCapabilities(row.modelCapabilities)
   return {
     providerId: String(row.providerId),
     label: String(row.label),
@@ -26,6 +41,7 @@ function toProviderView(row: ProviderSummary): ProviderView {
     apiKeyConfigured: row.apiKeyConfigured === true,
     models: Array.isArray(row.models) ? row.models.filter((m): m is string => typeof m === "string") : [],
     sharedModels: Array.isArray(row.sharedModels) ? row.sharedModels.filter((m): m is string => typeof m === "string") : [],
+    ...(modelCapabilities === undefined ? {} : { modelCapabilities }),
   }
 }
 
@@ -84,6 +100,7 @@ export async function updateProvider(
     apiFormat: "openai" | "openai-responses" | "anthropic"
     models: string[]
     sharedModels?: string[]
+    modelCapabilities?: DeclaredModelCapabilities
     revision?: number
   },
 ): Promise<ProvidersListOutcome> {
@@ -100,6 +117,7 @@ export async function updateProvider(
       apiFormat: input.apiFormat,
       models: input.models,
       ...(input.sharedModels === undefined ? {} : { sharedModels: input.sharedModels }),
+      ...(input.modelCapabilities === undefined ? {} : { modelCapabilities: input.modelCapabilities }),
       ...(input.revision === undefined ? {} : { revision: input.revision }),
     }
     const { change } = await backend.createChange({ tool: UPDATE_MODEL_PROVIDER_TOOL, args })

@@ -16,7 +16,8 @@ import { createHash, randomBytes } from "node:crypto"
 import { closeSync, constants, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs"
 import { open, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import { AgentApiError, type AgentBackend, type GroupAttachmentInput, type RunImage } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type GroupAttachmentInput, type RunArtifact, type RunFile, type RunFileRef, type RunImage, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { RunArtifactView } from "../shared/model.ts"
 import {
   ATTACH_LIMITS, ATTACH_SCOPE, EMPTY_FILE, GONE_BLOB, IMAGE_TYPES, NOT_A_FILE, NO_CLIPBOARD_IMAGE, NO_GROUP_FILES, NO_RUN_IMAGES, STAGED_GONE, STRIP_REFUSED, fileTooLargeText, formatBytes, isRisky, openConfirmation, quotaText, refusalText, typeWords,
   type StageResultView, type StagedView, type UploadProgressView,
@@ -30,6 +31,8 @@ export interface ImageCodec {
   webp(bytes: Uint8Array, options: { maxSide: number; quality: number }): Promise<{ bytes: Uint8Array; width: number; height: number } | null>
   /** Decodes and encodes again as PNG or JPEG with its orientation applied and no metadata. null: cannot. */
   reencode(bytes: Uint8Array, type: "image/png" | "image/jpeg"): Promise<Uint8Array | null>
+  /** Rasterizes an SVG into a PNG inside a network-blocked sandboxed window. null: invalid or unsupported SVG. */
+  rasterizeSvg?(bytes: Uint8Array, options?: { maxSide?: number }): Promise<{ bytes: Uint8Array; width: number; height: number } | null>
 }
 export const noCodec: ImageCodec = { webp: async () => null, reencode: async () => null }
 
@@ -52,7 +55,7 @@ export const noFiles: AttachmentFiles = { chooseOpen: async () => null, chooseSa
 export interface BlobEngine {
   route(groupId: string, hint: string): Promise<string>
   call<T>(botId: string, fn: (backend: AgentBackend) => Promise<T>): Promise<T>
-  features(botId: string): Promise<{ groupFiles: boolean; runImages: boolean }>
+  features(botId: string): Promise<{ groupFiles: boolean; runImages: boolean; runUploads?: boolean }>
 }
 
 export interface AttachmentsOptions {
@@ -133,9 +136,50 @@ async function sha256Of(source: Source): Promise<string> {
 
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")
 
+const EXT_MEDIA_TYPES: Readonly<Record<string, string>> = {
+  ".pdf": "application/pdf",
+  ".svg": "image/svg+xml",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".markdown": "text/markdown",
+  ".json": "application/json",
+  ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".xml": "application/xml",
+  ".yaml": "application/yaml",
+  ".yml": "application/yaml",
+  ".zip": "application/zip",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+function inferMediaType(name: string, sniffed: ImageType | null): string {
+  if (sniffed !== null) return sniffed
+  const dot = name.lastIndexOf(".")
+  if (dot >= 0) {
+    const found = EXT_MEDIA_TYPES[name.slice(dot).toLowerCase()]
+    if (found !== undefined) return found
+  }
+  return "application/octet-stream"
+}
+const RUN_INLINE_FILE_LIMIT = 512 * 1024
+const RUN_FILES_MAX_TOTAL = 64 * 1024 * 1024
+
 /** What `prepare…` hands back: what to post, and the call that drops the staged files once the post is accepted. */
 export interface PreparedGroupFiles { attachments: GroupAttachmentInput[]; consume(): void }
-export interface PreparedRunImages { images: RunImage[]; previews: Array<{ name: string; previewHandle?: string }>; consume(): void }
+export interface PreparedRunImages {
+  images: RunImage[]
+  files: RunFile[]
+  fileRefs: RunFileRef[]
+  previews: Array<{ name: string; previewHandle?: string }>
+  sentFiles: Array<{ name: string; mediaType: string; sizeBytes: number }>
+  consume(): void
+}
 
 export class Attachments {
   readonly #o: AttachmentsOptions
@@ -211,8 +255,7 @@ export class Attachments {
         if (info.size > ATTACH_LIMITS.hardMaxBytes) { problems.push(`${name} is ${formatBytes(info.size)}; the largest file a group can allow is ${formatBytes(ATTACH_LIMITS.hardMaxBytes)}.`); continue }
         const head = await readRange({ path }, 0, Math.min(info.size, 4096))
         const type = sniffImage(head)
-        if (scope.startsWith("run:") && type === null) { problems.push(`${name}: only pictures (PNG, JPEG, WebP or GIF) can be attached to a conversation with an Agent.`); continue }
-        if (scope.startsWith("run:") && info.size > ATTACH_LIMITS.runImageBytes) { problems.push(`${name} is ${formatBytes(info.size)}; at most ${formatBytes(ATTACH_LIMITS.runImageBytes)} per picture can be sent to an Agent.`); continue }
+        if (scope.startsWith("run:") && type !== null && info.size > ATTACH_LIMITS.runImageBytes) { problems.push(`${name} is ${formatBytes(info.size)}; at most ${formatBytes(ATTACH_LIMITS.runImageBytes)} per picture can be sent to an Agent.`); continue }
         staged.push(await this.#add(owner, scope, name, info.size, type, { path }))
       } catch (error) {
         problems.push(`${name} could not be read${(error as NodeJS.ErrnoException)?.code === "ENOENT" ? ": it no longer exists" : (error as NodeJS.ErrnoException)?.code === "EACCES" ? ": you do not have permission to read it" : ""}.`)
@@ -394,25 +437,61 @@ export class Attachments {
 
   // ---------------------------------------------------------------- images of an ordinary conversation
 
-  /** Staged pictures of a conversation as the run's `images` (at most 8, 8 MiB each, 20 MiB in all), without location and camera data when the setting says so. */
+  /** Staged pictures and files of a conversation: pictures go as `images` (vision), other files (PDFs, documents, etc.) go via `POST /uploads` (`fileRefs`) or inline `files` fallback. */
   async prepareRunImages(owner: object, input: { botId: string; conversation: string; handles: readonly string[] }): Promise<PreparedRunImages> {
-    if (input.handles.length === 0) return { images: [], previews: [], consume: () => undefined }
-    if (input.handles.length > ATTACH_LIMITS.runImages) throw bad(`At most ${ATTACH_LIMITS.runImages} pictures can go in one message.`)
-    if (!(await this.#o.engine.features(input.botId)).runImages) throw new AgentApiError("unsupported", NO_RUN_IMAGES, 0)
+    if (input.handles.length === 0) return { images: [], files: [], fileRefs: [], previews: [], sentFiles: [], consume: () => undefined }
+    if (input.handles.length > ATTACH_LIMITS.runImages) throw bad(`At most ${ATTACH_LIMITS.runImages} pictures or files can go in one message.`)
     this.#purge()
     const scope = `run:${input.conversation}`
-    const items = input.handles.map((handle) => { const item = this.#staged.get(handle); if (item === undefined || item.owner !== owner || item.scope !== scope || item.type === null) throw bad(STAGED_GONE, "not_found"); return item })
+    const items = input.handles.map((handle) => {
+      const item = this.#staged.get(handle)
+      if (item === undefined || item.owner !== owner || item.scope !== scope) throw bad(STAGED_GONE, "not_found")
+      return item
+    })
+    const imageItems = items.filter((item) => item.type !== null)
+    const fileItems = items.filter((item) => item.type === null)
+    if (imageItems.length > ATTACH_LIMITS.runImages) throw bad(`At most ${ATTACH_LIMITS.runImages} pictures can go in one message.`)
+    if (fileItems.length > ATTACH_LIMITS.runImages) throw bad(`At most ${ATTACH_LIMITS.runImages} files can go in one message.`)
+    const features = await this.#o.engine.features(input.botId)
+    if (imageItems.length > 0 && !features.runImages) throw new AgentApiError("unsupported", NO_RUN_IMAGES, 0)
     const images: RunImage[] = []
-    let total = 0
-    for (const item of items) {
+    let imageTotal = 0
+    for (const item of imageItems) {
       const bytes = await this.#pictureBytes(item, ATTACH_LIMITS.runImageBytes)
-      total += bytes.length
-      if (total > ATTACH_LIMITS.runImagesTotal) throw bad(`These pictures add up to ${formatBytes(total)}; at most ${formatBytes(ATTACH_LIMITS.runImagesTotal)} can be sent in one message.`, "payload_too_large")
+      imageTotal += bytes.length
+      if (imageTotal > ATTACH_LIMITS.runImagesTotal) throw bad(`These pictures add up to ${formatBytes(imageTotal)}; at most ${formatBytes(ATTACH_LIMITS.runImagesTotal)} can be sent in one message.`, "payload_too_large")
       images.push({ name: item.name, mediaType: sniffImage(bytes)!, contentBase64: base64(bytes) })
+    }
+    const files: RunFile[] = []
+    const fileRefs: RunFileRef[] = []
+    const sentFiles: Array<{ name: string; mediaType: string; sizeBytes: number }> = []
+    let fileTotal = 0
+    for (const item of fileItems) {
+      const size = "bytes" in item.source ? item.source.bytes.length : item.size
+      if (size > ATTACH_LIMITS.hardMaxBytes) throw bad(`${item.name} is ${formatBytes(size)}; at most ${formatBytes(ATTACH_LIMITS.hardMaxBytes)} can be attached.`, "payload_too_large")
+      fileTotal += size
+      if (fileTotal > RUN_FILES_MAX_TOTAL) throw bad(`These files add up to ${formatBytes(fileTotal)}; at most ${formatBytes(RUN_FILES_MAX_TOTAL)} can be sent in one message.`, "payload_too_large")
+      const bytes = "bytes" in item.source ? item.source.bytes : await readRange(item.source, 0, size)
+      const mediaType = inferMediaType(item.name, null)
+      if (features.runUploads === true) {
+        const uploaded = await this.#o.engine.call(input.botId, async (backend) => {
+          if (backend.uploadFile === undefined) throw new AgentApiError("unsupported", "This VoxLoom cannot upload large files yet; update VoxLoom.", 0)
+          return await backend.uploadFile({ name: item.name, mediaType, bytes })
+        })
+        fileRefs.push({ uploadId: uploaded.uploadId })
+      } else if (bytes.length <= RUN_INLINE_FILE_LIMIT) {
+        files.push({ name: item.name, mediaType, contentBase64: base64(bytes) })
+      } else {
+        throw new AgentApiError("payload_too_large", `${item.name} is ${formatBytes(bytes.length)}; attaching files larger than 512 KiB needs a newer VoxLoom (voxloom update).`, 413)
+      }
+      sentFiles.push({ name: item.name, mediaType, sizeBytes: bytes.length })
     }
     return {
       images,
-      previews: items.map((item) => ({ name: item.name, ...(item.previewHandle === undefined ? {} : { previewHandle: item.previewHandle }) })),
+      files,
+      fileRefs,
+      previews: imageItems.map((item) => ({ name: item.name, ...(item.previewHandle === undefined ? {} : { previewHandle: item.previewHandle }) })),
+      sentFiles,
       // The previews stay (the bubble shows them for the session); only the staged files go.
       consume: () => { for (const item of items) this.#drop(item, false) },
     }
@@ -434,6 +513,13 @@ export class Attachments {
 
   // ---------------------------------------------------------------- groups: download, save, open, remove
 
+  #downloadable(owner: object, handle: string): Extract<HandleEntry, { kind: "blob" | "artifact" }> {
+    const entry = this.handles.getFor(owner, handle)
+    if (entry === undefined || (entry.kind !== "blob" && entry.kind !== "artifact")) throw new AgentApiError("not_found", GONE_BLOB, 404)
+    if (entry.kind === "blob" && entry.removed === true) throw new AgentApiError("not_found", "That file was removed from the group.", 404)
+    return entry
+  }
+
   #blob(owner: object, handle: string): Extract<HandleEntry, { kind: "blob" }> {
     const entry = this.handles.getFor(owner, handle)
     if (entry === undefined || entry.kind !== "blob") throw new AgentApiError("not_found", GONE_BLOB, 404)
@@ -447,8 +533,70 @@ export class Attachments {
     return (await this.#o.engine.call(bot, async (backend) => await backend.getGroupBlob!(ref.groupId, ref.sha256))).bytes
   }
 
-  /** Downloads in ranges into `temp`, with a retry of a broken piece from where it stopped, and checks that the bytes are the hash they were named by. */
-  async #download(entry: Extract<HandleEntry, { kind: "blob" }>, temp: string): Promise<void> {
+  /** Raw bytes of a 1v1 run artifact (`GET /runs/:id/artifacts/:revisionId/content`). */
+  async fetchArtifact(ref: { botId: string; runId: string; revisionId: string }): Promise<Uint8Array> {
+    return (await this.#o.engine.call(ref.botId, async (backend) => {
+      if (backend.getRunArtifactContent === undefined) throw new AgentApiError("unsupported", "This VoxLoom cannot serve run artifacts yet.", 404)
+      return await backend.getRunArtifactContent(ref.runId, ref.revisionId)
+    })).bytes
+  }
+
+  /** Rasterizes an SVG into PNG bytes inside the isolated codec sandbox. */
+  async rasterizeSvg(bytes: Uint8Array): Promise<Uint8Array | null> {
+    if (this.#codec.rasterizeSvg === undefined) return null
+    const rendered = await this.#codec.rasterizeSvg(bytes, { maxSide: 1600 })
+    return rendered?.bytes ?? null
+  }
+
+  /** Mints window-scoped handles for every published file artifact on a run view. */
+  projectRunArtifacts(owner: object, botId: string, run: Pick<RunView, "taskId" | "artifacts">): RunArtifactView[] {
+    const raw = Array.isArray(run.artifacts) ? run.artifacts : []
+    const out: RunArtifactView[] = []
+    for (const item of raw.slice(0, 64)) {
+      if (typeof item !== "object" || item === null) continue
+      const a = item as RunArtifact
+      if (a.kind !== "file" || typeof a.revisionId !== "string" || typeof a.name !== "string" || typeof a.mediaType !== "string") continue
+      const mediaType = a.mediaType.split(";")[0]!.trim().toLowerCase()
+      const sizeBytes = typeof a.sizeBytes === "number" && Number.isFinite(a.sizeBytes) && a.sizeBytes >= 0 ? a.sizeBytes : 0
+      const sha256 = typeof a.sha256 === "string" ? a.sha256 : ""
+      const handle = this.handles.mintArtifact(owner, { botId, runId: run.taskId, revisionId: a.revisionId, name: a.name, size: sizeBytes, mediaType, sha256 })
+      const kind: RunArtifactView["kind"] = IMAGE_TYPES.includes(mediaType) ? "image" : mediaType === "image/svg+xml" ? "svg" : "file"
+      const src = typeof a.source === "object" && a.source !== null && !Array.isArray(a.source) ? a.source : undefined
+      const source = src === undefined ? undefined : {
+        ...(typeof src.kind === "string" ? { kind: src.kind } : {}),
+        ...(typeof src.model === "string" ? { model: src.model } : {}),
+        ...(typeof src.provider === "string" ? { provider: src.provider } : {}),
+      }
+      out.push({
+        handle,
+        artifactId: typeof a.artifactId === "string" ? a.artifactId : a.revisionId,
+        revisionId: a.revisionId,
+        name: a.name,
+        ...(typeof a.description === "string" && a.description !== "" ? { description: a.description } : {}),
+        mediaType,
+        sizeBytes,
+        kind,
+        typeWords: kind === "svg" ? "SVG vector image" : typeWords(mediaType, a.name),
+        ...(source !== undefined && Object.keys(source).length > 0 ? { source } : {}),
+      })
+    }
+    return out
+  }
+
+  /** Downloads a group blob or run artifact into `temp` and verifies its sha256 when known. */
+  async #download(entry: Extract<HandleEntry, { kind: "blob" | "artifact" }>, temp: string): Promise<void> {
+    if (entry.kind === "artifact") {
+      const bytes = await this.fetchArtifact(entry)
+      const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
+      try {
+        for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at, bytes.length - at)
+        fsyncSync(fd)
+      } finally { closeSync(fd) }
+      if (entry.sha256 !== "" && createHash("sha256").update(bytes).digest("hex") !== entry.sha256) {
+        throw new AgentApiError("unavailable", "The downloaded file does not match its checksum. Try again.", 0)
+      }
+      return
+    }
     const bot = await this.#o.engine.route(entry.groupId, entry.botId)
     const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
     const hash = createHash("sha256")
@@ -481,7 +629,7 @@ export class Attachments {
 
   /** `Save as…`: a native save dialog, then the file is downloaded beside the chosen path and moved into place; never over a file the dialog did not confirm. */
   async save(owner: object, handle: string): Promise<{ status: "saved"; name: string } | { status: "cancelled" }> {
-    const entry = this.#blob(owner, handle)
+    const entry = this.#downloadable(owner, handle)
     const target = await this.#files.chooseSave(safeFileName(entry.name))
     if (target === null) return { status: "cancelled" }
     const temp = join(dirname(target.path), `.${basename(target.path)}.${randomBytes(6).toString("hex")}.part`)
@@ -504,7 +652,7 @@ export class Attachments {
 
   /** `Open`: a copy in a private temporary folder, then a native confirmation naming the file (stronger for programs and scripts), then the system's default app. Never automatic. */
   async open(owner: object, handle: string): Promise<{ status: "opened"; name: string } | { status: "cancelled" }> {
-    const entry = this.#blob(owner, handle)
+    const entry = this.#downloadable(owner, handle)
     const folder = join(this.#o.tempDir, randomBytes(8).toString("hex"))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const path = join(folder, safeFileName(entry.name))

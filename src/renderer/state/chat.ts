@@ -1,5 +1,5 @@
 // State of one conversation's chat and its transitions, as pure functions (tested without a DOM).
-import type { IpcError, LoggedRunEvent, RunActivityView, RunImageView, RunViewModel, TurnOrigin, TurnView } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, RunActivityView, RunFileView, RunImageView, RunViewModel, TurnOrigin, TurnView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
 import { applyActivityPage, markUnreadable, noActivity, type TurnActivity } from "./activity.ts"
 import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, visibleCommits, type AnswerState, type CommittedBlock, type PendingBody } from "./answer-stream.ts"
@@ -33,6 +33,8 @@ export interface Turn {
   origin?: TurnOrigin
   /** Pictures sent with this message (their previews while this window holds them, else only their names: the engine does not return them). */
   images?: readonly RunImageView[]
+  /** Non-image files (PDFs, documents, data files) sent with this message. */
+  files?: readonly RunFileView[]
   answer: AnswerState
   status: TurnStatus
   /** A quiet one-line phase ("Writing the reply…"), shown while the run is working. */
@@ -49,6 +51,8 @@ export interface Turn {
   /** Messages the active Runtime accepted during this turn. */
   steers?: readonly Steer[]
   lastReadSeq?: number
+  /** Stream sequence of the latest `waiting_approval` status event, so the card re-fetches if a second approval arrives while mounted. */
+  approvalSignal?: number
 }
 
 export interface ChatState {
@@ -61,7 +65,7 @@ export const emptyChat: ChatState = { turns: [], notice: null }
 
 export type ChatAction =
   | { type: "history"; turns: readonly TurnView[] }
-  | { type: "sending"; key: string; input: string; images?: readonly RunImageView[] }
+  | { type: "sending"; key: string; input: string; images?: readonly RunImageView[]; files?: readonly RunFileView[] }
   | { type: "started"; key: string; run: RunViewModel }
   | { type: "send_failed"; key: string; error: IpcError }
   | { type: "event"; runId: string; event: LoggedRunEvent }
@@ -108,6 +112,7 @@ function fromView(turn: TurnView, superseded: boolean): Turn {
     ...blank(`run:${turn.run.runId}`, routine ? "" : turn.input), runId: turn.run.runId, answer, status, run: turn.run,
     ...(routine ? { origin: "routine" as const } : {}),
     ...(turn.images === undefined || turn.images.length === 0 ? {} : { images: turn.images }),
+    ...((turn.files ?? turn.run.files) === undefined || (turn.files ?? turn.run.files)!.length === 0 ? {} : { files: turn.files ?? turn.run.files }),
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
     failure: outcomeUnknown ? { code: "failed", reasonCode: "run_outcome_unknown" } : status === "failed" ? { code: "failed" } : null,
     streamEnded: isTerminalTurn(status),
@@ -156,7 +161,7 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
     case "status": {
       if (!live) return turn
       const code = String(event.code)
-      if (code === "waiting_approval") return { ...turn, status: "waiting_approval", phase: null }
+      if (code === "waiting_approval") return { ...turn, status: "waiting_approval", phase: null, approvalSignal: logged.readSeq }
       if (code === "waiting_input") return { ...turn, status: "waiting_input", phase: null }
       return { ...resumed(turn), phase: phaseLabel(code) }
     }
@@ -238,7 +243,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       })
       return { notice: state.notice, turns: [...loaded, ...local] }
     }
-    case "sending": return { ...state, notice: null, turns: [...state.turns, { ...blank(action.key, action.input), ...(action.images === undefined || action.images.length === 0 ? {} : { images: action.images }) }] }
+    case "sending": return { ...state, notice: null, turns: [...state.turns, { ...blank(action.key, action.input), ...(action.images === undefined || action.images.length === 0 ? {} : { images: action.images }), ...(action.files === undefined || action.files.length === 0 ? {} : { files: action.files }) }] }
     case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId }, action.run))
     case "continued": {
       const closed = chatReducer(state, { type: "reconciled", run: action.previous })

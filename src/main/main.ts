@@ -578,7 +578,13 @@ if (singleInstance) {
     session.defaultSession.setPermissionCheckHandler(() => false)
     registerIpc()
     // `flybots-blob://<handle>`: pictures of a group, by a handle this process minted for the window. Read only, pictures only, nothing that is a path.
-    protocol.handle(BLOB_SCHEME, (request) => serveBlob({ url: request.url, method: request.method }, { handles: core.attachments.handles, cache: core.attachments.cache, fetch: (ref) => core.attachments.fetchBlob(ref) }))
+    protocol.handle(BLOB_SCHEME, (request) => serveBlob({ url: request.url, method: request.method }, {
+      handles: core.attachments.handles,
+      cache: core.attachments.cache,
+      fetch: (ref) => core.attachments.fetchBlob(ref),
+      fetchArtifact: (ref) => core.attachments.fetchArtifact(ref),
+      rasterizeSvg: (bytes) => core.attachments.rasterizeSvg(bytes),
+    }))
     core.attachments.cleanupTemp()
     core.attachments.onProgress((owner, view) => { (owner as GroupSink).send(EVENT_ATTACH_PROGRESS, view as never) })
     core.onStatus((status) => {

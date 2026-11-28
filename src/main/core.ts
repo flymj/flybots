@@ -240,7 +240,7 @@ export function createCore(options: CoreOptions): Core {
     engine: {
       route: (groupId, hint) => groups.routeRead(groupId, hint),
       call: (botId, fn) => registry.call(botId, fn),
-      features: async (botId) => { const f = await registry.features(botId); return { groupFiles: f.groupFiles, runImages: f.runImages } },
+      features: async (botId) => { const f = await registry.features(botId); return { groupFiles: f.groupFiles, runImages: f.runImages, runUploads: f.runUploads } },
     },
     ...(options.attachmentFiles === undefined ? {} : { files: options.attachmentFiles }), ...(options.imageCodec === undefined ? {} : { codec: options.imageCodec }),
     tempDir: options.attachmentsTempDir ?? join(tmpdir(), `flybots-open-${process.pid}`),
@@ -248,6 +248,10 @@ export function createCore(options: CoreOptions): Core {
     runImageNames: { get: (runId) => store.read().runImageNames[runId], set: (runId, names) => { const current = store.read().runImageNames; store.update((raw) => { raw.runImageNames = Object.fromEntries([...Object.entries(current).filter(([id]) => id !== runId), [runId, names.slice(0, 8)]].slice(-MAX_RUN_IMAGE_RUNS)) }) } },
     ...(options.log === undefined ? {} : { log: options.log }),
   })
+  runs.enrichForSink = (sink, botId, view, raw) => {
+    const artifacts = attachments.projectRunArtifacts(sink, botId, raw)
+    return artifacts.length === 0 ? view : { ...view, artifacts }
+  }
   const groupMemory = new GroupMemoryService({
     registry, routes: groups,
     ...(desktop.confirmForget === undefined ? {} : { confirmForget: (input) => desktop.confirmForget!(input) }),

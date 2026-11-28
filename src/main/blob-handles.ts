@@ -12,8 +12,10 @@ import { ATTACHMENT_HANDLE, ATTACH_LIMITS, BLOB_SCHEME, IMAGE_TYPES } from "../s
 import { sniffImage } from "./attachment-bytes.ts"
 
 export interface BlobRef { botId: string; groupId: string; sha256: string; name: string; size: number; mediaType: string; messageSeq: number }
+export interface ArtifactRef { botId: string; runId: string; revisionId: string; name: string; size: number; mediaType: string; sha256: string }
 export type HandleEntry =
   | ({ kind: "blob"; owner: object; removed?: true } & BlobRef)
+  | ({ kind: "artifact"; owner: object } & ArtifactRef)
   | { kind: "bytes"; owner: object; bytes: Uint8Array; mediaType: string }
 
 export interface BlobHandlesOptions {
@@ -43,6 +45,11 @@ export class BlobHandles {
   /** The handle of one attachment of a posted message (the same attachment of the same message is the same handle for the same window). */
   mintBlob(owner: object, ref: BlobRef): string {
     return this.#mint(owner, `blob\u0001${ref.groupId}\u0001${ref.messageSeq}\u0001${ref.sha256}`, { kind: "blob", owner, ...ref })
+  }
+
+  /** The handle of one output artifact produced by a 1v1 run (the same revision is the same handle for the same window). */
+  mintArtifact(owner: object, ref: ArtifactRef): string {
+    return this.#mint(owner, `artifact\u0001${ref.botId}\u0001${ref.runId}\u0001${ref.revisionId}`, { kind: "artifact", owner, ...ref })
   }
 
   /** The handle of some image bytes held here; null when they are not a PNG, JPEG, WebP or GIF (nothing else is ever served). `key` makes a repeat the same handle. */
@@ -145,7 +152,14 @@ export interface ServeDeps {
   cache: BlobCache
   /** The whole blob, through the engine the group is read through now (the main process routes). Throws the engine's refusal. */
   fetch(ref: Pick<BlobRef, "botId" | "groupId" | "sha256">): Promise<Uint8Array>
+  /** Raw bytes of a 1v1 run artifact (`GET /runs/:id/artifacts/:revisionId/content`). */
+  fetchArtifact?(ref: Pick<ArtifactRef, "botId" | "runId" | "revisionId">): Promise<Uint8Array>
+  /** Safe offscreen sandbox rasterization of `image/svg+xml` into PNG bytes (never serves raw SVG). */
+  rasterizeSvg?(bytes: Uint8Array): Promise<Uint8Array | null>
 }
+
+const isSvgType = (mediaType: string): boolean => mediaType.split(";")[0]!.trim().toLowerCase() === "image/svg+xml"
+const artifactCacheKey = (botId: string, runId: string, revisionId: string): string => `artifact:${botId}/${runId}/${revisionId}`
 
 const URL_RE = new RegExp(`^${BLOB_SCHEME}://([A-Za-z0-9_-]{22,64})/?$`, "u")
 const SECURITY_HEADERS = {
@@ -165,17 +179,49 @@ export async function serveBlob(request: { url: string; method: string }, deps: 
   if (entry === undefined) return refuse(404, "Not found.")
   let bytes: Uint8Array
   if (entry.kind === "bytes") bytes = entry.bytes
-  else {
+  else if (entry.kind === "artifact") {
+    const svg = isSvgType(entry.mediaType)
+    if (!IMAGE_TYPES.includes(entry.mediaType) && !(svg && deps.rasterizeSvg !== undefined)) return refuse(415, "Only pictures are shown here. Use Save as for other files.")
+    if (entry.size > ATTACH_LIMITS.viewBytes) return refuse(413, "This picture is too large to show here. Use Save as.")
+    if (deps.fetchArtifact === undefined) return refuse(502, "Run artifacts cannot be fetched here.")
+    const key = artifactCacheKey(entry.botId, entry.runId, entry.revisionId)
+    const cached = deps.cache.get(key)
+    if (cached !== undefined) bytes = cached
+    else {
+      let raw: Uint8Array
+      try { raw = await deps.fetchArtifact(entry) } catch (error) {
+        const status = (error as { status?: unknown } | null)?.status
+        return refuse(status === 404 || status === 410 ? 410 : 502, "The picture could not be fetched.")
+      }
+      if (svg) {
+        const raster = await deps.rasterizeSvg!(raw).catch(() => null)
+        if (raster === null) return refuse(415, "This SVG could not be rendered safely. Use Save as to inspect it.")
+        bytes = raster
+      } else {
+        bytes = raw
+      }
+      if (sniffImage(bytes) !== null && bytes.length <= ATTACH_LIMITS.viewBytes) deps.cache.set(key, bytes)
+    }
+  } else {
     if (entry.removed === true) return refuse(410, "This file was removed.")
-    if (!IMAGE_TYPES.includes(entry.mediaType)) return refuse(415, "Only pictures are shown here. Use Save as for other files.")
+    const svg = isSvgType(entry.mediaType)
+    if (!IMAGE_TYPES.includes(entry.mediaType) && !(svg && deps.rasterizeSvg !== undefined)) return refuse(415, "Only pictures are shown here. Use Save as for other files.")
     if (entry.size > ATTACH_LIMITS.viewBytes) return refuse(413, "This picture is too large to show here. Use Save as.")
     const key = cacheKey(entry.groupId, entry.sha256)
     const cached = deps.cache.get(key)
     if (cached !== undefined) bytes = cached
     else {
-      try { bytes = await deps.fetch(entry) } catch (error) {
+      let raw: Uint8Array
+      try { raw = await deps.fetch(entry) } catch (error) {
         const status = (error as { status?: unknown } | null)?.status
         return refuse(status === 404 || status === 410 ? 410 : 502, "The picture could not be fetched.")
+      }
+      if (svg) {
+        const raster = await deps.rasterizeSvg!(raw).catch(() => null)
+        if (raster === null) return refuse(415, "This SVG could not be rendered safely. Use Save as to inspect it.")
+        bytes = raster
+      } else {
+        bytes = raw
       }
       if (sniffImage(bytes) !== null && bytes.length <= ATTACH_LIMITS.viewBytes) deps.cache.set(key, bytes)
     }

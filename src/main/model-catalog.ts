@@ -4,7 +4,7 @@
 // the reason, and a new Agent then gets the default model.
 import { createHash } from "node:crypto"
 import { AgentApiError, supportsModelExecutorState, supportsModels, supportsProviders, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { THINKING_EFFORT_LEVELS, type AgentEffortOutcome, type AgentModelOutcome, type DefaultModelOutcome, type ModelChoiceView, type ModelListOutcome, type ModelReasoningView } from "../shared/model.ts"
+import { THINKING_EFFORT_LEVELS, type AgentEffortOutcome, type AgentModelOutcome, type DefaultModelOutcome, type ModelCapabilitiesView, type ModelChoiceView, type ModelListOutcome, type ModelReasoningView } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 export const NEEDS_NEWER_MODEL_LIST = "This VoxLoom cannot list its models yet, so a new Agent uses your default model. Choosing a model needs a newer VoxLoom (voxloom update)."
@@ -37,10 +37,18 @@ export function toReasoning(raw: unknown): ModelReasoningView | undefined {
   }
 }
 
+export function toCapabilities(raw: unknown): ModelCapabilitiesView | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+  const r = raw as Record<string, unknown>
+  if (typeof r.imageInput !== "boolean" || typeof r.pdfInput !== "boolean") return undefined
+  const source = r.source === "user" || r.source === "probed" || r.source === "inferred" ? r.source : "probed"
+  return { imageInput: r.imageInput, pdfInput: r.pdfInput, source }
+}
+
 /**
  * The server's answer as the page may hold it: `{models: [...]}` or a bare array; each row needs a string `modelId` (or `id`).
  * A row without one is dropped, a missing label shows the id, and only rows the server marks `default: true` are the default
- * (the first such one; a list without one has none). Ids are deduplicated. Only the reasoning control may also cross; nothing else.
+ * (the first such one; a list without one has none). Ids are deduplicated. Only the reasoning control and capability flags may also cross; nothing else.
  */
 export function toModelChoices(raw: unknown): ModelChoiceView[] {
   const rows: unknown[] = Array.isArray(raw) ? raw : Array.isArray((raw as { models?: unknown } | null)?.models) ? (raw as { models: unknown[] }).models : []
@@ -58,7 +66,12 @@ export function toModelChoices(raw: unknown): ModelChoiceView[] {
     const isDefault = !defaultTaken && (r.default === true || r.isDefault === true)
     if (isDefault) defaultTaken = true
     const reasoning = toReasoning(r.reasoning)
-    out.push({ id: rawId, label, isDefault, ...(reasoning === undefined ? {} : { reasoning }) })
+    const capabilities = toCapabilities(r.capabilities)
+    out.push({
+      id: rawId, label, isDefault,
+      ...(reasoning === undefined ? {} : { reasoning }),
+      ...(capabilities === undefined ? {} : { capabilities }),
+    })
   }
   return out
 }

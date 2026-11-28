@@ -16,7 +16,7 @@ import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloo
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView } from "./model.ts"
 
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
 
@@ -167,6 +167,12 @@ export const CHANNELS = {
   providersUpdate: "flybots:providers.update",
   providersRotateKey: "flybots:providers.rotateKey",
   providersRemove: "flybots:providers.remove",
+  imagegenList: "flybots:imagegen.list",
+  imagegenAdd: "flybots:imagegen.add",
+  imagegenUpdate: "flybots:imagegen.update",
+  imagegenRotateKey: "flybots:imagegen.rotateKey",
+  imagegenRemove: "flybots:imagegen.remove",
+  imagegenSetDefault: "flybots:imagegen.setDefault",
   schedulesList: "flybots:schedules.list",
   schedule: "flybots:schedules.manage",
   mcpOAuthStart: "flybots:mcp.oauthStart",
@@ -469,9 +475,15 @@ export interface Payloads {
   [CHANNELS.modelsSetDefault]: { botId: string; modelId: string }
   [CHANNELS.providersList]: { botId: string }
   [CHANNELS.providersDiscover]: { botId: string; providerId: string }
-  [CHANNELS.providersUpdate]: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; revision?: number }
+  [CHANNELS.providersUpdate]: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; modelCapabilities?: import("./model.ts").DeclaredModelCapabilities; revision?: number }
   [CHANNELS.providersRotateKey]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.providersRemove]: { botId: string; providerId: string; revision?: number }
+  [CHANNELS.imagegenList]: { botId: string }
+  [CHANNELS.imagegenAdd]: { botId: string; providerId: string; label: string; adapter: ImagegenAdapterKind; baseUrl: string; models: string[]; defaultModel?: string; size?: string; quality?: ImagegenQuality; watermark?: boolean; setDefault?: boolean }
+  [CHANNELS.imagegenUpdate]: { botId: string; providerId: string; label?: string; adapter?: ImagegenAdapterKind; baseUrl?: string; models?: string[]; defaultModel?: string; size?: string; quality?: ImagegenQuality; watermark?: boolean; setDefault?: boolean; revision?: number }
+  [CHANNELS.imagegenRotateKey]: { botId: string; providerId: string; revision?: number }
+  [CHANNELS.imagegenRemove]: { botId: string; providerId: string; revision?: number }
+  [CHANNELS.imagegenSetDefault]: { botId: string; providerId?: string; model?: string }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
   [CHANNELS.schedule]: import("./model.ts").ScheduleRequest
   [CHANNELS.mcpOAuthStart]: { botId: string; serverId: string }
@@ -667,6 +679,12 @@ export interface Responses {
   [CHANNELS.providersUpdate]: ProvidersListOutcome
   [CHANNELS.providersRotateKey]: ProviderRotateKeyOutcome
   [CHANNELS.providersRemove]: ProvidersListOutcome
+  [CHANNELS.imagegenList]: ImagegenProvidersListOutcome
+  [CHANNELS.imagegenAdd]: ImagegenKeyOutcome
+  [CHANNELS.imagegenUpdate]: ImagegenProvidersListOutcome
+  [CHANNELS.imagegenRotateKey]: ImagegenKeyOutcome
+  [CHANNELS.imagegenRemove]: ImagegenProvidersListOutcome
+  [CHANNELS.imagegenSetDefault]: ImagegenProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
   [CHANNELS.schedule]: import("./model.ts").ScheduleDetailView | null
   [CHANNELS.mcpOAuthStart]: McpOAuthStartOutcome
@@ -800,7 +818,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
-  [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.schedulesList]: MAIN,
+  [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.imagegenList]: MAIN, [CHANNELS.imagegenAdd]: MAIN, [CHANNELS.imagegenUpdate]: MAIN, [CHANNELS.imagegenRotateKey]: MAIN, [CHANNELS.imagegenRemove]: MAIN, [CHANNELS.imagegenSetDefault]: MAIN, [CHANNELS.schedulesList]: MAIN,
   [CHANNELS.schedule]: MAIN,
   [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
@@ -1420,7 +1438,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim() }
   },
   [CHANNELS.providersUpdate]: (raw) => {
-    const r = record(raw, "providers.update", ["botId", "providerId", "label", "baseUrl", "apiFormat", "models", "sharedModels", "revision"])
+    const r = record(raw, "providers.update", ["botId", "providerId", "label", "baseUrl", "apiFormat", "models", "sharedModels", "modelCapabilities", "revision"])
     const botId = opaque(r.botId, "botId")
     const providerId = text(r.providerId, "providerId", 128).trim()
     const label = text(r.label, "label", 120).trim()
@@ -1429,10 +1447,32 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (!Array.isArray(r.models) || r.models.length === 0 || r.models.length > 64) throw new IpcValidationError("models must be a non-empty list of up to 64 model ids")
     const models = r.models.map((item, idx) => text(item, `models[${idx}]`, 200).trim())
     const sharedModels = r.sharedModels === undefined ? undefined : (Array.isArray(r.sharedModels) && r.sharedModels.length <= 64 ? r.sharedModels.map((item, idx) => text(item, `sharedModels[${idx}]`, 200).trim()) : (() => { throw new IpcValidationError("sharedModels must be a list of up to 64 model ids") })())
+    let modelCapabilities: import("./model.ts").DeclaredModelCapabilities | undefined
+    if (r.modelCapabilities !== undefined) {
+      if (typeof r.modelCapabilities !== "object" || r.modelCapabilities === null || Array.isArray(r.modelCapabilities)) throw new IpcValidationError("modelCapabilities must be an object")
+      const entries = Object.entries(r.modelCapabilities as Record<string, unknown>)
+      if (entries.length > 128) throw new IpcValidationError("modelCapabilities accepts at most 128 models")
+      modelCapabilities = {}
+      for (const [modelName, rawCap] of entries) {
+        const cleanModel = text(modelName, "modelCapabilities key", 200).trim()
+        const capObj = record(rawCap, `modelCapabilities[${cleanModel}]`, ["imageInput", "pdfInput"])
+        const out: { imageInput?: boolean; pdfInput?: boolean } = {}
+        if (capObj.imageInput !== undefined) {
+          if (typeof capObj.imageInput !== "boolean") throw new IpcValidationError("imageInput must be a boolean")
+          out.imageInput = capObj.imageInput
+        }
+        if (capObj.pdfInput !== undefined) {
+          if (typeof capObj.pdfInput !== "boolean") throw new IpcValidationError("pdfInput must be a boolean")
+          out.pdfInput = capObj.pdfInput
+        }
+        if (Object.keys(out).length > 0) modelCapabilities[cleanModel] = out
+      }
+    }
     const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
     return {
       botId, providerId, label, baseUrl, apiFormat: r.apiFormat, models,
       ...(sharedModels === undefined ? {} : { sharedModels }),
+      ...(modelCapabilities === undefined ? {} : { modelCapabilities }),
       ...(revision === undefined ? {} : { revision }),
     }
   },
@@ -1445,6 +1485,90 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "providers.remove", ["botId", "providerId", "revision"])
     const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
     return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim(), ...(revision === undefined ? {} : { revision }) }
+  },
+  [CHANNELS.imagegenList]: (raw) => ({ botId: opaque(record(raw, "imagegen.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.imagegenAdd]: (raw) => {
+    const r = record(raw, "imagegen.add", ["botId", "providerId", "label", "adapter", "baseUrl", "models", "defaultModel", "size", "quality", "watermark", "setDefault"])
+    const botId = opaque(r.botId, "botId")
+    const providerId = text(r.providerId, "providerId", 128).trim()
+    const label = text(r.label, "label", 200).trim()
+    if (r.adapter !== "openai" && r.adapter !== "bailian" && r.adapter !== "gemini" && r.adapter !== "qwen-image-chat") throw new IpcValidationError("adapter must be openai, bailian, gemini, or qwen-image-chat")
+    const baseUrl = text(r.baseUrl, "baseUrl", LIMITS.url).trim()
+    if (!Array.isArray(r.models) || r.models.length === 0 || r.models.length > 64) throw new IpcValidationError("models must be a non-empty list of up to 64 model ids")
+    const models = r.models.map((item, idx) => text(item, `models[${idx}]`, 200).trim())
+    const defaultModel = r.defaultModel === undefined ? undefined : text(r.defaultModel, "defaultModel", 200).trim()
+    const size = r.size === undefined ? undefined : text(r.size, "size", 32).trim()
+    let quality: ImagegenQuality | undefined
+    if (r.quality !== undefined) {
+      if (r.quality !== "auto" && r.quality !== "fast" && r.quality !== "standard" && r.quality !== "high") throw new IpcValidationError("quality must be auto, fast, standard, or high")
+      quality = r.quality
+    }
+    if (r.watermark !== undefined && typeof r.watermark !== "boolean") throw new IpcValidationError("watermark must be a boolean")
+    if (r.setDefault !== undefined && typeof r.setDefault !== "boolean") throw new IpcValidationError("setDefault must be a boolean")
+    return {
+      botId, providerId, label, adapter: r.adapter, baseUrl, models,
+      ...(defaultModel === undefined ? {} : { defaultModel }),
+      ...(size === undefined ? {} : { size }),
+      ...(quality === undefined ? {} : { quality }),
+      ...(r.watermark === undefined ? {} : { watermark: r.watermark }),
+      ...(r.setDefault === undefined ? {} : { setDefault: r.setDefault }),
+    }
+  },
+  [CHANNELS.imagegenUpdate]: (raw) => {
+    const r = record(raw, "imagegen.update", ["botId", "providerId", "label", "adapter", "baseUrl", "models", "defaultModel", "size", "quality", "watermark", "setDefault", "revision"])
+    const botId = opaque(r.botId, "botId")
+    const providerId = text(r.providerId, "providerId", 128).trim()
+    const label = r.label === undefined ? undefined : text(r.label, "label", 200).trim()
+    let adapter: ImagegenAdapterKind | undefined
+    if (r.adapter !== undefined) {
+      if (r.adapter !== "openai" && r.adapter !== "bailian" && r.adapter !== "gemini" && r.adapter !== "qwen-image-chat") throw new IpcValidationError("adapter must be openai, bailian, gemini, or qwen-image-chat")
+      adapter = r.adapter
+    }
+    const baseUrl = r.baseUrl === undefined ? undefined : text(r.baseUrl, "baseUrl", LIMITS.url).trim()
+    let models: string[] | undefined
+    if (r.models !== undefined) {
+      if (!Array.isArray(r.models) || r.models.length === 0 || r.models.length > 64) throw new IpcValidationError("models must be a non-empty list of up to 64 model ids")
+      models = r.models.map((item, idx) => text(item, `models[${idx}]`, 200).trim())
+    }
+    const defaultModel = r.defaultModel === undefined ? undefined : text(r.defaultModel, "defaultModel", 200).trim()
+    const size = r.size === undefined ? undefined : text(r.size, "size", 32).trim()
+    let quality: ImagegenQuality | undefined
+    if (r.quality !== undefined) {
+      if (r.quality !== "auto" && r.quality !== "fast" && r.quality !== "standard" && r.quality !== "high") throw new IpcValidationError("quality must be auto, fast, standard, or high")
+      quality = r.quality
+    }
+    if (r.watermark !== undefined && typeof r.watermark !== "boolean") throw new IpcValidationError("watermark must be a boolean")
+    if (r.setDefault !== undefined && typeof r.setDefault !== "boolean") throw new IpcValidationError("setDefault must be a boolean")
+    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
+    return {
+      botId, providerId,
+      ...(label === undefined ? {} : { label }),
+      ...(adapter === undefined ? {} : { adapter }),
+      ...(baseUrl === undefined ? {} : { baseUrl }),
+      ...(models === undefined ? {} : { models }),
+      ...(defaultModel === undefined ? {} : { defaultModel }),
+      ...(size === undefined ? {} : { size }),
+      ...(quality === undefined ? {} : { quality }),
+      ...(r.watermark === undefined ? {} : { watermark: r.watermark }),
+      ...(r.setDefault === undefined ? {} : { setDefault: r.setDefault }),
+      ...(revision === undefined ? {} : { revision }),
+    }
+  },
+  [CHANNELS.imagegenRotateKey]: (raw) => {
+    const r = record(raw, "imagegen.rotateKey", ["botId", "providerId", "revision"])
+    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
+    return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim(), ...(revision === undefined ? {} : { revision }) }
+  },
+  [CHANNELS.imagegenRemove]: (raw) => {
+    const r = record(raw, "imagegen.remove", ["botId", "providerId", "revision"])
+    const revision = r.revision === undefined ? undefined : (typeof r.revision === "number" && Number.isSafeInteger(r.revision) && r.revision >= 1 ? r.revision : (() => { throw new IpcValidationError("revision must be a positive integer") })())
+    return { botId: opaque(r.botId, "botId"), providerId: text(r.providerId, "providerId", 128).trim(), ...(revision === undefined ? {} : { revision }) }
+  },
+  [CHANNELS.imagegenSetDefault]: (raw) => {
+    const r = record(raw, "imagegen.setDefault", ["botId", "providerId", "model"])
+    const providerId = r.providerId === undefined ? undefined : text(r.providerId, "providerId", 128).trim()
+    const model = r.model === undefined ? undefined : text(r.model, "model", 200).trim()
+    return { botId: opaque(r.botId, "botId"), ...(providerId === undefined ? {} : { providerId }), ...(model === undefined ? {} : { model }) }
   },
   [CHANNELS.schedulesList]: (raw) => {
     const r = record(raw, "schedules.list", ["botId", "agentId"])
@@ -1870,9 +1994,15 @@ export interface FlybotsApi {
   setDefaultModel(botId: string, modelId: string): Promise<Result<DefaultModelOutcome>>
   listProviders(botId: string): Promise<Result<ProvidersListOutcome>>
   discoverStoredProvider(botId: string, providerId: string): Promise<Result<ProviderDiscoveryOutcome>>
-  updateProvider(input: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; revision?: number }): Promise<Result<ProvidersListOutcome>>
+  updateProvider(input: { botId: string; providerId: string; label: string; baseUrl: string; apiFormat: "openai" | "openai-responses" | "anthropic"; models: string[]; sharedModels?: string[]; modelCapabilities?: import("./model.ts").DeclaredModelCapabilities; revision?: number }): Promise<Result<ProvidersListOutcome>>
   rotateProviderKey(botId: string, providerId: string, revision?: number): Promise<Result<ProviderRotateKeyOutcome>>
   removeProvider(botId: string, providerId: string, revision?: number): Promise<Result<ProvidersListOutcome>>
+  listImagegenProviders(botId: string): Promise<Result<ImagegenProvidersListOutcome>>
+  addImagegenProvider(input: Payloads[typeof CHANNELS.imagegenAdd]): Promise<Result<ImagegenKeyOutcome>>
+  updateImagegenProvider(input: Payloads[typeof CHANNELS.imagegenUpdate]): Promise<Result<ImagegenProvidersListOutcome>>
+  rotateImagegenProviderKey(botId: string, providerId: string, revision?: number): Promise<Result<ImagegenKeyOutcome>>
+  removeImagegenProvider(botId: string, providerId: string, revision?: number): Promise<Result<ImagegenProvidersListOutcome>>
+  setDefaultImagegen(botId: string, providerId?: string, model?: string): Promise<Result<ImagegenProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
   schedule(request: import("./model.ts").ScheduleRequest): Promise<Result<import("./model.ts").ScheduleDetailView | null>>
   startMcpOAuth(botId: string, serverId: string): Promise<Result<McpOAuthStartOutcome>>

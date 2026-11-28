@@ -127,6 +127,10 @@ export interface BotCapabilities {
   groupInvitations?: boolean
   /** The server takes pictures in an ordinary conversation's run (`supportsRunImages`). */
   runImages?: boolean
+  /** The server supports binary file uploads (`POST /uploads`, `fileRefs`) for runs up to 25 MiB (`supportsRunUploads`). */
+  runUploads?: boolean
+  /** The server supports operator-configured image generation providers (`supportsImagegen`). */
+  imagegen?: boolean
 }
 
 export interface HostEnvironmentToolView {
@@ -460,6 +464,24 @@ export interface RunViewModel {
   standing?: StandingSetOutcome
   /** Present after "Create on <machine>" decided an approval: where the Agent was created (see PlacedView). */
   placed?: PlacedView
+  /** Inbound files attached to this run (name, mediaType, sizeBytes). */
+  files?: RunFileView[]
+  /** Output file artifacts published by this run (images, SVGs, PDFs, reports), each with a window-scoped handle. */
+  artifacts?: RunArtifactView[]
+}
+
+export interface RunArtifactView {
+  /** Window-scoped opaque handle (`flybots-blob://<handle>` for images/SVG previews, and for Save as / Open). */
+  handle: string
+  artifactId: string
+  revisionId: string
+  name: string
+  description?: string
+  mediaType: string
+  sizeBytes: number
+  kind: "image" | "svg" | "file"
+  typeWords: string
+  source?: { kind?: string; model?: string; provider?: string }
 }
 
 /** The answer of `runs.start`: the run, and whether main asked the server for the control plane for it (decided there, never by the page). */
@@ -468,12 +490,15 @@ export type RunStartView = RunViewModel & {
   onboarding: boolean
   /** The pictures main sent with this run, for the user's bubble (a preview handle each; the engine does not return them later). */
   images?: RunImageView[]
+  /** Non-image files sent with this run, for the user's bubble. */
+  files?: RunFileView[]
 }
 
 export interface ChatProgressNote { id: string; at: number; text: string }
 /** A picture sent with a run: its name, and a preview handle while this window still holds it (the engine does not return pictures: later, only the name is known). */
 export interface RunImageView { name: string; previewHandle?: string }
-export interface TurnView { input: string; run: RunViewModel; origin?: TurnOrigin; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[] }
+export interface RunFileView { name: string; mediaType: string; sizeBytes: number }
+export interface TurnView { input: string; run: RunViewModel; origin?: TurnOrigin; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[]; files?: RunFileView[] }
 
 export interface AgentExchangeView {
   id: string
@@ -646,8 +671,10 @@ export type ProviderDiscoveryOutcome =
   | { status: "unreachable"; message: string }
 /** The thinking-depth control one model offers: the effort levels the Runtime accepts, the model's own default, and whether thinking may be turned off at all (`offAllowed: false` forbids it). */
 export interface ModelReasoningView { levels: string[]; default?: string; offAllowed?: boolean }
+export interface ModelCapabilitiesView { imageInput: boolean; pdfInput: boolean; source: "user" | "probed" | "inferred" }
+export type DeclaredModelCapabilities = Record<string, { imageInput?: boolean; pdfInput?: boolean }>
 /** One model a new Agent can use, as the main process projects VoxLoom's model list: an id, the label to show, and whether it is the default. Never an endpoint or a key. */
-export interface ModelChoiceView { id: string; label: string; isDefault: boolean; reasoning?: ModelReasoningView }
+export interface ModelChoiceView { id: string; label: string; isDefault: boolean; reasoning?: ModelReasoningView; capabilities?: ModelCapabilitiesView }
 /**
  * The models a new Agent can be given (`models.list`), or why this server cannot say. `listed` with no models: none was added yet.
  * `unsupported`: the server is older than the model list (Agent API capability `models`); a new Agent then gets the default model.
@@ -699,6 +726,7 @@ export interface ProviderView {
   apiKeyConfigured: boolean
   models: string[]
   sharedModels: string[]
+  modelCapabilities?: DeclaredModelCapabilities
 }
 
 export type ProvidersListOutcome =
@@ -706,6 +734,37 @@ export type ProvidersListOutcome =
   | { status: "unsupported"; reason: string }
 
 export type ProviderRotateKeyOutcome =
+  | { status: "awaiting_key"; changeId: string }
+  | { status: "busy"; changeId: string; message: string }
+
+export type ImagegenAdapterKind = "openai" | "bailian" | "gemini" | "qwen-image-chat"
+export type ImagegenQuality = "auto" | "fast" | "standard" | "high"
+
+export interface ImagegenDefaultView {
+  providerId: string
+  model: string
+}
+
+export interface ImagegenProviderView {
+  providerId: string
+  label: string
+  adapter: ImagegenAdapterKind
+  baseUrl?: string
+  apiKeyConfigured: boolean
+  models: string[]
+  defaultModel: string
+  defaults: {
+    size: string
+    quality: ImagegenQuality
+    watermark?: boolean
+  }
+}
+
+export type ImagegenProvidersListOutcome =
+  | { status: "ok"; revision: number; defaultImagegen: ImagegenDefaultView | null; providers: ImagegenProviderView[]; canManage: boolean }
+  | { status: "unsupported"; reason: string }
+
+export type ImagegenKeyOutcome =
   | { status: "awaiting_key"; changeId: string }
   | { status: "busy"; changeId: string; message: string }
 

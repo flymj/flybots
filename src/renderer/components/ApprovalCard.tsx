@@ -7,12 +7,14 @@ import { approvalStandingOffer, placementChoice } from "../state/changes.ts"
 import { PlacementButtons, PlacementLine, StandingScopeLine } from "./ChangeCard.tsx"
 
 interface Props {
-  /** Only the approvals are read: a group wait passes its own projection (no run id). */
-  run: Pick<RunViewModel, "approvals"> | null
+  /** Only the approvals (and optional run status to detect stale pre-fetch snapshots) are read: a group wait passes its own projection (no run id). */
+  run: (Pick<RunViewModel, "approvals"> & { status?: string }) | null
   busy: boolean
-  /** Fetches the run's current view (the list of pending approvals). Called once when the card appears. */
-  onNeedView(): void
+  /** Fetches the run's current view (the list of pending approvals). Called on mount and whenever `refreshKey` changes. */
+  onNeedView(): void | Promise<unknown>
   onDecide(approvalId: string, decision: ApprovalDecision, where?: PlaceChoice): Promise<{ consoleOnly: boolean }>
+  /** Increments when a new `waiting_approval` event arrives while the card is already mounted (e.g. parallel write-tier MCP calls). */
+  refreshKey?: number | undefined
   /** The proposing Agent's name, for "<Agent> asked to create this Agent on <machine>." */
   agentName?: string | undefined
   /** In the dock above the composer: one line and the buttons per approval, the rest behind "Details". */
@@ -68,11 +70,18 @@ function headline(item: ApprovalView): string {
   return item.effect ?? "An approval"
 }
 
-export function ApprovalCard({ run, busy, onNeedView, onDecide, compact = false, agentName, noStanding = false }: Props) {
+export function ApprovalCard({ run, busy, onNeedView, onDecide, refreshKey, compact = false, agentName, noStanding = false }: Props) {
   // Approvals an older server refused to take here (`confirmation_required`) need a newer VoxLoom (`voxloom update`).
   const [refused, setRefused] = useState<ReadonlySet<string>>(new Set())
-  useEffect(() => { onNeedView() }, [])
-  if (run === null) return <div className={compact ? "ask approval" : "card approval"}><p className="card-text">Loading the approval details…</p></div>
+  const [loading, setLoading] = useState(false)
+  useEffect(() => {
+    let alive = true
+    setLoading(true)
+    void Promise.resolve(onNeedView()).finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [refreshKey])
+  const stale = run !== null && run.approvals.length === 0 && (loading || (run.status !== undefined && run.status !== "waiting_for_approval"))
+  if (run === null || stale) return <div className={compact ? "ask approval" : "card approval"}><p className="card-text">Loading the approval details…</p></div>
   const decidable = run.approvals.filter((item) => !item.consoleOnly && !refused.has(item.approvalId))
   const consoleOnly = run.approvals.filter((item) => item.consoleOnly || refused.has(item.approvalId))
   const decide = async (approvalId: string, decision: ApprovalDecision, where?: PlaceChoice): Promise<void> => { if ((await onDecide(approvalId, decision, where)).consoleOnly) setRefused(new Set([...refused, approvalId])) }

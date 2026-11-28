@@ -17,12 +17,12 @@ const gate = { enabled: true, reason: null, canCancel: false }
 const draw = (props: Partial<Parameters<typeof Composer>[0]> = {}) => renderToStaticMarkup(createElement(Composer, { gate, agentName: "Builder", onSend: async () => true, onCancel: noop, notice: null, ...props }))
 
 describe("the conversation's composer", () => {
-  test("an engine that takes pictures gets an Attach button; one that does not gets a disabled button that says why, and no chips", () => {
-    expect(draw({ staging: staging() })).toContain('aria-label="Attach pictures"')
+  test("an engine that takes pictures or files gets an Attach button; one that does not gets a disabled button that says why, and no chips", () => {
+    expect(draw({ staging: staging() })).toContain('aria-label="Attach files or pictures"')
     const old = draw({ imagesReason: "This engine cannot take images in a conversation yet. Update VoxLoom (`voxloom update`) to attach images." })
-    expect(old).toMatch(/<button[^>]*aria-label="Attach pictures \(not available\)"[^>]*disabled/u)
+    expect(old).toMatch(/<button[^>]*aria-label="Attach files or pictures \(not available\)"[^>]*disabled/u)
     expect(old).toContain("cannot take images in a conversation")
-    expect(draw()).not.toContain("Attach pictures")
+    expect(draw()).not.toContain("Attach files or pictures")
   })
   test("staged pictures show their previews through the protocol with no private choice (that is a group's)", () => {
     const html = draw({ staging: staging({ staged: [picture(1), picture(2)] }) })

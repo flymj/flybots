@@ -41,7 +41,7 @@ export function useTurnActions(options: {
       dispatchChat({ type: "run", run: r.value })
       return true
     }),
-    loadApprovals: (turn) => { void fresh(turn) },
+    loadApprovals: (turn) => fresh(turn),
     decide: (turn, approvalId, decision, where) => withBusy(turn, async () => {
       const view = await fresh(turn)
       if (view === null || !view.ok || botId === null) return { consoleOnly: false }

@@ -9,7 +9,7 @@
 //  - a stream nobody listens to stops: when the last sink is gone, or when nobody attached within a grace period
 //    after `start()`;
 //  - the renderer is untrusted and may vanish: a sink whose `send` reports false is dropped, and the stream with it.
-import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem, RunImage, RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { AgentBackend, AgentRef, LoggedRunEvent, RunContextItem, RunFile, RunFileRef, RunImage, RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { runChannel } from "../shared/ipc.ts"
 import type { IpcError, RunStreamMessage, RunViewModel } from "../shared/model.ts"
 import { standingViewOf } from "../shared/model.ts"
@@ -52,6 +52,7 @@ class LiveStream {
   /** Null once the log outgrew its bound. */
   log: LoggedRunEvent[] | null = []
   ended: RunStreamMessage | null = null
+  rawEnded: RunView | null = null
   graceTimer: ReturnType<typeof setTimeout> | null = null
   cancelTimer: ReturnType<typeof setTimeout> | null = null
   constructor(readonly botId: string, readonly runId: string, readonly shared: boolean) {}
@@ -64,6 +65,8 @@ export class Runs {
   readonly #cancelGraceMs: number
   readonly #shared = new Map<string, LiveStream>()
   readonly #all = new Set<LiveStream>()
+  /** Optional per-window enrichment (e.g. minting window-scoped artifact handles on final run views). */
+  enrichForSink?: (sink: RunSink, botId: string, view: RunViewModel, raw: RunView) => RunViewModel
 
   constructor(registry: BackendRegistry, options: RunsOptions = {}) {
     this.#registry = registry
@@ -76,7 +79,7 @@ export class Runs {
   get open(): number { return this.#all.size }
 
   /** Starts a run and begins streaming it. Nothing is sent until a subscriber attaches. */
-  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[]; images?: RunImage[] }): Promise<RunViewModel> {
+  async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[]; images?: RunImage[]; files?: RunFile[]; fileRefs?: RunFileRef[] }): Promise<RunViewModel> {
     const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
     const stream = this.#open(botId, run.taskId, true)
     stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)
@@ -140,13 +143,20 @@ export class Runs {
     if (stream.ended === null) stream.sinks.add(sink)
   }
 
+  #messageFor(stream: LiveStream, sink: RunSink, message: RunStreamMessage): RunStreamMessage {
+    if (message.type === "end" && message.run !== null && stream.rawEnded !== null && this.enrichForSink !== undefined) {
+      return { ...message, run: this.enrichForSink(sink, stream.botId, message.run, stream.rawEnded) }
+    }
+    return message
+  }
+
   /** Sends what the stream has logged so far (and its end, if over). False when the sink is gone. */
   #replay(stream: LiveStream, sink: RunSink): boolean {
     const channel = runChannel(stream.runId)
     for (const event of stream.log ?? []) {
       if (!sink.send(channel, { type: "event", event })) { stream.sinks.delete(sink); this.#closeIfUnwatched(stream); return false }
     }
-    if (stream.ended !== null && !sink.send(channel, stream.ended)) return false
+    if (stream.ended !== null && !sink.send(channel, this.#messageFor(stream, sink, stream.ended))) return false
     return true
   }
 
@@ -156,7 +166,7 @@ export class Runs {
 
   #broadcast(stream: LiveStream, message: RunStreamMessage): void {
     const channel = runChannel(stream.runId)
-    for (const sink of [...stream.sinks]) if (!sink.send(channel, message)) stream.sinks.delete(sink)
+    for (const sink of [...stream.sinks]) if (!sink.send(channel, this.#messageFor(stream, sink, message))) stream.sinks.delete(sink)
     if (stream.sinks.size === 0 && stream.graceTimer === null && message.type === "event") this.#close(stream)
   }
 
@@ -171,7 +181,9 @@ export class Runs {
         this.#broadcast(stream, { type: "event", event: logged })
         if (stream.abort.signal.aborted) return
       }
-      end = { type: "end", run: await this.#finalView(stream), error: null }
+      const final = await this.#finalView(stream)
+      stream.rawEnded = final?.raw ?? null
+      end = { type: "end", run: final?.view ?? null, error: null }
     } catch (error) {
       if (stream.abort.signal.aborted) return // stopped on purpose: nobody is waiting for an end message
       end = { type: "end", run: null, error: toIpcError(error) satisfies IpcError }
@@ -182,8 +194,11 @@ export class Runs {
     this.#finish(stream)
   }
 
-  async #finalView(stream: LiveStream): Promise<RunViewModel | null> {
-    try { return await this.#view(stream.botId, await this.#registry.call(stream.botId, (backend: AgentBackend) => backend.getRun(stream.runId))) } catch { return null }
+  async #finalView(stream: LiveStream): Promise<{ view: RunViewModel; raw: RunView } | null> {
+    try {
+      const raw = await this.#registry.call(stream.botId, (backend: AgentBackend) => backend.getRun(stream.runId))
+      return { raw, view: await this.#view(stream.botId, raw) }
+    } catch { return null }
   }
 
   /** The run as the UI shows it: whether its host approvals can be decided here depends on what the server advertises. */

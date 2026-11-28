@@ -168,12 +168,13 @@ describe("staging", () => {
     now = ATTACH_LIMITS.stagedTtlMs + 1
     expect(service.list(owner, SCOPE)).toHaveLength(0)
   })
-  test("a scope that is not a group or a conversation is refused; a conversation takes pictures only", async () => {
+  test("a scope that is not a group or a conversation is refused; a conversation accepts both pictures and files", async () => {
     const t = setup()
     await expect(t.service.choose(t.owner, "../../etc")).rejects.toThrow("not a place files can be attached to")
     const r = await t.service.stagePaths(t.owner, "run:conv-12345678", [t.write("a.txt", "a"), t.write("p.png", png())])
-    expect(r.staged.map((s) => s.name)).toEqual(["p.png"])
-    expect(r.problems[0]).toContain("only pictures")
+    expect(r.staged.map((s) => s.name)).toEqual(["a.txt", "p.png"])
+    expect(r.staged.map((s) => s.kind)).toEqual(["file", "image"])
+    expect(r.problems).toEqual([])
   })
   test("the private flag is per file", async () => {
     const t = setup()

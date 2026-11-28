@@ -39,6 +39,7 @@ import type { RunSink, Runs } from "./runs.ts"
 import { withStanding } from "./runs.ts"
 import { discoverProviderModels } from "./local-models.ts"
 import { discoverStoredProvider, listProviders, removeProvider, ROTATE_PROVIDER_KEY_TOOL, rotateProviderKey, updateProvider } from "./provider-admin.ts"
+import { addImagegenProvider, listImagegenProviders, removeImagegenProvider, rotateImagegenProviderKey, setDefaultImagegen, updateImagegenProvider } from "./imagegen-admin.ts"
 import { ModelCatalog, setAgentEffort, setAgentModel, setDefaultModel } from "./model-catalog.ts"
 import { ADD_MODEL_TOOL, CONNECT_T_ONE_TOOL, type ModelSetup } from "./model-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
@@ -482,8 +483,14 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.conversationsRuns]: handler(CHANNELS.conversationsRuns, async ({ botId, conversationId }, { sink }) => {
       const features = await registry.features(botId)
       // The engine does not return the pictures of a run: what this app sent is named again (a preview while this window still holds it, else the name).
-      const withImages = (turn: ReturnType<typeof toTurnView>): ReturnType<typeof toTurnView> => { const images = deps.attachments?.recallRunImages(sink, turn.run.runId); return images === undefined ? turn : { ...turn, images } }
-      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: isA2a(botId) ? A2A_PAGE : 200 }))).runs.map((turn) => withImages(toTurnView(turn, features))) } catch (error) {
+      const enrichTurn = (raw: Awaited<ReturnType<AgentBackend["conversationRuns"]>>["runs"][number]): ReturnType<typeof toTurnView> => {
+        const projected = toTurnView(raw, features)
+        const images = deps.attachments?.recallRunImages(sink, projected.run.runId)
+        const artifacts = deps.attachments?.projectRunArtifacts(sink, botId, raw.run) ?? []
+        const run = artifacts.length === 0 ? projected.run : { ...projected.run, artifacts }
+        return { ...projected, run, ...(images === undefined ? {} : { images }) }
+      }
+      try { return (await registry.call(botId, (backend) => backend.conversationRuns(conversationId, { limit: isA2a(botId) ? A2A_PAGE : 200 }))).runs.map(enrichTurn) } catch (error) {
         // A conversation that has no run yet does not exist on the server; for the UI it is simply empty.
         if ((error as { code?: unknown } | null)?.code === "not_found") return []
         throw honest(error, "This bot cannot list the earlier runs of a conversation.")
@@ -520,19 +527,32 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const pictures = imageHandles === undefined ? null : await attach().prepareRunImages(sink, { botId, conversation: input.conversation, handles: imageHandles })
       let run: RunViewModel
       try {
-        run = await runs.start(botId, { ...input, ...(sent.length === 0 ? {} : { context: sent }), ...(pictures === null ? {} : { images: pictures.images }) })
+        run = await runs.start(botId, {
+          ...input,
+          ...(sent.length === 0 ? {} : { context: sent }),
+          ...(pictures === null || pictures.images.length === 0 ? {} : { images: pictures.images }),
+          ...(pictures === null || pictures.files.length === 0 ? {} : { files: pictures.files }),
+          ...(pictures === null || pictures.fileRefs.length === 0 ? {} : { fileRefs: pictures.fileRefs }),
+        })
       } catch (error) {
         if (pictures !== null && error instanceof AgentApiError && error.toolCode === "model_no_vision") throw new AgentApiError(error.code, NO_VISION, error.status, error.toolCode)
         throw error
       }
       pictures?.consume()
-      if (pictures !== null) deps.attachments?.rememberRunImages(run.runId, pictures.previews)
-      return { ...run, onboarding: attached, ...(pictures === null ? {} : { images: pictures.previews }) }
+      if (pictures !== null && pictures.previews.length > 0) deps.attachments?.rememberRunImages(run.runId, pictures.previews)
+      return {
+        ...run,
+        onboarding: attached,
+        ...(pictures === null || pictures.previews.length === 0 ? {} : { images: pictures.previews }),
+        ...(pictures === null || pictures.sentFiles.length === 0 ? {} : { files: pictures.sentFiles }),
+      }
     }),
     [CHANNELS.runsAttach]: handler(CHANNELS.runsAttach, async ({ botId, runId }, { sink }) => { runs.attach(botId, runId, sink); return null }),
-    [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }) => {
+    [CHANNELS.runsGet]: handler(CHANNELS.runsGet, async ({ botId, runId }, { sink }) => {
       const run = await registry.call(botId, (backend) => backend.getRun(runId))
-      return withStanding(toRunView(run, await registry.features(botId)), run)
+      const view = withStanding(toRunView(run, await registry.features(botId)), run)
+      const artifacts = deps.attachments?.projectRunArtifacts(sink, botId, run) ?? []
+      return artifacts.length === 0 ? view : { ...view, artifacts }
     }),
     [CHANNELS.runsReply]: handler(CHANNELS.runsReply, async ({ botId, runId, expectedRevision, message }) => {
       const run = await registry.call(botId, (backend) => backend.reply(runId, { expectedRevision, message }))
@@ -782,6 +802,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.providersUpdate]: handler(CHANNELS.providersUpdate, (input) => updateProvider(registry, deps.models, input)),
     [CHANNELS.providersRotateKey]: handler(CHANNELS.providersRotateKey, ({ botId, providerId, revision }) => rotateProviderKey(registry, deps.secure, botId, providerId, revision)),
     [CHANNELS.providersRemove]: handler(CHANNELS.providersRemove, ({ botId, providerId, revision }) => removeProvider(registry, deps.models, botId, providerId, revision)),
+    [CHANNELS.imagegenList]: handler(CHANNELS.imagegenList, ({ botId }) => listImagegenProviders(registry, botId)),
+    [CHANNELS.imagegenAdd]: handler(CHANNELS.imagegenAdd, (input) => addImagegenProvider(registry, deps.secure, input)),
+    [CHANNELS.imagegenUpdate]: handler(CHANNELS.imagegenUpdate, (input) => updateImagegenProvider(registry, input)),
+    [CHANNELS.imagegenRotateKey]: handler(CHANNELS.imagegenRotateKey, ({ botId, providerId, revision }) => rotateImagegenProviderKey(registry, deps.secure, botId, providerId, revision)),
+    [CHANNELS.imagegenRemove]: handler(CHANNELS.imagegenRemove, ({ botId, providerId, revision }) => removeImagegenProvider(registry, botId, providerId, revision)),
+    [CHANNELS.imagegenSetDefault]: handler(CHANNELS.imagegenSetDefault, ({ botId, providerId, model }) => setDefaultImagegen(registry, botId, providerId, model)),
     [CHANNELS.schedulesList]: handler(CHANNELS.schedulesList, async ({ botId, agentId }) => {
       if (isA2a(botId)) return { status: "unsupported", reason: "Routines are only available for VoxLoom bots." }
       try {

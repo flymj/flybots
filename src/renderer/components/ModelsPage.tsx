@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
 import { MODEL_LOADING_DETAIL, MODEL_LOADING_TEXT, modelsLoading } from "../state/models-loading.ts"
-import type { AppStatus, BotView, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
+import type { AppStatus, BotView, DeclaredModelCapabilities, ImagegenDefaultView, ImagegenProviderView, ImagegenQuality, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" } as const
 
@@ -16,12 +16,13 @@ interface Props {
   status: AppStatus | null
   refreshKey?: number
   onAddModel?: (() => void) | undefined
+  onAddImagegen?: (() => void) | undefined
   onConnectTOne?: (() => void) | undefined
   onModelChanged(): void
 }
 
 /** Models configuration page for the selected VoxLoom bot: list models, set default, add provider, connect T-One, or use local models. */
-export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectTOne, onModelChanged }: Props) {
+export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImagegen, onConnectTOne, onModelChanged }: Props) {
   const [models, setModels] = useState<ModelChoiceView[] | null>(null)
   const [unsupported, setUnsupported] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -41,6 +42,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     baseUrl: string
     apiFormat: ProviderView["apiFormat"]
     models: string[]
+    modelCapabilities: DeclaredModelCapabilities
     discovered: ProviderDiscoveryOutcome | null
     manual: string
   } | null>(null)
@@ -48,15 +50,34 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
   const [executorLoading, setExecutorLoading] = useState(false)
   const [providerBusyId, setProviderBusyId] = useState<string | null>(null)
 
+  const [imagegenProviders, setImagegenProviders] = useState<ImagegenProviderView[] | null>(null)
+  const [imagegenDefault, setImagegenDefault] = useState<ImagegenDefaultView | null>(null)
+  const [imagegenRevision, setImagegenRevision] = useState<number | undefined>(undefined)
+  const [imagegenCanManage, setImagegenCanManage] = useState(false)
+  const [imagegenUnsupported, setImagegenUnsupported] = useState<string | null>(null)
+  const [imagegenBusyId, setImagegenBusyId] = useState<string | null>(null)
+  const [confirmDeleteImagegenId, setConfirmDeleteImagegenId] = useState<string | null>(null)
+  const [editingImagegen, setEditingImagegen] = useState<{
+    providerId: string
+    label: string
+    baseUrl: string
+    models: string[]
+    defaultModel: string
+    size: string
+    quality: ImagegenQuality
+    manual: string
+  } | null>(null)
+
   const botId = bot?.kind === "voxloom" ? bot.id : null
   const canDiscoverLocal = bot?.id === "voxloom" && status?.sidecar.state === "running" && status.sidecar.bundled !== undefined
 
   const refresh = useCallback(async (): Promise<ModelChoiceView[] | null> => {
     if (botId === null) return null
     setError(null)
-    const [mRes, pRes] = await Promise.all([
+    const [mRes, pRes, igRes] = await Promise.all([
       window.flybots.listModels(botId),
       window.flybots.listProviders(botId),
+      typeof window.flybots.listImagegenProviders === "function" ? window.flybots.listImagegenProviders(botId) : Promise.resolve(null),
     ])
     let listedModels: ModelChoiceView[] | null = null
     if (!mRes.ok) { setError(`${mRes.error.message} (${mRes.error.code})`); return null }
@@ -70,6 +91,24 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     } else {
       setProviders(null)
       setProvidersUnsupported(`${pRes.error.message} (${pRes.error.code})`)
+    }
+
+    if (igRes !== null) {
+      if (igRes.ok) {
+        if (igRes.value.status === "unsupported") {
+          setImagegenUnsupported(igRes.value.reason)
+          setImagegenProviders(null)
+        } else {
+          setImagegenUnsupported(null)
+          setImagegenProviders(igRes.value.providers)
+          setImagegenDefault(igRes.value.defaultImagegen)
+          setImagegenRevision(igRes.value.revision)
+          setImagegenCanManage(igRes.value.canManage)
+        }
+      } else {
+        setImagegenProviders(null)
+        setImagegenUnsupported(`${igRes.error.message} (${igRes.error.code})`)
+      }
     }
     return listedModels
   }, [botId])
@@ -118,6 +157,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       baseUrl: p.baseUrl,
       apiFormat: p.apiFormat,
       models: [...p.models],
+      modelCapabilities: p.modelCapabilities ? structuredClone(p.modelCapabilities) : {},
       discovered: null,
       manual: "",
     })
@@ -138,6 +178,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       baseUrl: prev?.providerId === p.providerId ? prev.baseUrl : p.baseUrl,
       apiFormat: prev?.providerId === p.providerId ? prev.apiFormat : p.apiFormat,
       models: prev?.providerId === p.providerId ? prev.models : [...p.models],
+      modelCapabilities: prev?.providerId === p.providerId ? prev.modelCapabilities : (p.modelCapabilities ? structuredClone(p.modelCapabilities) : {}),
       discovered: r.value,
       manual: prev?.providerId === p.providerId ? prev.manual : "",
     }))
@@ -146,6 +187,16 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
   const saveProvider = async (): Promise<void> => {
     if (botId === null || editing === null || editing.models.length === 0) return
     setProviderBusyId(editing.providerId); setError(null); setNotice(null)
+    const filteredCaps: DeclaredModelCapabilities = {}
+    for (const modelId of editing.models) {
+      const cap = editing.modelCapabilities[modelId]
+      if (cap && (cap.imageInput !== undefined || cap.pdfInput !== undefined)) {
+        filteredCaps[modelId] = {
+          ...(cap.imageInput === undefined ? {} : { imageInput: cap.imageInput }),
+          ...(cap.pdfInput === undefined ? {} : { pdfInput: cap.pdfInput }),
+        }
+      }
+    }
     const r = await window.flybots.updateProvider({
       botId,
       providerId: editing.providerId,
@@ -154,6 +205,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
       apiFormat: editing.apiFormat,
       models: editing.models,
       sharedModels: editing.models,
+      modelCapabilities: filteredCaps,
       ...(providersRevision === undefined ? {} : { revision: providersRevision }),
     })
     setProviderBusyId(null)
@@ -190,6 +242,81 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
     setNotice(`Deleted provider “${providerId}”.`)
     await refresh()
     onModelChanged()
+  }
+
+  const startEditImagegen = (p: ImagegenProviderView): void => {
+    setConfirmDeleteImagegenId(null)
+    setEditingImagegen({
+      providerId: p.providerId,
+      label: p.label,
+      baseUrl: p.baseUrl ?? "",
+      models: [...p.models],
+      defaultModel: p.defaultModel,
+      size: p.defaults.size,
+      quality: p.defaults.quality,
+      manual: "",
+    })
+  }
+
+  const saveImagegenProvider = async (): Promise<void> => {
+    if (botId === null || editingImagegen === null || editingImagegen.models.length === 0) return
+    setImagegenBusyId(editingImagegen.providerId); setError(null); setNotice(null)
+    const r = await window.flybots.updateImagegenProvider({
+      botId,
+      providerId: editingImagegen.providerId,
+      label: editingImagegen.label.trim() || editingImagegen.providerId,
+      ...(editingImagegen.baseUrl.trim() === "" ? {} : { baseUrl: editingImagegen.baseUrl.trim() }),
+      models: editingImagegen.models,
+      defaultModel: editingImagegen.models.includes(editingImagegen.defaultModel) ? editingImagegen.defaultModel : editingImagegen.models[0]!,
+      size: editingImagegen.size,
+      quality: editingImagegen.quality,
+      ...(imagegenRevision === undefined ? {} : { revision: imagegenRevision }),
+    })
+    setImagegenBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "unsupported") { setError(r.value.reason); return }
+    setImagegenProviders(r.value.providers)
+    setImagegenDefault(r.value.defaultImagegen)
+    setImagegenRevision(r.value.revision)
+    setEditingImagegen(null)
+    setNotice("生图提供方配置已更新，立即生效。")
+  }
+
+  const rotateImagegenKey = async (p: ImagegenProviderView): Promise<void> => {
+    if (botId === null) return
+    setImagegenBusyId(p.providerId); setError(null); setNotice(null)
+    const r = await window.flybots.rotateImagegenProviderKey(botId, p.providerId, imagegenRevision)
+    setImagegenBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "busy") { setError(r.value.message); return }
+    setNotice(`请在弹出的安全窗口中为「${p.label}」输入新的 API 密钥。`)
+  }
+
+  const makeDefaultImagegen = async (p: ImagegenProviderView): Promise<void> => {
+    if (botId === null) return
+    setImagegenBusyId(p.providerId); setError(null); setNotice(null)
+    const r = await window.flybots.setDefaultImagegen(botId, p.providerId, p.defaultModel)
+    setImagegenBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "unsupported") { setError(r.value.reason); return }
+    setImagegenProviders(r.value.providers)
+    setImagegenDefault(r.value.defaultImagegen)
+    setImagegenRevision(r.value.revision)
+    setNotice(`已将默认生图设为 ${p.label} (${p.defaultModel})。`)
+  }
+
+  const deleteImagegenProvider = async (providerId: string): Promise<void> => {
+    if (botId === null) return
+    setImagegenBusyId(providerId); setConfirmDeleteImagegenId(null); setError(null); setNotice(null)
+    const r = await window.flybots.removeImagegenProvider(botId, providerId, imagegenRevision)
+    setImagegenBusyId(null)
+    if (!r.ok) { setError(`${r.error.message} (${r.error.code})`); return }
+    if (r.value.status === "unsupported") { setError(r.value.reason); return }
+    setImagegenProviders(r.value.providers)
+    setImagegenDefault(r.value.defaultImagegen)
+    setImagegenRevision(r.value.revision)
+    if (editingImagegen?.providerId === providerId) setEditingImagegen(null)
+    setNotice(`已删除生图提供方 “${providerId}”。`)
   }
 
   if (bot === null || bot.kind !== "voxloom") {
@@ -233,6 +360,8 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
                 <p className="card-title">
                   {model.label}
                   {model.isDefault && <span className="chip">Default</span>}
+                  {model.capabilities?.imageInput && <span className="chip">Vision</span>}
+                  {model.capabilities?.pdfInput && <span className="chip">PDF</span>}
                 </p>
                 <p className="muted">{model.id}</p>
                 {!model.isDefault && (
@@ -336,9 +465,172 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onConnectT
                             )
                           })}
                         </div>
+                        {editing.models.length > 0 && (
+                          <div className="field">
+                            <span>Multimodal capabilities (optional overrides)</span>
+                            <span className="muted">Leave on Auto to use automatic detection, or force Vision / native PDF input On or Off per model.</span>
+                            {editing.models.map((id) => {
+                              const cap = editing.modelCapabilities[id] ?? {}
+                              const visionVal = cap.imageInput === true ? "on" : cap.imageInput === false ? "off" : "auto"
+                              const pdfVal = cap.pdfInput === true ? "on" : cap.pdfInput === false ? "off" : "auto"
+                              const setCap = (field: "imageInput" | "pdfInput", mode: string) => {
+                                const nextCaps: DeclaredModelCapabilities = { ...editing.modelCapabilities }
+                                const nextEntry = { ...(nextCaps[id] ?? {}) }
+                                if (mode === "on") nextEntry[field] = true
+                                else if (mode === "off") nextEntry[field] = false
+                                else delete nextEntry[field]
+                                if (nextEntry.imageInput === undefined && nextEntry.pdfInput === undefined) delete nextCaps[id]
+                                else nextCaps[id] = nextEntry
+                                setEditing({ ...editing, modelCapabilities: nextCaps })
+                              }
+                              return (
+                                <div key={id} className="choices" style={{ alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                                  <span className="muted" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{id}</span>
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    <span className="muted">Vision</span>
+                                    <select aria-label={`${id} vision`} value={visionVal} disabled={busy} onChange={(e) => setCap("imageInput", e.target.value)}>
+                                      <option value="auto">Auto</option>
+                                      <option value="on">On</option>
+                                      <option value="off">Off</option>
+                                    </select>
+                                  </label>
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    <span className="muted">PDF</span>
+                                    <select aria-label={`${id} pdf`} value={pdfVal} disabled={busy} onChange={(e) => setCap("pdfInput", e.target.value)}>
+                                      <option value="auto">Auto</option>
+                                      <option value="on">On</option>
+                                      <option value="off">Off</option>
+                                    </select>
+                                  </label>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
                         <div className="choices">
                           <button type="button" className="primary" disabled={busy || editing.models.length === 0 || editing.baseUrl.trim() === ""} onClick={() => { void saveProvider() }}>
                             {busy ? "Saving…" : "Save provider"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {imagegenUnsupported !== null && <p className="note" role="status">{imagegenUnsupported}</p>}
+      {imagegenProviders !== null && imagegenUnsupported === null && (
+        <section className="card" aria-label="Image generation">
+          <p className="card-title">图像生成 / Image generation ({imagegenProviders.length})</p>
+          <p className="muted">配置 OpenAI、阿里云百炼（Bailian）或 Google Gemini / Imagen 生图服务后，Agent 即可在对话中直接生图并内联展示，无需重启。</p>
+          {imagegenCanManage && onAddImagegen !== undefined && (
+            <div className="choices">
+              <button type="button" className="primary" onClick={onAddImagegen}>添加生图提供方…</button>
+            </div>
+          )}
+          {imagegenProviders.length === 0 && (
+            <p className="muted">尚未配置生图模型。点击上方「添加生图提供方…」即可配置。</p>
+          )}
+          {imagegenProviders.length > 0 && (
+            <ul className="bot-list">
+              {imagegenProviders.map((p) => {
+                const isDefault = imagegenDefault?.providerId === p.providerId
+                const isEditing = editingImagegen?.providerId === p.providerId
+                const busy = imagegenBusyId === p.providerId
+                return (
+                  <li className="card" key={p.providerId}>
+                    <p className="card-title">
+                      {p.label} <span className="chip">{p.adapter}</span>
+                      {p.apiKeyConfigured && <span className="chip">Key saved</span>}
+                      {isDefault && <span className="chip">Default</span>}
+                    </p>
+                    <p className="muted">{p.providerId}{p.baseUrl ? ` · ${p.baseUrl}` : ""}</p>
+                    <p className="muted">默认模型：{p.defaultModel} · 尺寸：{p.defaults.size} · 画质：{p.defaults.quality}</p>
+                    <p className="muted">可用模型 ({p.models.length})：{p.models.join(", ")}</p>
+                    {imagegenCanManage && (
+                      <div className="choices">
+                        {!isDefault && (
+                          <button type="button" disabled={busy} onClick={() => { void makeDefaultImagegen(p) }}>
+                            设为默认
+                          </button>
+                        )}
+                        <button type="button" disabled={busy} onClick={() => { if (isEditing) setEditingImagegen(null); else startEditImagegen(p) }}>
+                          {isEditing ? "收起编辑" : "编辑配置"}
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => { void rotateImagegenKey(p) }}>
+                          更新 API 密钥…
+                        </button>
+                        {confirmDeleteImagegenId === p.providerId ? (
+                          <>
+                            <button type="button" className="danger" disabled={busy} onClick={() => { void deleteImagegenProvider(p.providerId) }}>确认删除</button>
+                            <button type="button" disabled={busy} onClick={() => setConfirmDeleteImagegenId(null)}>取消</button>
+                          </>
+                        ) : (
+                          <button type="button" className="quiet" disabled={busy} onClick={() => setConfirmDeleteImagegenId(p.providerId)}>删除</button>
+                        )}
+                      </div>
+                    )}
+                    {isEditing && editingImagegen !== null && (
+                      <div className="form" style={{ marginTop: "10px" }}>
+                        <label className="field">
+                          <span>显示名称</span>
+                          <input type="text" value={editingImagegen.label} disabled={busy} onChange={(e) => setEditingImagegen({ ...editingImagegen, label: e.target.value })} />
+                        </label>
+                        <label className="field">
+                          <span>Base URL</span>
+                          <input type="text" value={editingImagegen.baseUrl} disabled={busy} spellCheck={false} onChange={(e) => setEditingImagegen({ ...editingImagegen, baseUrl: e.target.value })} />
+                        </label>
+                        <div className="field">
+                          <span>添加生图模型 ID</span>
+                          <div className="choices">
+                            <input type="text" value={editingImagegen.manual} disabled={busy} placeholder="如 gpt-image-1 / qwen-image-3.0-pro / gemini-2.5-flash-image" onChange={(e) => setEditingImagegen({ ...editingImagegen, manual: e.target.value })} />
+                            <button type="button" disabled={busy || editingImagegen.manual.trim() === ""} onClick={() => {
+                              const merged = withManualModel(editingImagegen.models, editingImagegen.manual)
+                              setEditingImagegen({ ...editingImagegen, ...merged })
+                            }}>添加</button>
+                          </div>
+                        </div>
+                        <div className="choices">
+                          {editingImagegen.models.map((id) => (
+                            <label key={id} className="toggle">
+                              <input type="checkbox" checked={true} disabled={busy || editingImagegen.models.length <= 1} onChange={() => {
+                                const next = editingImagegen.models.filter((m) => m !== id)
+                                setEditingImagegen({ ...editingImagegen, models: next, defaultModel: next.includes(editingImagegen.defaultModel) ? editingImagegen.defaultModel : (next[0] ?? "") })
+                              }} />
+                              <span>{id}</span>
+                            </label>
+                          ))}
+                        </div>
+                        <label className="field">
+                          <span>默认模型</span>
+                          <select value={editingImagegen.defaultModel} disabled={busy} onChange={(e) => setEditingImagegen({ ...editingImagegen, defaultModel: e.target.value })}>
+                            {editingImagegen.models.map((id) => <option key={id} value={id}>{id}</option>)}
+                          </select>
+                        </label>
+                        <div className="choices">
+                          <label className="field" style={{ flex: 1 }}>
+                            <span>默认尺寸</span>
+                            <select value={editingImagegen.size} disabled={busy} onChange={(e) => setEditingImagegen({ ...editingImagegen, size: e.target.value })}>
+                              {["1024x1024", "16:9", "9:16", "4:3", "3:4", "2K", "auto"].map((s) => <option key={s} value={s}>{s}</option>)}
+                            </select>
+                          </label>
+                          <label className="field" style={{ flex: 1 }}>
+                            <span>默认画质</span>
+                            <select value={editingImagegen.quality} disabled={busy} onChange={(e) => setEditingImagegen({ ...editingImagegen, quality: e.target.value as ImagegenQuality })}>
+                              <option value="standard">standard</option>
+                              <option value="high">high</option>
+                              <option value="fast">fast</option>
+                              <option value="auto">auto</option>
+                            </select>
+                          </label>
+                        </div>
+                        <div className="choices">
+                          <button type="button" className="primary" disabled={busy || editingImagegen.models.length === 0} onClick={() => { void saveImagegenProvider() }}>
+                            {busy ? "保存中…" : "保存配置"}
                           </button>
                         </div>
                       </div>

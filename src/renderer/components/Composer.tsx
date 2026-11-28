@@ -54,10 +54,10 @@ export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissN
       )}
       {staging !== undefined && <StagedChips staged={staging.staged} progress={staging.progress} locked={sending} onRemove={staging.remove} />}
       <div className="composer-row">
-        {staging === undefined && imagesReason !== null && <button type="button" className="attach-button" aria-label="Attach pictures (not available)" title={imagesReason} disabled>
+        {staging === undefined && imagesReason !== null && <button type="button" className="attach-button" aria-label="Attach files or pictures (not available)" title={imagesReason} disabled>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 4.5 5.2 9.8a1.6 1.6 0 0 0 2.3 2.3l5.6-5.6a3 3 0 0 0-4.2-4.2L3.4 8a4.4 4.4 0 0 0 6.2 6.2l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
         </button>}
-        {staging !== undefined && <button type="button" className="attach-button" aria-label="Attach pictures" title="Attach pictures (or drop them here, or paste one)" disabled={!enabled || sending || staging.busy} onClick={() => void staging.choose()}>
+        {staging !== undefined && <button type="button" className="attach-button" aria-label="Attach files or pictures" title="Attach files or pictures (PDF, documents, PNG/JPEG/WebP/GIF — or drop them here, or paste one)" disabled={!enabled || sending || staging.busy} onClick={() => void staging.choose()}>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10.5 4.5 5.2 9.8a1.6 1.6 0 0 0 2.3 2.3l5.6-5.6a3 3 0 0 0-4.2-4.2L3.4 8a4.4 4.4 0 0 0 6.2 6.2l4-4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
         </button>}
         <textarea ref={textareaRef} rows={2} value={text} disabled={!enabled} aria-label="Message" maxLength={64000}

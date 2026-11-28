@@ -1,7 +1,8 @@
 import { QUIET_WORDS, useQuiet } from "../hooks/use-quiet.ts"
-import { Picture } from "./Attachments.tsx"
-import { useEffect, useMemo, useRef, type ReactNode } from "react"
-import type { AppStatus, AgentExchangeView, ApprovalDecision, RunImageView } from "../../shared/model.ts"
+import { FileChip, Lightbox, Picture, PictureGrid, type FileActions } from "./Attachments.tsx"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { AppStatus, AgentExchangeView, ApprovalDecision, RunArtifactView, RunFileView, RunImageView } from "../../shared/model.ts"
+import { formatBytes, type GroupAttachmentView } from "../../shared/attachments.ts"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import type { DisplayBlock } from "../state/answer-stream.ts"
 import { isTerminalTurn, visibleTurns, type ChatState, type Turn } from "../state/chat.ts"
@@ -21,7 +22,7 @@ import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-group
 
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
-  loadApprovals(turn: Turn): void
+  loadApprovals(turn: Turn): void | Promise<unknown>
   decide(turn: Turn, approvalId: string, decision: ApprovalDecision, where?: PlaceChoice): Promise<{ consoleOnly: boolean }>
   reload(): void
   openInFlybots(): void
@@ -45,7 +46,7 @@ export interface StepsUi { onWant(turn: Turn): void }
  */
 export type AsksPlacement = "inline" | "docked"
 
-interface Props { chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[] }
+interface Props { chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined }
 
 function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
@@ -55,24 +56,75 @@ function ExchangeLine({ note }: { note: ExchangeNote }) {
   return <p className="agent-exchange"><span>{note.text}</span><AgentAvatar icon={builtinAgentIcon(undefined, note.peerRef)} /><span>{note.peerName}</span>{note.status !== undefined && <span className="exchange-status">{note.status}</span>}</p>
 }
 
+const artifactToAttachment = (artifact: RunArtifactView): GroupAttachmentView => ({
+  handle: artifact.handle,
+  kind: artifact.kind === "file" ? "file" : "image",
+  name: artifact.name,
+  mediaType: artifact.mediaType,
+  size: artifact.sizeBytes,
+  typeWords: artifact.typeWords,
+})
+
 /** One part of an Agent message: the answer in its bubble, a progress note as a quiet line, earlier notes folded to one line. */
-function GroupPart({ part }: { part: GroupItem }) {
-  if (part.kind === "answer") return <div className={`bubble agent${part.block.streaming ? " streaming" : ""}`}><Markdown text={part.block.text} /></div>
-  if (part.kind === "note") return <div className="agent-note"><Markdown text={part.block.text} /></div>
+function GroupPart({ part, artifacts, onViewArtifact }: { part: GroupItem; artifacts?: readonly RunArtifactView[] | undefined; onViewArtifact?: ((artifact: RunArtifactView) => void) | undefined }) {
+  if (part.kind === "answer") return <div className={`bubble agent${part.block.streaming ? " streaming" : ""}`}><Markdown text={part.block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>
+  if (part.kind === "note") return <div className="agent-note"><Markdown text={part.block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>
   return (
     <details className="agent-notes">
       <summary>{foldSummary(part.notes.length)}</summary>
-      {part.notes.map((note) => <div className="agent-note" key={note.key}><Markdown text={note.text} /></div>)}
+      {part.notes.map((note) => <div className="agent-note" key={note.key}><Markdown text={note.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>)}
     </details>
   )
 }
 
+/** Artifacts published by an Agent turn: images & safe SVG previews in a grid/lightbox, other files as Save/Open chips. */
+export function TurnArtifacts({ artifacts, fileActions }: { artifacts: readonly RunArtifactView[]; fileActions: FileActions }) {
+  if (artifacts.length === 0) return null
+  const visual = artifacts.filter((item) => item.kind === "image" || item.kind === "svg").map(artifactToAttachment)
+  const files = artifacts.filter((item) => item.kind === "file").map(artifactToAttachment)
+  return (
+    <div className="attachments turn-artifacts">
+      {visual.length > 0 && <PictureGrid pictures={visual} onView={fileActions.view} />}
+      {files.map((file) => <FileChip key={file.handle} file={file} actions={fileActions} mayRemove={false} />)}
+    </div>
+  )
+}
+
+const UNCONFIGURED_IMAGEGEN_RE = /imagegen_unconfigured|尚未配置生图|未配置生图|未配置图像生成|Image generation is not configured/i
+
+function needsImagegenConfig(turn: Turn, blocks: readonly DisplayBlock[]): boolean {
+  if (Object.values(turn.activity.runs).some((run) => run.items.some((item) => item.kind === "tool" && (item.name === "imagegen.generate" || item.name === "image.generate") && (item.errorCode === "imagegen_unconfigured" || (item.output !== undefined && item.output.includes("imagegen_unconfigured")))))) {
+    return true
+  }
+  if ((turn.run?.artifacts?.length ?? 0) > 0) return false
+  return blocks.some((block) => block.kind === "answer" && UNCONFIGURED_IMAGEGEN_RE.test(block.text))
+}
+
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges }: Props) {
+export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen }: Props) {
   const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  const [lightbox, setLightbox] = useState<GroupAttachmentView | null>(null)
+  const [artifactBusy, setArtifactBusy] = useState<ReadonlySet<string>>(() => new Set())
+  const [artifactNotice, setArtifactNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const runArtifactAction = async (handle: string, fn: () => Promise<{ ok: boolean; text: string | null }>): Promise<void> => {
+    setArtifactBusy((prev) => new Set(prev).add(handle))
+    try {
+      const outcome = await fn()
+      if (outcome.text !== null) setArtifactNotice({ ok: outcome.ok, text: outcome.text })
+    } finally {
+      setArtifactBusy((prev) => { const next = new Set(prev); next.delete(handle); return next })
+    }
+  }
+  const fileActions: FileActions = useMemo(() => ({
+    view: (attachment) => setLightbox(attachment),
+    save: (handle) => { void runArtifactAction(handle, async () => { const r = await window.flybots.saveAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "saved" ? `Saved ${r.value.name}.` : null } : { ok: false, text: r.error.message } }) },
+    open: (handle) => { void runArtifactAction(handle, async () => { const r = await window.flybots.openAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "opened" ? `Opened ${r.value.name}.` : null } : { ok: false, text: r.error.message } }) },
+    remove: () => undefined,
+    busy: artifactBusy,
+  }), [artifactBusy])
   // Follow the stream only while the reader is at the bottom; scrolling up to read stops the following.
   useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [chat, exchanges])
   const notes = useMemo(() => exchangeNotes(exchanges), [exchanges])
@@ -80,17 +132,20 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
   const firstAt = turns[0]?.run?.createdAt ?? Infinity
   return (
     <div className={compact ? "chat chat-compact" : "chat"} ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
+      {artifactNotice !== null && <p className={artifactNotice.ok ? "note" : "note warn"} role="status">{artifactNotice.text} <button type="button" className="quiet" onClick={() => setArtifactNotice(null)}>Dismiss</button></p>}
       {turns.length === 0 && notes.length === 0 && !compact && <p className="empty">{agentName === null ? "Pick an Agent." : `Ask ${agentName} anything.`}</p>}
       {notes.filter(note => note.at < firstAt).map(note => <ExchangeLine key={note.key} note={note} />)}
       {turns.flatMap((turn, index) => chatReplies(turn).map((reply, i, replies) => {
         const next = replies[i + 1]
         const until = next?.at ?? turns[index + 1]?.run?.createdAt ?? Infinity
         const showUserBubble = reply.input !== "" && !(i === 0 && turn.origin === "routine")
+        const attachedFiles = turn.files ?? turn.run?.files
         return <article className="turn" key={`${turn.key}/${reply.key}`} data-origin={turn.origin}>
-          {i === 0 && turn.origin !== "routine" && turn.images !== undefined && <TurnImages images={turn.images} />}
+          {i === 0 && turn.origin !== "routine" && turn.images !== undefined && turn.images.length > 0 && <TurnImages images={turn.images} />}
+          {i === 0 && turn.origin !== "routine" && attachedFiles !== undefined && attachedFiles.length > 0 && <TurnFiles files={attachedFiles} />}
           {showUserBubble && <div className="bubble user">{reply.input}</div>}
           <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
-            blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} />
+            blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
             if (needsAnswer(cardKind(entry.change, now))) {
@@ -103,6 +158,7 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
           })}
         </article>
       }))}
+      {lightbox !== null && <Lightbox picture={lightbox} onClose={() => setLightbox(null)} onSave={(handle) => fileActions.save(handle)} />}
       <div ref={end} />
     </div>
   )
@@ -120,8 +176,11 @@ interface TurnControlsProps {
   steps: StepsUi | undefined
 }
 
-function TurnBody({ notices, blocks, interrupted, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean }) {
+function TurnBody({ notices, blocks, interrupted, fileActions, onConfigureImagegen, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined }) {
   const { turn, agentName, agentIcon } = controls
+  const artifacts = !interrupted ? turn.run?.artifacts : undefined
+  const onViewArtifact = (artifact: RunArtifactView) => fileActions.view(artifactToAttachment(artifact))
+  const showImagegenSetup = !interrupted && onConfigureImagegen !== undefined && isTerminalTurn(turn.status) && needsImagegenConfig(turn, blocks)
   const timeline = groupTimeline(timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status), interrupted)
   const showPhase = !interrupted && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
   // A working run that sends nothing for a minute says so (presentation only; Stop is the composer's).
@@ -135,10 +194,23 @@ function TurnBody({ notices, blocks, interrupted, ...controls }: TurnControlsPro
       {timeline.map((item, index) => item.kind === "exchange"
         ? <ExchangeLine key={item.key} note={item} />
         : <AgentMessage key={item.key} icon={agentIcon} name={agentName}>
-          {item.items.map((part) => <GroupPart key={part.kind === "fold" ? part.key : part.block.key} part={part} />)}
+          {item.items.map((part) => <GroupPart key={part.kind === "fold" ? part.key : part.block.key} part={part} artifacts={artifacts} onViewArtifact={onViewArtifact} />)}
           {phaseJoins && index === timeline.length - 1 && phase}
         </AgentMessage>)}
       {phase !== null && !phaseJoins && <AgentMessage icon={agentIcon} name={agentName}>{phase}</AgentMessage>}
+      {artifacts !== undefined && artifacts.length > 0 && (
+        <AgentMessage icon={agentIcon} name={agentName}>
+          <TurnArtifacts artifacts={artifacts} fileActions={fileActions} />
+        </AgentMessage>
+      )}
+      {showImagegenSetup && (
+        <div className="card" role="region" aria-label="Configure image generation">
+          <p className="card-text">尚未配置生图模型。支持 OpenAI、阿里云百炼（Bailian）与 Google Gemini / Imagen，配置后即可直接生图。</p>
+          <div className="choices">
+            <button type="button" className="primary" onClick={onConfigureImagegen}>配置生图模型…</button>
+          </div>
+        </div>
+      )}
       {!interrupted && <TurnControls {...controls} />}
     </div>
   )
@@ -167,7 +239,7 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
         <p className="ask-pointer" role="status"><span className="ask-pointer-dot" aria-hidden="true" />{agentName} is waiting for your approval below.</p>
       )}
       {turn.status === "waiting_approval" && approvals === "decide" && asks === "inline" && (
-        <ApprovalCard run={turn.run} busy={busy}
+        <ApprovalCard run={turn.run} busy={busy} refreshKey={turn.approvalSignal}
           onNeedView={() => actions.loadApprovals(turn)} onDecide={(id, decision, where) => actions.decide(turn, id, decision, where)} agentName={agentName ?? undefined} />
       )}
       {/* What an approve_always decision did beyond this one approval (design D5): said plainly, with the way out. */}
@@ -202,6 +274,21 @@ export function TurnImages({ images }: { images: readonly RunImageView[] }) {
           : <span key={index} className="turn-image" title={image.name}><Picture handle={image.previewHandle} name={image.name} /></span>)}
       </div>
       {lost && <p className="muted turn-images-note">Flybots keeps the pictures you send for this session only; the engine does not return them, so earlier ones show their names.</p>}
+    </div>
+  )
+}
+
+/** Non-image files (PDFs, documents, data files) sent with a turn: materialized as read-only snapshots for the Agent. */
+export function TurnFiles({ files }: { files: readonly RunFileView[] }) {
+  return (
+    <div className="turn-images">
+      <div className="turn-images-row">
+        {files.map((file, index) => (
+          <span key={`${file.name}-${index}`} className="chip turn-image-name" title={`${file.name} (${file.mediaType})`}>
+            {file.name}{file.sizeBytes > 0 ? ` · ${formatBytes(file.sizeBytes)}` : ""}
+          </span>
+        ))}
+      </div>
     </div>
   )
 }
