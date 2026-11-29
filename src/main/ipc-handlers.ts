@@ -467,10 +467,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.
       const own = ownAccountOf(botId)
       const replicas = new Set<string>()
-      for (const [key, card] of Object.entries(deps.store.read().sshAgentCards)) {
+      const settings = deps.store.read()
+      for (const [key, card] of Object.entries(settings.sshAgentCards)) {
         const [serverId, sourceId, , targetOwner] = key.split("|")
         const targetId = sourceId === "voxloom" ? serverId : "voxloom"
         if (targetId === botId && targetOwner === own) replicas.add(card.ref)
+      }
+      const server = settings.servers.find(row => row.id === botId)
+      if (server && own) {
+        for (const card of settings.serverPeerCards) {
+          if (card.targetHost === server.host && card.targetOwner === own && card.targetRef !== null) replicas.add(card.targetRef)
+        }
       }
       return agents.filter(agent => agent.kind !== "a2a" || !replicas.has(agent.ref))
         .map(agent => decorateAgent(botId, toAgentView(agent, own)))
@@ -611,6 +618,14 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (deps.restartSidecar !== undefined) await deps.restartSidecar()
       else await sidecar.restart()
       return buildStatus(deps)
+    }),
+    [CHANNELS.peersList]: handler(CHANNELS.peersList, async () => ({
+      serverPairs: deps.servers?.peerPairs() ?? [],
+    })),
+    [CHANNELS.peersSetPair]: handler(CHANNELS.peersSetPair, async ({ firstBotId, secondBotId, enabled }) => {
+      if (!deps.servers) throw new AgentApiError("unavailable", "Open Network in Flybots to manage SSH servers.", 0)
+      await deps.servers.setPeerPair(firstBotId, secondBotId, enabled)
+      return null
     }),
     [CHANNELS.serversAdd]: handler(CHANNELS.serversAdd, async (input) => {
       if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)

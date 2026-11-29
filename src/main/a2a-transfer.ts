@@ -1,5 +1,6 @@
 // Main-process A2A export handles (.a2a.json save / clipboard copy) and symmetric A2A import preview/confirm handles.
 // Keys and file paths never leave this process: the renderer only receives short-lived opaque handles and sanitized metadata.
+import { peerReceiptMatches, sshPeerDescription, type SshPeerReceipt } from "./ssh-agent-cards.ts"
 import { randomBytes } from "node:crypto"
 import { isIPv4, isIPv6 } from "node:net"
 import { basename } from "node:path"
@@ -518,9 +519,9 @@ export class A2aTransferService {
     }
   }
 
-  async importSshCard(botId: string, name: string, invite: A2aInvite): Promise<string> {
+  async importSshCard(botId: string, name: string, invite: A2aInvite, peerReceipt?: SshPeerReceipt): Promise<string> {
     if (invite.certPin === undefined) throw new AgentApiError("invalid_request", "An SSH Agent Card requires a certificate fingerprint.", 0)
-    const result = await this.#applyFirstClassImport(botId, { name: name.slice(0, 80), cardUrl: invite.address, pin: invite.certPin, allowPrivate: false, withKey: true, key: invite.key })
+    const result = await this.#applyFirstClassImport(botId, { name: name.slice(0, 80), cardUrl: invite.address, pin: invite.certPin, allowPrivate: false, withKey: true, key: invite.key, ...(peerReceipt === undefined ? {} : { peerReceipt, description: sshPeerDescription(peerReceipt.marker, peerReceipt.description) }) })
     if (result.kind !== "imported") throw new AgentApiError("not_applied", "VoxLoom did not import the SSH Agent Card.", 0)
     return result.agentRef
   }
@@ -536,6 +537,7 @@ export class A2aTransferService {
       skills?: string[]
       withKey: boolean
       key?: string
+      peerReceipt?: SshPeerReceipt
     },
   ): Promise<{ kind: "imported"; agentRef: string; name: string } | { kind: "secure"; change: ChangeInfo }> {
     return await this.#deps.registry.call(botId, async (backend) => {
@@ -562,6 +564,7 @@ export class A2aTransferService {
         }
         return { kind: "secure", change }
       }
+      params.peerReceipt?.onChangeId?.(change.changeId)
       const decided = await resolveConfirmedChange(
         backend,
         change,
@@ -570,9 +573,13 @@ export class A2aTransferService {
         params.key === undefined ? undefined : { bearerToken: params.key },
       )
       const afterAgents = await backend.agents()
-      const created = (decided.agent !== undefined
-        ? afterAgents.find((a) => a.ownerAccountId === decided.agent!.ownerAccountId && a.agentId === decided.agent!.agentId)
-        : undefined) ?? afterAgents.find((a) => !beforeRefs.has(a.ref) && a.kind === "a2a")
+      const named = decided.agent === undefined ? undefined
+        : afterAgents.find((a) => a.ownerAccountId === decided.agent!.ownerAccountId && a.agentId === decided.agent!.agentId)
+      const receipt = params.peerReceipt
+      const matching = receipt === undefined ? [] : afterAgents.filter(row => !beforeRefs.has(row.ref) && peerReceiptMatches(row, receipt))
+      const created = receipt === undefined
+        ? named ?? afterAgents.find((a) => !beforeRefs.has(a.ref) && a.kind === "a2a")
+        : (matching.length === 1 ? matching[0] : undefined)
       if (created === undefined) {
         throw new AgentApiError("internal_error", "The A2A Agent was imported, but could not be located in the Agent list.", 0)
       }

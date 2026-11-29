@@ -453,7 +453,7 @@ the account stream). The process model and the credential rule are unchanged: th
   same message). `app-state.ts` has one selection model: choosing a group leaves the Agent's conversation and choosing an Agent, an earlier
   conversation, a bot or a quick-ask target leaves the group, so the rail highlights exactly one row.
 - **UI**: a Groups section in the rail under Agents (`GroupRail.tsx`; unread count; the + is disabled, with the reason as its title and a note, where
-  the selected engine lacks `groups`). New group (`NewGroupDialog.tsx`, `state/new-group.ts`): a name and at least one of YOUR Agents on that engine;
+  the selected engine lacks `groups`). New group (`NewGroupDialog.tsx`, `state/new-group.ts`): in G1, a name and at least one of your Agents on that engine (G2 adds linked machines);
   imported A2A Agents and Agents someone else owns are shown disabled with "Only its owner can add this Agent", Qoder cloud Agents with "Not supported
   in groups yet" (**superseded: see "Qoder Cloud Agents in groups" below**); the owner's row reads "You - added because you own <Agent>"; with two or more Agents the routing is "Only when mentioned"
   (default) or "One Agent answers unaddressed messages" with a picker. The group view (`GroupView.tsx`) reuses the bubble and Markdown components:
@@ -620,6 +620,26 @@ Nothing typed in the page reaches either process: the destination passes `shared
   a dropped connection comes back without touching the engine; stop ends both processes; the arguments). **Not verified:** a real sshd and real port conflicts, macOS ssh,
   a real VoxLoom's reaction to a busy A2A port.
 
+### Private Agent collaboration between two SSH servers
+
+In Network, connect the two enrolled servers, then approve that pair in the native confirmation. This gives enabled Agents you own on each
+server access to the other's owned Agent Cards. For example, ask an Agent on the first server to delegate to the Agent named
+`<name> @<second server>`. VoxLoom uses its existing Agent directory and A2A calls, and the result returns to the original conversation.
+The desktop's individual SSH collaborations do not grant server-to-server access. Each pair has its own grant, bound to the
+signed-in owner accounts and each engine's stable identity when its API supplies one. Changing a bound identity requires a new confirmation.
+
+Each receiving server needs Python 3.8 or later, a verified SSH host key, and OpenSSH Unix-socket forwarding. For each direction, SSH
+places a reverse Unix socket in an owner-only directory created for that connection. A fixed Python relay binds IPv4 loopback and
+copies connections through that socket to the other engine's existing desktop loopback forward. The relay never creates a server TCP
+listener through OpenSSH, so the SSH server's `GatewayPorts` policy cannot widen its bind. VoxLoom checks the source's certificate
+fingerprint. The bearer key passes through main-process memory for import. Only cleanup metadata is persisted by Flybots. The
+renderer sees pair status and recovery guidance.
+
+A busy port, missing helper, or failed direction closes both routes without stopping either engine. Disconnecting or removing a server
+closes both routes and revokes its pair's Agent Cards. If a server is offline, the desktop records the outstanding cleanup and completes
+it when that enrolled host and owner are reachable. Quitting closes both routes and keeps the consent for the next start. Flybots cleans
+up the old pair's cards before reopening a route, then issues cards for its currently enabled Agents.
+
 ### The e2e smoke script
 
 - **The bridge check.** `scripts/e2e-bridge.mts` (shared with `tests/e2e-bridge.test.ts`). The old check matched `/origin|token|key/` on the names of the
@@ -741,20 +761,21 @@ and forced takeover of the home. This is the desktop side. Design: `2026-11-25-g
   nothing is signed. An engine that cannot sign, store or be read is that engine's state in `groups.links` (`link: "failed"`, with the reason) and the others
   are linked without it; it is tried again every 15 s and on every engine change (`core.ts#linkSoon`). Offline engines are not touched (the statement is not
   shrunk because a server blinked); a removal re-signs without the removed account or, when one engine is left, deletes the link.
-- **Adding an Agent of another machine** (`GroupLinks.addRemote`, called by `create` and `addAgents` for every Agent whose owner account is another engine's):
+- **Adding an Agent of another machine** (`GroupsService.memberSources` resolves each owner, and `GroupLinks.prepareMembers` prepares the signed joins used by Create and Members):
   (1) `attestGroupAgent` on the member's engine; (2) `addRemoteGroupAgents` on the home (it returns a token ONCE per member engine that had none); (3)
   `putGroupLink` on the member's engine. The token lives in main memory for those calls: never logged, never returned, never stored. Partial failures:
   the put is tried 3 times with the same token; then the home mints a new one (`mintGroupLinkToken`) and the put is tried 3 times again; if it still cannot
   be completed the member is taken out again on the home (`removeGroupAgent`) and the message says so; if even that fails the message says the Agent is in the
   group and cannot connect, and to remove it in Members. A creation that fails after the group exists says the group was created and what was not added.
-  `create` makes the group on the machine it will live on with that machine's Agents (at least one is required) and adds the others through the links.
+  A group needs at least one selected Agent. Its creator is a human administrator, so its home can start with zero resident Agents.
+  Flybots verifies the other machines' attestations before creation, checks the home account and engine again, joins those members and saves the chosen routing.
+  A single remote member answers unaddressed messages. Members also lets the administrator restore routing after a partial creation.
 - **Reachability** (the answer to "what origin does each engine advertise"): the local engine is started with `VOXLOOM_PERSONAL_SSH_A2A_ORIGIN=https://127.0.0.1:47823`
   (main.ts `sshA2aIdentity`; 47823, or a free port when that one is taken) and its own certificate, each server's engine with `https://127.0.0.1:<collaborationPort>`
   (47824 + n, `remoteA2aCommand`, certificate generated on the server); `meta.engine.link` is exactly that origin with the SHA-256 of that certificate (verified
   against two real engines started with those variables: `tests/integration-groups-links.test.ts`). The forwards (`remoteA2aForwards`) make each engine's origin
-  reachable from this computer's engine and the reverse at the same address, but a server's forwards go to THIS computer only: **two servers do not reach each
-  other**. So a server's Agents cannot join a group that lives on another server, and a group cannot move between servers; both are refused before anything is asked,
-  with that sentence. An engine started without the SSH A2A variables (a build without a2a, a server without `openssl`, collaboration turned off) advertises no `link`:
+  reachable from this computer's engine and the reverse at the same address. **Group links connect each server to the desktop.**
+  A group spanning two SSH servers therefore lives on this computer. Private Agent-call pairing between servers is a separate authorization. An engine started without the SSH A2A variables (a build without a2a, a server without `openssl`, collaboration turned off) advertises no `link`:
   it can be a member but not a home, and the dialogs say "This VoxLoom does not say where other machines can reach it, so it cannot host a group other machines join".
   A group made before G2 (`settings.home` null: `place.legacy`) takes no Agents of other machines and says why.
 - **Home choice and move** (`GroupLinks.move`/`takeover`): New group asks "Lives on" (this computer by default) with the honest line "Others can post while it is

@@ -1,4 +1,4 @@
-import type { AgentBackend, A2aInvite } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { AgentBackend, AgentInfo, A2aInvite } from "../../vendor/voxloom-agent-client/src/types.ts"
 import { A2A_PIN } from "./a2a-connection.ts"
 
 export interface SshAgentCard {
@@ -17,6 +17,24 @@ export function replicaName(name: string, machine: string | undefined): string {
   if (label === "") return name.slice(0, 80)
   const suffix = ` @${label.slice(0, 30)}`
   return `${name.slice(0, 80 - suffix.length)}${suffix}`
+}
+
+/** The engine carries the supplied description in owned Agent service profiles. */
+export interface SshPeerReceipt { owner: string; port: number; marker: string; description?: string; onChangeId?(id: string): void }
+export function sshPeerDescription(marker: string, description?: string): string {
+  const receipt = `Flybots private SSH Agent Card (${marker})`
+  const intro = description?.slice(0, 600 - receipt.length - 1).trim() ?? ""
+  return intro === "" ? receipt : `${intro}\n${receipt}`
+}
+
+/** Identify only our exact import, even when an older SDK Change omits the affected Agent. */
+export function peerReceiptMatches(row: AgentInfo, receipt: SshPeerReceipt): boolean {
+  const profile: unknown = row.serviceProfile
+  return row.kind === "a2a" && row.ownerAccountId === receipt.owner
+    && row.a2aSummary?.host === `127.0.0.1:${receipt.port}`
+    && row.a2aSummary.pinned && row.a2aSummary.auth === "bearer" && !row.a2aSummary.allowPrivate
+    && typeof profile === "object" && profile !== null && "intro" in profile && typeof profile.intro === "string"
+    && (profile.intro === sshPeerDescription(receipt.marker) || profile.intro.endsWith(`\n${sshPeerDescription(receipt.marker)}`))
 }
 
 export async function syncSshAgentCards(input: {

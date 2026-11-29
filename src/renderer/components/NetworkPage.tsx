@@ -1,3 +1,4 @@
+import { PeerConnections } from "./PeerConnections.tsx"
 import { useEffect, useId, useState } from "react"
 import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
@@ -302,6 +303,7 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
         <p className="muted">You confirm the server in a system dialog. Each server keeps its own Agents and its own models.</p>
       </form>
 
+      {remoteServers.length > 0 && <PeerConnections bots={bots} />}
       {listError !== null && <p className="note warn" role="alert">{listError.message}</p>}
       {remoteServers.length > 0 && (
         <ul className="bot-list" aria-label="Connected SSH servers">

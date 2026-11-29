@@ -19,6 +19,7 @@ import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/vox
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
+import { openSshPeerForward, type PeerForward } from "./ssh-peer-forward.ts"
 import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, prepareRemote, pruneRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
@@ -279,6 +280,14 @@ export class SidecarManager {
   get collaborationProblem(): string | undefined { return this.#collabProblem }
   /** The A2A forwards are up: Agent Cards can be synced over them. */
   get collaborationReady(): boolean { return this.#collabOn }
+  /** Opens an exact loopback route on this verified, app-owned server. */
+  openPeerForward(port: number, signal: AbortSignal): Promise<PeerForward> {
+    if (this.#remote === null || this.#view.state !== "running" || !this.#collabOn) {
+      return Promise.reject(new Error("The server’s SSH collaboration must be connected first."))
+    }
+    return openSshPeerForward({ spawn: this.#spawn, ssh: this.#ssh, host: this.#remote, env: this.childEnv(), port, signal })
+  }
+
 
   /** Whether a child process started by this manager is alive. */
   get hasChild(): boolean { return this.#child !== null && this.#child.exitCode === null && this.#child.signalCode === null }

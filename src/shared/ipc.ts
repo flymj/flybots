@@ -5,7 +5,7 @@
 import { checkAccelerator } from "./accelerator.ts"
 import { ATTACHMENT_HANDLE, ATTACH_LIMITS, ATTACH_SCOPE, FILE_BOUNDS, FILE_RETENTIONS, type GroupFilesPatch, type StageResultView, type StagedView, type UploadProgressView } from "./attachments.ts"
 import { isAgentIcon } from "./agent-icons.ts"
-import type { AgentExchangeView, ProxySettings } from "./model.ts"
+import type { AgentExchangeView, PeerConnectionsView, ProxySettings } from "./model.ts"
 import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSetting, type DreamDecisionInput, GROUP_MEMORY_POLICIES, PROMOTE_SETTINGS, ON_LEAVE_SETTINGS, type DreamDecisionView, type DreamReportView, type ForgetView, type GroupMemoryOverview } from "./group-memory.ts"
 import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, type PersonalMemoryListView, type PersonalMemoryMutationView, type PersonalMemoryScopeChoice, type PersonalMemoryUse } from "./personal-memory.ts"
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
@@ -112,6 +112,8 @@ export const CHANNELS = {
   botsRemove: "flybots:bots.remove",
   botsRevokeCollab: "flybots:bots.revokeCollab",
   serversAdd: "flybots:servers.add",
+  peersList: "flybots:peers.list",
+  peersSetPair: "flybots:peers.setPair",
   botsTest: "flybots:bots.test",
   a2aPublish: "flybots:a2a.publish",
   a2aShareCopy: "flybots:a2a.shareCopy",
@@ -407,6 +409,8 @@ export interface Payloads {
   [CHANNELS.sidecarRetry]: { botId?: string }
   [CHANNELS.sidecarRestart]: undefined
   /** `host` is an ssh destination (shared/remote-host.ts); the main process asks the user to confirm it natively. */
+  [CHANNELS.peersList]: undefined
+  [CHANNELS.peersSetPair]: { firstBotId: string; secondBotId: string; enabled: boolean }
   [CHANNELS.serversAdd]: { host: string; name?: string }
   [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
   [CHANNELS.qcaCatalog]: QcaRegionInput | undefined
@@ -629,6 +633,8 @@ export interface Responses {
   [CHANNELS.qcaSetup]: BotView
   [CHANNELS.botsRemove]: null
   [CHANNELS.botsRevokeCollab]: null
+  [CHANNELS.peersList]: PeerConnectionsView
+  [CHANNELS.peersSetPair]: null
   [CHANNELS.serversAdd]: BotView
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
@@ -814,6 +820,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
+  [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
@@ -1215,6 +1222,14 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (example && !purpose) throw new IpcValidationError("Enter the assistant's public purpose before adding an example.")
     return existing ? { ...region, identity, template: id("template", "tmpl_") }
       : { ...region, identity, environment: id("environment", "env_"), name: botName(r.name), submission: opaque(r.submission, "submission"), ...(purpose ? { purpose } : {}), ...(example ? { example } : {}), ...(r.managedQca === true ? { managedQca: true as const } : {}) }
+  },
+  [CHANNELS.peersList]: nothing,
+  [CHANNELS.peersSetPair]: raw => {
+    const r = record(raw, "peers.setPair", ["firstBotId", "secondBotId", "enabled"])
+    const firstBotId = opaque(r.firstBotId, "firstBotId")
+    const secondBotId = opaque(r.secondBotId, "secondBotId")
+    if (firstBotId === secondBotId || typeof r.enabled !== "boolean") throw new IpcValidationError("Choose two different servers and a collaboration setting.")
+    return { firstBotId, secondBotId, enabled: r.enabled }
   },
   [CHANNELS.serversAdd]: (raw) => {
     const r = record(raw, "servers.add", ["host", "name"])
@@ -1945,6 +1960,8 @@ export interface FlybotsApi {
   retrySidecar(botId?: string): Promise<Result<AppStatus>>
   restartSidecar(): Promise<Result<AppStatus>>
   /** Adds a server (an ssh destination) whose bots run there. The user confirms it in a system dialog. */
+  peerConnections(): Promise<Result<PeerConnectionsView>>
+  setServerPeerPair(input: { firstBotId: string; secondBotId: string; enabled: boolean }): Promise<Result<null>>
   addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
   addBot(input: { name: string; agentUrl: string; key?: string }): Promise<Result<BotView>>
   qcaCatalog(input?: QcaRegionInput): Promise<Result<QcaCatalog & { region: QcaRegion }>>

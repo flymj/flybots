@@ -11,13 +11,14 @@
 //  - nothing is contacted when a record is loaded; `startAll()` does that, and a failure is that server's state, with
 //    its reason, never an error of the app.
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { BotView, ServerStatus } from "../shared/model.ts"
+import type { BotView, ServerPeerPairView, ServerStatus } from "../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../shared/remote-host.ts"
 import { LOCAL_VOXLOOM_ID, LocalVoxloomBot, type BackendRegistry } from "./backends.ts"
 import type { A2aTransferService } from "./a2a-transfer.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import type { Runs } from "./runs.ts"
 import { MAX_SERVERS, SSH_A2A_PORT, type ServerRecord, type SettingsStore } from "./settings.ts"
+import { ServerPeerPairs } from "./server-peer-pairs.ts"
 import { syncSshAgentCards } from "./ssh-agent-cards.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
@@ -26,7 +27,7 @@ export interface ServersDeps {
   store: SettingsStore
   registry: BackendRegistry
   runs: Runs
-  desktop: Pick<DesktopHooks, "confirmServer">
+  desktop: Pick<DesktopHooks, "confirmServer" | "confirmServerPeerPair">
   /** The local sidecar's configuration: the same binary (setting, environment, bundled, PATH) is what gets copied to a server. */
   sidecar: SidecarConfig
   sidecarDeps?: SidecarDeps
@@ -34,6 +35,8 @@ export interface ServersDeps {
   keys?: Pick<KeyHolderOptions, "timeoutMs" | "execFile">
   /** A server's engine or login state changed. */
   onChange(): void
+  /** In-memory consumers invalidate grants/session routes before a removed engine is stopped. */
+  onRemovingPeerHost?(botId: string): void
   /** The group links of the person's engines (src/main/group-links.ts): `removing` runs while the server's engine still answers; `removed` after it is gone. */
   groupLinks?: { removing(botId: string): Promise<void>; removed(): void }
 }
@@ -46,11 +49,34 @@ interface Entry { record: ServerRecord; sidecar: SidecarManager; keys: KeyHolder
 export class ServersService {
   readonly #deps: ServersDeps
   readonly #entries = new Map<string, Entry>()
+  readonly #peers: ServerPeerPairs
+  #removing = new Set<string>()
   #timer: ReturnType<typeof setInterval> | undefined
   #syncs = new Map<Entry, Promise<void>>()
 
   constructor(deps: ServersDeps) {
     this.#deps = deps
+    this.#peers = new ServerPeerPairs({
+      store: deps.store, registry: deps.registry,
+      ...(deps.collaboration === undefined ? {} : { transfer: deps.collaboration.transfer }),
+      ...(deps.desktop.confirmServerPeerPair === undefined ? {} : { confirm: (first, second) => deps.desktop.confirmServerPeerPair!(first, second) }),
+      endpoint: id => {
+        const entry = this.#entries.get(id)
+        if (entry === undefined) return undefined
+        return {
+          record: entry.record,
+          owner: entry.sidecar.view.state === "running" ? entry.keys.current()?.account.accountId : undefined,
+          forwarding: entry.sidecar.collaborationReady,
+          open: (port, signal) => entry.sidecar.openPeerForward(port, signal),
+        }
+      },
+      onChange: deps.onChange,
+      cardsChanged: id => {
+        const entry = this.#entries.get(id)
+        if (entry !== undefined) entry.cardsRevision++
+        deps.onChange()
+      },
+    })
     for (const record of deps.store.read().servers) this.#create(record)
   }
 
@@ -63,13 +89,23 @@ export class ServersService {
     const bot = new LocalVoxloomBot({ sidecar, keys, server: record })
     sidecar.onChange((view) => {
       onChange()
+      this.#peers.changed()
       if (view.state === "running") void keys.refresh().then(() => this.#scheduleSync(entry)).catch(() => undefined)
     })
-    keys.onChange(onChange)
+    keys.onChange(() => { onChange(); this.#peers.changed() })
     const entry: Entry = { record, sidecar, keys, bot, cardsRevision: 0 }
     this.#entries.set(record.id, entry)
     registry.add(bot)
     return entry
+  }
+
+  peerPairs(): ServerPeerPairView[] { return this.#peers.views() }
+
+  async setPeerPair(firstBotId: string, secondBotId: string, enabled: boolean): Promise<void> {
+    if (this.#removing.has(firstBotId) || this.#removing.has(secondBotId)) {
+      throw new AgentApiError("not_found", "A server is being removed. Review the enrolled servers.", 404)
+    }
+    await this.#peers.set(firstBotId, secondBotId, enabled)
   }
 
   has(botId: string): boolean { return this.#entries.has(botId) }
@@ -121,8 +157,15 @@ export class ServersService {
   async remove(botId: string): Promise<void> {
     const { store, registry, runs } = this.#deps
     const entry = this.#entries.get(botId)
-    if (entry === undefined) throw new AgentApiError("not_found", "No such server.", 404)
-    this.#entries.delete(botId)
+    if (entry === undefined || this.#removing.has(botId)) throw new AgentApiError("not_found", "No such server.", 404)
+    this.#removing.add(botId)
+    try {
+      this.#deps.onRemovingPeerHost?.(botId)
+      await this.#peers.remove(botId)
+      this.#entries.delete(botId)
+    } finally {
+      this.#removing.delete(botId)
+    }
     await this.#syncs.get(entry)
     if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
     // Its Agents leave the groups homed elsewhere and its group links go (best effort: an engine that is offline is cleaned when it is added again).
@@ -170,6 +213,7 @@ export class ServersService {
   /** Begins connecting to every server; does not wait (a slow or dead server must not hold the app's start up). */
   startAll(): void {
     for (const { sidecar } of this.#entries.values()) void sidecar.start()
+    this.#peers.start()
     if (this.#deps.collaboration !== undefined) this.#timer ??= setInterval(() => {
       for (const entry of this.#entries.values()) this.#scheduleSync(entry)
     }, 5_000)
@@ -178,8 +222,9 @@ export class ServersService {
   async stopAll(): Promise<void> {
     clearInterval(this.#timer)
     this.#timer = undefined
+    const peers = this.#peers.stop()
     await Promise.all([...this.#entries.values()].map(({ sidecar }) => sidecar.stop()))
-    await Promise.all(this.#syncs.values())
+    await Promise.all([peers, ...this.#syncs.values()])
   }
 
   #scheduleSync(entry: Entry): void {

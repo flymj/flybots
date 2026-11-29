@@ -23,7 +23,8 @@ import { Runs } from "../src/main/runs.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { KeyHolder } from "../src/main/voxloom-key.ts"
-import { FakeBackend, FakeBot, fakeSafeStorage, secureDeps } from "./fakes.ts"
+import { sshPeerDescription } from "../src/main/ssh-agent-cards.ts"
+import { changeInfo, FakeBackend, FakeBot, fakeSafeStorage, secureDeps } from "./fakes.ts"
 
 test("only the main Flybots window can publish an Agent, import/export A2A, or manage invites and migration", () => {
   for (const ch of [
@@ -46,6 +47,53 @@ test("only the main Flybots window can publish an Agent, import/export A2A, or m
   expect(() => ipc.parsers[ipc.CHANNELS.a2aImportConfirm]({ handle: "h1", name: "Peer", allowPrivate: false, key: "secret" })).toThrow()
   expect(() => ipc.parsers[ipc.CHANNELS.a2aInvitesRevoke]({ botId: "voxloom", tokenId: "bad id" })).toThrow()
   expect(ipc.parsers[ipc.CHANNELS.a2aRefreshAgent]({ botId: "voxloom", ref: "o/peer" })).toEqual({ botId: "voxloom", ref: "o/peer" })
+})
+
+test("private SSH import correlates the exact new owned replica when the applied Change omits agent", async () => {
+  const fake = new FakeBackend()
+  fake.metaValue = { ...fake.metaValue, capabilities: { a2aImport: true, changes: true, changeFields: true } }
+  const backend = fake as AgentBackend
+  const receipt = { owner: "target-owner", port: 47824, marker: "a".repeat(32), description: "Reviews application code." }
+  const summary = { host: "127.0.0.1:47824", auth: "bearer" as const, pinned: true, allowPrivate: false, skills: [] }
+  const name = "Assistant @source"
+  const row = (id: string, owner = receipt.owner, intro = sshPeerDescription(receipt.marker, receipt.description), host = summary.host): AgentInfo => ({
+    ref: `${owner}/${id}`, ownerAccountId: owner, agentId: id, name, revision: 1, access: "owner", kind: "a2a", enabled: true,
+    serviceProfile: { intro } as unknown as string,
+    a2aSummary: { ...summary, host },
+    callable: { submitTask: true, getTask: true, update: true },
+  })
+  let rows = [row("old-same-description")]
+  const proposed = changeInfo({
+    tool: "import_a2a_agent_with_key", items: [],
+    fields: [{ name: "bearerToken", label: "Key", secret: true }],
+  })
+  backend.agents = async () => rows
+  backend.createChange = async ({ args }) => {
+    expect(args?.description).toBe(sshPeerDescription(receipt.marker, receipt.description))
+    expect(args?.description).toStartWith("Reviews application code.")
+    expect(args?.cardUrl).toBe("https://127.0.0.1:47824/a2a/agents/assistant")
+    expect(args).not.toHaveProperty("bearerToken")
+    return { change: proposed }
+  }
+  backend.decideChange = async (_id, input) => {
+    expect(input.fields).toEqual({ bearerToken: "temporary-peer-key" })
+    rows = [
+      ...rows, row("other-no-marker", receipt.owner, "another import"), row("foreign", "foreign-owner"),
+      row("public", receipt.owner, sshPeerDescription(receipt.marker), "other.example"), row("wanted"),
+    ]
+    return { ...proposed, state: "applied" }
+  }
+  const transfer = new A2aTransferService({
+    registry: new BackendRegistry([new FakeBot("target", fake)]),
+    sidecar: {} as never, keys: {} as never, bots: {} as never,
+    clipboard: { readText: async () => "" },
+  })
+  const changes: string[] = []
+  expect(await transfer.importSshCard("target", name, {
+    address: "https://127.0.0.1:47824/a2a/agents/assistant", certPin: "b".repeat(64), key: "temporary-peer-key",
+    expiresAt: Date.now() + 10_000_000,
+  }, { ...receipt, onChangeId: id => changes.push(id) })).toBe("target-owner/wanted")
+  expect(changes).toEqual([proposed.changeId])
 })
 
 test("a mismatched TLS fingerprint cannot send the HTTP bearer", async () => {

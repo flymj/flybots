@@ -262,6 +262,17 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmServerPeerPair(first, second) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = {
+      type: "question" as const, buttons: ["Allow these servers", "Cancel"], defaultId: 1, cancelId: 1,
+      title: "Allow Agent collaboration between servers?",
+      message: `${first} ↔ ${second}`,
+      detail: "Enabled Agents you own on each server can discover and delegate tasks to Agents on the other server while Flybots is running. Messages and replies travel through this desktop. Each Agent runs with your permissions on its own server. You can disconnect this pair under Network.",
+    }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmServer(host) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "question" as const, buttons: ["Connect and allow collaboration", "Cancel"], defaultId: 1, cancelId: 1, title: "Connect an SSH server", message: "Allow your Agents on both machines to discover and delegate to one another?", detail: `${host}\n\nFlybots uses your SSH login and runs VoxLoom on the server. Enabled Agents you own on either machine share their Agent Cards over this connection and can accept tasks from the other machine. Agents run with your rights on their own machine.` }

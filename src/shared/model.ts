@@ -54,6 +54,18 @@ export interface AppStatus {
   engineCommand?: boolean
 }
 
+export interface ServerPeerPairView {
+  firstBotId: string
+  secondBotId: string
+  enabled: boolean
+  state: "off" | "connecting" | "ready" | "failed"
+  reason: string | null
+}
+
+export interface PeerConnectionsView {
+  serverPairs: ServerPeerPairView[]
+}
+
 /** A server's engine, as `AppStatus` tells it for the one on this machine. */
 export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; collaboration?: boolean; cardsRevision?: number; collaborationProblem?: string }
 

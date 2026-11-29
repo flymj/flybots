@@ -32,6 +32,8 @@ const api: FlybotsApi = {
   openExternal: (url) => call(CHANNELS.openExternal, { url }),
   retrySidecar: (botId) => call(CHANNELS.sidecarRetry, botId === undefined ? undefined : { botId }),
   restartSidecar: () => call(CHANNELS.sidecarRestart),
+  peerConnections: () => call(CHANNELS.peersList),
+  setServerPeerPair: input => call(CHANNELS.peersSetPair, input),
   addServer: (input) => call(CHANNELS.serversAdd, input),
   addBot: (input) => call(CHANNELS.botsAdd, input),
   qcaCatalog: (input) => call(CHANNELS.qcaCatalog, input),

@@ -20,9 +20,45 @@ import type { SshAgentCard } from "./ssh-agent-cards.ts"
 export const SSH_A2A_PORT = 47824
 export interface ServerRecord { id: string; name: string; host: string; collaborationPort?: number }
 
+/** Native consent for exactly two enrolled server records. */
+export interface ServerPeerPair { firstBotId: string; secondBotId: string }
+export interface ServerPeerGrant extends ServerPeerPair {
+  firstOwner: string
+  secondOwner: string
+  firstEngine?: string
+  secondEngine?: string
+}
+
+/** Cleanup journal. No bearer key or certificate material is retained. */
+export interface ServerPeerCard {
+  sourceHost: string
+  targetHost: string
+  sourceOwner: string
+  targetOwner: string
+  sourceRef: string
+  sourcePort: number
+  marker: string
+  lookupPending: boolean
+  changeId?: string
+  targetRef: string | null
+  tokenId: string | null
+  expiresAt: number
+  revision: number
+  name: string
+}
+
+export const MAX_SERVER_PEER_CARDS = 20_000
+export function peerPair(firstBotId: string, secondBotId: string): ServerPeerPair {
+  return firstBotId < secondBotId ? { firstBotId, secondBotId } : { firstBotId: secondBotId, secondBotId: firstBotId }
+}
+export const peerPairKey = ({ firstBotId, secondBotId }: ServerPeerPair): string => `${firstBotId}|${secondBotId}`
+export const peerCardKey = (card: ServerPeerCard): string => JSON.stringify([card.sourceHost, card.targetHost, card.sourceOwner, card.targetOwner, card.sourceRef])
+
 export interface Settings {
   servers: ServerRecord[]
   sshAgentCards: Record<string, SshAgentCard>
+  serverPeerPairs: ServerPeerGrant[]
+  serverPeerCards: ServerPeerCard[]
   /** Path (or command name) of the voxloom binary. */
   voxloomBin?: string
   /** Data directory handed to `voxloom --data-dir`. Absolute. */
@@ -97,6 +133,59 @@ function parseServers(value: unknown): ServerRecord[] {
   return out
 }
 
+function parsePeerPairs(value: unknown, servers: readonly ServerRecord[]): ServerPeerGrant[] {
+  const enrolled = new Set(servers.filter(server => server.collaborationPort !== undefined).map(server => server.id))
+  const out = new Map<string, ServerPeerGrant>()
+  if (Array.isArray(value)) for (const entry of value.slice(0, 200)) {
+    if (!isRecord(entry) || typeof entry.firstBotId !== "string" || typeof entry.secondBotId !== "string"
+      || entry.firstBotId === entry.secondBotId || !enrolled.has(entry.firstBotId) || !enrolled.has(entry.secondBotId)
+      || typeof entry.firstOwner !== "string" || !OPAQUE_ID.test(entry.firstOwner)
+      || typeof entry.secondOwner !== "string" || !OPAQUE_ID.test(entry.secondOwner)
+      || (entry.firstEngine !== undefined && (typeof entry.firstEngine !== "string" || !/^[a-f0-9]{64}$/u.test(entry.firstEngine)))
+      || (entry.secondEngine !== undefined && (typeof entry.secondEngine !== "string" || !/^[a-f0-9]{64}$/u.test(entry.secondEngine)))) continue
+    const pair = peerPair(entry.firstBotId, entry.secondBotId)
+    const reversed = pair.firstBotId !== entry.firstBotId
+    const firstEngine = reversed ? entry.secondEngine : entry.firstEngine
+    const secondEngine = reversed ? entry.firstEngine : entry.secondEngine
+    out.set(peerPairKey(pair), {
+      ...pair,
+      firstOwner: reversed ? entry.secondOwner : entry.firstOwner,
+      secondOwner: reversed ? entry.firstOwner : entry.secondOwner,
+      ...(firstEngine === undefined ? {} : { firstEngine }),
+      ...(secondEngine === undefined ? {} : { secondEngine }),
+    })
+  }
+  return [...out.values()].sort((a, b) => peerPairKey(a).localeCompare(peerPairKey(b)))
+}
+
+function parsePeerCards(value: unknown): ServerPeerCard[] {
+  const out = new Map<string, ServerPeerCard>()
+  if (Array.isArray(value)) for (const entry of value.slice(0, MAX_SERVER_PEER_CARDS)) {
+    if (!isRecord(entry) || typeof entry.sourceHost !== "string" || parseRemoteHost(entry.sourceHost) !== entry.sourceHost
+      || typeof entry.targetHost !== "string" || parseRemoteHost(entry.targetHost) !== entry.targetHost || entry.sourceHost === entry.targetHost
+      || typeof entry.sourceOwner !== "string" || !OPAQUE_ID.test(entry.sourceOwner)
+      || typeof entry.targetOwner !== "string" || !OPAQUE_ID.test(entry.targetOwner)
+      || typeof entry.sourceRef !== "string" || !AGENT_REF.test(entry.sourceRef)
+      || typeof entry.sourcePort !== "number" || !Number.isInteger(entry.sourcePort) || entry.sourcePort < SSH_A2A_PORT || entry.sourcePort >= SSH_A2A_PORT + MAX_SERVERS
+      || typeof entry.marker !== "string" || !/^[a-f0-9]{32}$/u.test(entry.marker) || typeof entry.lookupPending !== "boolean"
+      || (entry.changeId !== undefined && (typeof entry.changeId !== "string" || !OPAQUE_ID.test(entry.changeId)))
+      || (entry.targetRef !== null && (typeof entry.targetRef !== "string" || !AGENT_REF.test(entry.targetRef)))
+      || (entry.tokenId !== null && (typeof entry.tokenId !== "string" || !OPAQUE_ID.test(entry.tokenId)))
+      || typeof entry.expiresAt !== "number" || !Number.isSafeInteger(entry.expiresAt) || entry.expiresAt < 0
+      || typeof entry.revision !== "number" || !Number.isSafeInteger(entry.revision) || entry.revision < 0
+      || typeof entry.name !== "string" || entry.name.length > 80) continue
+    const card: ServerPeerCard = {
+      sourceHost: entry.sourceHost, targetHost: entry.targetHost, sourceOwner: entry.sourceOwner, targetOwner: entry.targetOwner,
+      sourceRef: entry.sourceRef, sourcePort: entry.sourcePort, marker: entry.marker, lookupPending: entry.lookupPending,
+      ...(entry.changeId === undefined ? {} : { changeId: entry.changeId }),
+      targetRef: entry.targetRef, tokenId: entry.tokenId, expiresAt: entry.expiresAt,
+      revision: entry.revision, name: entry.name,
+    }
+    out.set(peerCardKey(card), card)
+  }
+  return [...out.values()]
+}
+
 function parseQuick(value: unknown): QuickPrefs {
   if (!isRecord(value)) return emptyQuickPrefs()
   const sel = value.selection
@@ -169,7 +258,8 @@ export function parseSettings(text: string | null): Settings {
       }
     }
   }
-  const out: Settings = { servers: parseServers(record.servers), sshAgentCards, bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
+  const servers = parseServers(record.servers)
+  const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
   const collabGrantAt = parseCollabGrant(record.collabGrantAt)
   if (collabGrantAt !== undefined) out.collabGrantAt = collabGrantAt
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()

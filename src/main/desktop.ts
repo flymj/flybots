@@ -24,6 +24,7 @@ export interface DesktopHooks {
     copy(text: string): Promise<void>
   } | undefined
   /** The same kind of confirmation before the app signs in to a server over ssh and runs its engine there. */
+  confirmServerPeerPair?(first: string, second: string): Promise<boolean>
   confirmServer(host: string): Promise<boolean>
   /** The native confirmation before a group is taken over by a machine while its home cannot be reached: it can lose posts the old home had logged and not replicated. */
   confirmTakeover?(input: { group: string; machine: string; cost: string }): Promise<boolean>
