@@ -56,7 +56,8 @@ import { useConversationHistory } from "./hooks/use-conversation-history.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
-import { appReducer, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, type View } from "./state/app-state.ts"
+import { AgentLists } from "./state/agent-lists.ts"
+import { appReducer, navigates, type AppAction, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, type View } from "./state/app-state.ts"
 import { agentChoices, createPayload, hostAgentProblem, machinesFrom, newGroupDialog, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
 import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
@@ -82,7 +83,7 @@ async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value:
 export function App() {
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
-  const [importOpen, setImportOpen] = useState(false)
+  const [importTarget, setImportTarget] = useState<{ host: BotView; navigation: number } | null>(null)
   const [addImagegenOpen, setAddImagegenOpen] = useState(false)
   const [qoderRequest, setQoderRequest] = useState<ReturnType<typeof qoderSetupRequest>>(null)
   const [qoderError, setQoderError] = useState<string | null>(null)
@@ -91,7 +92,12 @@ export function App() {
   const [remoteError, setRemoteError] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const sharingInProgress = useRef(false)
-  const [state, dispatch] = useReducer(appReducer, initialState)
+  const [state, rawDispatch] = useReducer(appReducer, initialState)
+  const navigation = useRef(0)
+  const dispatch = useCallback((action: AppAction) => {
+    if (navigates(action)) navigation.current += 1
+    rawDispatch(action)
+  }, [])
   const latest = useRef(state)
   latest.current = state
   const dispatchConversationChat = useCallback((conversationId: string, action: ChatAction) => dispatch({ type: "chat", conversationId, action }), [])
@@ -145,10 +151,23 @@ export function App() {
   }), [readHistory])
 
   // ---- bots (the list also carries each bot's capabilities, which is what the UI offers)
-  const refreshBots = useCallback(async () => {
-    const r = await unwrap(window.flybots.bots(botId ?? "voxloom"))
-    if (r.ok && botId === latest.current.selectedBotId) dispatch({ type: "bots", bots: r.value })
-  }, [botId])
+  const botReads = useRef({ next: 0, accepted: 0 })
+  const readBots = useCallback(async (id?: string) => {
+    const reads = botReads.current
+    const request = ++reads.next
+    const r = await unwrap(window.flybots.bots(id))
+    if (r.ok && request > reads.accepted) {
+      reads.accepted = request
+      dispatch({ type: "bots", bots: r.value })
+    }
+    return r
+  }, [dispatch])
+  const refreshBots = useCallback(async () => { await readBots(botId ?? "voxloom") }, [botId, readBots])
+  const rememberImportedBot = (bot: BotView, intent: number): void => {
+    // Older catalogs were requested before this receipt and may omit the Bot.
+    botReads.current.accepted = ++botReads.current.next
+    dispatch({ type: "bot_imported", bot, navigation: intent })
+  }
   const engines = enginesKey(state.status)
   useEffect(() => { void refreshBots() }, [refreshBots, engines])
 
@@ -183,21 +202,14 @@ export function App() {
   const refreshConversations = useCallback(async () => {
     if (botId !== null && hasList) await readConversations(botId)
   }, [botId, hasList, readConversations])
-  const agentReads = useRef(new Map<string, number>())
-  const readAgents = useCallback(async (id: string, reportFailure = false) => {
-    const generation = (agentReads.current.get(id) ?? 0) + 1
-    agentReads.current.set(id, generation)
-    const result = await window.flybots.agents(id)
-    if (agentReads.current.get(id) !== generation) return
-    if (latest.current.selectedBotId !== id) {
-      if (result.ok || reportFailure) dispatch({ type: "rail_agents", id, agents: result.ok ? result.value : [], error: result.ok ? null : result.error })
-      return
-    }
-    if (result.ok) dispatch({ type: "agents", agents: result.value })
-    else if (reportFailure) dispatch({ type: "agents_failed", error: result.error })
-  }, [])
+  const [agentLists] = useState(() => new AgentLists(
+    id => window.flybots.agents(id),
+    (id, result) => dispatch({ type: "agents_read", botId: id, result }),
+  ))
+  const readAgents = agentLists.read
+  const readAgentGroup = useCallback(async (id: string, reportFailure?: boolean) => { await readAgents(id, reportFailure) }, [readAgents])
   const refreshAgents = useCallback(async () => {
-    if (botId !== null) await readAgents(botId)
+    if (botId !== null) await readAgents(botId, false, true)
   }, [botId, readAgents])
   const agentModelRef = useRef<{ reload(): Promise<unknown> } | null>(null)
   const refreshAgentsRef = useRef(refreshAgents)
@@ -209,7 +221,7 @@ export function App() {
     if (bot?.kind !== "voxloom") return
     const refresh = () => {
       if (document.hidden) return
-      void refreshAgents()
+      void readAgents(botId)
       if (hasList) void refreshConversations()
     }
     const timer = setInterval(refresh, agentPollMs(bot?.capabilities))
@@ -217,35 +229,32 @@ export function App() {
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
   }, [ready, botId, bot?.kind, bot?.capabilities?.accountEvents, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
 
-  // ---- Agent bundles: an imported Agent shows up in the rail and is selected
+  const navigationIntent = useCallback(() => navigation.current, [])
+  const openDiscoveredAgent = async (botId: string, ref: string, intent: number): Promise<void> => {
+    const result = await readAgents(botId, true, true)
+    if (!result.ok) return
+    if (!result.value.some(agent => agent.ref === ref)) {
+      dispatch({ type: "agents_read", botId, result: { ok: false, error: { code: "not_found", message: "The Agent was added but is not listed yet. Refresh Agents to find it." } } })
+      return
+    }
+    dispatch({ type: "open_discovered_agent", botId, ref, navigation: intent, now: Date.now() })
+  }
+
+  // ---- Agent bundles: refresh the origin and open the new Agent if navigation still belongs to this import.
   const bundles = useBundles({
-    onImported: (result, importedBotId) => {
-      void (async () => {
-        const agents = await unwrap(window.flybots.agents(importedBotId))
-        if (agents.ok) dispatch({ type: "agents", agents: agents.value })
-        dispatch({ type: "show_view", view: "chat" })
-        dispatch({ type: "select_agent", ref: result.agent.ref })
-      })()
-    },
+    onImported: (result, importedBotId, intent) => { void openDiscoveredAgent(importedBotId, result.agent.ref, intent) },
   })
 
-  // ---- New Agent: the Agent appears in the rail at once and its long-term conversation opens in setup mode
-  const openCreatedAgent = (created: NewAgentRef, createdBotId: string): void => {
-      void (async () => {
-        const id = agentThreadId(created, createdBotId)
-        loaded.current.add(id) // a new Agent's conversation has no history to load
-        const marked = await unwrap(window.flybots.setOnboarding(id, true))
-        if (marked.ok) dispatch({ type: "onboarding", conversations: marked.value.conversations })
-        const agents = await unwrap(window.flybots.agents(createdBotId))
-        // The Agent may have been created on another machine than the one shown: its list belongs to that bot.
-        dispatch({ type: "select_bot", id: createdBotId })
-        if (agents.ok) dispatch({ type: "agents", agents: agents.value })
-        dispatch({ type: "show_view", view: "chat" })
-        dispatch({ type: "select_agent", ref: created.ref })
-      })()
+  const openCreatedAgent = (created: NewAgentRef, createdBotId: string, intent = navigation.current): void => {
+    void (async () => {
+      const id = agentThreadId(created, createdBotId)
+      loaded.current.add(id) // a new Agent's conversation has no history to load
+      const marked = await unwrap(window.flybots.setOnboarding(id, true))
+      if (marked.ok) dispatch({ type: "onboarding", conversations: marked.value.conversations })
+      await openDiscoveredAgent(createdBotId, created.ref, intent)
+    })()
   }
-  const newAgent = useNewAgent({ dataDir: status?.dataDir ?? null, onCreated: openCreatedAgent })
-
+  const newAgent = useNewAgent({ dataDir: status?.dataDir ?? null, navigation: navigationIntent, onCreated: (created, id, _attached, intent) => openCreatedAgent(created, id, intent) })
   const agent = selectedAgent(state)
   // ---- the Agent's model in the conversation header: the owner's own VoxLoom Agents, on a server that lists models
   useEffect(() => {
@@ -348,7 +357,8 @@ export function App() {
   const changes = useChanges({
     botId, supported: changesSupported, secure: canEnterSecrets, dispatch: dispatchChange,
     // "Create on <machine>": the Agent was made on another machine; the rail selects it there and its setup conversation opens, as after New Agent.
-    onPlaced: (placed) => openCreatedAgent(placed.agent, placed.botId),
+    navigation: navigationIntent,
+    onPlaced: (placed, intent) => openCreatedAgent(placed.agent, placed.botId, intent),
     // An approved instructions Change ends setup mode in the main process; learn it.
     onDecided: (change) => { if (change.affects === "instructions") void refreshOnboarding() },
   })
@@ -449,7 +459,7 @@ export function App() {
       setModelsRefreshKey((k) => k + 1)
       void agentModelRef.current?.reload()
     }
-    if (reads.agents) void readAgents(hint.botId)
+    if (reads.agents) void readAgents(hint.botId, false, true)
     if (reads.changes) void changes.refresh()
     if (reads.watches) {
       void refreshWatchesRef.current()
@@ -484,7 +494,7 @@ export function App() {
       const target = latest.current.botOf[id] ?? botId
       // What a run changed about its Agent (a new name, a skill) may be written as the run closes, and a rename the Agent makes itself leaves
       // no Change to learn it from: read the list now and once more shortly after.
-      if (target !== null) { void readAgents(target); setTimeout(() => { void readAgents(target) }, AGENTS_REREAD_MS) }
+      if (target !== null) { void readAgents(target, false, true); setTimeout(() => { void readAgents(target, false, true) }, AGENTS_REREAD_MS) }
       void refreshConversations(); void refreshSchedules(); void refreshWatchesRef.current(); if (run !== null && run.changes.length > 0) void changes.refresh()
     },
     // A managing run reports what its model proposed on the run view: look when a batch of tools finished, not on a timer.
@@ -499,7 +509,7 @@ export function App() {
         dispatch({ type: "chat", conversationId: id, action: { type: "run", run: r.value } })
       })
       // The tools that just ran may have renamed or reconfigured the Agent without a Change (its own direct write): the list is cheap to read again.
-      void readAgents(target)
+      void readAgents(target, false, true)
     },
   })
 
@@ -519,7 +529,8 @@ export function App() {
   const chatDispatch = useCallback((action: ChatAction) => { if (conversationId !== null) dispatch({ type: "chat", conversationId, action }) }, [conversationId])
   const { actions, busyKeys, cancel } = useTurnActions({
     botId, conversationId, dispatchChat: chatDispatch,
-    onPlaced: (placed) => openCreatedAgent(placed.agent, placed.botId),
+    navigation: navigationIntent,
+    onPlaced: (placed, intent) => openCreatedAgent(placed.agent, placed.botId, intent),
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
@@ -547,9 +558,9 @@ export function App() {
   }
 
   const openQoder = async (connected: BotView) => {
-    await refreshBots()
-    dispatch({ type: "select_bot", id: connected.id })
-    const agents = await window.flybots.agents(connected.id)
+    const intent = state.navigation
+    rememberImportedBot(connected, intent)
+    const agents = await readAgents(connected.id, true, true)
     setQoderRequest(null)
     const peer = agents.ok && agents.value.find(row => row.callable)
     if (!peer) {
@@ -557,8 +568,7 @@ export function App() {
       return
     }
     const target = { botId: connected.id, conversationId: agentThreadId(peer, connected.id), agent: { ownerAccountId: peer.ownerAccountId, agentId: peer.agentId } }
-    dispatch({ type: "open_target", target, now: Date.now() })
-    dispatch({ type: "agents", agents: agents.value })
+    dispatch({ type: "open_discovered_agent", botId: connected.id, ref: peer.ref, navigation: intent, now: Date.now() })
     await startMessage("连接验证，请只回复 QCA_READY。", target)
   }
 
@@ -648,9 +658,12 @@ export function App() {
           <span aria-hidden="true">←</span> QCA workspace
         </button>
         <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={state.unreadByBot}
-          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgents} onReadThreads={readConversations}
+          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={host => { dispatch({ type: "select_bot", id: host.id }); setImportOpen(true) }}
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={host => {
+            dispatch({ type: "select_bot", id: host.id })
+            setImportTarget({ host, navigation: navigation.current })
+          }}
           onNewAgent={host => { dispatch({ type: "select_bot", id: host.id }); newAgent.open(host.id, false, host.capabilities?.changeFields === true) }}
           sharing={sharing} onPublish={(target) => {
             if (sharingInProgress.current) return
@@ -695,7 +708,7 @@ export function App() {
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
-        {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
+        {state.view === "network" && <NetworkPage status={state.status} bots={state.bots} readBots={readBots} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
@@ -705,7 +718,7 @@ export function App() {
             ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
           : <div className="conversation-layout">
             <div className="conversation-chat">
-              <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; const agents = await unwrap(window.flybots.agents(botId)); if (agents.ok) dispatch({ type: "agents", agents: agents.value }) }) }}
+              <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; await readAgents(botId, false, true) }) }}
                 model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
                 effort={headerEffort}
                 memory={personalMemoryEnabled ? personalMemory : undefined}
@@ -766,19 +779,16 @@ export function App() {
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
         <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderRequest.name} suggestedPurpose={qoderRequest.purpose} onClose={() => setQoderRequest(null)} onConnected={openQoder} />
       </Modal>}
-      <ImportAgentDialog open={importOpen} bot={bot} onClose={() => setImportOpen(false)}
-        onChooseLocalBundle={(targetBotId) => { void bundles.startImport(targetBotId) }}
+      <ImportAgentDialog open={importTarget !== null} bot={importTarget?.host ?? null}
+        onClose={() => setImportTarget(null)}
+        onChooseLocalBundle={(targetBotId) => { if (importTarget !== null) void bundles.startImport(targetBotId, importTarget.navigation) }}
         onRemoteImported={(outcome, targetBotId) => {
+          if (importTarget === null || targetBotId !== importTarget.host.id) return
           if (outcome.status === "imported_bot") {
-            void refreshBots().then(() => { dispatch({ type: "select_bot", id: outcome.bot.id }) })
+            rememberImportedBot(outcome.bot, importTarget.navigation)
+            void readAgents(outcome.bot.id, true, true)
           } else if (outcome.status === "imported_agent") {
-            void unwrap(window.flybots.agents(targetBotId)).then((r) => {
-              if (r.ok) {
-                dispatch({ type: "agents", agents: r.value })
-                dispatch({ type: "select_agent", ref: outcome.agentRef })
-                show("chat")
-              }
-            })
+            void openDiscoveredAgent(targetBotId, outcome.agentRef, importTarget.navigation)
           }
         }} />
       <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />

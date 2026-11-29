@@ -10,7 +10,7 @@ const newSubmission = (): string => crypto.randomUUID()
 const MODEL_WAIT_TRIES = 20
 const MODEL_WAIT_MS = 1_000
 
-export function useNewAgent(options: { dataDir: string | null; onCreated(agent: NewAgentRef, botId: string, attached: string[]): void }) {
+export function useNewAgent(options: { dataDir: string | null; navigation(): number; onCreated(agent: NewAgentRef, botId: string, attached: string[], navigation: number): void }) {
   const [dialog, dispatch] = useReducer(newAgentReducer, null)
   const latest = useRef<NewAgentState>(null)
   latest.current = dialog
@@ -64,25 +64,26 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     })()
   }, [])
 
-  const settle = useCallback(async (r: Awaited<ReturnType<typeof window.flybots.createAgent>>, botId: string, onError: "create_failed" | "attach_failed") => {
+  const settle = useCallback(async (r: Awaited<ReturnType<typeof window.flybots.createAgent>>, botId: string, onError: "create_failed" | "attach_failed", navigation: number) => {
     if (!r.ok) { dispatch({ type: onError, error: r.error }); return }
     // The icon is the app's own: it is kept as soon as the Agent exists, whatever becomes of its skills. Losing it only shows the default.
     const state = latest.current
     if (state !== null) await window.flybots.setAgentIcon(botId, r.value.agent.ref, builtinAgentIcon(state.icon, state.name.trim()))
     dispatch({ type: "outcome", outcome: r.value })
-    if (r.value.status === "done") opts.current.onCreated(r.value.agent, botId, r.value.attached)
+    if (r.value.status === "done") opts.current.onCreated(r.value.agent, botId, r.value.attached, navigation)
     else if (r.value.reason === "list_changed") void loadSkills(botId, true)
   }, [loadSkills])
 
   const create = useCallback(async () => {
     const state = latest.current
     if (state === null || state.phase !== "form") return
+    const navigation = opts.current.navigation()
     dispatch({ type: "create" })
     const purpose = state.purpose.trim()
     const model = chosenModel(state.models)
     const effort = chosenEffort(state)
     const r = await window.flybots.createAgent({ botId: state.botId, submission: state.submission, name: state.name.trim(), ...(purpose === "" ? {} : { purpose }), skills: tickedNames(state), ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { thinkingEffort: effort }) })
-    await settle(r, state.botId, "create_failed")
+    await settle(r, state.botId, "create_failed", navigation)
   }, [settle])
 
   const retryAttach = useCallback(async () => {
@@ -90,8 +91,9 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     if (state === null || state.phase !== "half" || state.agent === null) return
     const skills = tickedNames(state)
     if (skills.length === 0) return
+    const navigation = opts.current.navigation()
     dispatch({ type: "attach" })
-    await settle(await window.flybots.attachSkills(state.botId, state.agent.ref, skills), state.botId, "attach_failed")
+    await settle(await window.flybots.attachSkills(state.botId, state.agent.ref, skills), state.botId, "attach_failed", navigation)
   }, [settle])
 
   /** The Agent stays as it is, without skills: never rolled back. */
@@ -99,7 +101,7 @@ export function useNewAgent(options: { dataDir: string | null; onCreated(agent: 
     const state = latest.current
     if (state === null || state.phase !== "half" || state.agent === null) return
     dispatch({ type: "close" })
-    opts.current.onCreated(state.agent, state.botId, [])
+    opts.current.onCreated(state.agent, state.botId, [], opts.current.navigation())
   }, [])
 
   return { dialog, dispatch, open, setHost, modelAdded, create, retryAttach, continueWithout, close: () => dispatch({ type: "close" }) }

@@ -1,5 +1,5 @@
 // The chat window's whole state and its reducer. Pure: effects (IPC calls, subscriptions) live in app.tsx.
-import type { AgentExchangeView, AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget } from "../../shared/model.ts"
+import type { AgentExchangeView, AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget, Result } from "../../shared/model.ts"
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
 import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
 import { agentThreadId, isAgentThread } from "../../shared/agent-thread.ts"
@@ -16,6 +16,7 @@ export interface AppState {
   bots: BotView[]
   selectedBotId: string | null
   view: View
+  navigation: number
   /** The selected bot's Agents. */
   agents: AgentView[]
   agentsError: IpcError | null
@@ -46,7 +47,7 @@ export interface AppState {
 }
 
 export const initialState: AppState = {
-  status: null, bots: [], selectedBotId: null, view: "chat", agents: [], agentsError: null, selectedAgentRef: null,
+  status: null, bots: [], selectedBotId: null, view: "chat", navigation: 0, agents: [], agentsError: null, selectedAgentRef: null,
   conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, onboarding: [],
   threadActivityByBot: {}, exchangeActivityByBot: {}, unreadByBot: {}, railGroups: {}, groups: initialGroups,
 }
@@ -63,9 +64,9 @@ export type AppAction =
   | { type: "bots"; bots: BotView[] }
   | { type: "show_view"; view: View }
   | { type: "select_bot"; id: string }
-  | { type: "rail_agents"; id: string; agents: AgentView[]; error: IpcError | null }
-  | { type: "agents"; agents: AgentView[] }
-  | { type: "agents_failed"; error: IpcError }
+  | { type: "agents_read"; botId: string; result: Result<AgentView[]> }
+  | { type: "open_discovered_agent"; botId: string; ref: string; navigation: number; now: number }
+  | { type: "bot_imported"; bot: BotView; navigation: number }
   | { type: "select_agent"; ref: string }
   | { type: "conversations"; botId?: string; conversations: ConversationView[] }
   | { type: "agent_exchanges"; botId: string; agent: AgentView; exchanges: AgentExchangeView[] }
@@ -132,7 +133,17 @@ function withThread(state: AppState, now: number): AppState {
   return { ...state, drafts, selectedConversation: id, botOf: { ...state.botOf, [id]: state.botOf[id] ?? state.selectedBotId } }
 }
 
+/** Explicit navigation takes precedence over an older asynchronous open intent. */
+export function navigates(action: AppAction): boolean {
+  switch (action.type) {
+    case "show_view": case "select_bot": case "select_agent": case "select_group":
+    case "select_conversation": case "open_thread": case "open_target": return true
+    default: return false
+  }
+}
+
 export function appReducer(state: AppState, action: AppAction): AppState {
+  if (navigates(action)) state = { ...state, navigation: state.navigation + 1, pendingOpen: null }
   switch (action.type) {
     case "status": return { ...state, status: action.status }
     case "bots": {
@@ -142,21 +153,40 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     }
     case "show_view": return clearViewedUnread({ ...state, view: action.view })
     case "select_bot": return { ...switchBot(state, action.id), view: "chat" }
-    case "rail_agents": {
-      if (state.selectedBotId === action.id || !state.bots.some(bot => bot.id === action.id)) return state
-      return { ...state, railGroups: { ...state.railGroups, [action.id]: { agents: action.agents, error: action.error } } }
-    }
-    case "agents": {
-      const callable = action.agents.filter((agent) => agent.callable)
-      const keep = state.selectedAgentRef !== null && action.agents.some((agent) => agent.ref === state.selectedAgentRef)
-      const id = state.selectedBotId
-      const railGroups = id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: action.agents, error: null } }
-      const next = { ...state, railGroups, agents: action.agents, agentsError: null, selectedAgentRef: keep ? state.selectedAgentRef : (callable[0] ?? action.agents[0])?.ref ?? null }
+    case "agents_read": {
+      const { botId, result } = action
+      if (!state.bots.some(bot => bot.id === botId)) return state
+      const selected = state.selectedBotId === botId
+      const previous = selected ? state.agents : state.railGroups[botId]?.agents ?? []
+      const agents = result.ok ? result.value : previous
+      const error = result.ok ? null : result.error
+      const railGroups = { ...state.railGroups, [botId]: { agents, error } }
+      if (!selected) return { ...state, railGroups }
+      if (!result.ok) return { ...state, railGroups, agentsError: error }
+      const keep = state.selectedAgentRef !== null && agents.some(agent => agent.ref === state.selectedAgentRef)
+      const ref = keep ? state.selectedAgentRef : (agents.find(agent => agent.callable) ?? agents[0])?.ref ?? null
+      const next = {
+        ...state, railGroups, agents, agentsError: null, selectedAgentRef: ref,
+        selectedConversation: ref === state.selectedAgentRef ? state.selectedConversation : null,
+      }
       return clearViewedUnread(withThread(resolveOpen(next, Date.now()), Date.now()))
     }
-    case "agents_failed": {
-      const id = state.selectedBotId
-      return { ...state, agentsError: action.error, railGroups: id === null ? state.railGroups : { ...state.railGroups, [id]: { agents: state.agents, error: action.error } } }
+    case "open_discovered_agent": {
+      if (action.navigation !== state.navigation || !state.bots.some(bot => bot.id === action.botId)) return state
+      const target = switchBot(state, action.botId)
+      if (!target.agents.some(agent => agent.ref === action.ref)) return state
+      return clearViewedUnread(withThread({
+        ...leaveGroup(target), view: "chat", selectedAgentRef: action.ref, selectedConversation: null,
+      }, action.now))
+    }
+    case "bot_imported": {
+      const bots = state.bots.some(bot => bot.id === action.bot.id)
+        ? state.bots.map(bot => bot.id === action.bot.id ? action.bot : bot)
+        : [...state.bots, action.bot]
+      const next = { ...state, bots }
+      return action.navigation === state.navigation
+        ? { ...leaveGroup(switchBot(next, action.bot.id)), view: "chat" }
+        : next
     }
     // Choosing an Agent, even the selected one, is choosing its long-term conversation.
     case "select_agent": return clearViewedUnread(withThread({ ...leaveGroup(state), selectedAgentRef: action.ref, selectedConversation: null }, Date.now()))

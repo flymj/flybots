@@ -10,7 +10,7 @@ const FOCUS_REFRESH_MIN_MS = 5_000
  * (at most every few seconds), after a run that reported Changes, and on request: there is no timer polling the server.
  * `supported` is false for an A2A bot and for a server without `changes`: nothing is called then.
  */
-export function useChanges(options: { botId: string | null; supported: boolean; /** The server takes owner-typed values in the secure-input window (`changeFields`): the card then offers it. */ secure?: boolean; dispatch(action: ChangesAction): void; /** A decision came back from the server (whatever it was). */ onDecided?(change: ChangeView): void; /** "Create on <machine>" created an Agent on another machine: select it and open its setup conversation. */ onPlaced?(placed: PlacedView): void }): { refresh(): Promise<void>; actions: ChangeCardActions } {
+export function useChanges(options: { botId: string | null; supported: boolean; /** The server takes owner-typed values in the secure-input window (`changeFields`): the card then offers it. */ secure?: boolean; dispatch(action: ChangesAction): void; /** A decision came back from the server (whatever it was). */ onDecided?(change: ChangeView): void; /** "Create on <machine>" created an Agent on another machine: select it and open its setup conversation. */ onPlaced?(placed: PlacedView, navigation: number | undefined): void; navigation?(): number }): { refresh(): Promise<void>; actions: ChangeCardActions } {
   const { botId, supported, secure, dispatch, onDecided, onPlaced } = options
   const last = useRef(0)
   const refresh = useCallback(async (): Promise<void> => {
@@ -33,10 +33,11 @@ export function useChanges(options: { botId: string | null; supported: boolean; 
     decide: (entry, decision, where) => {
       if (botId === null) return
       const id = entry.change.changeId
+      const intent = options.navigation?.()
       dispatch({ type: "busy", id, action: decision })
       // The digest is the one this card showed: if the Change was re-frozen since, the server refuses and the outcome carries the new one.
       void window.flybots.decideChange(botId, id, { decision, digest: entry.change.digest, ...(where === undefined ? {} : { where }) }).then((r) => {
-        if (r.ok) { dispatch({ type: "outcome", id, outcome: r.value }); onDecided?.(r.value.change); if (r.value.status === "placed") onPlaced?.(r.value.placed) }
+        if (r.ok) { dispatch({ type: "outcome", id, outcome: r.value }); onDecided?.(r.value.change); if (r.value.status === "placed") onPlaced?.(r.value.placed, intent) }
         else { dispatch({ type: "failed", id, error: r.error }); if (r.error.code === "not_found") void refresh() }
       })
     },

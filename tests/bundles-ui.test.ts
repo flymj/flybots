@@ -137,7 +137,8 @@ describe("the plan in plain language", () => {
   })
   test("after an import: what to do next", () => {
     const lines = describeImported({ agent: { ownerAccountId: "o", agentId: "n", ref: "o/n", name: "N" }, skills: 1, mcpServersWithoutCredential: ["docs"], memory: { state: "imported", created: 2, alreadyPresent: 1, refused: 0 }, knowledgeToBind: 1, warnings: [] })
-    expect(lines.join("\n")).toContain("“N” was created and selected")
+    expect(lines.join("\n")).toContain("“N” was created.")
+    expect(lines.join("\n")).not.toContain("and selected")
     expect(lines.join("\n")).toContain("Add credentials in VoxLoom for: docs")
     expect(lines.join("\n")).toContain("Set up 1 knowledge base again")
     expect(lines.join("\n")).toContain("Memory: 2 records added, 1 already present")

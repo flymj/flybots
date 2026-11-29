@@ -180,7 +180,7 @@ describe("the groups slice and the one selection", () => {
   })
 
   test("selecting a group selects exactly it: the Agent selection is left, the unread is cleared, and the view is chat", () => {
-    const withAgent = run(base, { type: "agents", agents: [{ ref: `${O}/a1`, ownerAccountId: O, agentId: "a1", name: "Builder", enabled: true, owned: true, callable: true, kind: "local" } as AgentView] })
+    const withAgent = run(base, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [{ ref: `${O}/a1`, ownerAccountId: O, agentId: "a1", name: "Builder", enabled: true, owned: true, callable: true, kind: "local" } as AgentView] } })
     expect(withAgent.selectedAgentRef).toBe(`${O}/a1`)
     const grouped = run({ ...withAgent, view: "settings" }, { type: "select_group", botId: "voxloom", groupId: G })
     expect(grouped.groups.selected).toBe(G)
@@ -193,7 +193,7 @@ describe("the groups slice and the one selection", () => {
     expect(run(grouped, { type: "open_thread", now: 1 }).groups.selected).toBeNull()
     expect(run(grouped, { type: "open_target", target: { botId: "voxloom", conversationId: "c1", agent: A1 }, now: 1 }).groups.selected).toBeNull()
     // Agent list refreshes and other background work do not leave it.
-    expect(run(grouped, { type: "agents", agents: withAgent.agents }).groups.selected).toBe(G)
+    expect(run(grouped, { type: "agents_read", botId: "voxloom", result: { ok: true, value: withAgent.agents } }).groups.selected).toBe(G)
   })
 
   test("selecting a group does not change the selected bot (groups belong to the person); selecting another bot leaves the group", () => {

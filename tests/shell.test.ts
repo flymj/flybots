@@ -312,7 +312,7 @@ describe("chat window state with several bots", () => {
   test("the first VoxLoom is selected by default; selecting another bot resets its Agents and list but keeps chats", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     expect(s.selectedBotId).toBe("voxloom")
-    s = appReducer(s, { type: "agents", agents: [{ ...agentA, ref: "o/a", ownerAccountId: "o", agentId: "a" }] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [{ ...agentA, ref: "o/a", ownerAccountId: "o", agentId: "a" }] } })
     expect(s.selectedConversation).toBe("agent.a")
     s = appReducer(s, { type: "select_bot", id: "a2a-1" })
     expect(s).toMatchObject({ selectedBotId: "a2a-1", agents: [], selectedAgentRef: null, selectedConversation: null, view: "chat" })
@@ -323,14 +323,14 @@ describe("chat window state with several bots", () => {
   test("an A2A bot's Agent is one session conversation too, kept per bot; nothing is listed as earlier", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     s = appReducer(s, { type: "select_bot", id: "a2a-1" })
-    s = appReducer(s, { type: "agents", agents: [agentA] })
+    s = appReducer(s, { type: "agents_read", botId: "a2a-1", result: { ok: true, value: [agentA] } })
     const peerThread = agentThreadId(agentA, "a2a-1")
     expect(s.selectedConversation).toBe(peerThread)
     expect(peerThread).not.toBe("agent.x")
     s = appReducer(s, { type: "chat", conversationId: peerThread, action: { type: "sending", key: "k", input: "first question" } })
     expect(conversationRows(s, 10)).toEqual([])
     // The same Agent id under another bot is another conversation, with its own chat.
-    const other = appReducer(appReducer(s, { type: "select_bot", id: "voxloom" }), { type: "agents", agents: [{ ...agentA, ref: "p/x" }] })
+    const other = appReducer(appReducer(s, { type: "select_bot", id: "voxloom" }), { type: "agents_read", botId: "voxloom", result: { ok: true, value: [{ ...agentA, ref: "p/x" }] } })
     expect(other.selectedConversation).toBe("agent.x")
     expect(other.botOf).toMatchObject({ [peerThread]: "a2a-1", "agent.x": "voxloom" })
     expect(other.chats["agent.x"]).toBeUndefined()
@@ -338,9 +338,9 @@ describe("chat window state with several bots", () => {
 
   test("flat agent rows retain their source and select the right conversation", () => {
     let s = appReducer(initialState, { type: "bots", bots })
-    s = appReducer(s, { type: "agents", agents: [agentA] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agentA] } })
     s = appReducer(s, { type: "select_bot", id: "a2a-1" })
-    s = appReducer(s, { type: "agents", agents: [agentA] })
+    s = appReducer(s, { type: "agents_read", botId: "a2a-1", result: { ok: true, value: [agentA] } })
     expect(s.railGroups.voxloom).toMatchObject({ agents: [agentA] })
     expect(s.railGroups["a2a-1"]).toMatchObject({ agents: [agentA] })
     s = appReducer(s, { type: "select_bot", id: "voxloom" })
@@ -354,7 +354,7 @@ describe("chat window state with several bots", () => {
     const target = { botId: "a2a-1", agent: { ownerAccountId: "p", agentId: "x" }, conversationId: "qa-9" }
     s = appReducer(s, { type: "open_target", target, now: 5 })
     expect(s).toMatchObject({ selectedBotId: "a2a-1", pendingOpen: target, view: "chat" })
-    s = appReducer(s, { type: "agents", agents: [agentA] })
+    s = appReducer(s, { type: "agents_read", botId: "a2a-1", result: { ok: true, value: [agentA] } })
     expect(s).toMatchObject({ selectedAgentRef: "p/x", selectedConversation: "qa-9", pendingOpen: null, botOf: { "qa-9": "a2a-1" } })
     expect(s.drafts[0]).toMatchObject({ id: "qa-9", remote: true })
     // asking again for the same conversation does not duplicate the draft
@@ -366,7 +366,7 @@ describe("chat window state with several bots", () => {
   test("an unknown Agent in an open request is dropped, not left pending forever", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     s = appReducer(s, { type: "open_target", target: { botId: "voxloom", agent: { ownerAccountId: "zz", agentId: "zz" }, conversationId: "qa-1" }, now: 1 })
-    s = appReducer(s, { type: "agents", agents: [{ ...agentA, ref: "o/a", ownerAccountId: "o", agentId: "a" }] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [{ ...agentA, ref: "o/a", ownerAccountId: "o", agentId: "a" }] } })
     expect(s.pendingOpen).toBeNull()
   })
 
@@ -374,7 +374,7 @@ describe("chat window state with several bots", () => {
     let s = appReducer(initialState, { type: "bots", bots })
     s = appReducer(s, { type: "conversations", conversations: [{ id: "qa-1", agent: { ownerAccountId: "o", agentId: "a" }, title: "t", runCount: 1, createdAt: 1, lastActivityAt: 1, busy: false }] })
     s = appReducer(s, { type: "open_target", target: { botId: "voxloom", agent: { ownerAccountId: "o", agentId: "a" }, conversationId: "qa-1" }, now: 1 })
-    s = appReducer(s, { type: "agents", agents: [{ ...agentA, ref: "o/a", ownerAccountId: "o", agentId: "a" }] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [{ ...agentA, ref: "o/a", ownerAccountId: "o", agentId: "a" }] } })
     expect(s.drafts).toEqual([])
     expect(s.selectedConversation).toBe("qa-1")
   })

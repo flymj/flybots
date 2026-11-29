@@ -4,7 +4,7 @@ import { useCallback, useReducer, useRef } from "react"
 import type { BundleImportView } from "../../shared/model.ts"
 import { exportReducer, importReducer, pendingHandle, type ExportDialog, type ImportState } from "../state/bundles.ts"
 
-export function useBundles(options: { onImported(result: BundleImportView, botId: string): void }) {
+export function useBundles(options: { onImported(result: BundleImportView, botId: string, navigation: number): void }) {
   const [exporting, dispatchExport] = useReducer(exportReducer, null)
   const [importing, dispatchImport] = useReducer(importReducer, null)
   // The latest import state, readable from callbacks that outlive a render.
@@ -21,7 +21,9 @@ export function useBundles(options: { onImported(result: BundleImportView, botId
     if (r.ok) dispatchExport({ type: "result", outcome: r.value }); else dispatchExport({ type: "failed", error: r.error })
   }, [])
 
-  const startImport = useCallback(async (botId: string) => {
+  const importNavigation = useRef(0)
+  const startImport = useCallback(async (botId: string, navigation = importNavigation.current) => {
+    importNavigation.current = navigation
     dispatchImport({ type: "start", botId })
     const r = await window.flybots.importPreview(botId)
     if (r.ok) dispatchImport({ type: "previewed", outcome: r.value }); else dispatchImport({ type: "preview_failed", error: r.error })
@@ -31,11 +33,12 @@ export function useBundles(options: { onImported(result: BundleImportView, botId
     const state = latest.current
     if (state === null || state.step !== "plan" || state.file === null) return
     const { handle, plan } = state.file
+    const navigation = importNavigation.current
     dispatchImport({ type: "confirming" })
     const r = await window.flybots.importConfirm(handle, plan.confirm)
     if (!r.ok) { dispatchImport({ type: "confirm_failed", error: r.error }); return }
     dispatchImport({ type: "confirmed", outcome: r.value })
-    if (r.value.status === "imported") onImported.current(r.value.result, state.botId)
+    if (r.value.status === "imported") onImported.current(r.value.result, state.botId, navigation)
   }, [])
 
   /** Closing drops the file main still holds for a plan that was never confirmed. */

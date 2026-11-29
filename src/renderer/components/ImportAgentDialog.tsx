@@ -124,7 +124,7 @@ export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onR
       {tab === "qca" && <QcaSetupForm onClose={close} busy={qcaBusy} setBusy={setQcaBusy} onConnected={connected => { onRemoteImported({ status: "imported_bot", bot: connected }, bot.id); close() }} />}
       {tab === "local" && step === "choose" && (
         <div className="form">
-          <p className="muted">Imports a local copy from a <code>.vxagent</code> bundle file. It runs on this machine with your models, skills, and tools.</p>
+          <p className="muted">Imports a local copy from a <code>.vxagent</code> bundle file. It runs on {bot.server ? bot.name : "this machine"} with your models, skills, and tools.</p>
           {!supportsBundles ? (
             <p className="note warn">{engineWords("This VoxLoom does not support .vxagent bundles (update with voxloom update).")}</p>
           ) : (
@@ -173,6 +173,7 @@ export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onR
       {tab === "remote" && step === "preview" && preview !== null && (
         <div className="form">
           <p className="note">Runs remotely on <strong>{preview.host}</strong>. Model, tools, and execution stay on the remote provider.</p>
+          <p className="muted">{preview.backendMode === "first_class" ? `This connection will be added to ${bot.name}.` : "This connection will be added as a separate bot in Flybots."}</p>
           <label>Name in Flybots
             <input type="text" value={alias} maxLength={80} onChange={(e) => setAlias(e.target.value)} />
           </label>

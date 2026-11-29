@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 // @ts-expect-error The Node test project has no JSX option; Bun renders this component and the renderer project checks it.
 import { BotRail } from "../src/renderer/components/BotRail.tsx"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
-import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, type AppState } from "../src/renderer/state/app-state.ts"
+import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
@@ -416,7 +416,7 @@ const agent = (over: Partial<AgentView> = {}): AgentView => ({ ref: "o/a", owner
 const conv = (id: string, last: number, busy = false): ConversationView => ({ id, agent: { ownerAccountId: "o", agentId: "a" }, title: `t-${id}`, runCount: 1, createdAt: 1, lastActivityAt: last, busy })
 const loom: BotView = { id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: null, removable: false, hasKey: false }
 const peer: BotView = { ...loom, id: "peer", name: "Peer" }
-const withAgent = () => appReducer(appReducer(initialState, { type: "bots", bots: [loom, peer] }), { type: "agents", agents: [agent()] })
+const withAgent = () => appReducer(appReducer(initialState, { type: "bots", bots: [loom, peer] }), { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent()] } })
 
 describe("app state", () => {
   test("closing-run send starts fresh only after explicit rejection and a terminal status", async () => {
@@ -431,25 +431,80 @@ describe("app state", () => {
     expect(await finishedAfterRejection({ ok: false, error: { code: "unavailable", message: "Connection lost" } }, unexpected)).toBeNull()
   })
 
+  test("a late import refresh changes only its source bot and a later Bot choice wins", () => {
+    const imported = agent({ ref: "o/imported", agentId: "imported" })
+    const bravo = agent({ ref: "peer/bravo", ownerAccountId: "peer", agentId: "bravo" })
+    let state = withAgent()
+    const intent = state.navigation
+    state = appReducer(state, { type: "select_bot", id: peer.id })
+    state = appReducer(state, { type: "agents_read", botId: peer.id, result: { ok: true, value: [bravo] } })
+    const before = state.selectedConversation
+    state = appReducer(state, { type: "agents_read", botId: loom.id, result: { ok: true, value: [agent(), imported] } })
+    state = appReducer(state, { type: "open_discovered_agent", botId: loom.id, ref: imported.ref, navigation: intent, now: 1 })
+    expect(state).toMatchObject({ selectedBotId: peer.id, selectedAgentRef: bravo.ref, selectedConversation: before, agents: [bravo] })
+    expect(state.railGroups[loom.id]?.agents).toEqual([agent(), imported])
+    expect(state.botOf[before!]).toBe(peer.id)
+  })
+
+  test("each explicit navigation invalidates an import open, including leaving and returning to the same Bot", () => {
+    const imported = agent({ ref: "o/imported", agentId: "imported" })
+    const charlie = agent({ ref: "o/charlie", agentId: "charlie" })
+    const origin = appReducer(withAgent(), { type: "agents_read", botId: loom.id, result: { ok: true, value: [agent(), charlie] } })
+    const intent = origin.navigation
+    const navigations: AppAction[][] = [
+      [{ type: "select_agent", ref: charlie.ref }],
+      [{ type: "select_bot", id: peer.id }, { type: "select_bot", id: loom.id }],
+      [{ type: "show_view", view: "settings" }],
+      [{ type: "select_group", botId: loom.id, groupId: "group-2" }],
+      [{ type: "select_conversation", id: "earlier" }],
+    ]
+    for (const actions of navigations) {
+      let current = actions.reduce(appReducer, origin)
+      current = appReducer(current, { type: "agents_read", botId: loom.id, result: { ok: true, value: [agent(), charlie, imported] } })
+      const opened = appReducer(current, { type: "open_discovered_agent", botId: loom.id, ref: imported.ref, navigation: intent, now: 1 })
+      expect(opened).toBe(current)
+    }
+  })
+
+  test("an unchanged discovery intent opens the exact Agent on its host after a successful list", () => {
+    const imported = agent({ ref: "o/imported", agentId: "imported" })
+    const origin = withAgent()
+    const action = { type: "open_discovered_agent", botId: peer.id, ref: imported.ref, navigation: origin.navigation, now: 1 } as const
+    expect(appReducer(origin, action)).toBe(origin)
+    const updated = appReducer(origin, { type: "agents_read", botId: peer.id, result: { ok: true, value: [imported] } })
+    expect(appReducer(updated, action)).toMatchObject({
+      selectedBotId: peer.id, selectedAgentRef: imported.ref, selectedConversation: agentThreadId(imported, peer.id),
+    })
+  })
+
+  test("an imported Bot receipt adds the Bot without overriding navigation", () => {
+    const origin = withAgent()
+    const imported = { ...peer, id: "other", name: "Imported Bot" }
+    const navigated = appReducer(origin, { type: "show_view", view: "network" })
+    const receipt = { type: "bot_imported", bot: imported, navigation: origin.navigation } as const
+    expect(appReducer(navigated, receipt)).toMatchObject({ view: "network", selectedBotId: loom.id, bots: [loom, peer, imported] })
+    expect(appReducer(origin, receipt)).toMatchObject({ view: "chat", selectedBotId: imported.id })
+  })
+
   test("a failed Agent refresh leaves the current Agent and its conversation available", () => {
     const before = withAgent()
     const error = { code: "unavailable", message: "Refresh interrupted" }
-    const after = appReducer(before, { type: "agents_failed", error })
+    const after = appReducer(before, { type: "agents_read", botId: "voxloom", result: { ok: false, error } })
     expect(after.agents).toEqual(before.agents)
     expect(after.selectedConversation).toBe(before.selectedConversation)
     expect(after.railGroups.voxloom).toEqual({ agents: before.agents, error })
   })
 
   test("agents: the first callable one is selected and kept across refreshes", () => {
-    let s = appReducer(initialState, { type: "agents", agents: [agent({ ref: "x/n", callable: false }), agent()] })
+    let s = appReducer(appReducer(initialState, { type: "bots", bots: [loom, peer] }), { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent({ ref: "x/n", callable: false }), agent()] } })
     expect(s.selectedAgentRef).toBe("o/a")
-    s = appReducer(s, { type: "agents", agents: [agent({ ref: "z/z", agentId: "z" }), agent()] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent({ ref: "z/z", agentId: "z" }), agent()] } })
     expect(s.selectedAgentRef).toBe("o/a")
   })
 
   test("selecting an Agent opens its one long-term conversation; earlier conversations are rows, the long-term one is not", () => {
     let s: AppState = appReducer(initialState, { type: "bots", bots: [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: null, removable: false, hasKey: false }] })
-    s = appReducer(s, { type: "agents", agents: [agent()] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent()] } })
     expect(s.selectedConversation).toBe("agent.a")
     expect(s.drafts[0]).toMatchObject({ id: "agent.a", agentRef: "o/a", remote: true })
     expect(viewingEarlier(s)).toBe(false)
@@ -481,7 +536,7 @@ describe("app state", () => {
   })
 
   test("conversations of another Agent are not listed", () => {
-    let s = appReducer(initialState, { type: "agents", agents: [agent()] })
+    let s = appReducer(appReducer(initialState, { type: "bots", bots: [loom, peer] }), { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent()] } })
     s = appReducer(s, { type: "conversations", conversations: [{ ...conv("x", 1), agent: { ownerAccountId: "o", agentId: "other" } }] })
     expect(conversationRows(s, 1)).toEqual([])
   })
@@ -490,7 +545,7 @@ describe("app state", () => {
     const a1 = agent({ ref: "o/a", agentId: "a", name: "Alpha" })
     const a2 = agent({ ref: "o/b", agentId: "b", name: "Beta" })
     let s = appReducer(initialState, { type: "bots", bots: [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: null, removable: false, hasKey: false }] })
-    s = appReducer(s, { type: "agents", agents: [a1, a2] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [a1, a2] } })
     // Initial baseline sets snapshots with zero unread indicators.
     s = appReducer(s, {
       type: "conversations",
@@ -529,7 +584,7 @@ describe("app state", () => {
   })
 
   test("a scheduled reply finishing on another bot leaves the selected bot's list and identical Agent ref alone", () => {
-    let s = appReducer(withAgent(), { type: "rail_agents", id: peer.id, agents: [agent()], error: null })
+    let s = appReducer(withAgent(), { type: "agents_read", botId: peer.id, result: { ok: true, value: [agent()] } })
     s = appReducer(s, { type: "conversations", conversations: [conv("old", 10)] })
     const remoteThread = agentThreadId(agent(), peer.id)
     s = appReducer(s, { type: "conversations", botId: peer.id, conversations: [conv(remoteThread, 30, true)] })
@@ -569,7 +624,7 @@ describe("app state", () => {
 
   test("exchange receipts mark a background Agent unread only for new long-term thread activity", () => {
     const beta = agent({ ref: "o/b", agentId: "b" })
-    let s = appReducer(withAgent(), { type: "agents", agents: [agent(), beta] })
+    let s = appReducer(withAgent(), { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent(), beta] } })
     const receipt: AgentExchangeView = { id: "receipt", direction: "incoming", conversationId: null, peerRef: "o/a", peerName: "Alpha", firstAt: 1, lastAt: 1, count: 1, state: "completed" }
     const poll = (exchanges: AgentExchangeView[]) => { s = appReducer(s, { type: "agent_exchanges", botId: loom.id, agent: beta, exchanges }) }
     poll([receipt])

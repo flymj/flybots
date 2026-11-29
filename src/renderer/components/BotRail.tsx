@@ -68,7 +68,9 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               <span className="chip">A2A</span>
               {botBadge}
             </button>
-            {selected && (group?.error || bot.problem) && <span className="note warn">{group?.error?.message ?? bot.problem}</span>}
+            {selected && (group?.error || bot.problem) && <span className="note warn">{group?.error?.message ?? bot.problem}
+              {group?.error && <button type="button" className="quiet" onClick={() => { void onReadGroup(bot.id, true) }}>Refresh Agents</button>}
+            </span>}
           </li>
         }
         return <Fragment key={bot.id}>
@@ -92,7 +94,9 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               onExport={bot.capabilities?.bundles ? () => onExport(agent) : undefined}
               onShare={agent.callable && !bot.server ? () => onPublish(agent) : undefined} />}
           </li>)}
-          {(bot.problem || group?.error) && <li className="note warn">{bot.problem ?? group?.error?.message}</li>}
+          {(bot.problem || group?.error) && <li className="note warn">{bot.problem ?? group?.error?.message}
+            {group?.error && <button type="button" className="quiet" onClick={() => { void onReadGroup(bot.id, true) }}>Refresh Agents</button>}
+          </li>}
           {group && !group.agents.length && !group.error && !bot.problem && <li className="note">
             {bot.server ? <button onClick={() => onSelectBot(bot.id)}>{bot.name} · No agents yet</button> : "No agents yet."}
           </li>}

@@ -81,7 +81,7 @@ export function describePlan(plan: BundlePlanView): PlanSection[] {
 }
 
 export function describeImported(result: BundleImportView): string[] {
-  const lines = [`“${result.agent.name}” was created and selected.`]
+  const lines = [`“${result.agent.name}” was created.`]
   if (result.mcpServersWithoutCredential.length > 0) lines.push(`Add credentials in VoxLoom for: ${result.mcpServersWithoutCredential.join(", ")}.`)
   if (result.knowledgeToBind > 0) lines.push(`Set up ${result.knowledgeToBind} knowledge base${result.knowledgeToBind === 1 ? "" : "s"} again in VoxLoom and attach ${result.knowledgeToBind === 1 ? "it" : "them"} to the Agent.`)
   if (result.memory !== null) {

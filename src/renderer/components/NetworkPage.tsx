@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react"
-import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type SettingsView } from "../../shared/model.ts"
+import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
@@ -9,13 +9,13 @@ const CUSTOM_HOST = "__custom__"
 
 interface Props {
   status: AppStatus | null
-  onChanged(bots: BotView[]): void
+  bots: readonly BotView[]
+  readBots(): Promise<Result<BotView[]>>
   onAgentsChanged?: (() => void) | undefined
 }
 
 /** Network configuration: VoxLoom HTTP/HTTPS proxy, remote SSH servers, LAN A2A sharing, active A2A invites, and legacy external A2A bots. */
-export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
-  const [bots, setBots] = useState<BotView[]>([])
+export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) {
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [keyStorage, setKeyStorage] = useState<SettingsView["keyStorage"] | null>(null)
   const [listError, setListError] = useState<IpcError | null>(null)
@@ -80,9 +80,8 @@ export function NetworkPage({ status, onChanged, onAgentsChanged }: Props) {
   }
 
   const refreshBots = async (): Promise<void> => {
-    const r = await window.flybots.bots()
-    if (r.ok) { setBots(r.value); setListError(null); onChanged(r.value) }
-    else setListError(r.error)
+    const r = await readBots()
+    setListError(r.ok ? null : r.error)
   }
 
   const refreshSettings = async (): Promise<void> => {
