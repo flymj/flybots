@@ -52,6 +52,7 @@ import { NO_RUN_IMAGES, type StagedView } from "../shared/attachments.ts"
 import { useRunActivity } from "./hooks/use-run-activity.ts"
 import { useAgentExchanges } from "./hooks/use-agent-exchanges.ts"
 import { agentPollMs, readsForHint } from "./state/account-refresh.ts"
+import { useConversationHistory } from "./hooks/use-conversation-history.ts"
 import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
@@ -91,6 +92,11 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const sharingInProgress = useRef(false)
   const [state, dispatch] = useReducer(appReducer, initialState)
+  const latest = useRef(state)
+  latest.current = state
+  const dispatchConversationChat = useCallback((conversationId: string, action: ChatAction) => dispatch({ type: "chat", conversationId, action }), [])
+  const hasHistoryTurns = useCallback((id: string) => (latest.current.chats[id]?.turns.length ?? 0) > 0, [])
+  const readHistory = useConversationHistory(dispatchConversationChat, hasHistoryTurns)
   const bot = selectedBot(state)
   const botId = state.selectedBotId
   // What every part below reads is the selected bot's engine: the one on this machine, or the server the bot runs on.
@@ -135,8 +141,8 @@ export function App() {
   //      It may be the Agent's conversation this window already shows: read it again so what quick ask added is here too.
   useEffect(() => window.flybots.onOpenConversation((target) => {
     dispatch({ type: "open_target", target, now: Date.now() })
-    void unwrap(window.flybots.conversationRuns(target.botId, target.conversationId)).then((r) => { if (r.ok && r.value.length > 0) dispatch({ type: "chat", conversationId: target.conversationId, action: { type: "history", turns: r.value } }) })
-  }), [])
+    void readHistory(target.botId, target.conversationId, true)
+  }), [readHistory])
 
   // ---- bots (the list also carries each bot's capabilities, which is what the UI offers)
   const refreshBots = useCallback(async () => {
@@ -163,9 +169,7 @@ export function App() {
           const match = agents.find((a) => a.ownerAccountId === conv.agent.ownerAccountId && a.agentId === conv.agent.agentId)
           if (match === undefined || !threadAdvanced(snap[match.ref], conv)) continue
           if (viewingAgentThread(current, id, match) && activeTurn(current.chats[conv.id] ?? emptyChat) === null) {
-            void unwrap(window.flybots.conversationRuns(id, conv.id)).then((hist) => {
-              if (hist.ok) dispatch({ type: "chat", conversationId: conv.id, action: { type: "history", turns: hist.value } })
-            })
+            void readHistory(id, conv.id)
           } else {
             loaded.current.delete(conv.id)
           }
@@ -175,7 +179,7 @@ export function App() {
     } finally {
       conversationReads.current.delete(id)
     }
-  }, [])
+  }, [readHistory])
   const refreshConversations = useCallback(async () => {
     if (botId !== null && hasList) await readConversations(botId)
   }, [botId, hasList, readConversations])
@@ -320,9 +324,8 @@ export function App() {
   const showingConversation = state.view === "chat" && state.groups.selected === null
   const loadHistory = useCallback(async (id: string) => {
     if (botId === null) return
-    const r = await unwrap(window.flybots.conversationRuns(botId, id))
-    if (r.ok) dispatch({ type: "chat", conversationId: id, action: { type: "history", turns: r.value } })
-  }, [botId])
+    await readHistory(botId, id)
+  }, [botId, readHistory])
   useEffect(() => {
     if (!showingConversation || conversationId === null || loaded.current.has(conversationId) || !ready) return
     // A chat started here is current; one opened from quick ask exists on the peer, so its history is worth asking for.
@@ -389,8 +392,6 @@ export function App() {
       }
     : changes.actions
   const now = useNow()
-  const latest = useRef(state)
-  latest.current = state
 
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0)
   // VoxLoom applies a provider or default change to its catalog a moment after it answers (it reconciles, and may swap its executor), so one read
@@ -478,7 +479,7 @@ export function App() {
   useRunFollower({
     chats: state.chats,
     botIdFor: (id) => state.botOf[id] ?? botId,
-    dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
+    dispatchChat: dispatchConversationChat,
     onEnd: (id, run) => {
       const target = latest.current.botOf[id] ?? botId
       // What a run changed about its Agent (a new name, a skill) may be written as the run closes, and a rename the Agent makes itself leaves
@@ -508,7 +509,7 @@ export function App() {
     chats: state.chats,
     botIdFor: (id) => state.botOf[id] ?? botId,
     supports: reportsSteps,
-    dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
+    dispatchChat: dispatchConversationChat,
   })
 
   // ---- actions

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import type { BotView, ChangeView, RunViewModel } from "../src/shared/model.ts"
 import { appReducer, initialState } from "../src/renderer/state/app-state.ts"
 import { cardKind, changesReducer, entryFor, formatExpiry, initialChanges, isExpired, needsAnswer, pendingCount, settledState, settledText, type ChangesState } from "../src/renderer/state/changes.ts"
-import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
+import { chatReducer, emptyChat, type ChatAction } from "../src/renderer/state/chat.ts"
 
 const change = (partial: Partial<ChangeView> = {}): ChangeView => ({
   changeId: "chg-1", affects: null, origin: "model", summary: "Change the instructions", items: [{ label: "Instructions", action: "change", before: "a", after: "b" }], fields: [], tier: "confirm",
@@ -154,6 +154,29 @@ describe("the app state", () => {
     expect(s.changes.inbox).toEqual(["chg-1"])
     s = appReducer(s, { type: "chat", conversationId: "c1", action: { type: "end", runId: "r1", run: run([change({ state: "applied" })]), error: null } })
     expect(s.changes.entries["chg-1"]!.change.state).toBe("applied") // a run view that says it moved on (decided elsewhere) wins; the reverse is covered above
+  })
+
+  test("only accepted history run views contribute Changes to the inbox", () => {
+    const old = Symbol()
+    const latest = Symbol()
+    const actions: ChatAction[] = [
+      { type: "sending", key: "k", input: "hello" },
+      { type: "started", key: "k", run: run() },
+      { type: "history_started", request: old },
+      { type: "history_started", request: latest },
+      { type: "event", runId: "r1", event: { readSeq: 1, at: 1, event: { kind: "question", text: "Which?" } } },
+      { type: "history", request: latest, turns: [
+        { input: "hello", run: run([change({ changeId: "discarded" })]) },
+        { input: "background", run: run([change({ changeId: "accepted" })], { runId: "r2", status: "completed" }) },
+      ] },
+      { type: "history", request: old, turns: [
+        { input: "another run", run: run([change({ changeId: "superseded" })], { runId: "r3" }) },
+      ] },
+    ]
+    const state = actions.reduce((state, action) => appReducer(state, { type: "chat", conversationId: "c1", action }), initialState)
+    expect(state.changes.inbox).toEqual(["accepted"])
+    expect(state.changes.entries["discarded"]).toBeUndefined()
+    expect(state.changes.entries["superseded"]).toBeUndefined()
   })
 
   test("switching bot clears the inbox but keeps the cards' states", () => {

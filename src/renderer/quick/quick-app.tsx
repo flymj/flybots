@@ -2,6 +2,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineReady, enginesKey } from "../../shared/model.ts"
 import { Chat } from "../components/Chat.tsx"
+import { useConversationHistory } from "../hooks/use-conversation-history.ts"
 import { useRunFollower } from "../hooks/use-run-follower.ts"
 import { useTurnActions } from "../hooks/use-turn-actions.ts"
 import { visibleTurns, type ChatAction } from "../state/chat.ts"
@@ -12,11 +13,14 @@ import { BuiltinIme } from "../components/BuiltinIme.tsx"
 
 export function QuickApp() {
   const [state, dispatch] = useReducer(quickReducer, initialQuick)
+  const latest = useRef(state)
+  latest.current = state
+  const dispatchConversationChat = useCallback((conversationId: string, action: ChatAction) => dispatch({ type: "chat", conversationId, action }), [])
+  const hasHistoryTurns = useCallback((id: string) => (latest.current.chats[id]?.turns.length ?? 0) > 0, [])
+  const readHistory = useConversationHistory(dispatchConversationChat, hasHistoryTurns)
   const [text, setText] = useState("")
   const input = useRef<HTMLTextAreaElement>(null)
   const root = useRef<HTMLDivElement>(null)
-  const latest = useRef(state)
-  latest.current = state
   const savedPrefs = useRef<string | null>(null)
 
   const option = selectedOption(state)
@@ -60,9 +64,9 @@ export function QuickApp() {
     dispatch({ type: "shown" })
     void loadOptions()
     const shown = current.current
-    if (shown !== null) void window.flybots.conversationRuns(shown.botId, shown.conversationId).then((r) => { if (r.ok && r.value.length > 0) dispatch({ type: "chat", conversationId: shown.conversationId, action: { type: "history", turns: r.value } }) })
+    if (shown !== null) void readHistory(shown.botId, shown.conversationId, true)
     input.current?.focus()
-  }), [loadOptions])
+  }), [loadOptions, readHistory])
   useEffect(() => { input.current?.focus() }, [])
 
   // ---- remember the selection and the conversation ids (never the clipboard toggle)
@@ -80,14 +84,14 @@ export function QuickApp() {
   useEffect(() => {
     if (option === null || conversationId === null || history.current.has(conversationId)) return
     history.current.add(conversationId)
-    void window.flybots.conversationRuns(option.botId, conversationId).then((r) => { if (r.ok && r.value.length > 0) dispatch({ type: "chat", conversationId, action: { type: "history", turns: r.value } }) })
-  }, [option, conversationId])
+    void readHistory(option.botId, conversationId, true)
+  }, [option, conversationId, readHistory])
 
   // ---- live runs keep streaming while the window is hidden
   useRunFollower({
     chats: state.chats,
     botIdFor: (id) => botOfConversation(latest.current, id),
-    dispatchChat: (id, action) => dispatch({ type: "chat", conversationId: id, action }),
+    dispatchChat: dispatchConversationChat,
   })
 
   // ---- clipboard: only its size is shown

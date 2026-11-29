@@ -221,9 +221,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return opened.agents.length > 0 ? resolveOpen(opened, action.now) : opened
     }
     case "chat": {
-      const chat = chatReducer(state.chats[action.conversationId] ?? emptyChat, action.action)
-      // Changes on a run view show on their turn and join the inbox: the store is where a card's latest state lives.
-      const seen = changesIn(action.action)
+      const before = state.chats[action.conversationId] ?? emptyChat
+      const chat = chatReducer(before, action.action)
+      if (chat === before) return state
+      // Changes on an accepted run view show on the turn and join the inbox.
+      const seen = changesIn(action.action, before, chat)
       return { ...state, chats: { ...state.chats, [action.conversationId]: chat }, changes: seen.length === 0 ? state.changes : changesReducer(state.changes, { type: "seen", changes: seen }) }
     }
     case "change": return { ...state, changes: changesReducer(state.changes, action.action) }
@@ -240,9 +242,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
 }
 
 /** The Changes a chat action carries on its run view(s). */
-function changesIn(action: ChatAction): ChangeView[] {
+function changesIn(action: ChatAction, before: ChatState, after: ChatState): ChangeView[] {
   switch (action.type) {
-    case "history": return action.turns.flatMap((turn) => turn.run.changes)
+    case "history": {
+      const held = new Set(before.turns.map(turn => turn.run))
+      return after.turns.flatMap(turn => turn.run === null || held.has(turn.run) ? [] : turn.run.changes)
+    }
     case "continued": return [...action.previous.changes, ...action.run.changes]
     case "started": case "run": return action.run.changes
     case "end": return action.run?.changes ?? []

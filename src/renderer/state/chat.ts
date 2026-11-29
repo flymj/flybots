@@ -59,12 +59,15 @@ export interface ChatState {
   turns: readonly Turn[]
   /** A refused send (for example `conversation_busy`), shown by the composer. */
   notice: IpcError | null
+  historyRead?: { request: symbol; startedWith: readonly Turn[] } | undefined
 }
 
 export const emptyChat: ChatState = { turns: [], notice: null }
 
 export type ChatAction =
-  | { type: "history"; turns: readonly TurnView[] }
+  | { type: "history_started"; request: symbol }
+  | { type: "history_failed"; request: symbol }
+  | { type: "history"; request?: symbol; turns: readonly TurnView[] }
   | { type: "sending"; key: string; input: string; images?: readonly RunImageView[]; files?: readonly RunFileView[] }
   | { type: "started"; key: string; run: RunViewModel }
   | { type: "send_failed"; key: string; error: IpcError }
@@ -122,7 +125,12 @@ function fromView(turn: TurnView, superseded: boolean): Turn {
 
 const mapTurn = (state: ChatState, match: (turn: Turn) => boolean, update: (turn: Turn) => Turn): ChatState => {
   let changed = false
-  const turns = state.turns.map((turn) => { if (!match(turn)) return turn; changed = true; return update(turn) })
+  const turns = state.turns.map((turn) => {
+    if (!match(turn)) return turn
+    const next = update(turn)
+    if (next !== turn) changed = true
+    return next
+  })
   return changed ? { ...state, turns } : state
 }
 
@@ -210,21 +218,43 @@ function applyView(turn: Turn, run: RunViewModel, reconcile = false): Turn {
   return { ...turn, run, status, answer, question, failure: turn.failure ?? (turn.streamEnded && status === "failed" ? { code: "failed" } : null) }
 }
 
+function advancedDuringHistory(prior: Turn, startedWith: ReadonlyMap<string, Turn> | undefined): boolean {
+  if (startedWith === undefined || prior.runId === null) return false
+  const start = startedWith.get(prior.runId)
+  return start === undefined || start.lastReadSeq !== prior.lastReadSeq || start.run !== prior.run || start.streamEnded !== prior.streamEnded
+}
+
+/** A synthetic unknown outcome can be replaced when the engine later knows the result. */
+function knownTerminal(turn: Turn): boolean {
+  return isTerminalTurn(turn.status) && turn.failure?.reasonCode !== "run_outcome_unknown"
+}
+
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
+    case "history_started":
+      return { ...state, historyRead: { request: action.request, startedWith: state.turns } }
+    case "history_failed":
+      return state.historyRead?.request === action.request ? { ...state, historyRead: undefined } : state
     case "history": {
+      if (action.request !== undefined && state.historyRead?.request !== action.request) return state
+      const startedWith = action.request === undefined ? undefined : new Map(
+        state.historyRead?.startedWith.flatMap(turn => turn.runId === null ? [] : [[turn.runId, turn] as const]),
+      )
       const known = new Set(action.turns.map((turn) => turn.run.runId))
       // Turns being sent right now (no run id yet) or already known live are not lost to a reload.
-      const local = state.turns.filter((turn) => turn.runId === null || (!known.has(turn.runId) && !isTerminalTurn(turn.status)))
+      const local = state.turns.filter((turn) => turn.runId === null
+        || (!known.has(turn.runId) && (!isTerminalTurn(turn.status) || advancedDuringHistory(turn, startedWith))))
       // Steps already read for a run stay with it across a reload, and so does the reason it failed (the history view only says "failed").
       const before = new Map(state.turns.flatMap((turn) => (turn.runId === null ? [] : [[turn.runId, turn] as const])))
       const loaded = action.turns.map((view, index) => {
         const turn = fromView(view, index < action.turns.length - 1)
         const prior = before.get(view.run.runId)
         if (prior === undefined) return turn
-        if (isTerminalTurn(prior.status) && !isTerminalTurn(turn.status)) return prior
+        if (knownTerminal(prior) && prior.status !== turn.status) return prior
+        if (prior.run !== null && view.run.revision < prior.run.revision) return prior
+        if (!knownTerminal(turn) && advancedDuringHistory(prior, startedWith)) return prior
         const origin = turn.origin ?? prior.origin
-        const failure = turn.failure !== null && prior.failure !== null ? prior.failure : turn.failure
+        const failure = turn.failure !== null && prior.failure !== null && knownTerminal(prior) ? prior.failure : turn.failure
         const byId = new Map((turn.steers ?? []).map(item => [item.id, item]))
         for (const item of prior.steers ?? []) byId.set(item.id, { ...item, at: byId.get(item.id)?.at ?? item.at })
         const steers = [...byId.values()].sort((a, b) => a.afterSeq !== undefined && b.afterSeq !== undefined ? a.afterSeq - b.afterSeq : a.at - b.at)
@@ -232,16 +262,35 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         const missing = turn.answer.commits.filter(note => note.progress && !prior.answer.commits.some(block => block.outputId === note.outputId && block.at === note.at))
         const commits = [...missing, ...prior.answer.commits]
         let answer = missing.length ? { ...prior.answer, commits, blocks: visibleCommits(commits) } : prior.answer
-        if (isTerminalTurn(turn.status)) answer = view.run.outcomeKind === "silent" ? emptyAnswer : settledAnswer(answer, view.run, steers.at(-1))
+        const sameStatus = turn.status === prior.status
+        const waitingApproval = sameStatus && turn.status === "waiting_approval"
+        const newerWait = prior.run?.status === view.run.status && view.run.revision > prior.run.revision
+        const question = sameStatus && turn.status === "waiting_input" && prior.question !== null
+          && (turn.question === null || turn.question.text === prior.question.text)
+          ? newerWait ? { text: prior.question.text, choices: [] } : prior.question
+          : turn.question
+        const run = waitingApproval && view.run.approvals.length === 0 && prior.run?.revision === view.run.revision && prior.run.approvals.length
+          ? { ...view.run, approvals: prior.run.approvals } : view.run
+        const terminal = isTerminalTurn(turn.status)
+        const followTail = terminal && !prior.streamEnded && run.resultText === null && run.outcomeKind !== "silent"
+        if (terminal && run.outcomeKind === "silent") answer = emptyAnswer
+        else if (terminal && run.resultText !== null) answer = settledAnswer(answer, run, steers.at(-1))
         return {
           ...turn,
+          key: prior.key,
           ...(origin === "routine" ? { origin, input: "" } : origin === undefined ? {} : { origin }),
-          failure, answer, activity: prior.activity,
+          ...(turn.images === undefined && prior.images !== undefined ? { images: prior.images } : {}),
+          ...(turn.files === undefined && prior.files !== undefined ? { files: prior.files } : {}),
+          ...(waitingApproval && prior.approvalSignal !== undefined ? { approvalSignal: prior.approvalSignal } : {}),
+          phase: sameStatus ? prior.phase : turn.phase,
+          question,
+          streamEnded: turn.streamEnded && !followTail,
+          run, failure, answer, activity: prior.activity,
           ...(prior.lastReadSeq === undefined ? {} : { lastReadSeq: prior.lastReadSeq }),
           ...(steers.length ? { steers } : {}),
         }
       })
-      return { notice: state.notice, turns: [...loaded, ...local] }
+      return { ...state, turns: [...loaded, ...local], historyRead: action.request === undefined ? state.historyRead : undefined }
     }
     case "sending": return { ...state, notice: null, turns: [...state.turns, { ...blank(action.key, action.input), ...(action.images === undefined || action.images.length === 0 ? {} : { images: action.images }), ...(action.files === undefined || action.files.length === 0 ? {} : { files: action.files }) }] }
     case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId }, action.run))
@@ -249,7 +298,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const closed = chatReducer(state, { type: "reconciled", run: action.previous })
       if (closed.turns.some(turn => turn.runId === action.run.runId)) return { ...closed, notice: null }
       const next = blank(`run:${action.run.runId}`, action.input)
-      return { notice: null, turns: [...closed.turns, applyView({ ...next, runId: action.run.runId }, action.run)] }
+      return { ...closed, notice: null, turns: [...closed.turns, applyView({ ...next, runId: action.run.runId }, action.run)] }
     }
     case "send_failed": return { ...state, notice: action.error, turns: state.turns.filter((turn) => turn.key !== action.key) }
     case "event": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => applyEvent(turn, action.event))
@@ -263,7 +312,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const final = applyView({ ...turn, phase: null, streamEnded: true, streamError: null }, action.run, true)
       return { ...final, answer: { ...final.answer, pending: [] } }
     })
-    case "run": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => applyView(turn, action.run))
+    case "run": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) =>
+      turn.run !== null && action.run.revision < turn.run.revision ? turn : applyView(turn, action.run))
     case "activity_page": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: applyActivityPage(turn.activity, action.target, action.page) }))
     case "activity_unreadable": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: markUnreadable(turn.activity, action.target) }))
     case "activity_done": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => ({ ...turn, activity: { ...turn.activity, complete: true, error: action.error ?? null } }))

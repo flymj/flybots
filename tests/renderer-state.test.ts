@@ -197,6 +197,152 @@ describe("chat reducer", () => {
     expect(text(current.turns[0]!.answer)).toEqual(["answer:Recovered."])
   })
 
+  test("history started before a live question leaves its choices, stream and cursor intact", () => {
+    const request = Symbol()
+    const question = ev(2, { kind: "question", text: "Where?", interaction: { choices: ["Local", "Remote"] } })
+    const state = run([
+      { type: "event", runId: "r1", event: ev(1, { kind: "body.delta", outputId: "o", delta: "Checking…" }) },
+      { type: "history_started", request },
+      { type: "event", runId: "r1", event: question },
+      { type: "history", request, turns: [{ input: "hello", run: view({ status: "running" }) }] },
+      { type: "event", runId: "r1", event: question },
+    ], started())
+    expect(state.turns[0]).toMatchObject({ status: "waiting_input", question: { text: "Where?", choices: ["Local", "Remote"] }, lastReadSeq: 2 })
+    expect(text(state.turns[0]!.answer)).toEqual(["answer~:Checking…"])
+    expect(runsToFollow(state)).toEqual(["r1"])
+  })
+
+  test("older running history cannot dismiss live approval or replace its details with a partial snapshot", () => {
+    const older = Symbol()
+    const partial = Symbol()
+    const approval = { approvalId: "approve-one", target: "Move data", consoleOnly: false }
+    const asked = view({ status: "waiting_for_approval", revision: 2, approvals: [approval] })
+    const state = run([
+      { type: "history_started", request: older },
+      { type: "event", runId: "r1", event: ev(2, { kind: "status", code: "waiting_approval" }) },
+      { type: "run", run: asked },
+      { type: "history", request: older, turns: [{ input: "hello", run: view({ status: "running" }) }] },
+      { type: "history_started", request: partial },
+      { type: "history", request: partial, turns: [{ input: "hello", run: { ...asked, approvals: [] } }] },
+    ], started())
+    expect(state.turns[0]).toMatchObject({ status: "waiting_approval", approvalSignal: 2, run: { approvals: [approval] } })
+  })
+
+  test("a newer approval revision never inherits approvals from an earlier wait", () => {
+    const request = Symbol()
+    const approval = { approvalId: "earlier", target: "Earlier operation", consoleOnly: false }
+    const state = run([
+      { type: "run", run: view({ status: "waiting_for_approval", revision: 2, approvals: [approval] }) },
+      { type: "history_started", request },
+      { type: "history", request, turns: [{ input: "hello", run: view({ status: "waiting_for_approval", revision: 3 }) }] },
+      { type: "run", run: view({ status: "waiting_for_approval", revision: 2, approvals: [approval] }) },
+    ], started())
+    expect(state.turns[0]).toMatchObject({ status: "waiting_approval", run: { revision: 3, approvals: [] } })
+  })
+
+  test("a later waiting revision never offers choices from an already known earlier question", () => {
+    const request = Symbol()
+    const state = run([
+      { type: "run", run: view({ status: "waiting_for_input", question: "Which?", revision: 2 }) },
+      { type: "event", runId: "r1", event: ev(1, { kind: "question", text: "Which?", interaction: { choices: ["A", "B"] } }) },
+      { type: "history_started", request },
+      { type: "history", request, turns: [{ input: "hello", run: view({ status: "waiting_for_input", question: "Which?", revision: 4 }) }] },
+    ], started())
+    expect(state.turns[0]?.question).toEqual({ text: "Which?", choices: [] })
+  })
+
+  test("fresh history keeps the matching question's choices, then accepts a genuine resume", () => {
+    const matching = Symbol()
+    const resumed = Symbol()
+    let state = run([
+      { type: "event", runId: "r1", event: ev(1, { kind: "question", text: "Which?", interaction: { choices: ["A", "B"] } }) },
+      { type: "history_started", request: matching },
+      { type: "history", request: matching, turns: [{ input: "hello", run: view({ status: "waiting_for_input", question: "Which?", revision: 2 }) }] },
+    ], started())
+    expect(state.turns[0]?.question?.choices).toEqual(["A", "B"])
+    state = run([
+      { type: "history_started", request: resumed },
+      { type: "history", request: resumed, turns: [{ input: "hello", run: view({ status: "running", revision: 3 }) }] },
+    ], state)
+    expect(state.turns[0]).toMatchObject({ status: "running", question: null, run: { revision: 3 } })
+  })
+
+  test("a confirmed terminal snapshot settles a wait even when the question arrived during the read", () => {
+    const request = Symbol()
+    const state = run([
+      { type: "history_started", request },
+      { type: "event", runId: "r1", event: ev(1, { kind: "question", text: "Which?" }) },
+      { type: "history", request, turns: [{ input: "hello", run: view({ status: "completed", resultText: "Approved elsewhere.", revision: 3 }) }] },
+    ], started())
+    expect(state.turns[0]).toMatchObject({ status: "completed", question: null })
+    expect(text(state.turns[0]!.answer)).toEqual(["answer:Approved elsewhere."])
+    expect(runsToFollow(state)).toEqual([])
+  })
+
+  test("an incomplete terminal history does not detach before the live stream's first answer", () => {
+    const request = Symbol()
+    let state = run([
+      { type: "history_started", request },
+      { type: "history", request, turns: [{ input: "hello", run: view({ status: "completed", revision: 2 }) }] },
+    ], started())
+    expect(state.turns[0]?.status).toBe("completed")
+    expect(runsToFollow(state)).toEqual(["r1"])
+    state = run([
+      { type: "event", runId: "r1", event: ev(1, { kind: "body.commit", outputId: "only", text: "The only answer." }) },
+      { type: "end", runId: "r1", run: null, error: null },
+    ], state)
+    expect(text(state.turns[0]!.answer)).toEqual(["answer:The only answer."])
+    expect(runsToFollow(state)).toEqual([])
+  })
+
+  test("an actual failed outcome replaces a synthetic unknown failure from earlier history", () => {
+    const old = { input: "past", run: view({ status: "unknown" }) }
+    const next = { input: "recent", run: view({ runId: "r2", status: "completed" }) }
+    const request = Symbol()
+    const state = run([
+      { type: "history", turns: [old, next] },
+      { type: "history_started", request },
+      { type: "history", request, turns: [{ ...old, run: { ...old.run, status: "failed", revision: 2 } }, next] },
+    ])
+    expect(state.turns[0]?.failure).toEqual({ code: "failed" })
+  })
+
+  test("an older history response cannot undo newer accepted history or a terminal event missing from its snapshot", () => {
+    const older = Symbol()
+    const newer = Symbol()
+    const partial = Symbol()
+    let state = run([
+      { type: "history_started", request: older },
+      { type: "history_started", request: newer },
+      { type: "history", request: newer, turns: [{ input: "hello", run: view({ status: "waiting_for_input", question: "Current?", revision: 2 }) }] },
+      { type: "history", request: older, turns: [{ input: "hello", run: view({ status: "running" }) }] },
+    ], started())
+    expect(state.turns[0]).toMatchObject({ status: "waiting_input", question: { text: "Current?" } })
+    state = run([
+      { type: "history_started", request: partial },
+      { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) },
+      { type: "history", request: partial, turns: [] },
+    ], state)
+    expect(state.turns[0]?.status).toBe("completed")
+  })
+
+  test("the latest read can recover an ended stream, and a failed read leaves the current projection alone", () => {
+    const failed = Symbol()
+    const recovery = Symbol()
+    const state = run([
+      { type: "end", runId: "r1", run: null, error: { code: "unavailable", message: "Lost stream." } },
+      { type: "history_started", request: failed },
+      { type: "history_failed", request: failed },
+    ], started())
+    expect(state.turns[0]).toMatchObject({ streamEnded: true, streamError: { message: "Lost stream." } })
+    const recovered = run([
+      { type: "history_started", request: recovery },
+      { type: "history", request: recovery, turns: [{ input: "hello", run: view({ status: "running", revision: 2 }) }] },
+    ], state)
+    expect(recovered.turns[0]).toMatchObject({ streamEnded: false, streamError: null })
+    expect(runsToFollow(recovered)).toEqual(["r1"])
+  })
+
   test("cancel: the request is reflected, the terminal event ends the turn as cancelled", () => {
     let s = chatReducer(started(), { type: "run", run: view({ cancellationRequested: true }) })
     expect(composerGate(s).canCancel).toBe(false) // already asked

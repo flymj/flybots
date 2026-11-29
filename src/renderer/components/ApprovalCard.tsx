@@ -7,8 +7,8 @@ import { approvalStandingOffer, placementChoice } from "../state/changes.ts"
 import { PlacementButtons, PlacementLine, StandingScopeLine } from "./ChangeCard.tsx"
 
 interface Props {
-  /** Only the approvals (and optional run status to detect stale pre-fetch snapshots) are read: a group wait passes its own projection (no run id). */
-  run: (Pick<RunViewModel, "approvals"> & { status?: string }) | null
+  /** Only approvals and the optional run status/revision are read: a group wait passes its own projection (no run id). */
+  run: (Pick<RunViewModel, "approvals"> & Partial<Pick<RunViewModel, "status" | "revision">>) | null
   busy: boolean
   /** Fetches the run's current view (the list of pending approvals). Called on mount and whenever `refreshKey` changes. */
   onNeedView(): void | Promise<unknown>
@@ -79,7 +79,7 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide, refreshKey, comp
     setLoading(true)
     void Promise.resolve(onNeedView()).finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [refreshKey])
+  }, [refreshKey, run?.revision])
   const stale = run !== null && run.approvals.length === 0 && (loading || (run.status !== undefined && run.status !== "waiting_for_approval"))
   if (run === null || stale) return <div className={compact ? "ask approval" : "card approval"}><p className="card-text">Loading the approval details…</p></div>
   const decidable = run.approvals.filter((item) => !item.consoleOnly && !refused.has(item.approvalId))
