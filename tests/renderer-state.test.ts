@@ -644,12 +644,16 @@ describe("app state", () => {
 
   test("the rail shows unread on the background bot and only on its matching Agent row", () => {
     const noop = () => {}
-    const groups = { [loom.id]: { agents: [agent({ name: "Local Agent" })], error: null }, [peer.id]: { agents: [agent({ name: "Peer Agent" })], error: null } }
+    const groups = { [loom.id]: { agents: [agent({ name: "Local Agent" })], error: null }, [peer.id]: { agents: [agent({ name: "Flyclaw" }), agent({ name: "SLA", ref: "o/sla", agentId: "sla" })], error: null } }
     const html = renderToStaticMarkup(createElement(BotRail, {
-      bots: [loom, peer], selectedBotId: loom.id, groups, selectedRef: "o/a", status: null, unreadByBot: { [peer.id]: ["o/a"] },
+      bots: [loom, peer], selectedBotId: loom.id, groups, selectedRef: "o/a", status: null, unreadByBot: { [peer.id]: ["o/sla"] },
       onSelectBot: noop, onReadGroup: async () => {}, onReadThreads: async () => {}, onSelect: noop, onExport: noop, onPublish: noop, sharing: null, onImport: noop, onNewAgent: noop,
     }))
-    expect(html).toMatch(/Peer Agent[^]*?aria-label="Peer: unread activity"[^]*?aria-label="New activity"/u)
+    const row = (name: string) => html.split("</button>").find(button => button.includes(`>${name}</span>`))
+    expect(row("Flyclaw")).toBeDefined()
+    expect(row("Flyclaw")).not.toMatch(/unread|New activity/u)
+    expect(row("Local Agent")).not.toMatch(/unread|New activity/u)
+    expect(row("SLA")).toContain('aria-label="New activity"')
     expect(html.match(/aria-label="New activity"/gu)).toHaveLength(1)
   })
 })

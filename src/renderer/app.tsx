@@ -58,6 +58,7 @@ import { useRunFollower } from "./hooks/use-run-follower.ts"
 import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
 import { AgentLists } from "./state/agent-lists.ts"
+import { ExitFullscreen } from "./components/DesktopWindow.tsx"
 import { appReducer, navigates, type AppAction, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, type View } from "./state/app-state.ts"
 import { agentChoices, createPayload, machinesFrom, newGroupDialog, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
 import { useGroupLinks } from "./hooks/use-group-links.ts"
@@ -666,9 +667,12 @@ export function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <button type="button" className="qca-back" onClick={() => { void window.flybots.appPage("qca") }} title="Back to the QCA workspace">
+        <div className="sidebar-navigation">
+          <button type="button" className="qca-back" onClick={() => { void window.flybots.appPage("qca") }} title="Back to the QCA workspace">
           <span aria-hidden="true">←</span> QCA workspace
-        </button>
+          </button>
+          <ExitFullscreen api={window.flybots} />
+        </div>
         <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={state.unreadByBot}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}

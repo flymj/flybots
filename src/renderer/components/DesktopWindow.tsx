@@ -1,7 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState } from "react"
 import type { FlybotsApi } from "../../shared/ipc.ts"
 
-export function DesktopWindow({ api, children }: { api: FlybotsApi; children: ReactNode }) {
+export function ExitFullscreen({ api }: { api: FlybotsApi }) {
   const [fullscreen, setFullscreen] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -22,11 +22,11 @@ export function DesktopWindow({ api, children }: { api: FlybotsApi; children: Re
     if (!result.ok) setError(result.error.message)
   }
 
-  return <div className="desktop-window">
-    {fullscreen && <div className="fullscreen-toolbar">
-      {error && <span role="status">{error}</span>}
-      <button type="button" onClick={() => { void exitFullscreen() }}>Exit full screen</button>
-    </div>}
-    <div className="desktop-window-content">{children}</div>
-  </div>
+  if (!fullscreen) return null
+  return <span className="fullscreen-control">
+    <button type="button" aria-label="Exit full screen" title="Exit full screen" onClick={() => { void exitFullscreen() }}>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M2 6h4V2m4 0v4h4M2 10h4v4m4 0v-4h4" /></svg>
+    </button>
+    {error && <span role="status">{error}</span>}
+  </span>
 }

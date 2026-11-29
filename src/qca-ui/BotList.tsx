@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 // The home surface: a compact, recency-ordered list of Bots with their latest
 // conversation, not a task dashboard. Also exports the small shared atoms
 // (identity tile, outcome dot/label) the other workspace surfaces reuse.
@@ -62,7 +63,8 @@ export function credentialDotClass(state: WorkspaceState): string {
   }
 }
 
-export function BotList({ state, rows, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal }: {
+export function BotList({ windowControl, state, rows, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal }: {
+  windowControl?: ReactNode
   state: WorkspaceState
   rows: QcaBotRow[]
   onSelect: (botId: string) => void
@@ -79,6 +81,7 @@ export function BotList({ state, rows, onSelect, onSearch, onNewBot, onAccount, 
     <section className="botlist" aria-label="Bots">
       <header className="botlist-head">
         <h1>Bots</h1>
+        {windowControl}
         <button type="button" className="icon-btn" aria-label="New bot" title="New bot" onClick={onNewBot}>+</button>
       </header>
       <div className="botlist-search">

@@ -267,10 +267,13 @@ function installFixture(): void {
     async registerNotifications() { return ok({ state: "unavailable", detail: "Attention notifications are available in the mobile app." }) },
     async unregisterNotifications() { return ok({ state: "unavailable", detail: "Attention notifications are available in the mobile app." }) },
   }
+  let fullscreen = true
+  let fullscreenListener: ((value: boolean) => void) | undefined
   w.flybots = {
     qcaShell: shell,
-    async fullscreenStatus() { return ok(false) },
-    onFullscreenChanged() { return () => {} },
+    async fullscreenStatus() { return ok(fullscreen) },
+    onFullscreenChanged(listener: (value: boolean) => void) { fullscreenListener = listener; return () => { fullscreenListener = undefined } },
+    async exitFullscreen() { fullscreen = false; fullscreenListener?.(false); return ok(undefined) },
     async appPage(page: string) { log.push(`appPage:${page}`); return ok({ page }) },
     onSecureEnded(listener: () => void) {
       const set = (w.__qcaSecureListeners ??= new Set<() => void>()) as Set<() => void>
@@ -344,6 +347,10 @@ try {
     && (await page.locator(".bot-row .bot-name").first().textContent()) === "Atlas")
   check("desktop: three columns", await page.locator('.qca[data-layout="desktop"]').count() === 1
     && await page.locator(".botlist").isVisible() && await page.locator(".inspector").isVisible())
+
+  const exit = page.locator(".botlist-head").getByRole("button", { name: "Exit full screen" })
+  await exit.click()
+  await exit.waitFor({ state: "detached" })
 
   // ---- desktop: the local-agents entry switches to the VoxLoom app -----------
   check("desktop: Local agents entry is visible", await page.getByLabel("Local agents", { exact: true }).isVisible())
@@ -471,13 +478,13 @@ try {
   await page.screenshot({ path: join(shots, "tablet.png") })
 
   // ---- phone: one level at a time --------------------------------------------
-  await page.setViewportSize({ width: 500, height: 800 })
+  await page.setViewportSize({ width: 430, height: 932 })
   await page.locator('.qca[data-layout="phone"]').waitFor()
   check("phone: chat level only", await page.locator(".chat").isVisible() && await page.locator(".botlist").count() === 0)
   await page.getByLabel("Back to Bots").click()
   await page.locator(".botlist").waitFor()
   const botsBox = await page.locator(".botlist").boundingBox()
-  check("phone: Bots level fills the viewport from the top", botsBox !== null && botsBox.y < 4 && botsBox.height > 790, JSON.stringify(botsBox))
+  check("phone: Bots level fills the viewport from the top", botsBox !== null && botsBox.y < 4 && botsBox.height > 920, JSON.stringify(botsBox))
   check("phone: back returns to the Bots level", await page.locator(".chat").count() === 0)
   await noOverflow(page, "phone bots")
   await page.screenshot({ path: join(shots, "phone-bots.png") })

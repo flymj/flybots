@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 // The conversation workspace: dark user bubbles, quiet agent text, collapsible
 // execution steps, inline allow/deny approvals and a persistent composer.
 // Every visible state comes from the projection or a real load/action failure —
@@ -74,13 +75,14 @@ function ApprovalCard({ tool, busy, onDecide }: { tool: QcaTool; busy: boolean; 
 
 type TimelineItem = { kind: "message"; at: number; message: QcaMessage } | { kind: "step"; at: number; step: QcaStep }
 
-export function ConversationView({ api, bot, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
+export function ConversationView({ windowControl, api, bot, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
   api: WorkspaceApi
   bot: QcaBot
   layout: QcaLayout
   streamFailure?: string | undefined
   onBack: () => void
   onNewConversation?: () => void
+  windowControl?: ReactNode
   onToggleInspector: () => void
 }) {
   const { state, dispatch } = api
@@ -146,6 +148,7 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onNe
         </span>
       </div>
       <div className="chat-head-actions">
+        {windowControl}
         <button type="button" className="qbtn" onClick={newConversation} disabled={creating}>{creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}</button>
         {layout !== "desktop" && (
           <button type="button" className="icon-btn plain" aria-label="Bot details" title="Bot details" onClick={onToggleInspector}>ⓘ</button>

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 // The shared responsive workspace: Bots + Chat + Inspector on desktop, Bots +
 // Chat with an on-demand inspector on tablet, one level at a time on phone.
 // Layout follows the reducer's exact breakpoints; all data flows through the
@@ -14,7 +15,11 @@ import { NewBotDialog } from "./NewBotDialog.tsx"
 import { accentStyle } from "./BotList.tsx"
 import { layoutOf, useQcaWorkspace, visibleBotRows } from "./useQcaWorkspace.ts"
 
-export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollaboration, onSecureEnded }: {
+// On iOS, overflowing content can enlarge innerWidth beyond the layout viewport.
+const viewportWidth = () => document.documentElement.clientWidth || window.innerWidth
+
+export function QcaWorkspace({ windowControl, gateway, streamFailure, onOpenLocal, onOpenCollaboration, onSecureEnded }: {
+  windowControl?: ReactNode
   gateway: QcaGateway
   streamFailure?: { sessionId: string; message: string }
   /** Desktop only: opens the complete local VoxLoom app through the typed page switch. */
@@ -25,14 +30,14 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollab
 }) {
   // Measured once, before the first render: a phone opens as phone, never as a
   // desktop frame that corrects itself after paint. The reducer stays DOM-free.
-  const [initialWidth] = useState(() => window.innerWidth)
+  const [initialWidth] = useState(viewportWidth)
   const api = useQcaWorkspace(gateway, initialWidth)
   const { state, dispatch } = api
   const [secureRevision, setSecureRevision] = useState(0)
   const [conversationDialog, setConversationDialog] = useState<{ botId: string; navigation: number }>()
 
   useLayoutEffect(() => {
-    const measure = () => dispatch({ type: "viewport", width: window.innerWidth })
+    const measure = () => dispatch({ type: "viewport", width: viewportWidth() })
     measure()
     window.addEventListener("resize", measure)
     return () => window.removeEventListener("resize", measure)
@@ -100,7 +105,7 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollab
   return (
     <div className="qca" data-layout={layout} style={accentStyle(bot?.accent ?? "#3b6fb6")}>
       {showBots && (
-        <BotList
+        <BotList windowControl={windowControl}
           state={state} rows={rows}
           onSelect={botId => dispatch({ type: "selectBot", botId })}
           onSearch={value => dispatch({ type: "search", value })}
@@ -112,7 +117,7 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollab
       )}
       {showChat && (bot
         ? (
-          <ConversationView
+          <ConversationView windowControl={layout === "phone" ? windowControl : undefined}
             api={api} bot={bot} layout={layout}
             streamFailure={streamFailure && streamFailure.sessionId === state.selectedSessionId ? streamFailure.message : undefined}
             onBack={() => dispatch({ type: "back" })}

@@ -63,7 +63,6 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
       ? [{ bot, agent: agents[0], key: JSON.stringify([bot.id]) }]
       : agents.map(agent => ({ bot, agent, key: JSON.stringify([bot.id, agent.ref]) }))
   }).sort((a, b) => (rank.get(a.key) ?? order.length) - (rank.get(b.key) ?? order.length))
-  const firstByBot = new Set<string>()
 
   function move(key: string, target: string) {
     const current = rows.map(row => row.key)
@@ -141,11 +140,8 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
       }}>
       {rows.map(({ bot, agent, key }, index) => {
         const selected = bot.id === selectedBotId
-        const unread = unreadByBot?.[bot.id] ?? []
-        const first = !firstByBot.has(bot.id)
-        firstByBot.add(bot.id)
-        const unreadCount = first ? groups[bot.id]?.agents.filter(entry => unread.includes(entry.ref)).length ?? 0 : 0
-        const botBadge = unreadCount > 0 && <span className="badge group-unread" aria-label={`${bot.name}: unread activity`} title={`${bot.name}: ${unreadCount} unread`}>{unreadCount}</span>
+        const unreadDot = agent && unreadByBot?.[bot.id]?.includes(agent.ref) &&
+          <span className="unread-dot" aria-label="New activity" />
         const standalone = bot.kind === "a2a"
         const name = standalone ? bot.name : agent?.name ?? bot.name
         const canManage = selected && agent?.owned && agent.kind !== "a2a" && !standalone
@@ -158,7 +154,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
               <span className="agent-name">{name}</span>
               <span className="chip">A2A</span>
-              {botBadge}
+              {unreadDot}
             </button> : agent && <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
               aria-current={selected && agent.ref === selectedRef || undefined} disabled={!agent.callable}
               title={agent.callable ? (bot.server ?? agent.name) : agent.callableReason} onClick={() => onSelect(bot.id, agent.ref)}>
@@ -166,8 +162,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               <span className="agent-name">{name}</span>
               {bot.server && <span className="chip">{bot.name}</span>}
               {agent.kind === "a2a" && <span className="chip">A2A</span>}
-              {botBadge}
-              {unread.includes(agent.ref) && <span className="unread-dot" aria-label="New activity" />}
+              {unreadDot}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button>}
           <AgentActions name={name}

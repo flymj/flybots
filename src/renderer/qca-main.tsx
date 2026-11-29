@@ -9,7 +9,7 @@ import type { FlybotsApi } from "../shared/ipc.ts"
 import type { Result } from "../shared/model.ts"
 import { QcaSettingsError, type QcaGateway, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
-import { DesktopWindow } from "./components/DesktopWindow.tsx"
+import { ExitFullscreen } from "./components/DesktopWindow.tsx"
 
 type StreamFailure = { sessionId: string; message: string }
 
@@ -80,6 +80,7 @@ function DesktopRoot({ api }: { api: FlybotsApi }) {
   if (gatewayRef.current === undefined) gatewayRef.current = desktopGateway(api, setStreamFailure)
   return (
     <QcaWorkspace
+      windowControl={<ExitFullscreen api={api} />}
       gateway={gatewayRef.current}
       {...(streamFailure !== undefined ? { streamFailure } : {})}
       onOpenLocal={() => { void api.appPage("local") }}
@@ -110,5 +111,5 @@ if (!api || !api.qcaShell) {
   box.append(note)
   root.append(box)
 } else {
-  createRoot(root).render(<DesktopWindow api={api}><DesktopRoot api={api} /></DesktopWindow>)
+  createRoot(root).render(<DesktopRoot api={api} />)
 }
