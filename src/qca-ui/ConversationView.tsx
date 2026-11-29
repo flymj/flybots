@@ -3,10 +3,30 @@ import type { ReactNode } from "react"
 // execution steps, inline allow/deny approvals and a persistent composer.
 // Every visible state comes from the projection or a real load/action failure —
 // nothing here seeds a success. A running turn accepts a draft but never sends.
-import { useEffect, useMemo, useRef } from "react"
+import { useContext, useEffect, useMemo, useRef } from "react"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
 import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
 import { canSend, latestSessionOf, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
+
+import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
+import type { QcaGateway } from "./gateway.ts"
+import { renderMarkdown } from "../renderer/state/markdown.ts"
+
+import { MobileMarkdown, MessageImages } from "./MessageImages.tsx"
+
+function AnswerMarkdown({ text }: { text: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text])
+  return <div className="qca-markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
+    const anchor = (event.target as Element).closest("a")
+    if (!anchor) return
+    if (!/^https?:\/\//i.test(anchor.getAttribute("href") ?? "")) {
+      event.preventDefault()
+      return
+    }
+    anchor.target = "_blank"
+    anchor.rel = "noopener noreferrer"
+  }} />
+}
 
 const INPUT_PREVIEW_MAX = 2000
 
@@ -74,8 +94,69 @@ function ApprovalCard({ tool, busy, onDecide }: { tool: QcaTool; busy: boolean; 
 }
 
 type TimelineItem = { kind: "message"; at: number; message: QcaMessage } | { kind: "step"; at: number; step: QcaStep }
+type TurnActivity = { id: string; prompt?: QcaMessage; activity: TimelineItem[] }
 
-export function ConversationView({ windowControl, api, bot, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
+function timelineTurns(items: readonly TimelineItem[]): TurnActivity[] {
+  const turns: TurnActivity[] = []
+  let turn: TurnActivity | undefined
+  for (const item of items) {
+    if (item.kind === "message" && item.message.role === "user") {
+      turn = { id: item.message.id, prompt: item.message, activity: [] }
+      turns.push(turn)
+    } else {
+      if (!turn) {
+        turn = { id: item.kind === "message" ? item.message.id : item.step.eventId, activity: [] }
+        turns.push(turn)
+      }
+      turn.activity.push(item)
+    }
+  }
+  return turns
+}
+
+function AgentMessage({ message }: { message: QcaMessage }) {
+  const Markdown = useContext(MobileMarkdown) ?? AnswerMarkdown
+  return <div className="msg agent"><div className="bubble-agent"><Markdown text={message.text} /><MessageImages images={message.images} label="Agent image" />{message.streaming && <span className="caret" aria-hidden="true" />}</div></div>
+}
+
+function TurnTimeline({ turn, pending, confirming, onDecide }: {
+  turn: TurnActivity
+  pending: QcaTool | undefined
+  confirming: string | undefined
+  onDecide: (toolUseId: string, decision: "allow" | "deny") => void
+}) {
+  const { activity, prompt } = turn
+  const hasTools = activity.some(item => item.kind === "step")
+  const last = activity.at(-1)
+  const reply = hasTools && last?.kind === "message" ? last.message : undefined
+  const approval = pending && activity.some(item => item.kind === "step" && item.step.tool.toolUseId === pending.toolUseId) ? pending : undefined
+  const details = hasTools ? activity.filter(item => item.kind === "message"
+    ? item.message !== reply
+    : item.step.tool.toolUseId !== approval?.toolUseId) : []
+  const toolCount = details.filter(item => item.kind === "step").length
+  return <>
+    {prompt && <div className="msg user"><div className="bubble-user">{prompt.text}<MessageImages images={prompt.images} label="Attached image" /></div></div>}
+    {details.length > 0 && <details className="step run-details">
+      <summary>
+        <span className="step-chevron" aria-hidden="true">▸</span>
+        Run details
+        {toolCount > 0 && <span className="step-state">{toolCount} {toolCount === 1 ? "tool call" : "tool calls"}</span>}
+      </summary>
+      <div className="step-body">
+        {details.map(item => item.kind === "step"
+          ? <StepDetails key={item.step.eventId} step={item.step} />
+          : <AgentMessage key={item.message.id} message={item.message} />)}
+      </div>
+    </details>}
+    {approval && <ApprovalCard tool={approval} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
+    {reply && <AgentMessage message={reply} />}
+    {!hasTools && activity.map(item => item.kind === "message" && <AgentMessage key={item.message.id} message={item.message} />)}
+  </>
+}
+
+export function ConversationView({ dictation, loadModels, windowControl, api, bot, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
+  dictation?: ComposerDictation | undefined
+  loadModels?: QcaGateway["sessionModels"]
   api: WorkspaceApi
   bot: QcaBot
   layout: QcaLayout
@@ -90,12 +171,12 @@ export function ConversationView({ windowControl, api, bot, layout, streamFailur
   const entry = sessionId !== undefined ? state.conversations[sessionId] : undefined
   const conversation = entry?.projection?.conversation
   const sessions = state.sessionsByBot[bot.id]
-  const modelOverride = entry?.session?.modelOverride ?? sessions?.rows.find(row => row.id === sessionId)?.modelOverride
+  const modelOverride = entry?.session ? entry.session.modelOverride : sessions?.rows.find(row => row.id === sessionId)?.modelOverride
   const requestedModel = entry?.unconfirmedModelOverride
   const modelUnconfirmed = requestedModel !== undefined && (modelOverride?.model !== requestedModel.model
     || (requestedModel.effort !== undefined && modelOverride.effort !== requestedModel.effort))
   const draft = sessionId !== undefined ? state.drafts[sessionId] ?? "" : ""
-  const sendable = sessionId !== undefined && canSend(state, sessionId) && draft.trim() !== ""
+  const sendable = sessionId !== undefined && canSend(state, sessionId) && (draft.trim() !== "" || !!entry?.attachments?.length)
   const busyTurn = conversation?.outcome === "running" || entry?.session?.outcome === "running" || entry?.cancelling === true
   const timelineRef = useRef<HTMLDivElement>(null)
   const nearBottomRef = useRef(true)
@@ -107,9 +188,16 @@ export function ConversationView({ windowControl, api, bot, layout, streamFailur
       ...conversation.messages.map(message => ({ kind: "message" as const, at: message.at, message })),
       ...conversation.steps.map(step => ({ kind: "step" as const, at: step.at, step })),
     ]
-    merged.sort((a, b) => a.at - b.at)
+    // Preserve Forward event order when a timestamp is shared by a message and a tool call.
+    let eventOrder: Map<string, number> | undefined
+    const orderOf = (item: TimelineItem) => {
+      eventOrder ??= new Map(Array.from(entry?.projection?.applied ?? [], (id, index) => [id, index]))
+      return eventOrder.get(item.kind === "message" ? item.message.id : item.step.eventId) ?? (item.kind === "message" && item.message.role === "user" ? -1 : Number.MAX_SAFE_INTEGER)
+    }
+    merged.sort((a, b) => a.at - b.at || orderOf(a) - orderOf(b))
     return merged
-  }, [conversation])
+  }, [conversation, entry?.projection?.applied])
+  const turns = useMemo(() => timelineTurns(items), [items])
 
   const tail = conversation?.messages[conversation.messages.length - 1]
   useEffect(() => {
@@ -129,10 +217,15 @@ export function ConversationView({ windowControl, api, bot, layout, streamFailur
   const creation = state.sessionCreations[bot.id]
   const creating = creation?.status === "pending"
   const sessionError = creation?.status === "failed" ? creation.message : undefined
-  const outcome = conversation?.outcome ?? entry?.session?.outcome
+  const outcome = entry?.session?.outcome ?? conversation?.outcome
   // A brand-new conversation with no events has no state to be unclear about.
   const untouched = conversation !== undefined && conversation.messages.length === 0 && conversation.steps.length === 0
-  const send = () => { if (sessionId !== undefined && sendable) api.send(sessionId) }
+  const send = () => {
+    if (sessionId === undefined || !sendable) return
+    nearBottomRef.current = true
+    if (timelineRef.current) timelineRef.current.scrollTop = timelineRef.current.scrollHeight
+    api.send(sessionId)
+  }
 
   const header = (
     <header className="chat-head">
@@ -238,6 +331,11 @@ export function ConversationView({ windowControl, api, bot, layout, streamFailur
       )}
       <div
         className="timeline" ref={timelineRef}
+        onLoadCapture={event => {
+          if (event.target instanceof HTMLImageElement && nearBottomRef.current) {
+            event.currentTarget.scrollTop = event.currentTarget.scrollHeight
+          }
+        }}
         onScroll={event => {
           const element = event.currentTarget
           nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
@@ -259,25 +357,10 @@ export function ConversationView({ windowControl, api, bot, layout, streamFailur
               <p>This is the very beginning of your conversation with {bot.name}.<br />Say hello below.</p>
             </div>
           )}
-          {conversation && items.map(item => {
-            if (item.kind === "message") {
-              const message = item.message
-              return message.role === "user"
-                ? <div key={`m-${message.id}`} className="msg user"><div className="bubble-user">{message.text}</div></div>
-                : <div key={`m-${message.id}`} className="msg agent"><div className="bubble-agent">{message.text}{message.streaming && <span className="caret" aria-hidden="true" />}</div></div>
-            }
-            const step = item.step
-            if (pending && step.tool.toolUseId === pending.toolUseId && (conversation.outcome === "waiting" || pending.status === "blocked")) {
-              return (
-                <ApprovalCard
-                  key={`s-${step.eventId}`} tool={pending}
-                  busy={entry.confirming === pending.toolUseId}
-                  onDecide={decision => api.confirm(sessionId, pending.toolUseId, decision)}
-                />
-              )
-            }
-            return <StepDetails key={`s-${step.eventId}`} step={step} />
-          })}
+          {turns.map(turn => <TurnTimeline key={turn.id} turn={turn}
+            pending={pending && (conversation?.outcome === "waiting" || pending.status === "blocked") ? pending : undefined}
+            confirming={entry.confirming}
+            onDecide={(toolUseId, decision) => api.confirm(sessionId, toolUseId, decision)} />)}
           {conversation && conversation.outcome === "failed" && (
             <div className="qnotice bad" role="alert">
               <div className="qnotice-body"><p className="qnotice-title">This turn failed</p><p>{conversation.error ?? "Qoder ended the turn with an error."}</p></div>
@@ -312,24 +395,27 @@ export function ConversationView({ windowControl, api, bot, layout, streamFailur
               )}
             </div>
           )}
-          <div className="composer-row">
-            <textarea
-              ref={textareaRef} rows={1} aria-label="Message"
-              placeholder={`Message ${bot.name}`}
-              value={draft} disabled={composerDisabled}
-              onChange={event => dispatch({ type: "draft", sessionId, text: event.target.value })}
-              onKeyDown={event => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  send()
-                }
-              }}
-            />
-            <button type="button" className="send-btn" aria-label="Send" title="Send" disabled={!sendable} onClick={send}>
-              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </button>
+          <div className="composer-card">
+            <div className="composer-row">
+              <textarea
+                ref={textareaRef} rows={1} aria-label="Message"
+                placeholder={`Message ${bot.name}`}
+                value={draft} disabled={composerDisabled}
+                onChange={event => dispatch({ type: "draft", sessionId, text: event.target.value })}
+                onKeyDown={event => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    send()
+                  }
+                }}
+              />
+              <button type="button" className="send-btn" aria-label="Send" title="Send" disabled={!sendable} onClick={send}>
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            </div>
+            {(dictation || api.pickAttachment || api.updateSessionModel) && !composerDisabled && <ComposerTools key={sessionId} api={api} sessionId={sessionId} botId={bot.id} model={modelOverride} load={loadModels} dictation={dictation} field={textareaRef} />}
           </div>
         </div>
       </div>

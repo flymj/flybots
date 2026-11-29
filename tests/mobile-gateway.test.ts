@@ -95,6 +95,19 @@ beforeEach(() => {
 })
 
 describe("the bridge is typed-only", () => {
+  test("native attachment selection and an attachment-only send carry handles and metadata", async () => {
+    const gateway = mobileGateway()
+    const sessionId = "sess_a"
+    const attachment = { id: "5303d5e8-02c7-4efe-a8bd-1cb54ad68285", name: "notes.md", size: 4 }
+    handlers.set("pickAttachment", async () => ({ attachment }))
+    const input = { sessionId, path: "/private/path", data: "bytes-never-cross", ...smuggled }
+    expect(await gateway.pickAttachment?.(input)).toEqual(attachment)
+    expect(payloadOf("pickAttachment")).toEqual({ sessionId })
+    await gateway.send({ ...input, text: "", submission: "sub-file", attachmentIds: [attachment.id] })
+    expect(payloadOf("send")).toEqual({ sessionId, text: "", submission: "sub-file", attachmentIds: [attachment.id] })
+    await gateway.removeAttachment?.({ ...input, attachmentId: attachment.id })
+    expect(payloadOf("removeAttachment")).toEqual({ sessionId, attachmentId: attachment.id })
+  })
   test("uses exactly the FlybotsQca plugin, never another name", async () => {
     const gateway = mobileGateway()
     await gateway.credentialState({ region: "global" })
@@ -145,6 +158,19 @@ describe("the bridge is typed-only", () => {
     const gateway = mobileGateway()
     await gateway.session({ sessionId: "sess_a", ...smuggled } as { sessionId: string })
     expect(payloadOf("session")).toEqual({ sessionId: "sess_a" })
+  })
+
+  test("changing the model forwards only model options and preserves an explicit reset", async () => {
+    const gateway = mobileGateway()
+    const target = { sessionId: "sess_a", submission: "sub-model", ...smuggled }
+    await gateway.updateSessionModel!({ ...target, modelOverride: { model: "ultimate", effort: "high", ...smuggled } })
+    expect(payloadOf("updateSessionModel")).toEqual({
+      sessionId: "sess_a", submission: "sub-model", model: "ultimate", effort: "high",
+    })
+    await gateway.updateSessionModel!({ ...target, modelOverride: null })
+    expect(payloadOf("updateSessionModel")).toEqual({ sessionId: "sess_a", submission: "sub-model", model: null })
+    await expect(gateway.updateSessionModel!({ ...target, modelOverride: { model: "https://invalid.example" } })).rejects.toThrow("valid Qoder model")
+    expect(calls.filter(call => call.method === "updateSessionModel")).toHaveLength(2)
   })
 
   test("history omits an undefined cursor and keeps a real one, never extra keys", async () => {
@@ -348,13 +374,25 @@ describe("the iOS host is wired for APNs", () => {
     // this plugin.
     const scene = read("App/SceneDelegate.swift")
     expect(scene).toContain("override func capacitorDidLoad()")
-    expect(scene).toContain("bridge?.registerPluginInstance(FlybotsQcaPlugin())")
+    expect(scene).toContain("let qca = FlybotsQcaPlugin()")
+    expect(scene).toContain("qca.installImagePreviews(imagePreviews)")
+    expect(scene).toContain("bridge?.registerPluginInstance(qca)")
     expect(scene).not.toMatch(/registerPluginType\s*\(/u)
     expect(scene).toContain("window?.rootViewController = FlybotsBridgeViewController()")
     expect(read("App/FlybotsQcaPlugin.swift")).toContain("CAPBridgedPlugin")
     const storyboard = read("App/Base.lproj/Main.storyboard")
     expect(storyboard).toContain("customClass=\"FlybotsBridgeViewController\"")
     expect(storyboard).not.toContain("customClass=\"CAPBridgeViewController\"")
+  })
+
+  test("the mobile image scheme is local and image-only", () => {
+    const scene = read("App/SceneDelegate.swift")
+    const attachment = read("App/QcaAttachment.swift")
+    expect(scene).toContain('forURLScheme: "flybots-preview"')
+    expect(attachment).toContain('url.absoluteString == "flybots-preview://image/" + id')
+    expect(attachment).toContain('"Content-Type": "image/png"')
+    expect(attachment).toContain('"X-Content-Type-Options": "nosniff"')
+    expect(attachment).not.toContain("Access-Control-Allow-Origin")
   })
 
   test("both target configurations set CODE_SIGN_ENTITLEMENTS to their own file", () => {
@@ -555,6 +593,20 @@ var failures = 0
 func check(_ condition: Bool, _ name: String) {
     if condition { print("ok - " + name) } else { failures += 1; print("FAIL - " + name) }
 }
+
+let sentEvent: [String: Any] = [
+    "id": "evt_sent", "type": "user.message", "session_id": "sess_a", "processed_at": "2026-06-22T11:00:00Z",
+    "content": [["type": "text", "text": "Hello"]]
+]
+let sentMessage = QcaEventNormalizer.acceptedUserMessage([sentEvent], sessionId: "sess_a")
+check(sentMessage?["id"] as? String == "evt_sent" && sentMessage?["text"] as? String == "Hello",
+      "Forward's send receipt echoes the canonical user message")
+check(QcaEventNormalizer.acceptedUserMessage([sentEvent], sessionId: "sess_other") == nil,
+      "a foreign-session receipt is ignored")
+var missingSendId = sentEvent
+missingSendId.removeValue(forKey: "id")
+check(QcaEventNormalizer.acceptedUserMessage([missingSendId], sessionId: "sess_a") == nil,
+      "a receipt without a canonical event id falls back to history")
 func isPending(_ piece: QcaSseAssembler.Piece) -> Bool {
     if case .pending = piece { return true }
     return false
@@ -566,6 +618,18 @@ func frameOf(_ piece: QcaSseAssembler.Piece) -> (id: String?, data: String)? {
 func oversizedId(_ piece: QcaSseAssembler.Piece) -> String?? {
     if case .oversized(let id) = piece { return .some(id) }
     return .none
+}
+
+// Exercise the wire path, including the empty line after each still-open frame.
+for newline in ["\n", "\r\n", "\r"] {
+    var wire = QcaSseAssembler()
+    var received: [String] = []
+    let input = "\u{feff}id: evt_1" + newline + "data: \u{4f60}\u{597d}" + newline + newline
+        + "id: evt_2" + newline + "data: second" + newline + newline + "data: unfinished"
+    for byte in input.utf8 {
+        if case .frame(let id, let data) = wire.feed(byte: byte) { received.append((id ?? "") + "/" + data) }
+    }
+    check(received == ["evt_1/\u{4f60}\u{597d}", "evt_2/second"], "wire delimiters dispatch exactly two complete events")
 }
 
 // I1: normal assembly.
@@ -677,6 +741,53 @@ let delta = done.folding(evt("event_delta", ["delta": ["eventId": "evt_x", "text
 check(delta.preview == done.preview && delta.outcome == done.outcome, "delta frames never rewrite the summary")
 check(done.folding(evt("agent.message", ["text": ""])).preview == done.preview, "an empty message keeps the established preview")
 
+let fileNotice = "\n\nFile path: /data/workspace/flybots-5303d5e8-02c7-4efe-a8bd-1cb54ad68285-notes.md"
+let fileEvent = QcaEventNormalizer.normalize(["id": "evt_file", "session_id": "sess_a",
+    "type": "user.message", "content": [["type": "text", "text": fileNotice]]])
+check((fileEvent?["text"] as? String) == "\n\nFile: notes.md", "mounted files display without native or sandbox paths")
+
+let tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO9sAAAAASUVORK5CYII="
+let imageSource: [String: Any] = ["type": "base64", "media_type": "image/png", "data": tinyPNG]
+let previews = QcaImagePreviews()
+let messageWithImage: [String: Any] = [
+    "id": "evt_image", "session_id": "sess_a", "type": "user.message", "processed_at": "2026-06-22T11:00:00Z",
+    "content": [["type": "image", "source": imageSource]]
+]
+let imageEvent = QcaEventNormalizer.normalize(messageWithImage, session: "sess_a", previews: previews, region: .global)
+let image = (imageEvent?["images"] as? [[String: Any]])?.first
+let imageId = image?["id"] as? String ?? ""
+check(QcaImagePreviews.isHandle(imageId) && image?["width"] as? Int == 1 && image?["height"] as? Int == 1
+      && Set(image?.keys.map { $0 } ?? []) == Set(["id", "width", "height"]),
+      "base64 image normalizes to a scoped handle and dimensions only")
+check(previews.png(for: imageId).flatMap { QcaAttachment.sniffImage($0) } == "image/png",
+      "preview cache holds a re-encoded PNG")
+let imageReceipt = QcaEventNormalizer.acceptedUserMessage([messageWithImage], sessionId: "sess_a", previews: previews, region: .global)
+check(((imageReceipt?["images"] as? [[String: Any]])?.first?["id"] as? String) == imageId,
+      "image-only send passes receipt validation and uses the same handle")
+check(previews.store(source: ["type": "url", "url": "https://example.invalid/image.png"], region: .global) == nil,
+      "the native preview cache refuses remote URLs")
+check(previews.store(source: ["type": "base64", "media_type": "image/jpeg", "data": tinyPNG], region: .global) == nil,
+      "preview cache refuses mislabeled images")
+check(previews.store(source: ["type": "base64", "media_type": "image/svg+xml", "data": tinyPNG], region: .global) == nil,
+      "preview cache refuses SVG blocks from the server")
+let cnImageId = previews.store(source: imageSource, region: .cn)?["id"] as? String ?? ""
+check(cnImageId != imageId, "preview handles are region scoped")
+previews.clear(region: .global)
+check(previews.png(for: imageId) == nil && previews.png(for: cnImageId) != nil, "disconnect revokes only the region's previews")
+check((previews.store(source: imageSource, region: .global)?["id"] as? String) != imageId,
+      "reconnecting does not restore a revoked handle")
+
+let selectedSVG = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 200\"><path d=\"M0 0h400v200H0Z\"/></svg>".utf8)
+let svgDimensions = QcaSVGDocument.size(for: selectedSVG)
+check(svgDimensions?.width == 768 && svgDimensions?.height == 384, "selected SVG raster bounds preserve the viewBox ratio")
+check(QcaSVGDocument.size(for: Data("<html/>".utf8)) == nil, "renamed HTML cannot enter the SVG rasterizer")
+check(QcaSVGDocument.size(for: Data("<!DOCTYPE svg><svg xmlns=\"http://www.w3.org/2000/svg\"/>".utf8)) == nil,
+      "SVG documents with a DTD are refused before parsing")
+check(QcaSVGDocument.size(for: Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><script/></svg>".utf8)) == nil,
+      "active SVG elements cannot enter the rasterizer")
+check(QcaSVGDocument.size(for: Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"https://example.invalid/image.png\" /></svg>".utf8)) == nil,
+      "remote SVG resources are refused")
+
 if failures > 0 { print("FAILURES: \(failures)"); exit(1) }
 print("ALL OK")
 `
@@ -686,7 +797,7 @@ describe("the native Swift code behaves as specified", () => {
     const dir = mkdtempSync(join(tmpdir(), "flybots-swift-"))
     try {
       const app = fileURLToPath(new URL("../ios/App/App/", import.meta.url))
-      const sources = ["QcaClient.swift", "KeychainStore.swift"].map(file => join(app, file))
+      const sources = ["QcaClient.swift", "KeychainStore.swift", "QcaAttachment.swift"].map(file => join(app, file))
       // Full typecheck of the real sources; no binary is produced.
       const cache = ["-module-cache-path", join(dir, "modules")]
       const typecheck = Bun.spawnSync(["swiftc", "-typecheck", ...cache, ...sources], { stdout: "pipe", stderr: "pipe" })

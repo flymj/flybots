@@ -8,8 +8,8 @@ import { BotRail } from "../src/renderer/components/BotRail.tsx"
 const noop = () => undefined
 const agent: AgentView = { ref: "o/a1", ownerAccountId: "o", agentId: "a1", name: "Builder", enabled: true, owned: true, callable: true, kind: "local" }
 const bot = (extra: Partial<BotView> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { bundles: true } as BotView["capabilities"], ...extra })
-const rail = (b: BotView) => renderToStaticMarkup(createElement(BotRail, {
-  bots: [b], selectedBotId: b.id, groups: { [b.id]: { agents: [agent], error: null } }, selectedRef: agent.ref, status: null,
+const rail = (b: BotView, entry = agent) => renderToStaticMarkup(createElement(BotRail, {
+  bots: [b], selectedBotId: b.id, groups: { [b.id]: { agents: [entry], error: null } }, selectedRef: agent.ref, status: null,
   onSelectBot: noop, onReadGroup: async () => undefined, onSelect: noop, onExport: noop, onPublish: noop, sharing: null, onImport: noop, onNewAgent: noop,
 }))
 
@@ -24,4 +24,15 @@ describe("BotRail Agent actions", () => {
     expect(html).not.toContain("Share over A2A")
     expect(html).toContain("Export .vxagent")
   })
+})
+
+test("rail avatars identify the A2A provider before the name, including VoxLoom aliases", () => {
+  const direct = rail(bot({ kind: "a2a", name: "Linus", host: "api.qoder.com" }))
+  expect(direct).toMatch(/>Q<\/span><span class="agent-name">Linus</)
+  const alias: AgentView = { ...agent, name: "PM", kind: "a2a", a2aSummary: {
+    host: "api.qoder.com.cn", auth: "bearer", pinned: false, allowPrivate: false, skills: [],
+  } }
+  expect(rail(bot(), alias)).toMatch(/>Q<\/span><span class="agent-name">PM</)
+  expect(rail(bot({ kind: "a2a", name: "QCA", host: "other.example" }))).toMatch(/>A<\/span><span class="agent-name">QCA</)
+  expect(rail(bot())).not.toContain("rail-origin-avatar")
 })

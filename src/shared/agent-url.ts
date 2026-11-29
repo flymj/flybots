@@ -8,9 +8,11 @@
 // Pure and free of Node/DOM APIs besides `URL`: it is used by the IPC validators, the settings reader and the form.
 export const AGENT_URL_MAX = 2_048
 
+export const isQoderApiHost = (host: string | undefined): boolean => host === "api.qoder.com" || host === "api.qoder.com.cn"
+
 /** Qoder Forward PAT cards require one public identity selector, including on subsequent RPCs. */
 export function isQcaCard(url: URL): boolean {
-  return ["https://api.qoder.com", "https://api.qoder.com.cn"].includes(url.origin)
+  return url.protocol === "https:" && isQoderApiHost(url.host)
     && /^\/api\/v1\/forward\/templates\/tmpl_[\w-]+\/a2a\/agent-card\.json$/u.test(url.pathname)
     && /^\?identity_id=idn_[\w-]+$/u.test(url.search) && !url.hash && !url.username && !url.password
 }

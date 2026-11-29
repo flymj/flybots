@@ -9,6 +9,7 @@ import type { QcaGateway } from "./gateway.ts"
 import { AccountPanel } from "./AccountPanel.tsx"
 import { BotInspector, type OpenCollaboration } from "./BotInspector.tsx"
 import { BotList, credentialLabel } from "./BotList.tsx"
+import type { ComposerDictation } from "./ComposerTools.tsx"
 import { ConversationView } from "./ConversationView.tsx"
 import { NewConversationDialog } from "./NewConversationDialog.tsx"
 import { NewBotDialog } from "./NewBotDialog.tsx"
@@ -18,8 +19,9 @@ import { layoutOf, useQcaWorkspace, visibleBotRows } from "./useQcaWorkspace.ts"
 // On iOS, overflowing content can enlarge innerWidth beyond the layout viewport.
 const viewportWidth = () => document.documentElement.clientWidth || window.innerWidth
 
-export function QcaWorkspace({ windowControl, gateway, streamFailure, onOpenLocal, onOpenCollaboration, onSecureEnded }: {
+export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure, onOpenLocal, onOpenCollaboration, onSecureEnded }: {
   windowControl?: ReactNode
+  dictation?: ComposerDictation | undefined
   gateway: QcaGateway
   streamFailure?: { sessionId: string; message: string }
   /** Desktop only: opens the complete local VoxLoom app through the typed page switch. */
@@ -118,7 +120,7 @@ export function QcaWorkspace({ windowControl, gateway, streamFailure, onOpenLoca
       {showChat && (bot
         ? (
           <ConversationView windowControl={layout === "phone" ? windowControl : undefined}
-            api={api} bot={bot} layout={layout}
+            api={api} bot={bot} layout={layout} dictation={dictation} loadModels={gateway.sessionModels}
             streamFailure={streamFailure && streamFailure.sessionId === state.selectedSessionId ? streamFailure.message : undefined}
             onBack={() => dispatch({ type: "back" })}
             onNewConversation={newConversation}

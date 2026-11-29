@@ -8,7 +8,7 @@ import type { QcaEnvironmentCreate, QcaEnvironmentView } from "../shared/qca-env
 import type { AgentModelOption, AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type {
   QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
-  QcaHistory, QcaNotificationState, QcaRegion, QcaSession,
+  QcaHistory, QcaImage, QcaNotificationState, QcaRegion, QcaSendResult, QcaSession,
 } from "./model.ts"
 import type { SecureOpenOutcome } from "../shared/model.ts"
 import type { AgentSettingsMutation, AgentSettingsSection, AgentSettingsView, QcaConnectionAdd, QcaConnectionHelpInput, QcaIdentityConnectionTarget } from "../shared/agent-settings.ts"
@@ -18,6 +18,9 @@ export type QcaEventSink = (event: QcaEvent) => void
 
 /** Detaches the stream and removes the sink. Calling it more than once is safe. */
 export type QcaUnsubscribe = () => void
+
+/** A native attachment selection. Its handle is scoped to one session draft. */
+export type QcaAttachment = { id: string; name: string; size: number; image?: QcaImage }
 
 /** A settings failure expressed in app-facing words by the trusted adapter. */
 export class QcaSettingsError extends Error {
@@ -58,9 +61,12 @@ export interface QcaConversationStore {
 /** Create a Session, send, confirm or deny a tool, cancel, and open one event stream. */
 export interface QcaConversationTransport {
   sessionModels?(botId: string): Promise<AgentModelOption[]>
+  updateSessionModel?(input: { sessionId: string; submission: string; modelOverride: AgentSessionModelOverride | null }): Promise<QcaSession>
   createSession(input: { botId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }): Promise<QcaSession>
   /** `submission` is the client idempotency key; an uncertain retry reuses the same body and key. */
-  send(input: { sessionId: string; text: string; submission: string }): Promise<QcaSession>
+  send(input: { sessionId: string; text: string; submission: string; attachmentIds?: string[] }): Promise<QcaSendResult>
+  pickAttachment?(input: { sessionId: string; source?: "photos" | "files" }): Promise<QcaAttachment | null>
+  removeAttachment?(input: { sessionId: string; attachmentId: string }): Promise<void>
   confirm(input: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<QcaSession>
   cancel(input: { sessionId: string; submission: string }): Promise<QcaSession>
   /**

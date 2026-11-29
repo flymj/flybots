@@ -5,7 +5,7 @@
 // never becomes success.
 import type {
   QcaBot, QcaBotRow, QcaConversation, QcaEvent, QcaMessage, QcaOutcome,
-  QcaSession, QcaStep, QcaTool,
+  QcaImage, QcaSession, QcaStep, QcaTool,
 } from "./model.ts"
 
 const PREVIEW_MAX = 140
@@ -229,7 +229,8 @@ export function initProjection(session: QcaSession): QcaProjectionState {
 function previewOf(messages: readonly QcaMessage[]): string {
   const last = messages[messages.length - 1]
   if (!last) return ""
-  return last.text.replace(/\s+/gu, " ").trim().slice(0, PREVIEW_MAX)
+  const text = last.text.replace(/\s+/gu, " ").trim().slice(0, PREVIEW_MAX)
+  return text || (last.images?.length ? (last.images.length === 1 ? "Image" : `${last.images.length} images`) : "")
 }
 
 const emptyPreview = (messageId: string): QcaPreviewDraft => ({ messageId, out: "", pendingSpace: false, locked: false })
@@ -410,29 +411,60 @@ function reduceDelta(draft: Draft, event: QcaEvent, delta: { eventId: string; te
   return true
 }
 
+function messageImages(images: QcaEvent["images"], held?: QcaMessage): { images?: QcaImage[] } {
+  const valid = Array.isArray(images) ? images.filter(image => image && typeof image.id === "string" && /^[a-f0-9]{64}$/u.test(image.id)
+    && Number.isSafeInteger(image.width) && image.width > 0 && Number.isSafeInteger(image.height) && image.height > 0) : undefined
+  if (valid?.length) return { images: valid.map(({ id, width, height }) => ({ id, width, height })) }
+  return held?.images ? { images: held.images } : {}
+}
+
 /** Applies one event to the mutable draft; returns whether anything changed. */
 function reduce(draft: Draft, event: QcaEvent): boolean {
   const view = draft.conversation
   if (event.sessionId !== view.sessionId) return false
   if (event.delta) return reduceDelta(draft, event, event.delta)
 
-  if (draft.applied.has(event.id)) return false
+  if (draft.applied.has(event.id)) {
+    if (!event.images?.length || (event.type !== "user.message" && event.type !== "agent.message")) return false
+    const role = event.type === "user.message" ? "user" : "agent"
+    const index = view.messages.findIndex(message => message.id === event.id && message.role === role)
+    const held = view.messages[index]
+    const images = messageImages(event.images)
+    if (!held || held.images?.length || !images.images) return false
+    view.messages[index] = { ...held, ...images }
+    refreshPreview(draft)
+    return true
+  }
   draft.applied = draft.applied.add(event.id)
   const messages = view.messages
   const steps = view.steps
 
   switch (event.type) {
-    case "user.message":
-      pushMessage(draft, { id: event.id, role: "user", text: event.text ?? "", at: event.at, streaming: false })
+    case "user.message": {
+      const acknowledged = messages.findIndex(held => held.id === event.id)
+      const message: QcaMessage = {
+        id: event.id, role: "user", text: event.text ?? "", at: event.at, streaming: false,
+        ...messageImages(event.images, messages[acknowledged]),
+      }
+      if (acknowledged === -1) pushMessage(draft, message)
+      else {
+        const held = messages[acknowledged]
+        messages[acknowledged] = message
+        if (held?.at !== message.at) messages.sort((a, b) => a.at - b.at)
+      }
       view.outcome = "running"
       draft.interrupted = false
       delete view.error
       break
+    }
     case "agent.message": {
       draft.finalized = draft.finalized.add(event.id)
       const index = messages.findIndex(message => message.id === event.id && message.role === "agent")
       const existing = index >= 0 ? messages[index] : undefined
-      const final: QcaMessage = { id: event.id, role: "agent", text: event.text ?? "", at: existing ? existing.at : event.at, streaming: false }
+      const final: QcaMessage = {
+        id: event.id, role: "agent", text: event.text ?? "", at: existing ? existing.at : event.at, streaming: false,
+        ...messageImages(event.images, existing),
+      }
       if (index >= 0) messages[index] = final
       else pushMessage(draft, final)
       break
@@ -505,9 +537,9 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
 }
 
 /**
- * Applies one normalized event or frame, purely. Duplicate complete events and
- * redelivered own-id delta frames return the same state (the cursor never
- * regresses); parent-id deltas always append, and a final buffered
+ * Applies one normalized event or frame, purely. A redelivery can supply
+ * missing image metadata for its own message without moving the cursor.
+ * Own-id deltas are deduplicated, parent-id deltas append, and a final buffered
  * `agent.message` replaces them exactly once. The cursor records the last
  * applied frame for Last-Event-ID recovery. Appends are O(1): no set copies,
  * no full sorts, no full-text preview rescans.
@@ -516,6 +548,41 @@ export function applyEvent(state: QcaProjectionState, event: QcaEvent): QcaProje
   if (event.sessionId !== state.conversation.sessionId) return state
   const draft = beginDraft(state)
   return reduce(draft, event) ? finish(draft) : state
+}
+
+/** Carries known preview handles through a refresh whose message envelopes omit images. */
+export function applyHistory(state: QcaProjectionState, events: readonly QcaEvent[], prior?: QcaProjectionState): QcaProjectionState {
+  if (!prior || prior.conversation.sessionId !== state.conversation.sessionId) return applyEvents(state, events)
+  const imagesByMessage = new Map(prior.conversation.messages.filter(message => message.images?.length)
+    .map(message => [message.id, message]))
+  if (imagesByMessage.size === 0) return applyEvents(state, events)
+  return applyEvents(state, events.map(event => {
+    const held = imagesByMessage.get(event.id)
+    if (held && event.type === `${held.role}.message`) return { ...event, ...messageImages(event.images, held) }
+    return event
+  }))
+}
+
+/** Shows a confirmed send ahead of SSE without moving the stream checkpoint or turn outcome. */
+export function applyAcceptedMessage(state: QcaProjectionState, event: QcaEvent): QcaProjectionState {
+  if (event.type !== "user.message" || event.sessionId !== state.conversation.sessionId) return state
+  const index = state.conversation.messages.findIndex(message => message.id === event.id)
+  const existing = state.conversation.messages[index]
+  const images = messageImages(event.images)
+  if (existing) {
+    if (existing.role !== "user" || existing.images?.length || !images.images) return state
+    const draft = beginDraft(state)
+    draft.conversation.messages[index] = { ...existing, ...images }
+    refreshPreview(draft)
+    return finish(draft)
+  }
+  const draft = beginDraft(state)
+  const message: QcaMessage = { id: event.id, role: "user", text: event.text ?? "", at: event.at, streaming: false, ...images }
+  const sameTimeReply = draft.conversation.messages.findIndex(held => held.role === "agent" && held.at === event.at)
+  if (sameTimeReply === -1) pushMessage(draft, message)
+  else draft.conversation.messages.splice(sameTimeReply, 0, message)
+  refreshPreview(draft)
+  return finish(draft)
 }
 
 /**

@@ -403,6 +403,67 @@ describe("late action responses reconcile with the projection (C1)", () => {
     expect(canSend(state, "sess_beta")).toBe(false)
     expect(state.drafts["sess_beta"]).toBe("")
   })
+  test("a send receipt shows the message immediately and the stream echo folds once", () => {
+    const accepted = ev("evt_sent", "sess_beta", "user.message", { text: "go", at: 10_000 })
+    const sent = run(loaded(),
+      { type: "draft", sessionId: "sess_beta", text: "go" },
+      { type: "sendStarted", sessionId: "sess_beta", submission: "sub-fast", sentText: "go" },
+      { type: "sendOk", sessionId: "sess_beta", session: running, acceptedMessage: accepted })
+    const immediate = sent.conversations["sess_beta"]?.projection
+    expect(immediate?.conversation.messages.at(-1)?.text).toBe("go")
+    expect(immediate?.conversation.cursor).toBe("evt_3")
+    expect(immediate?.applied.has(accepted.id)).toBe(false)
+    const laggingRead = run(sent, {
+      type: "history", sessionId: "sess_beta", session: running, events: [
+        ev("evt_3", "sess_beta", "session.status_idle", { at: 1_300, stopReason: "end_turn" }),
+      ],
+    })
+    expect(laggingRead.conversations["sess_beta"]?.projection?.conversation.messages.at(-1)?.text).toBe("go")
+    expect(canSend(laggingRead, "sess_beta")).toBe(false)
+    const echoed = run(laggingRead, { type: "event", event: accepted }, { type: "event", event: accepted })
+    expect(echoed.conversations["sess_beta"]?.projection?.conversation.messages.filter(message => message.id === accepted.id)).toHaveLength(1)
+    expect(echoed.conversations["sess_beta"]?.projection?.conversation.cursor).toBe(accepted.id)
+    expect(echoed.conversations["sess_beta"]?.acceptedMessages).toEqual([])
+  })
+  test("an image-only receipt survives a sparse echo and a history refresh", () => {
+    const echo = ev("evt_photo", "sess_beta", "user.message", { text: "", at: 10_000 })
+    const image = { id: "a".repeat(64), width: 120, height: 80 }
+    const acceptedMessage = { ...echo, images: [image] }
+    const sending = run(loaded(), { type: "sendStarted", sessionId: "sess_beta", submission: "sub-image", sentText: "" })
+    for (const echoFirst of [true, false]) {
+      const receipt = { type: "sendOk", sessionId: "sess_beta", session: running, acceptedMessage } as const
+      const live = { type: "event", event: echo } as const
+      const acknowledged = echoFirst ? run(sending, live, receipt) : run(sending, receipt, live)
+      const refreshed = run(acknowledged, {
+        type: "history", sessionId: "sess_beta", session: running, events: [echo],
+      })
+      const projection = refreshed.conversations.sess_beta?.projection
+      expect(projection?.conversation.messages).toMatchObject([{ id: echo.id, text: "", images: [image] }])
+      expect(projection?.conversation.preview).toBe("Image")
+      expect(projection?.conversation.cursor).toBe(echo.id)
+    }
+  })
+  test("a receipt after the assistant answer keeps the established completion and ordering", () => {
+    const accepted = ev("evt_sent", "sess_beta", "user.message", { text: "go", at: 10_000 })
+    const sent = run(loaded(),
+      { type: "sendStarted", sessionId: "sess_beta", submission: "sub-late", sentText: "go" },
+      { type: "event", event: ev("evt_reply", "sess_beta", "agent.message", { text: "done", at: 10_000 }) },
+      { type: "event", event: ev("evt_done", "sess_beta", "session.status_idle", { at: 10_002, stopReason: "end_turn" }) },
+      { type: "sendOk", sessionId: "sess_beta", session: running, acceptedMessage: accepted })
+    const entry = sent.conversations["sess_beta"]
+    expect(entry?.session?.outcome).toBe("complete")
+    expect(entry?.session?.preview).toBe("done")
+    expect(entry?.projection?.conversation.messages.slice(-2).map(message => message.text)).toEqual(["go", "done"])
+    expect(entry?.projection?.conversation.cursor).toBe("evt_done")
+  })
+  test("requests a fresh history read when a mobile send has no canonical event receipt", () => {
+    const state = run(loaded(),
+      { type: "sendStarted", sessionId: "sess_beta", submission: "sub-fallback", sentText: "go" },
+      { type: "sendOk", sessionId: "sess_beta", session: running, reloadAfterSend: true })
+    expect(state.conversations["sess_beta"]?.load).toBe("loading")
+    expect(state.conversations["sess_beta"]?.reload).toBe(1)
+    expect(state.conversations["sess_beta"]?.projection?.conversation.messages.at(-1)?.text).toBe("hi there")
+  })
   test("a new draft typed right after send is never cleared by sendOk", () => {
     const state = run(loaded(),
       { type: "draft", sessionId: "sess_beta", text: "first thought" },

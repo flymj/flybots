@@ -692,3 +692,15 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .markdown-artifact { margin: 8px 0; }
 .markdown-artifact-image { max-width: min(100%, 480px); max-height: 420px; border-radius: 8px; cursor: zoom-in; border: 1px solid var(--line); display: block; }
 .turn-artifacts { margin-top: 6px; }
+
+.rail-origin-avatar {
+  position: relative; display: inline-grid; place-items: center; flex: none;
+  width: 24px; height: 24px; border-radius: 45% 48% 42% 40%;
+  background: #a5e1dd; color: #193534; font: 900 16px/1 system-ui, sans-serif;
+  padding-top: 3px;
+}
+.rail-origin-avatar.qoder { background: #c4df81; color: #26301b; }
+.rail-origin-avatar::before {
+  content: ""; position: absolute; top: 3px; left: 8px; width: 2px; height: 2px;
+  border-radius: 50%; background: currentColor; box-shadow: 6px 0 currentColor;
+}

@@ -14,7 +14,10 @@ CAP_PLUGIN(FlybotsQcaPlugin, "FlybotsQca",
     CAP_PLUGIN_METHOD(history, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(sessionModels, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(createSession, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(updateSessionModel, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(send, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(pickAttachment, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(removeAttachment, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(confirm, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(cancel, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(attach, CAPPluginReturnPromise);

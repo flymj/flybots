@@ -4,6 +4,9 @@
 
 html, body { margin: 0; height: 100%; }
 #root { height: 100%; }
+.qca-mobile-host { overflow: hidden; }
+.qca-mobile-host #root { position: fixed; inset-inline: 0; top: var(--visible-top, 0px); height: var(--visible-height, 100dvh); }
+.qca-mobile-host #root > .qca { height: 100%; }
 
 .qca {
   --qbg: #f5f3ee;
@@ -260,7 +263,7 @@ html, body { margin: 0; height: 100%; }
 .step .step-name { font-family: var(--qmono); font-size: 12px; color: var(--qink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step .step-state { margin-left: auto; flex: none; font-size: 11px; }
 .step .step-chevron { flex: none; transition: transform .12s ease; font-size: 10px; }
-.step[open] .step-chevron { transform: rotate(90deg); }
+.step[open] > summary > .step-chevron { transform: rotate(90deg); }
 .step-body { border-top: 1px solid var(--qline); padding: 8px 11px; display: flex; flex-direction: column; gap: 6px; }
 .step-body pre {
   margin: 0; padding: 7px 9px; background: var(--qsurface); border: 1px solid var(--qline);
@@ -393,3 +396,62 @@ html, body { margin: 0; height: 100%; }
 .qca[data-layout="phone"] :is(input, select, textarea) { max-inline-size: 100%; font-size: 16px; }
 .qca[data-layout="phone"] :is(.chat-head-actions, .qdialog-actions, .account-row) { flex-wrap: wrap; }
 .qca[data-layout="phone"] .qdialog { overflow-wrap: anywhere; }
+
+/* The iOS host sizes the workspace to the keyboard. Keep the phone composer
+   compact and give the entire field a quiet, visible focus treatment. */
+.qca[data-layout="phone"] .composer { padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); }
+.qca[data-layout="phone"] .composer:has(textarea:focus) { padding-bottom: 0; }
+.qca[data-layout="phone"] .composer-row {
+  align-items: center; gap: 4px; padding: 3px 4px 3px 0;
+  background: var(--qbg); border: 1px solid var(--qline-strong); border-radius: 21px;
+}
+.qca[data-layout="phone"] .composer-row:focus-within { border-color: var(--qmuted); }
+.qca[data-layout="phone"] .composer-row textarea {
+  background: transparent; border: 0; border-radius: 18px; padding: 7px 12px; min-height: 36px;
+  outline: none; box-shadow: none; caret-color: var(--qink);
+}
+.qca[data-layout="phone"] .send-btn { width: 34px; height: 34px; }
+
+.qca-markdown { white-space: normal; }
+.qca-markdown > :first-child { margin-top: 0; }
+.qca-markdown > :last-child { margin-bottom: 0; }
+.qca-markdown :is(ul, ol) { padding-inline-start: 1.6em; }
+.qca-markdown pre, .qca-markdown table { max-width: 100%; overflow-x: auto; }
+.qca-markdown pre { padding: 8px; background: var(--qbg); }
+.qca-markdown code { font-family: var(--qmono); }
+.qca-markdown table { display: block; border-collapse: collapse; }
+.qca-markdown :is(td, th) { padding: 4px 8px; border: 1px solid var(--qline); }
+.qca-markdown blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--qline); }
+
+.composer-tools { display: none; gap: 3px; align-items: center; }
+.composer-inner:focus-within .composer-tools:not(:empty), .composer-tools[data-pinned] { display: flex; }
+.composer-tools button, .composer-files button { background: transparent; color: var(--qink); border: 0; border-radius: 10px; min-height: 44px; padding-inline: 10px; }
+.composer-tools button { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; }
+.composer-tools .tool-attach { font-size: 23px; margin-right: auto; }
+.composer-tools .tool-model { max-width: 70%; overflow-wrap: anywhere; gap: 5px; }
+.composer-tools button[aria-pressed="true"] { color: var(--qbad); }
+.composer-files { display: flex; flex-wrap: wrap; gap: 4px; }
+.composer-files button { max-width: 100%; overflow-wrap: anywhere; background: var(--qbg); }
+.qca[data-layout="phone"] .composer-inner:has(.composer-tools:not(:empty)):focus-within { gap: 0; }
+.qca[data-layout="phone"] .composer-card:has(.composer-tools:not(:empty)) {
+  background: var(--qbg); border: 1px solid var(--qline-strong); border-radius: 21px;
+}
+.qca[data-layout="phone"] .composer-card:has(.composer-tools:not(:empty)):focus-within { border-color: var(--qmuted); }
+.qca[data-layout="phone"] .composer-card:has(.composer-tools:not(:empty)) .composer-row { border: 0; }
+.composer-card .composer-tools { padding-inline: 3px; }
+
+.qca-image-preview, .qca-mobile-host .qca-markdown img {
+  display: block;
+  max-width: 100%;
+  max-height: 60dvh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+  margin-block: 4px;
+}
+.composer-files .qca-image-preview {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+}

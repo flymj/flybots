@@ -20,6 +20,20 @@ const bot: QcaBot = {
 const session = (over: Partial<QcaSession> = {}): QcaSession => ({
   id: sessionId, botId: bot.id, title: "Chat", status: "idle", updatedAt: 0, preview: "", outcome: "unknown", ...over,
 })
+test("image-only messages keep adapter previews without exposing raw Forward image data", () => {
+  const image = { id: "b".repeat(64), width: 100, height: 200 }
+  const rawEvent = raw("image", "agent.message", { content: [{ type: "image", source: { url: "https://private.example/image" } }] })
+  const event = normalizeQcaEvent(rawEvent)!
+  expect(event.images).toBeUndefined()
+  const sparse = applyEvent(initProjection(session()), event)
+  const rich = applyEvent(sparse, { ...event, images: [image, { ...image, id: "https://private.example/image" }] })
+  expect(rich.conversation.messages).toEqual([
+    { id: event.id, role: "agent", text: "", at: event.at, streaming: false, images: [image] },
+  ])
+  expect(rich.conversation.preview).toBe("Image")
+  expect(rich.conversation.cursor).toBe(sparse.conversation.cursor)
+})
+
 const at = (second: number) => `2026-11-23T10:00:${String(second).padStart(2, "0")}Z`
 const raw = (id: string, type: string, fields: Record<string, unknown> = {}) => ({
   id: `evt_${id}`, session_id: sessionId, type, processed_at: at(0), ...fields,

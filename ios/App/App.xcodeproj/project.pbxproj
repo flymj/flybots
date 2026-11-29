@@ -15,6 +15,7 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		9582B6852FE996820072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6842FE996800072D4E8 /* SceneDelegate.swift */; };
+		B6C2AB39147F4B28A97E5DA2 /* FlybotsDictationPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6C2AB38147F4B28A97E5DA2 /* FlybotsDictationPlugin.swift */; };
 		A084ECDBA7D38E1E42DFC39D /* Pods_App.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */; };
 		FB5B00000000000000000001 /* FlybotsQcaPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000001 /* FlybotsQcaPlugin.swift */; };
 		FB5B00000000000000000002 /* FlybotsQcaPlugin.m in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000002 /* FlybotsQcaPlugin.m */; };
@@ -22,6 +23,7 @@
 		FB5B00000000000000000004 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000004 /* KeychainStore.swift */; };
 		FB5B00000000000000000005 /* SecureTokenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000005 /* SecureTokenView.swift */; };
 		FB5B00000000000000000006 /* NotificationCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000006 /* NotificationCoordinator.swift */; };
+		FB5B0000000000000000000A /* QcaAttachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000A /* QcaAttachment.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -35,6 +37,7 @@
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		9582B6842FE996800072D4E8 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
+		B6C2AB38147F4B28A97E5DA2 /* FlybotsDictationPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlybotsDictationPlugin.swift; sourceTree = "<group>"; };
 		AF277DCFFFF123FFC6DF26C7 /* Pods_App.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_App.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		AF51FD2D460BCFE21FA515B2 /* Pods-App.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.release.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.release.xcconfig"; sourceTree = "<group>"; };
 		FC68EB0AF532CFC21C3344DD /* Pods-App.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-App.debug.xcconfig"; path = "Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig"; sourceTree = "<group>"; };
@@ -44,6 +47,7 @@
 		FB5A00000000000000000004 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000005 /* SecureTokenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureTokenView.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000006 /* NotificationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationCoordinator.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000000A /* QcaAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QcaAttachment.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000007 /* AppDebug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppDebug.entitlements; sourceTree = "<group>"; };
 		FB5A00000000000000000008 /* AppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppRelease.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -90,12 +94,14 @@
 			isa = PBXGroup;
 			children = (
 				9582B6842FE996800072D4E8 /* SceneDelegate.swift */,
+				B6C2AB38147F4B28A97E5DA2 /* FlybotsDictationPlugin.swift */,
 				FB5A00000000000000000001 /* FlybotsQcaPlugin.swift */,
 				FB5A00000000000000000002 /* FlybotsQcaPlugin.m */,
 				FB5A00000000000000000003 /* QcaClient.swift */,
 				FB5A00000000000000000004 /* KeychainStore.swift */,
 				FB5A00000000000000000005 /* SecureTokenView.swift */,
 				FB5A00000000000000000006 /* NotificationCoordinator.swift */,
+				FB5A0000000000000000000A /* QcaAttachment.swift */,
 				FB5A00000000000000000007 /* AppDebug.entitlements */,
 				FB5A00000000000000000008 /* AppRelease.entitlements */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
@@ -236,12 +242,14 @@
 			files = (
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6852FE996820072D4E8 /* SceneDelegate.swift in Sources */,
+				B6C2AB39147F4B28A97E5DA2 /* FlybotsDictationPlugin.swift in Sources */,
 				FB5B00000000000000000001 /* FlybotsQcaPlugin.swift in Sources */,
 				FB5B00000000000000000002 /* FlybotsQcaPlugin.m in Sources */,
 				FB5B00000000000000000003 /* QcaClient.swift in Sources */,
 				FB5B00000000000000000004 /* KeychainStore.swift in Sources */,
 				FB5B00000000000000000005 /* SecureTokenView.swift in Sources */,
 				FB5B00000000000000000006 /* NotificationCoordinator.swift in Sources */,
+				FB5B0000000000000000000A /* QcaAttachment.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

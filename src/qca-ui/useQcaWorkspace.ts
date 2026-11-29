@@ -8,12 +8,12 @@
 import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import { useCallback, useEffect, useReducer, useRef } from "react"
 import type { QcaEnvironmentDraft, QcaEnvironmentView } from "../shared/qca-environment.ts"
-import type { QcaGateway, QcaUnsubscribe } from "./gateway.ts"
+import type { QcaAttachment, QcaGateway, QcaUnsubscribe } from "./gateway.ts"
 import type {
   QcaBotCreate, QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
   QcaEvent, QcaNotificationState, QcaRegion, QcaSession,
 } from "./model.ts"
-import { applyEvent, applyEvents, initProjection, projectBots, projectSession } from "./projection.ts"
+import { applyAcceptedMessage, applyEvent, applyHistory, initProjection, projectBots, projectSession } from "./projection.ts"
 import type { QcaProjectionState } from "./projection.ts"
 
 export type QcaLayout = "phone" | "tablet" | "desktop"
@@ -57,11 +57,18 @@ export type ConversationEntry = {
   /** The last authoritative Session read/response, reconciled with the projection. */
   session?: QcaSession | undefined
   /** A successful create receipt did not confirm the requested model override. */
-  unconfirmedModelOverride?: AgentSessionModelOverride
+  unconfirmedModelOverride?: AgentSessionModelOverride | undefined
+  updatingModel?: boolean | undefined
+  modelRevision?: number | undefined
   /** The send submission in flight; a retry after an uncertain outcome reuses it. */
   sending?: string | undefined
   /** The exact text the in-flight send submitted; sendOk clears the draft only while it still matches. */
   sentText?: string | undefined
+  /** Confirmed send receipts waiting for their canonical stream/history event. */
+  acceptedMessages?: readonly QcaEvent[] | undefined
+  sentAttachmentIds?: string[] | undefined
+  attachments?: QcaAttachment[] | undefined
+  pickingAttachment?: boolean | undefined
   /** The projection cursor when the in-flight action started; a later cursor means the stream outran the HTTP response. */
   actionCursor?: string | undefined
   /** The tool-use ID whose confirmation is in flight. */
@@ -128,13 +135,18 @@ export type WorkspaceAction =
   | { type: "newBotError"; message: string }
   | { type: "newBotOk"; botId: string }
   | { type: "newBotAborted" }
-  | { type: "history"; sessionId: string; session: QcaSession; events: QcaEvent[] }
+  | { type: "history"; sessionId: string; session: QcaSession; events: QcaEvent[]; modelRevision?: number | undefined }
   | { type: "historyError"; sessionId: string; message: string }
   | { type: "refresh"; sessionId: string }
   | { type: "event"; event: QcaEvent }
   | { type: "draft"; sessionId: string; text: string }
-  | { type: "sendStarted"; sessionId: string; submission: string; sentText: string }
-  | { type: "sendOk"; sessionId: string; session: QcaSession }
+  | { type: "pickAttachmentStarted"; sessionId: string }
+  | { type: "pickAttachmentFinished"; sessionId: string; attachment?: QcaAttachment | undefined; error?: string | undefined }
+  | { type: "attachmentRemoved"; sessionId: string; id: string }
+  | { type: "attachmentsCleared"; sessionId: string }
+  | { type: "composerError"; sessionId: string; error?: string }
+  | { type: "sendStarted"; sessionId: string; submission: string; sentText: string; sentAttachmentIds?: string[] }
+  | { type: "sendOk"; sessionId: string; session: QcaSession; acceptedMessage?: QcaEvent | undefined; reloadAfterSend?: true | undefined }
   | { type: "sendError"; sessionId: string; message: string }
   | { type: "confirmStarted"; sessionId: string; toolUseId: string }
   | { type: "confirmOk"; sessionId: string; session: QcaSession }
@@ -142,6 +154,9 @@ export type WorkspaceAction =
   | { type: "cancelStarted"; sessionId: string }
   | { type: "cancelOk"; sessionId: string; session: QcaSession }
   | { type: "cancelError"; sessionId: string; message: string }
+  | { type: "updateSessionModelStarted"; sessionId: string }
+  | { type: "updateSessionModelOk"; sessionId: string; session: QcaSession }
+  | { type: "updateSessionModelError"; sessionId: string }
 
 export const initialWorkspace: WorkspaceState = {
   width: 1280,
@@ -365,10 +380,23 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case "newBotAborted":
       return { ...state, newBot: { open: state.newBot.open && state.newBot.navigation !== state.navigation, busy: false } }
     case "history": {
-      const projection = applyEvents(initProjection(action.session), action.events)
+      const entry = state.conversations[action.sessionId]
+      const history = applyHistory(initProjection(action.session), action.events, entry?.projection)
+      const acceptedMessages = entry?.acceptedMessages?.filter(message => !history.applied.has(message.id))
+      const projection = acceptedMessages?.reduce(applyAcceptedMessage, history) ?? history
+      let session = reconcileSession(action.session, projection.conversation)
+      if (entry?.session && acceptedMessages?.some(message => (action.events.at(-1)?.at ?? 0) < message.at)) {
+        // This history ended before the acknowledged send. Keep its saved turn status.
+        session = { ...session, status: entry.session.status, outcome: entry.session.outcome }
+      }
+      if (entry?.session && entry.modelRevision !== action.modelRevision) {
+        // A history read started before a newer model receipt reached this session.
+        delete session.modelOverride
+        if (entry.session.modelOverride !== undefined) session.modelOverride = entry.session.modelOverride
+      }
       return patchEntry(state, action.sessionId, {
-        load: "ready", stale: false, error: undefined, projection,
-        session: reconcileSession(action.session, projection.conversation),
+        load: "ready", stale: false, error: undefined, projection, acceptedMessages,
+        session,
       })
     }
     case "historyError": {
@@ -390,19 +418,52 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const projection = applyEvent(entry.projection, action.event)
       if (projection === entry.projection) return state
       const session = reconcileSession(entry.session, projection.conversation)
-      const next = patchEntry(state, action.event.sessionId, { projection, session })
+      const acceptedMessages = entry.acceptedMessages?.filter(message => message.id !== action.event.id)
+      const next = patchEntry(state, action.event.sessionId, { projection, session, acceptedMessages })
       return { ...next, sessionsByBot: upsertRow(next.sessionsByBot, session) }
     }
     case "draft":
       return { ...state, drafts: { ...state.drafts, [action.sessionId]: action.text } }
+    case "pickAttachmentStarted":
+      return patchEntry(state, action.sessionId, { pickingAttachment: true, actionError: undefined })
+    case "pickAttachmentFinished": {
+      const attachments = state.conversations[action.sessionId]?.attachments ?? []
+      return patchEntry(state, action.sessionId, {
+        pickingAttachment: false, actionError: action.error,
+        ...(action.attachment && { attachments: [...attachments, action.attachment] }),
+      })
+    }
+    case "attachmentRemoved": {
+      const attachments = state.conversations[action.sessionId]?.attachments
+      return patchEntry(state, action.sessionId, { attachments: attachments?.filter(file => file.id !== action.id) })
+    }
+    case "attachmentsCleared":
+      return patchEntry(state, action.sessionId, { attachments: [] })
+    case "composerError":
+      return patchEntry(state, action.sessionId, { actionError: action.error })
     case "sendStarted":
       return patchEntry(state, action.sessionId, {
-        sending: action.submission, sentText: action.sentText, actionCursor: cursorOf(state, action.sessionId), actionError: undefined,
+        sending: action.submission, sentText: action.sentText, sentAttachmentIds: action.sentAttachmentIds,
+        actionCursor: cursorOf(state, action.sessionId), actionError: undefined,
       })
     case "sendOk": {
       const entry = state.conversations[action.sessionId]
-      const session = entry ? reconcileAction(entry, action.session) : action.session
-      const next = patchEntry(state, action.sessionId, { sending: undefined, sentText: undefined, session })
+      let session = entry ? reconcileAction(entry, action.session) : action.session
+      let projection = entry?.projection
+      let acceptedMessages = entry?.acceptedMessages
+      if (projection && action.acceptedMessage) {
+        const accepted = applyAcceptedMessage(projection, action.acceptedMessage)
+        if (accepted !== projection) {
+          projection = accepted
+          if (!accepted.applied.has(action.acceptedMessage.id)) acceptedMessages = [...(acceptedMessages ?? []), action.acceptedMessage]
+          session = { ...session, preview: projection.conversation.preview || session.preview }
+        }
+      }
+      const attachments = entry?.attachments?.filter(file => !entry.sentAttachmentIds?.includes(file.id))
+      const next = patchEntry(state, action.sessionId, {
+        sending: undefined, sentText: undefined, sentAttachmentIds: undefined, attachments, session, projection, acceptedMessages,
+        ...(action.reloadAfterSend && { load: "loading", reload: (entry?.reload ?? 0) + 1 }),
+      })
       // Clear the draft only while it is still exactly what was sent; a thought
       // typed after pressing Send belongs to the next turn.
       const draft = next.drafts[action.sessionId] ?? ""
@@ -412,7 +473,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { ...next, drafts, sessionsByBot: upsertRow(next.sessionsByBot, session) }
     }
     case "sendError":
-      return patchEntry(state, action.sessionId, { sending: undefined, sentText: undefined, actionError: action.message })
+      return patchEntry(state, action.sessionId, { sending: undefined, sentText: undefined, sentAttachmentIds: undefined, actionError: action.message })
     case "confirmStarted":
       return patchEntry(state, action.sessionId, { confirming: action.toolUseId, actionCursor: cursorOf(state, action.sessionId), actionError: undefined })
     case "confirmOk": {
@@ -433,6 +494,19 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     }
     case "cancelError":
       return patchEntry(state, action.sessionId, { cancelling: undefined, actionError: action.message })
+    case "updateSessionModelStarted":
+      return patchEntry(state, action.sessionId, { updatingModel: true, actionCursor: cursorOf(state, action.sessionId) })
+    case "updateSessionModelOk": {
+      const entry = state.conversations[action.sessionId]
+      const session = entry ? reconcileAction(entry, action.session) : action.session
+      const next = patchEntry(state, action.sessionId, {
+        updatingModel: undefined, unconfirmedModelOverride: undefined, session,
+        modelRevision: (entry?.modelRevision ?? 0) + 1,
+      })
+      return { ...next, sessionsByBot: upsertRow(next.sessionsByBot, session) }
+    }
+    case "updateSessionModelError":
+      return patchEntry(state, action.sessionId, { updatingModel: undefined })
     default:
       return state
   }
@@ -461,7 +535,7 @@ export function visibleBotRows(state: WorkspaceState): QcaBotRow[] {
  */
 export function canSend(state: WorkspaceState, sessionId: string): boolean {
   const entry = state.conversations[sessionId]
-  if (!entry || entry.load !== "ready" || entry.stale || entry.sending !== undefined || entry.confirming !== undefined || entry.cancelling === true) return false
+  if (!entry || entry.load !== "ready" || entry.stale || entry.updatingModel || entry.sending !== undefined || entry.confirming !== undefined || entry.cancelling === true) return false
   const projection = entry.projection
   if (!projection) return false
   if (rowBusy(entry.session)) return false
@@ -492,9 +566,12 @@ export type WorkspaceApi = {
   refreshCatalog: () => void
   reloadSessions: (botId: string) => void
   send: (sessionId: string) => void
+  pickAttachment?: (sessionId: string, source: "photos" | "files") => void
+  removeAttachment?: (sessionId: string, id: string) => void
   confirm: (sessionId: string, toolUseId: string, decision: "allow" | "deny") => void
   cancel: (sessionId: string) => void
   createSession: (botId: string, modelOverride?: AgentSessionModelOverride) => void
+  updateSessionModel?: (sessionId: string, modelOverride: AgentSessionModelOverride | null) => Promise<void>
   createEnvironment?: (input: QcaEnvironmentDraft) => Promise<QcaEnvironmentView | undefined>
   createBot: (input: Omit<QcaBotCreate, "region" | "submission">) => void
   connect: (region: QcaRegion) => void
@@ -521,13 +598,20 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
   // a late catalog/sessions/action response must never land in the new one.
   const generationRef = useRef(0)
   const dispatch = useCallback((action: WorkspaceAction) => {
-    if (action.type === "region" && action.region !== stateRef.current.region) generationRef.current += 1
+    if (action.type === "region" && action.region !== stateRef.current.region) {
+      generationRef.current += 1
+      for (const [sessionId, entry] of Object.entries(stateRef.current.conversations)) {
+        for (const { id: attachmentId } of entry.attachments ?? []) {
+          void gateway.removeAttachment?.({ sessionId, attachmentId }).catch(() => {})
+        }
+      }
+    }
     // Advance the mirror synchronously: a gateway response can resolve before
     // React re-renders, and async guards must still see the dispatches already
     // made. The reducer is pure, so the mirror equals the next rendered state.
     stateRef.current = workspaceReducer(stateRef.current, action)
     rawDispatch(action)
-  }, [])
+  }, [gateway])
   const current = (generation: number): boolean => generation === generationRef.current
   // Uncertain retries reuse the same body and key; a changed body gets a new key.
   const keysRef = useRef(new Map<string, { body: string; submission: string }>())
@@ -597,6 +681,7 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
   useEffect(() => {
     if (selectedSessionId === undefined) return
     const sessionId = selectedSessionId
+    const modelRevision = stateRef.current.conversations[sessionId]?.modelRevision
     let live = true
     let unsubscribe: QcaUnsubscribe | undefined
     void (async () => {
@@ -611,7 +696,7 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
           after = history.lastEventId
         }
         if (!live) return
-        dispatch({ type: "history", sessionId, session, events })
+        dispatch({ type: "history", sessionId, session, events, modelRevision })
         unsubscribe = gateway.attach(sessionId, after, event => { if (live) dispatch({ type: "event", event }) })
         if (after === undefined) {
           // A tail stream starts at "now": one more history read closes the startup gap.
@@ -628,20 +713,50 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
   const send = useCallback((sessionId: string) => {
     const snapshot = stateRef.current
     const text = (snapshot.drafts[sessionId] ?? "").trim()
-    if (text === "" || !canSend(snapshot, sessionId)) return
+    const entry = snapshot.conversations[sessionId]
+    const attachmentIds = entry?.attachments?.map(file => file.id) ?? []
+    if ((!text && !attachmentIds.length) || entry?.pickingAttachment || !canSend(snapshot, sessionId)) return
     const generation = generationRef.current
-    const submission = submissionFor(`send:${sessionId}`, text)
-    dispatch({ type: "sendStarted", sessionId, submission, sentText: text })
-    void gateway.send({ sessionId, text, submission }).then(
-      session => { keysRef.current.delete(`send:${sessionId}`); if (current(generation)) dispatch({ type: "sendOk", sessionId, session }) },
+    const submission = submissionFor(`send:${sessionId}`, JSON.stringify([text, attachmentIds]))
+    const sentAttachments = attachmentIds.length ? { sentAttachmentIds: attachmentIds } : {}
+    dispatch({ type: "sendStarted", sessionId, submission, sentText: text, ...sentAttachments })
+    void gateway.send({ sessionId, text, submission, ...(attachmentIds.length ? { attachmentIds } : {}) }).then(
+      ({ acceptedMessage, reloadAfterSend, ...session }) => {
+        keysRef.current.delete(`send:${sessionId}`)
+        if (current(generation)) dispatch({ type: "sendOk", sessionId, session, acceptedMessage, reloadAfterSend })
+      },
       error => { if (current(generation)) dispatch({ type: "sendError", sessionId, message: messageOf(error) }) },
     )
+  }, [gateway, dispatch])
+
+  const pickAttachment = useCallback((sessionId: string, source: "photos" | "files") => {
+    const entry = stateRef.current.conversations[sessionId]
+    if (!gateway.pickAttachment || !entry || entry.pickingAttachment || entry.sending) return
+    const generation = generationRef.current
+    dispatch({ type: "pickAttachmentStarted", sessionId })
+    void gateway.pickAttachment({ sessionId, source }).then(
+      attachment => {
+        if (current(generation)) dispatch({ type: "pickAttachmentFinished", sessionId, attachment: attachment ?? undefined })
+        else if (attachment) void gateway.removeAttachment?.({ sessionId, attachmentId: attachment.id }).catch(() => {})
+      },
+      error => { if (current(generation)) dispatch({ type: "pickAttachmentFinished", sessionId, error: messageOf(error) }) },
+    )
+  }, [gateway, dispatch])
+
+  const removeAttachment = useCallback((sessionId: string, attachmentId: string) => {
+    const entry = stateRef.current.conversations[sessionId]
+    if (!gateway.removeAttachment || !entry || entry.sending) return
+    const generation = generationRef.current
+    dispatch({ type: "attachmentRemoved", sessionId, id: attachmentId })
+    void gateway.removeAttachment({ sessionId, attachmentId }).catch(error => {
+      if (current(generation)) dispatch({ type: "composerError", sessionId, error: messageOf(error) })
+    })
   }, [gateway, dispatch])
 
   const confirm = useCallback((sessionId: string, toolUseId: string, decision: "allow" | "deny") => {
     const snapshot = stateRef.current
     const entry = snapshot.conversations[sessionId]
-    if (entry?.confirming !== undefined) return
+    if (entry?.confirming !== undefined || entry?.updatingModel) return
     // A blocked custom tool needs its own client integration; a confirmation
     // here would pretend to resolve something this client cannot run.
     const pending = entry?.projection?.conversation.pendingTool
@@ -657,7 +772,8 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
   }, [gateway, dispatch])
 
   const cancel = useCallback((sessionId: string) => {
-    if (stateRef.current.conversations[sessionId]?.cancelling === true) return
+    const entry = stateRef.current.conversations[sessionId]
+    if (entry?.cancelling || entry?.updatingModel) return
     const generation = generationRef.current
     const submission = submissionFor(`cancel:${sessionId}`, "cancel")
     dispatch({ type: "cancelStarted", sessionId })
@@ -690,6 +806,34 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
   const createSession = useCallback((botId: string, modelOverride?: AgentSessionModelOverride) => {
     if (stateRef.current.selectedBotId === botId) startSession(botId, false, modelOverride)
   }, [startSession])
+
+  const updateSessionModel = gateway.updateSessionModel === undefined ? undefined : async (sessionId: string, modelOverride: AgentSessionModelOverride | null) => {
+    const snapshot = stateRef.current
+    const entry = snapshot.conversations[sessionId]
+    const botId = entry?.session?.botId
+    if (sessionId !== snapshot.selectedSessionId || entry?.load !== "ready" || entry.stale || botId === undefined) {
+      throw new Error("Refresh the selected conversation before changing its model.")
+    }
+    if (entry.updatingModel || entry.sending !== undefined || entry.confirming !== undefined || entry.cancelling) {
+      throw new Error("Wait for the current conversation action to finish, then try again.")
+    }
+    const generation = generationRef.current
+    const key = JSON.stringify(["session-model", snapshot.region, sessionId])
+    const submission = submissionFor(key, JSON.stringify([modelOverride?.model, modelOverride?.effort]))
+    dispatch({ type: "updateSessionModelStarted", sessionId })
+    try {
+      const session = await gateway.updateSessionModel?.({ sessionId, submission, modelOverride })
+      if (!current(generation)) return
+      if (session?.id !== sessionId || session.botId !== botId) {
+        throw new Error("Qoder returned a different conversation. Refresh this conversation before retrying.")
+      }
+      keysRef.current.delete(key)
+      dispatch({ type: "updateSessionModelOk", sessionId, session })
+    } catch (error) {
+      if (current(generation)) dispatch({ type: "updateSessionModelError", sessionId })
+      throw error
+    }
+  }
 
   const createEnvironment = gateway.createEnvironment === undefined ? undefined : async (input: QcaEnvironmentDraft) => {
     const { region, newBot } = stateRef.current
@@ -756,7 +900,12 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
       credential => {
         dispatch({ type: "credentialBusy", region, busy: false })
         dispatch({ type: "credential", state: credential })
-        if (stateRef.current.region === region) refreshCatalog()
+        if (stateRef.current.region === region) {
+          for (const [sessionId, entry] of Object.entries(stateRef.current.conversations)) {
+            if (entry.attachments?.length) dispatch({ type: "attachmentsCleared", sessionId })
+          }
+          refreshCatalog()
+        }
       },
       error => {
         dispatch({ type: "credentialBusy", region, busy: false })
@@ -794,5 +943,5 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
     )
   }, [gateway, dispatch, refreshCatalog])
 
-  return { state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, confirm, cancel, createSession, createBot, ...(createEnvironment && { createEnvironment }), connect, disconnect, registerNotifications, unregisterNotifications, reloadCredentials }
+  return { state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, confirm, cancel, createSession, ...(updateSessionModel && { updateSessionModel }), createBot, ...(createEnvironment && { createEnvironment }), ...(gateway.pickAttachment && { pickAttachment }), ...(gateway.removeAttachment && { removeAttachment }), connect, disconnect, registerNotifications, unregisterNotifications, reloadCredentials }
 }

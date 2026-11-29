@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState, type PointerEvent } from "react"
 import { engineReady, type AgentView, type AppStatus, type BotView } from "../../shared/model.ts"
 import type { AppState } from "../state/app-state.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
+import { isQoderApiHost } from "../../shared/agent-url.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { AgentActions } from "./AgentActions.tsx"
 import { newAgentAvailability } from "../state/new-agent.ts"
@@ -144,6 +145,12 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
           <span className="unread-dot" aria-label="New activity" />
         const standalone = bot.kind === "a2a"
         const name = standalone ? bot.name : agent?.name ?? bot.name
+        const external = standalone || agent?.kind === "a2a"
+        const qoder = external && isQoderApiHost(standalone ? bot.host : agent?.a2aSummary?.host)
+        const originLabel = qoder ? "Qoder Cloud Agent via A2A" : "A2A Agent"
+        const avatar = external
+          ? <span className={`rail-origin-avatar ${qoder ? "qoder" : "a2a"}`} role="img" aria-label={originLabel} title={originLabel}>{qoder ? "Q" : "A"}</span>
+          : <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
         const canManage = selected && agent?.owned && agent.kind !== "a2a" && !standalone
         const drop = draggedIndex >= 0 && preview?.target === key && draggedIndex !== index
           ? (index < draggedIndex ? "before" : "after") : undefined
@@ -151,17 +158,15 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
           data-dragging={preview?.key === key || undefined} data-drop={drop}>
           {standalone ? <button className={`row agent ${selected ? "selected" : ""}`} aria-current={selected || undefined}
               title={bot.problem ?? bot.host} onClick={() => agent ? onSelect(bot.id, agent.ref) : onSelectBot(bot.id)}>
-              <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
+              {avatar}
               <span className="agent-name">{name}</span>
-              <span className="chip">A2A</span>
               {unreadDot}
             </button> : agent && <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
               aria-current={selected && agent.ref === selectedRef || undefined} disabled={!agent.callable}
               title={agent.callable ? (bot.server ?? agent.name) : agent.callableReason} onClick={() => onSelect(bot.id, agent.ref)}>
-              <AgentAvatar icon={builtinAgentIcon(agent.icon, agent.ref)} />
+              {avatar}
               <span className="agent-name">{name}</span>
               {bot.server && <span className="chip">{bot.name}</span>}
-              {agent.kind === "a2a" && <span className="chip">A2A</span>}
               {unreadDot}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button>}

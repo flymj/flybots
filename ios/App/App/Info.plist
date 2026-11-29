@@ -22,6 +22,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Flybots uses the microphone when you dictate a chat draft.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Flybots uses on-device speech recognition to turn your dictation into editable draft text.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

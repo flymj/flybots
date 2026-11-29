@@ -52,6 +52,9 @@ export type QcaTool = {
   result?: string
 }
 
+/** An image preview handle minted by the platform adapter. */
+export type QcaImage = { id: string; width: number; height: number }
+
 /**
  * A normalized Forward Event or stream frame. Adapters parse the wire JSON into
  * this shape; the projection only ever sees typed references and plain text.
@@ -63,11 +66,15 @@ export type QcaEvent = {
   type: string
   at: number
   text?: string
+  images?: QcaImage[]
   tool?: QcaTool
   stopReason?: string
   retrying?: boolean
   delta?: { eventId: string; text: string }
 }
+
+/** The session returned after a send, plus a confirmed event when the adapter has it. */
+export type QcaSendResult = QcaSession & { acceptedMessage?: QcaEvent; reloadAfterSend?: true }
 
 /** A projected chat message. `streaming` marks assembled deltas awaiting their final buffered event. */
 export type QcaMessage = {
@@ -76,6 +83,7 @@ export type QcaMessage = {
   text: string
   at: number
   streaming: boolean
+  images?: QcaImage[]
 }
 
 /** A collapsible execution step anchored to the tool-use event that created it. */

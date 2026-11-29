@@ -5,6 +5,7 @@
 // Until the native plugin is installed, calls reject with the platform's real
 // "not implemented" error, which the workspace shows as a real failure state.
 import { QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MODEL_ID } from "../shared/agent-settings.ts"
+import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type { PluginListenerHandle } from "@capacitor/core"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
@@ -35,6 +36,17 @@ const call = <T>(promise: Promise<T>): Promise<T> => promise.catch((error: unkno
 const own = <T extends object, K extends keyof T & string>(input: T, key: K): T[K] | undefined =>
   Object.hasOwn(input, key) ? input[key] : undefined
 
+function modelFields(override: AgentSessionModelOverride): AgentSessionModelOverride {
+  const fields = override && typeof override === "object" ? override : undefined
+  const model = fields && own(fields, "model")
+  const effort = fields && own(fields, "effort")
+  if (typeof model !== "string" || !QCA_SETTINGS_MODEL_ID.test(model)
+    || (effort !== undefined && (typeof effort !== "string" || !QCA_SETTINGS_EFFORT_ID.test(effort)))) {
+    throw new Error("Choose a valid Qoder model and supported reasoning effort.")
+  }
+  return { model, ...(effort === undefined ? {} : { effort }) }
+}
+
 /** Builds the shared gateway on top of the native plugin. */
 export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway {
   return {
@@ -53,24 +65,31 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
       return call(FlybotsQca.history({ sessionId: input.sessionId, ...(after !== undefined ? { after } : {}) }))
     },
     sessionModels: async botId => (await call(FlybotsQca.sessionModels({ botId }))).models,
-    createSession: input => {
+    createSession: async input => {
       const title = own(input, "title")
       const override = own(input, "modelOverride")
-      const typedOverride = typeof override === "object" && override !== null ? override : undefined
-      const model = typedOverride && own(typedOverride, "model")
-      const effort = typedOverride && own(typedOverride, "effort")
-      if ((override !== undefined && (typeof model !== "string" || !QCA_SETTINGS_MODEL_ID.test(model)))
-        || (effort !== undefined && (typeof effort !== "string" || !QCA_SETTINGS_EFFORT_ID.test(effort)))) {
-        return Promise.reject(new Error("Choose a valid Qoder model and supported reasoning effort."))
-      }
       return call(FlybotsQca.createSession({
         botId: input.botId, submission: input.submission,
         ...(title === undefined ? {} : { title }),
-        ...(model === undefined ? {} : { model }),
-        ...(effort === undefined ? {} : { effort }),
+        ...(override === undefined ? {} : modelFields(override)),
+      }))
+    },
+    updateSessionModel: async input => {
+      const sessionId = own(input, "sessionId")
+      const submission = own(input, "submission")
+      if (typeof sessionId !== "string" || typeof submission !== "string") {
+        throw new Error("Changing a model needs a valid session id and a submission key.")
+      }
+      const override = own(input, "modelOverride")
+      if (override === undefined) throw new Error("Choose a Qoder model or use the bot default.")
+      return call(FlybotsQca.updateSessionModel({
+        sessionId, submission,
+        ...(override === null ? { model: null } : modelFields(override)),
       }))
     },
     send: input => call(FlybotsQca.send(input)),
+    pickAttachment: async input => (await call(FlybotsQca.pickAttachment(input))).attachment,
+    removeAttachment: input => call(FlybotsQca.removeAttachment(input)),
     confirm: input => call(FlybotsQca.confirm(input)),
     cancel: input => call(FlybotsQca.cancel(input)),
     notificationState: () => call(FlybotsQca.notificationState()),

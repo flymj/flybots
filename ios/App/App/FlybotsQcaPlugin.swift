@@ -28,7 +28,10 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "history", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "sessionModels", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "createSession", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "updateSessionModel", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "pickAttachment", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "removeAttachment", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "confirm", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "cancel", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "attach", returnType: CAPPluginReturnPromise),
@@ -40,6 +43,9 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private let service = QcaService()
+    private let attachmentPicker = QcaAttachmentPicker()
+
+    func installImagePreviews(_ previews: QcaImagePreviews) { service.imagePreviews = previews }
 
     // CAPPlugin.load() is a nonisolated ObjC hook (called on the main thread by
     // the bridge); keep the override nonisolated and hop to the main actor.
@@ -256,15 +262,81 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         run(call) { try await self.service.createSession(botId: botId, title: title, submission: submission, modelOverride: modelOverride) }
     }
 
+    @objc func updateSessionModel(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let sessionId = sessionIdOf(call), let submission = submissionOf(call) else {
+            call.reject("Changing a model needs a valid session id and a submission key.", "invalid_request")
+            return
+        }
+        let model = call.getString("model")
+        let effort = call.getString("effort")
+        let inherits = call.options["model"] is NSNull
+        guard inherits || model.map(QcaSessionModel.isModelId) == true,
+              call.options["effort"] == nil || (!inherits && effort.map({ QcaSessionModel.efforts.contains($0) }) == true) else {
+            call.reject("Choose a valid Qoder model and supported reasoning effort, or use the bot default.", "invalid_request")
+            return
+        }
+        let modelOverride = model.map { QcaSessionModel(id: $0, effort: effort) }
+        run(call) { try await self.service.updateSessionModel(sessionId, submission: submission, modelOverride: modelOverride) }
+    }
+
+    @objc nonisolated func pickAttachment(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard self.guardTyped(call) else { return }
+            guard let sessionId = self.sessionIdOf(call), let presenter = self.bridge?.viewController else {
+                call.reject("Open a Qoder conversation before choosing a file.", "invalid_request")
+                return
+            }
+            do {
+                let source = call.getString("source") ?? "files"
+                guard source == "photos" || source == "files" else {
+                    call.reject("Choose Photos or Files.", "invalid_request")
+                    return
+                }
+                try self.attachmentPicker.present(from: presenter, photos: source == "photos") { result in
+                    self.run(call) {
+                        guard let selection = try result.get() else { return ["attachment": NSNull()] }
+                        let prepared = try await QcaSVGRasterizer.prepare(selection, in: presenter.viewIfLoaded?.window)
+                        return ["attachment": try self.service.stageAttachment(sessionId, selection: prepared)]
+                    }
+                }
+            } catch let failure as QcaFailure {
+                call.reject(failure.message, failure.code)
+            } catch {
+                call.reject("The file picker could not open. Return to the conversation and try again.", "unavailable")
+            }
+        }
+    }
+
+    @objc nonisolated func removeAttachment(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard self.guardTyped(call) else { return }
+            guard let sessionId = self.sessionIdOf(call), let id = call.getString("attachmentId"), QcaAttachment.isHandle(id) else {
+                call.reject("A file selection needs a valid conversation and attachment.", "invalid_request")
+                return
+            }
+            self.service.removeAttachment(sessionId, attachmentId: id)
+            call.resolve()
+        }
+    }
+
     @objc func send(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
         guard let sessionId = sessionIdOf(call),
-              let text = call.getString("text"), !text.isEmpty,
+              let text = call.getString("text"),
               let submission = submissionOf(call) else {
-            call.reject("A send needs a session id, a message text and a submission key.", "invalid_request")
+            call.reject("A send needs a session, message content and submission key.", "invalid_request")
             return
         }
-        run(call) { try await self.service.send(sessionId, text: text, submission: submission) }
+        let ids = call.getArray("attachmentIds") as? [String]
+        let attachmentIds = ids ?? []
+        guard (call.options["attachmentIds"] == nil || ids != nil), attachmentIds.count <= QcaAttachment.maxPerDraft,
+              Set(attachmentIds).count == attachmentIds.count, attachmentIds.allSatisfy(QcaAttachment.isHandle),
+              !text.isEmpty || !attachmentIds.isEmpty else {
+            call.reject("Enter a message or choose up to four files before sending.", "invalid_request")
+            return
+        }
+        run(call) { try await self.service.send(sessionId, text: text, submission: submission, attachmentIds: attachmentIds) }
     }
 
     @objc func confirm(_ call: CAPPluginCall) {

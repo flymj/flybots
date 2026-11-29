@@ -118,11 +118,12 @@ enum QcaEventNormalizer {
         return text
     }
 
-    private static func contentText(_ content: Any?) -> String {
+    private static func contentText(_ content: Any?, isUserMessage: Bool = false) -> String {
         guard let blocks = content as? [Any] else { return "" }
         return blocks.map { block -> String in
             guard let part = record(block), part["type"] as? String == "text",
                   let text = part["text"] as? String else { return "" }
+            if isUserMessage, let attachment = QcaAttachment.displayMountNotice(text) { return attachment }
             return text
         }.joined()
     }
@@ -162,15 +163,29 @@ enum QcaEventNormalizer {
     /// Parses one Forward Event or stream frame into the shared QcaEvent shape.
     /// Unreadable frames return nil; every readable envelope survives so history
     /// paging still advances past malformed payloads.
-    static func normalize(_ raw: Any?) -> [String: Any]? {
+    static func normalize(_ raw: Any?, session expectedSession: String? = nil,
+                          previews: QcaImagePreviews? = nil, region: QcaRegion? = nil) -> [String: Any]? {
         guard let row = record(raw),
               let id = string(row["id"]),
               let sessionId = string(row["session_id"]),
               let type = string(row["type"]) else { return nil }
+        if let expectedSession, sessionId != expectedSession { return nil }
         var base: [String: Any] = ["id": id, "sessionId": sessionId, "type": type, "at": milliseconds(row["processed_at"])]
         switch type {
         case "user.message", "agent.message":
-            base["text"] = contentText(row["content"])
+            base["text"] = contentText(row["content"], isUserMessage: type == "user.message")
+            if let previews, let region, let blocks = row["content"] as? [[String: Any]] {
+                var images: [[String: Any]] = []
+                var remaining = QcaAttachment.maxPerDraft
+                for block in blocks where block["type"] as? String == "image" {
+                    guard remaining > 0 else { break }
+                    remaining -= 1
+                    if let source = record(block["source"]), let image = previews.store(source: source, region: region) {
+                        images.append(image)
+                    }
+                }
+                if !images.isEmpty { base["images"] = images }
+            }
         case "event_delta":
             guard let eventId = string(row["event_id"]),
                   let delta = record(row["delta"]),
@@ -228,6 +243,18 @@ enum QcaEventNormalizer {
         }
         return base
     }
+
+    /// A send contains one user.message. Older or incomplete receipts can be
+    /// reconciled through history, so only a complete canonical event is echoed.
+    static func acceptedUserMessage(_ rows: [Any], sessionId: String,
+                                    previews: QcaImagePreviews? = nil, region: QcaRegion? = nil) -> [String: Any]? {
+        guard rows.count == 1, let message = normalize(rows.first, session: sessionId, previews: previews, region: region),
+              message["type"] as? String == "user.message",
+              let id = message["id"] as? String, QcaIds.isEventId(id),
+              let at = message["at"] as? Double, at > 0,
+              (message["images"] != nil || (message["text"] as? String)?.isEmpty == false) else { return nil }
+        return message
+    }
 }
 
 // MARK: - transport
@@ -278,7 +305,10 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
         let message = trimmedMessage.flatMap { $0.isEmpty ? nil : $0 }
         let status = http.statusCode
         if status == 401 { return QcaFailure(code: "qca_credential_required", message: "Qoder refused the token. Reconnect your Qoder account using the secure token sheet.", status: 401) }
-        if status == 503 { return QcaFailure(code: "qca_busy", message: "Qoder is still preparing this session and did not accept the request in time. Wait a moment, then try again.", status: 503) }
+        if status == 503 {
+            if code == "session_materialization_busy" { return QcaFailure(code: "qca_busy", message: "Qoder is still applying session configuration. Wait for the current turn to finish, then try again.", status: 503) }
+            return QcaFailure(code: "qca_busy", message: "Qoder is still preparing this session and did not accept the request in time. Wait a moment, then try again.", status: 503)
+        }
         if status == 409 {
             if code == "identity_disabled" { return QcaFailure(code: "identity_disabled", message: "This Qoder identity is disabled. Enable it in Qoder, or choose another identity.", status: 409) }
             if code == "session_archived" { return QcaFailure(code: "session_archived", message: "This session is archived. Start a new session to continue.", status: 409) }
@@ -303,11 +333,18 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
     func request(_ region: QcaRegion, _ path: String,
                  body: [String: Any]? = nil, submission: String? = nil,
                  method: String? = nil, pat override: String? = nil) async throws -> [String: Any] {
+        let encodedBody = try body.map { try JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
+        return try await request(region, path, encodedBody: encodedBody, contentType: "application/json",
+                                 submission: submission, method: method, pat: override)
+    }
+
+    private func request(_ region: QcaRegion, _ path: String,
+                         encodedBody: Data?, contentType: String, submission: String?,
+                         method: String? = nil, pat override: String? = nil) async throws -> [String: Any] {
         let token = try pat(region, override: override)
         guard let url = URL(string: region.origin + "/api/v1/forward" + path) else {
             throw invalid("The Qoder request could not be formed. Reload and try again.")
         }
-        let encodedBody = try body.map { try JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
         var attempt = 0
         while true {
             var request = URLRequest(url: url)
@@ -315,7 +352,7 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             if let submission { request.setValue("flybots-" + submission, forHTTPHeaderField: "Idempotency-Key") }
             if let encodedBody {
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue(contentType, forHTTPHeaderField: "Content-Type")
                 request.httpBody = encodedBody
             }
             let data: Data
@@ -526,22 +563,26 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    private func validatedModel(_ region: QcaRegion, _ override: QcaSessionModel) async throws -> [String: String] {
+        let models = try await sessionModels(region)
+        guard let model = models.first(where: { $0.id == override.id }) else {
+            throw invalid("That model is no longer available. Reload the model list and choose another.")
+        }
+        var config = ["id": model.id]
+        if let effort = override.effort {
+            guard model.efforts.contains(effort) else {
+                throw invalid("That reasoning effort is unavailable for this model. Choose another effort.")
+            }
+            config["effort"] = effort
+        }
+        return config
+    }
+
     func createSession(_ region: QcaRegion, identityId: String, templateId: String, title: String?, submission: String, modelOverride: QcaSessionModel? = nil) async throws -> [String: Any] {
         var body: [String: Any] = ["identity_id": identityId, "template_id": templateId]
         if let title, !title.isEmpty { body["title"] = title }
         if let modelOverride {
-            let models = try await sessionModels(region)
-            guard let model = models.first(where: { $0.id == modelOverride.id }) else {
-                throw invalid("That model is no longer available. Reload the model list and choose another.")
-            }
-            var config = ["id": model.id]
-            if let effort = modelOverride.effort {
-                guard model.efforts.contains(effort) else {
-                    throw invalid("That reasoning effort is unavailable for this model. Choose another effort.")
-                }
-                config["effort"] = effort
-            }
-            body["config"] = ["model": config]
+            body["config"] = ["model": try await validatedModel(region, modelOverride)]
         }
         let row = try await request(region, "/sessions", body: body, submission: submission)
         guard let id = row["id"] as? String, QcaIds.isSessionId(id) else {
@@ -550,6 +591,27 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
         let template = row["template"] as? [String: Any]
         guard (row["identity_id"] as? String) == identityId, (template?["id"] as? String) == templateId else {
             throw invalid("Qoder returned a session for an unexpected identity or template. Nothing was opened; reload the catalog and try again.")
+        }
+        return row
+    }
+
+    func updateSessionModel(_ region: QcaRegion, _ id: String, submission: String, modelOverride: QcaSessionModel?) async throws -> [String: Any] {
+        guard QcaIds.isSessionId(id) else { throw invalid("Invalid Qoder session id.") }
+        var model: Any = NSNull()
+        if let modelOverride { model = try await validatedModel(region, modelOverride) }
+        let row = try await request(region, "/sessions/" + id, body: ["config": ["model": model]], submission: submission)
+        guard (row["id"] as? String) == id else {
+            throw invalid("Qoder returned an unexpected session. Refresh the conversation before retrying.")
+        }
+        let raw = (row["config"] as? [String: Any])?["model"]
+        if let modelOverride {
+            let reported = QcaSessionModel.reported(raw, idKey: "id")
+            guard reported?.id == modelOverride.id,
+                  modelOverride.effort == nil || reported?.effort == modelOverride.effort else {
+                throw invalid("Qoder did not confirm the model change. Refresh the conversation before retrying.")
+            }
+        } else if let raw, !(raw is NSNull) {
+            throw invalid("Qoder did not confirm the bot default. Refresh the conversation before retrying.")
         }
         return row
     }
@@ -567,11 +629,52 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
         return (data, lastId, (page["has_more"] as? Bool) == true)
     }
 
-    func send(_ region: QcaRegion, _ id: String, events: [[String: Any]], submission: String) async throws {
+    func send(_ region: QcaRegion, _ id: String, events: [[String: Any]], submission: String) async throws -> [Any]? {
         guard QcaIds.isSessionId(id) else { throw invalid("Invalid Qoder session id.") }
         let answer = try await request(region, "/sessions/" + id + "/events", body: ["events": events], submission: submission)
-        guard answer["data"] is [Any] else {
-            throw invalid("Qoder returned an unreadable send receipt. Refresh the session before retrying.")
+        return answer["data"] as? [Any]
+    }
+
+    func uploadAttachment(_ region: QcaRegion, identityId: String, data: Data, name: String,
+                          mediaType: String, submission: String) async throws -> String {
+        guard QcaIds.isIdentityId(identityId) else { throw invalid("Reload the bot to select a valid Qoder identity.") }
+        let boundary = "Flybots-" + submission
+        let filename = name.replacingOccurrences(of: "\\", with: "_").replacingOccurrences(of: "\"", with: "_")
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nsession_resource\r\n".utf8)
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: \(mediaType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        let result: [String: Any]
+        do {
+            result = try await request(region, "/files?identity_id=" + encodeQueryComponent(identityId),
+                                       encodedBody: body, contentType: "multipart/form-data; boundary=" + boundary, submission: submission)
+        } catch let failure as QcaFailure where failure.status == 400 {
+            throw QcaFailure(code: "invalid_attachment", message: "Qoder rejected the file upload (HTTP 400). Try a UTF-8 text file with a supported extension such as .txt, .md or .csv.", status: 400)
+        }
+        guard let fileId = result["id"] as? String, QcaIds.matches(fileId, "^file_[A-Za-z0-9_-]{1,128}\\z") else {
+            throw invalid("Qoder returned an unreadable file receipt. Retry sending to check the same upload.")
+        }
+        return fileId
+    }
+
+    func mountAttachment(_ region: QcaRegion, sessionId: String, fileId: String,
+                         path: String, submission: String) async throws -> String {
+        guard QcaIds.isSessionId(sessionId) else { throw invalid("Invalid Qoder session id.") }
+        let resource: [String: Any] = ["type": "file", "file_id": fileId, "mount_path": path]
+        do {
+            let result = try await request(region, "/sessions/" + sessionId + "/resources", body: resource, submission: submission)
+            guard (result["file_id"] as? String) == fileId, (result["mount_path"] as? String) == path else {
+                throw invalid("Qoder returned an unreadable file mount receipt. Retry sending to check the same mount.")
+            }
+            return path
+        } catch let failure as QcaFailure where failure.status == 409 {
+            // Some deployments report an existing mount even with an idempotency key.
+            let session = try await getSession(region, sessionId)
+            let resources = session["resources"] as? [[String: Any]] ?? []
+            guard resources.contains(where: { ($0["file_id"] as? String) == fileId && ($0["mount_path"] as? String) == path }) else {
+                throw failure
+            }
+            return path
         }
     }
 
@@ -606,6 +709,41 @@ struct QcaSseAssembler {
     private var dataBytes = 0
     private var overflow = false
 
+    private var lineBytes = [UInt8]()
+    private var discardLine = false
+    private var previousCR = false
+    private var firstLine = true
+
+    // Foundation's AsyncBytes.lines skips empty lines. SSE needs each empty line
+    // to dispatch a frame immediately, even when the connection stays open.
+    mutating func feed(byte: UInt8) -> Piece {
+        if byte == 10 && previousCR {
+            previousCR = false
+            return .pending
+        }
+        previousCR = byte == 13
+        if byte == 10 || previousCR {
+            defer {
+                firstLine = false
+                discardLine = false
+                lineBytes.removeAll(keepingCapacity: true)
+            }
+            if discardLine { return .pending }
+            let bytes = firstLine && lineBytes.starts(with: [0xef, 0xbb, 0xbf])
+                ? lineBytes.dropFirst(3) : lineBytes[...]
+            return feed(String(decoding: bytes, as: UTF8.self))
+        }
+        guard !discardLine else { return .pending }
+        guard lineBytes.count < Self.maxFrameBytes + 9 else {
+            discardLine = true
+            overflow = true
+            dataLines.removeAll()
+            return .pending
+        }
+        lineBytes.append(byte)
+        return .pending
+    }
+
     mutating func feed(_ line: String) -> Piece {
         if line.isEmpty {
             let id = frameId
@@ -632,7 +770,7 @@ struct QcaSseAssembler {
             frameId = value
         } else if field == "data" {
             if overflow { return .pending } // already over budget; scan for the terminator only
-            dataBytes += value.utf8.count
+            dataBytes += value.utf8.count + (dataLines.isEmpty ? 0 : 1)
             if dataBytes > Self.maxFrameBytes {
                 overflow = true
                 dataLines = [] // release the partial payload; it is never delivered
@@ -669,6 +807,7 @@ struct CachedSession {
     var outcome: String
     var cursor: String?
     var modelOverride: QcaSessionModel? = nil
+    var modelRevision = 0
 }
 
 private let accents = ["#e8590c", "#1971c2", "#2f9e44", "#9c36b5", "#e03131", "#0c8599", "#f08c00", "#6741d9"]
@@ -747,13 +886,19 @@ extension CachedSession {
 @MainActor
 final class QcaService {
     var onEvent: ((String, [String: Any]) -> Void)?
+    var imagePreviews: QcaImagePreviews?
 
     private let keys = KeychainStore.shared
     private let transport = QcaTransport.shared
     private var bots: [String: CachedBot] = [:]
     private var sessions: [String: CachedSession] = [:]
+    private var modelRevision = 0
+    private var modelUpdates = Set<String>()
     private var invalidRegions = Set<QcaRegion>()
+    private var credentialRevision: [QcaRegion: Int] = [:]
     private var streams: [String: LiveStream] = [:]
+    private var pendingAttachments: [String: QcaAttachment] = [:]
+    private var sendingAttachments: Set<String> = []
     private let cacheURL: URL
 
     final class LiveStream {
@@ -801,17 +946,33 @@ final class QcaService {
     /// Validates the PAT against Qoder, then stores it in the Keychain. The PAT
     /// arrives from the SwiftUI sheet and never returns to JavaScript.
     func validateAndStore(_ region: QcaRegion, pat: String) async throws {
+        let revision = credentialRevision[region]
         _ = try await transport.catalog(region, pat: pat)
+        try ensureCredentialRevision(region, revision)
         try keys.set(pat, for: KeychainStore.patAccount(region.rawValue))
+        clearRegionPreviews(region)
         invalidRegions.remove(region)
     }
 
     func disconnect(_ region: QcaRegion) -> [String: Any] {
-        stopRegion(region)
+        clearRegionPreviews(region)
         invalidRegions.remove(region)
         try? keys.remove(KeychainStore.patAccount(region.rawValue))
         return ["region": region.rawValue, "state": "missing",
                 "detail": "Disconnected. Connect again to use Qoder assistants."]
+    }
+
+    private func clearRegionPreviews(_ region: QcaRegion) {
+        credentialRevision[region, default: 0] += 1
+        stopRegion(region)
+        imagePreviews?.clear(region: region)
+        pendingAttachments = pendingAttachments.filter { $0.value.region != region }
+    }
+
+    private func ensureCredentialRevision(_ region: QcaRegion, _ revision: Int?) throws {
+        guard credentialRevision[region] == revision else {
+            throw QcaFailure(code: "qca_credential_required", message: "Your Qoder account changed. Reload the conversation and try again.", status: 0)
+        }
     }
 
     private func defaultRegion() -> QcaRegion {
@@ -822,13 +983,16 @@ final class QcaService {
 
     /// Every API call goes through here: a 401 marks the region invalid and stops its streams.
     private func call<T>(_ region: QcaRegion, _ work: () async throws -> T) async throws -> T {
+        let revision = credentialRevision[region]
         do {
             let result = try await work()
+            try ensureCredentialRevision(region, revision)
             invalidRegions.remove(region)
             return result
         } catch let failure as QcaFailure where failure.status == 401 {
+            try ensureCredentialRevision(region, revision)
             invalidRegions.insert(region)
-            stopRegion(region)
+            clearRegionPreviews(region)
             throw failure
         }
     }
@@ -906,12 +1070,15 @@ final class QcaService {
         return row
     }
 
-    private func summarize(_ row: [String: Any], botId: String) -> CachedSession {
+    private func summarize(_ row: [String: Any], botId: String, authoritativeModel: Bool = false, readModelRevision: Int? = nil) -> CachedSession {
         let id = (row["id"] as? String) ?? ""
         let held = sessions[id]
         let prior = held?.botId == botId ? held : nil
         let config = row["config"] as? [String: Any]
-        let modelOverride = QcaSessionModel.reported(config?["model"], idKey: "id") ?? prior?.modelOverride
+        let priorModelRevision = prior?.modelRevision ?? 0
+        let modelOverride = priorModelRevision > (readModelRevision ?? modelRevision)
+            ? prior?.modelOverride
+            : QcaSessionModel.reported(config?["model"], idKey: "id") ?? (authoritativeModel ? nil : prior?.modelOverride)
         let status = (row["status"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? prior?.status ?? "idle"
         var updatedAt = prior?.updatedAt ?? 0
         if let text = row["updated_at"] as? String {
@@ -931,19 +1098,21 @@ final class QcaService {
             preview: prior?.preview ?? "",
             outcome: outcomeForStatus(status, prior: prior?.outcome),
             cursor: prior?.cursor,
-            modelOverride: modelOverride
+            modelOverride: modelOverride,
+            modelRevision: priorModelRevision
         )
     }
 
     func sessions(botId: String) async throws -> [[String: Any]] {
         let bot = try bot(botId)
+        let readModelRevision = modelRevision
         let rows = try await call(bot.region) {
             try await self.transport.listSessions(bot.region, templateId: bot.templateId, identityId: bot.identityId)
         }
         var out: [[String: Any]] = []
         for row in rows {
             guard let id = row["id"] as? String, QcaIds.isSessionId(id) else { continue }
-            let cached = summarize(row, botId: botId)
+            let cached = summarize(row, botId: botId, readModelRevision: readModelRevision)
             sessions[id] = cached
             out.append(sessionRow(id, cached))
         }
@@ -953,8 +1122,9 @@ final class QcaService {
 
     func session(_ sessionId: String) async throws -> [String: Any] {
         let (region, cached) = try resolve(sessionId)
+        let readModelRevision = modelRevision
         let row = try await call(region) { try await self.transport.getSession(region, sessionId) }
-        let next = summarize(row, botId: cached.botId)
+        let next = summarize(row, botId: cached.botId, authoritativeModel: true, readModelRevision: readModelRevision)
         sessions[sessionId] = next
         persist()
         return sessionRow(sessionId, next)
@@ -963,8 +1133,7 @@ final class QcaService {
     func history(_ sessionId: String, after: String?) async throws -> [String: Any] {
         let (region, _) = try resolve(sessionId)
         let page = try await call(region) { try await self.transport.events(region, sessionId, after: after) }
-        let events = page.data.compactMap { QcaEventNormalizer.normalize($0) }
-            .filter { ($0["sessionId"] as? String) == sessionId }
+        let events = page.data.compactMap { QcaEventNormalizer.normalize($0, session: sessionId, previews: imagePreviews, region: region) }
         // Fold the page into the cached summary exactly like the desktop
         // gateway: an old session's list preview and outcome must be honest
         // right after a history read, never only once live events arrive.
@@ -1003,31 +1172,134 @@ final class QcaService {
         return sessionRow(id, cached)
     }
 
-    func send(_ sessionId: String, text: String, submission: String) async throws -> [String: Any] {
+    func updateSessionModel(_ sessionId: String, submission: String, modelOverride: QcaSessionModel?) async throws -> [String: Any] {
         let (region, cached) = try resolve(sessionId)
-        do {
-            try await call(region) {
-                try await self.transport.send(region, sessionId, events: [["type": "user.message", "content": [["type": "text", "text": text]]]], submission: submission)
-            }
-        } catch {
-            await refreshOnConflict(sessionId, region: region, error: error)
-            throw error
+        guard modelUpdates.insert(sessionId).inserted else {
+            throw QcaFailure(code: "qca_busy", message: "A model change is already in progress. Wait for it to finish before trying again.", status: 0)
         }
-        let held = sessions[sessionId]
-        var next = held?.botId == cached.botId ? held ?? cached : cached
-        next.status = "running"
-        next.outcome = "running"
-        next.updatedAt = max(next.updatedAt, Date().timeIntervalSince1970 * 1000)
+        defer { modelUpdates.remove(sessionId) }
+        let row = try await call(region) {
+            try await self.transport.updateSessionModel(region, sessionId, submission: submission, modelOverride: modelOverride)
+        }
+        var next = summarize(row, botId: cached.botId, authoritativeModel: true)
+        modelRevision += 1
+        next.modelRevision = modelRevision
         sessions[sessionId] = next
         persist()
         return sessionRow(sessionId, next)
     }
 
+    func stageAttachment(_ sessionId: String, selection: QcaAttachmentSelection) throws -> [String: Any] {
+        let (region, _) = try resolve(sessionId)
+        guard (credentialState(region)["state"] as? String) == "connected" else {
+            throw QcaAttachment.failure("Reconnect your Qoder account before choosing an attachment.")
+        }
+        guard pendingAttachments.count < QcaAttachment.maxPending else {
+            throw QcaAttachment.failure("Too many files are selected. Remove or send files in other conversations, then try again.")
+        }
+        guard pendingAttachments.values.filter({ $0.sessionId == sessionId }).count < QcaAttachment.maxPerDraft else {
+            throw QcaAttachment.failure("A message supports up to four attachments. Remove a file before adding another.")
+        }
+        let attachment = try QcaAttachment(selection: selection, sessionId: sessionId, region: region)
+        pendingAttachments[attachment.id] = attachment
+        return attachment.jsObject(previews: imagePreviews)
+    }
+
+    func removeAttachment(_ sessionId: String, attachmentId: String) {
+        guard pendingAttachments[attachmentId]?.sessionId == sessionId else { return }
+        pendingAttachments.removeValue(forKey: attachmentId)
+    }
+
+    private func attachmentBlock(_ attachment: QcaAttachment, identityId: String) async throws -> [String: Any] {
+        if let imageType = attachment.imageType {
+            return ["type": "image", "source": ["type": "base64", "media_type": imageType, "data": attachment.data.base64EncodedString()]]
+        }
+        let region = attachment.region
+        let fileId: String
+        if let uploaded = attachment.fileId {
+            fileId = uploaded
+        } else {
+            fileId = try await call(region) {
+                try await self.transport.uploadAttachment(region, identityId: identityId, data: attachment.data,
+                    name: attachment.name, mediaType: attachment.uploadType, submission: "upload-" + attachment.id)
+            }
+            attachment.fileId = fileId
+        }
+        let path: String
+        if let mounted = attachment.mountPath {
+            path = mounted
+        } else {
+            path = try await call(region) {
+                try await self.transport.mountAttachment(region, sessionId: attachment.sessionId, fileId: fileId,
+                    path: attachment.requestedMountPath, submission: "mount-" + attachment.id)
+            }
+            attachment.mountPath = path
+        }
+        return ["type": "text", "text": "\n\nFile path: " + path]
+    }
+
+    func send(_ sessionId: String, text: String, submission: String, attachmentIds: [String] = []) async throws -> [String: Any] {
+        let (region, cached) = try resolve(sessionId)
+        let attachments = attachmentIds.compactMap { pendingAttachments[$0] }
+        guard attachments.count == attachmentIds.count,
+              attachments.allSatisfy({ $0.sessionId == sessionId && $0.region == region }) else {
+            throw QcaAttachment.failure("An attachment is unavailable. Remove it and select the file again.")
+        }
+        guard !sendingAttachments.contains(sessionId) else {
+            throw QcaAttachment.failure("Flybots is sending this message. Wait before trying again.")
+        }
+        if !attachments.isEmpty { sendingAttachments.insert(sessionId) }
+        defer { if !attachments.isEmpty { sendingAttachments.remove(sessionId) } }
+        var blocks: [[String: Any]] = text.isEmpty ? [] : [["type": "text", "text": text]]
+        if !attachments.isEmpty {
+            let identityId = try bot(cached.botId).identityId
+            for attachment in attachments {
+                if attachment.imageType != nil { blocks.append(["type": "text", "text": "\n\nImage: " + attachment.name]) }
+                blocks.append(try await attachmentBlock(attachment, identityId: identityId))
+            }
+        }
+        let rows: [Any]?
+        do {
+            rows = try await call(region) {
+                try await self.transport.send(region, sessionId, events: [["type": "user.message", "content": blocks]], submission: submission)
+            }
+        } catch {
+            await refreshOnConflict(sessionId, region: region, error: error)
+            if attachments.contains(where: { $0.imageType != nil }), (error as? QcaFailure)?.status == 400 {
+                throw QcaFailure(code: "invalid_attachment", message: "Qoder rejected the image message (HTTP 400). Try a smaller image or a bot with image support.", status: 400)
+            }
+            throw error
+        }
+        for attachment in attachments { pendingAttachments.removeValue(forKey: attachment.id) }
+        var accepted = rows.flatMap { QcaEventNormalizer.acceptedUserMessage($0, sessionId: sessionId, previews: imagePreviews, region: region) }
+        if accepted != nil, accepted?["images"] == nil {
+            let images = attachments.compactMap { $0.preview(imagePreviews) }
+            if !images.isEmpty { accepted?["images"] = images }
+        }
+        let held = sessions[sessionId]
+        var next = held?.botId == cached.botId ? held ?? cached : cached
+        if next.cursor == cached.cursor {
+            if let accepted { next = next.folding(accepted) }
+            next.status = "running"
+            next.outcome = "running"
+            next.updatedAt = max(next.updatedAt, Date().timeIntervalSince1970 * 1000)
+        }
+        sessions[sessionId] = next
+        persist()
+        var receipt = sessionRow(sessionId, next)
+        if let accepted { receipt["acceptedMessage"] = accepted }
+        else { receipt["reloadAfterSend"] = true }
+        return receipt
+    }
+
     func confirm(_ sessionId: String, toolUseId: String, decision: String, submission: String) async throws -> [String: Any] {
         let (region, cached) = try resolve(sessionId)
         do {
-            try await call(region) {
+            let receipt = try await call(region) {
                 try await self.transport.send(region, sessionId, events: [["type": "user.tool_confirmation", "tool_use_id": toolUseId, "result": decision]], submission: submission)
+            }
+            guard receipt != nil else {
+                throw invalid("Qoder returned an unreadable send receipt. Refresh the session before retrying.")
             }
         } catch {
             await refreshOnConflict(sessionId, region: region, error: error)
@@ -1170,8 +1442,9 @@ final class QcaService {
             let answer = try await call(stream.region) {
                 try await self.transport.events(stream.region, stream.sessionId, after: cursor)
             }
-            let events = answer.data.compactMap { QcaEventNormalizer.normalize($0) }
-                .filter { ($0["sessionId"] as? String) == stream.sessionId }
+            let events = answer.data.compactMap {
+                QcaEventNormalizer.normalize($0, session: stream.sessionId, previews: imagePreviews, region: stream.region)
+            }
             deliver(stream, events)
             if !answer.hasMore || answer.lastId == nil { return }
             cursor = answer.lastId
@@ -1186,9 +1459,9 @@ final class QcaService {
         let openedAt = Date()
         var settled = false
         var assembler = QcaSseAssembler()
-        for try await line in bytes.lines {
+        for try await byte in bytes {
             if stream.stopped { return }
-            switch assembler.feed(line) {
+            switch assembler.feed(byte: byte) {
             case .pending:
                 continue
             case .frame(let id, let data):
@@ -1215,8 +1488,7 @@ final class QcaService {
     private func deliverFrame(_ stream: LiveStream, id: String?, data: String) {
         if let id, QcaIds.isEventId(id) { stream.lastFrame = id }
         guard let raw = try? JSONSerialization.jsonObject(with: Data(data.utf8)),
-              let event = QcaEventNormalizer.normalize(raw),
-              (event["sessionId"] as? String) == stream.sessionId else { return }
+              let event = QcaEventNormalizer.normalize(raw, session: stream.sessionId, previews: imagePreviews, region: stream.region) else { return }
         deliver(stream, [event])
     }
 

@@ -8,10 +8,11 @@
 // the plugin is never captured at module-evaluation time (test harnesses swap
 // the core module after this file was first loaded).
 import type { AgentModelOption } from "../shared/agent-settings.ts"
+import type { QcaAttachment } from "../qca-ui/gateway.ts"
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
 import type {
   QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
-  QcaHistory, QcaNotificationState, QcaRegion, QcaSession,
+  QcaHistory, QcaNotificationState, QcaRegion, QcaSendResult, QcaSession,
 } from "../qca-ui/model.ts"
 
 /** The native bridge contract. Normalized events arrive on the `qcaEvent` channel. */
@@ -26,7 +27,10 @@ export interface MobileQcaPlugin {
   history(options: { sessionId: string; after?: string }): Promise<QcaHistory>
   sessionModels(options: { botId: string }): Promise<{ models: AgentModelOption[] }>
   createSession(options: { botId: string; title?: string; submission: string; model?: string; effort?: string }): Promise<QcaSession>
-  send(options: { sessionId: string; text: string; submission: string }): Promise<QcaSession>
+  updateSessionModel(options: { sessionId: string; submission: string; model: string | null; effort?: string }): Promise<QcaSession>
+  pickAttachment(options: { sessionId: string; source?: "photos" | "files" }): Promise<{ attachment: QcaAttachment | null }>
+  removeAttachment(options: { sessionId: string; attachmentId: string }): Promise<void>
+  send(options: { sessionId: string; text: string; submission: string; attachmentIds?: string[] }): Promise<QcaSendResult>
   confirm(options: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<QcaSession>
   cancel(options: { sessionId: string; submission: string }): Promise<QcaSession>
   attach(options: { sessionId: string; after?: string }): Promise<void>
@@ -49,7 +53,10 @@ const ALLOWED_KEYS = {
   history: ["sessionId", "after"],
   sessionModels: ["botId"],
   createSession: ["botId", "title", "submission", "model", "effort"],
-  send: ["sessionId", "text", "submission"],
+  updateSessionModel: ["sessionId", "submission", "model", "effort"],
+  pickAttachment: ["sessionId", "source"],
+  removeAttachment: ["sessionId", "attachmentId"],
+  send: ["sessionId", "text", "submission", "attachmentIds"],
   confirm: ["sessionId", "toolUseId", "decision", "submission"],
   cancel: ["sessionId", "submission"],
   attach: ["sessionId", "after"],
@@ -85,7 +92,10 @@ export const FlybotsQca: MobileQcaPlugin = {
   history: guarded("history") as MobileQcaPlugin["history"],
   sessionModels: guarded("sessionModels") as MobileQcaPlugin["sessionModels"],
   createSession: guarded("createSession") as MobileQcaPlugin["createSession"],
+  updateSessionModel: guarded("updateSessionModel") as MobileQcaPlugin["updateSessionModel"],
   send: guarded("send") as MobileQcaPlugin["send"],
+  pickAttachment: guarded("pickAttachment") as MobileQcaPlugin["pickAttachment"],
+  removeAttachment: guarded("removeAttachment") as MobileQcaPlugin["removeAttachment"],
   confirm: guarded("confirm") as MobileQcaPlugin["confirm"],
   cancel: guarded("cancel") as MobileQcaPlugin["cancel"],
   attach: guarded("attach") as MobileQcaPlugin["attach"],
