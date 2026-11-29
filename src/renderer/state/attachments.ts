@@ -12,8 +12,8 @@ export type StagingAction =
   | { type: "updated"; view: StagedView }
   | { type: "removed"; handle: string }
   | { type: "problem"; text: string }
-  /** What the composer shows is emptied (the message was handed over; main drops the files itself once the post is accepted). */
-  | { type: "handed_over" }
+  /** The submitted handles leave the composer; main or the group's retry owns them now. */
+  | { type: "handed_over"; handles: readonly string[]; clearProblems: boolean }
   | { type: "dismiss_problems" }
 
 export function stagingReducer(state: StagingState, action: StagingAction): StagingState {
@@ -23,11 +23,18 @@ export function stagingReducer(state: StagingState, action: StagingAction): Stag
       const known = new Set(state.staged.map((item) => item.handle))
       return { ...state, staged: [...state.staged, ...action.result.staged.filter((item) => !known.has(item.handle))], problems: action.result.problems }
     }
-    case "listed": return { ...state, staged: action.staged }
+    case "listed": {
+      const merged = new Map(action.staged.map(file => [file.handle, file]))
+      for (const file of state.staged) merged.set(file.handle, file)
+      return { ...state, staged: [...merged.values()] }
+    }
     case "updated": return { ...state, staged: state.staged.map((item) => (item.handle === action.view.handle ? action.view : item)) }
     case "removed": return { ...state, staged: state.staged.filter((item) => item.handle !== action.handle) }
     case "problem": return { ...state, problems: [action.text] }
-    case "handed_over": return { ...state, staged: [], problems: [] }
+    case "handed_over": return {
+      ...state, staged: state.staged.filter(file => !action.handles.includes(file.handle)),
+      problems: action.clearProblems ? [] : state.problems,
+    }
     case "dismiss_problems": return state.problems.length === 0 ? state : { ...state, problems: [] }
   }
 }

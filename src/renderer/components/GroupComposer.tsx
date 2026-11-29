@@ -80,7 +80,9 @@ export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, gr
     inFlight.current = true
     setSending(true)
     try {
-      if (await onSend(value, mentionsIn(value, members), files)) { staging?.handOver(); setText((current) => (current.startsWith(text) ? current.slice(text.length) : current)); setCaret(0) }
+      const deliver = () => onSend(value, mentionsIn(value, members), files)
+      const accepted = await (staging === undefined ? deliver() : staging.submit(files, deliver))
+      if (accepted) { setText((current) => (current.startsWith(text) ? current.slice(text.length) : current)); setCaret(0) }
     } finally { inFlight.current = false; setSending(false) }
   }
 

@@ -170,6 +170,8 @@ function inferMediaType(name: string, sniffed: ImageType | null): string {
 const RUN_INLINE_FILE_LIMIT = 512 * 1024
 const RUN_FILES_MAX_TOTAL = 64 * 1024 * 1024
 
+const cancelledStaging = (): StageResultView => ({ staged: [], problems: [], cancelled: true })
+
 /** What `prepare…` hands back: what to post, and the call that drops the staged files once the post is accepted. */
 export interface PreparedGroupFiles { attachments: GroupAttachmentInput[]; consume(): void }
 export interface PreparedRunImages {
@@ -186,6 +188,8 @@ export class Attachments {
   readonly handles: BlobHandles
   readonly cache: BlobCache
   readonly #staged = new Map<string, Staged>()
+  // A navigation retires the document but reuses the same Electron window owner.
+  readonly #pages = new WeakMap<object, symbol>()
   readonly #progress = new Set<(owner: object, view: UploadProgressView) => void>()
   readonly #now: () => number
   readonly #files: AttachmentFiles
@@ -224,6 +228,19 @@ export class Attachments {
   }
   #of(owner: object, scope?: string): Staged[] { this.#purge(); return [...this.#staged.values()].filter((item) => item.owner === owner && (scope === undefined || item.scope === scope)) }
 
+  #capacityProblem(owner: object, scope: string, source: Source): string | null {
+    const held = this.#of(owner)
+    if (held.filter(item => item.scope === scope).length >= ATTACH_LIMITS.staged) {
+      const limit = `Only ${ATTACH_LIMITS.staged} files can be attached to one message`
+      return "path" in source ? `${limit}; ${cleanName(source.path)} was left out.` : `${limit}.`
+    }
+    if ("bytes" in source) {
+      const bytes = held.reduce((sum, item) => sum + ("bytes" in item.source ? item.source.bytes.length : 0), source.bytes.length)
+      if (bytes > ATTACH_LIMITS.pastedTotal) return "Too many pasted pictures are waiting. Send or remove some first."
+    }
+    return null
+  }
+
   #view(item: Staged): StagedView {
     const mediaType = item.type ?? ""
     return { handle: item.handle, name: item.name, size: item.size, kind: item.type === null ? "file" : "image", typeWords: item.type === null ? typeWords("", item.name) : typeWords(mediaType, item.name), ...(item.previewHandle === undefined ? {} : { previewHandle: item.previewHandle }), private: item.private }
@@ -235,19 +252,24 @@ export class Attachments {
   /** `Attach…`: the native dialog (several files), then each chosen file is staged. */
   async choose(owner: object, scope: string): Promise<StageResultView> {
     this.#scope(scope)
+    const page = this.#pages.get(owner)
     const paths = await this.#files.chooseOpen()
-    if (paths === null || paths.length === 0) return { staged: [], problems: [], cancelled: true }
+    if (page !== this.#pages.get(owner) || paths === null || paths.length === 0) return cancelledStaging()
     return await this.stagePaths(owner, scope, paths)
   }
 
   /** Paths the preload resolved from dropped files (never from the page's own words). */
   async stagePaths(owner: object, scope: string, paths: readonly string[]): Promise<StageResultView> {
     this.#scope(scope)
+    const page = this.#pages.get(owner)
     const staged: StagedView[] = []
     const problems: string[] = []
     for (const path of paths) {
+      if (page !== this.#pages.get(owner)) return cancelledStaging()
       const name = cleanName(path)
-      if (this.#of(owner, scope).length >= ATTACH_LIMITS.staged) { problems.push(`Only ${ATTACH_LIMITS.staged} files can be attached to one message; ${name} was left out.`); continue }
+      const source = { path }
+      const limit = this.#capacityProblem(owner, scope, source)
+      if (limit !== null) { problems.push(limit); continue }
       try {
         const info = await stat(path)
         if (!info.isFile()) { problems.push(`${name}: ${NOT_A_FILE}`); continue }
@@ -256,44 +278,59 @@ export class Attachments {
         const head = await readRange({ path }, 0, Math.min(info.size, 4096))
         const type = sniffImage(head)
         if (scope.startsWith("run:") && type !== null && info.size > ATTACH_LIMITS.runImageBytes) { problems.push(`${name} is ${formatBytes(info.size)}; at most ${formatBytes(ATTACH_LIMITS.runImageBytes)} per picture can be sent to an Agent.`); continue }
-        staged.push(await this.#add(owner, scope, name, info.size, type, { path }))
+        const result = await this.#add(owner, page, scope, name, info.size, type, source)
+        if (result.cancelled) return result
+        staged.push(...result.staged)
+        problems.push(...result.problems)
       } catch (error) {
         problems.push(`${name} could not be read${(error as NodeJS.ErrnoException)?.code === "ENOENT" ? ": it no longer exists" : (error as NodeJS.ErrnoException)?.code === "EACCES" ? ": you do not have permission to read it" : ""}.`)
         this.#o.log?.("attach: stage failed", error)
       }
     }
-    return { staged, problems }
+    return page === this.#pages.get(owner) ? { staged, problems } : cancelledStaging()
   }
 
   /** The clipboard's image, read now (like quick ask's clipboard text) and kept here as a PNG. */
   async paste(owner: object, scope: string): Promise<StageResultView> {
     this.#scope(scope)
+    const page = this.#pages.get(owner)
     const bytes = await this.#files.clipboardImage()
+    if (page !== this.#pages.get(owner)) return cancelledStaging()
     if (bytes === null || bytes.length === 0 || sniffImage(bytes) === null) return { staged: [], problems: [NO_CLIPBOARD_IMAGE] }
-    if (this.#of(owner, scope).length >= ATTACH_LIMITS.staged) return { staged: [], problems: [`Only ${ATTACH_LIMITS.staged} files can be attached to one message.`] }
     if (bytes.length > ATTACH_LIMITS.pastedBytes) return { staged: [], problems: [`The picture on the clipboard is ${formatBytes(bytes.length)}; at most ${formatBytes(ATTACH_LIMITS.pastedBytes)} can be pasted. Save it as a file and attach that.`] }
     if (scope.startsWith("run:") && bytes.length > ATTACH_LIMITS.runImageBytes) return { staged: [], problems: [`The picture on the clipboard is ${formatBytes(bytes.length)}; at most ${formatBytes(ATTACH_LIMITS.runImageBytes)} per picture can be sent to an Agent.`] }
-    const held = this.#of(owner).reduce((sum, item) => sum + ("bytes" in item.source ? item.source.bytes.length : 0), 0)
-    if (held + bytes.length > ATTACH_LIMITS.pastedTotal) return { staged: [], problems: ["Too many pasted pictures are waiting. Send or remove some first."] }
+    const limit = this.#capacityProblem(owner, scope, { bytes })
+    if (limit !== null) return { staged: [], problems: [limit] }
     const at = new Date(this.#now())
     const pad = (n: number): string => String(n).padStart(2, "0")
     const name = `pasted-image-${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.png`
     const copy = new Uint8Array(bytes)
-    return { staged: [await this.#add(owner, scope, name, copy.length, sniffImage(copy), { bytes: copy })], problems: [] }
+    const result = await this.#add(owner, page, scope, name, copy.length, sniffImage(copy), { bytes: copy })
+    return page === this.#pages.get(owner) ? result : cancelledStaging()
   }
 
-  async #add(owner: object, scope: string, name: string, size: number, type: ImageType | null, source: Source): Promise<StagedView> {
+  async #add(owner: object, page: symbol | undefined, scope: string, name: string, size: number, type: ImageType | null, source: Source): Promise<StageResultView> {
+    if (page !== this.#pages.get(owner)) return cancelledStaging()
     const handle = this.#token()
     const item: Staged = { handle, owner, scope, name, size, type, source, private: false, createdAt: this.#now() }
+    let previewBytes: Uint8Array | null = null
     if (type !== null && size <= 16 * 1024 * 1024) {
       try {
         const bytes = "bytes" in source ? source.bytes : await readRange(source, 0, size)
         const preview = await this.#codec.webp(bytes, { maxSide: ATTACH_LIMITS.previewSide, quality: 0.7 })
-        if (preview !== null && isWebp(preview.bytes, ATTACH_LIMITS.previewBytes * 2)) { const minted = this.handles.mintBytes(owner, `preview:${handle}`, preview.bytes); if (minted !== null) item.previewHandle = minted }
+        if (preview !== null && isWebp(preview.bytes, ATTACH_LIMITS.previewBytes * 2)) previewBytes = preview.bytes
       } catch (error) { this.#o.log?.("attach: preview failed", error) }
     }
+    // Publish both handles together only while the document that asked is still alive.
+    if (page !== this.#pages.get(owner)) return cancelledStaging()
+    const limit = this.#capacityProblem(owner, scope, source)
+    if (limit !== null) return { staged: [], problems: [limit] }
+    if (previewBytes !== null) {
+      const preview = this.handles.mintBytes(owner, `preview:${handle}`, previewBytes)
+      if (preview !== null) item.previewHandle = preview
+    }
     this.#staged.set(handle, item)
-    return this.#view(item)
+    return { staged: [this.#view(item)], problems: [] }
   }
 
   remove(owner: object, handle: string): void {
@@ -311,6 +348,7 @@ export class Attachments {
   clear(owner: object, scope: string): void { for (const item of this.#of(owner, scope)) this.#drop(item, true) }
   /** The window is gone (closed or reloaded): its staged files and every handle it held. */
   windowClosed(owner: object): void {
+    this.#pages.set(owner, Symbol())
     for (const item of [...this.#staged.values()]) if (item.owner === owner) this.#staged.delete(item.handle)
     this.handles.revokeOwner(owner)
   }

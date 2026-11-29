@@ -108,6 +108,37 @@ describe("staging", () => {
     const t = setup()
     expect(await t.service.choose(t.owner, SCOPE)).toEqual({ staged: [], problems: [], cancelled: true })
   })
+  test("closing a page retires its open dialog and clipboard read but the replacement page can attach", async () => {
+    const dialog = Promise.withResolvers<string[]>()
+    const clipboard = Promise.withResolvers<Uint8Array>()
+    const t = setup({ files: { chooseOpen: () => dialog.promise, clipboardImage: () => clipboard.promise }, codec: fakeCodec([200]).codec })
+    const choose = t.service.choose(t.owner, SCOPE)
+    const paste = t.service.paste(t.owner, SCOPE)
+    t.service.windowClosed(t.owner)
+    const fresh = await t.service.stagePaths(t.owner, SCOPE, [t.write("fresh.txt", "new page")])
+    dialog.resolve([t.write("old.txt", "old page")])
+    clipboard.resolve(png())
+    for (const result of await Promise.all([choose, paste])) {
+      expect(result).toEqual({ staged: [], problems: [], cancelled: true })
+    }
+    expect(t.service.list(t.owner, SCOPE)).toEqual(fresh.staged)
+    expect(t.service.handles.size).toBe(0)
+  })
+  test("a dropped picture finishing its preview after window close cannot create a handle", async () => {
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const t = setup({ codec: {
+      webp: async () => { started.resolve(); await finish.promise; return { bytes: webp(200), width: 16, height: 16 } },
+      reencode: async () => null,
+    } })
+    const drop = t.service.stagePaths(t.owner, SCOPE, [t.write("photo.png", png()), t.write("second.txt", "old page")])
+    await started.promise
+    t.service.windowClosed(t.owner)
+    finish.resolve()
+    expect(await drop).toEqual({ staged: [], problems: [], cancelled: true })
+    expect(t.service.stagedCount).toBe(0)
+    expect(t.service.handles.size).toBe(0)
+  })
   test("the type is what the bytes are: a text file called photo.png is a file, an SVG is a file", async () => {
     const t = setup()
     const r = await t.service.stagePaths(t.owner, SCOPE, [t.write("photo.png", "just text"), t.write("logo.svg", SVG)])
@@ -127,6 +158,15 @@ describe("staging", () => {
     const r = await t.service.stagePaths(t.owner, SCOPE, paths)
     expect(r.staged).toHaveLength(ATTACH_LIMITS.staged)
     expect(r.problems).toEqual(["Only 10 files can be attached to one message; f10.txt was left out."])
+  })
+  test("overlapping pastes can claim the last slot only once", async () => {
+    const t = setup({ files: { clipboardImage: async () => png() }, codec: fakeCodec([200]).codec })
+    await t.service.stagePaths(t.owner, SCOPE, Array.from({ length: ATTACH_LIMITS.staged - 1 }, (_, i) => t.write(`f${i}.txt`, "x")))
+    const results = await Promise.all([t.service.paste(t.owner, SCOPE), t.service.paste(t.owner, SCOPE)])
+    expect(results.flatMap(result => result.staged)).toHaveLength(1)
+    expect(results.flatMap(result => result.problems)).toEqual(["Only 10 files can be attached to one message."])
+    expect(t.service.stagedCount).toBe(ATTACH_LIMITS.staged)
+    expect(t.service.handles.size).toBe(1)
   })
   test("a pasted image is read from the clipboard when asked, kept in memory as a PNG, and named by the time", async () => {
     let reads = 0

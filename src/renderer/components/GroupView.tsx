@@ -94,7 +94,8 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   } : undefined
   // ---- files and pictures (phase G4): attach (button, paste, drop), the files of messages, the lightbox
   const filesSupported = detail?.files.supported === true
-  const staging = useStaging(filesSupported && (summary?.groupId ?? detail?.groupId) !== undefined ? `group:${summary?.groupId ?? detail?.groupId}` : null)
+  const retryHandles = new Set(tl.pending.flatMap(post => post.files?.map(file => file.handle) ?? []))
+  const staging = useStaging(filesSupported && view !== null ? `group:${view.groupId}` : null, retryHandles)
   const admin = detail?.members.some((member) => member.kind === "you" && member.role === "admin") === true
   const closeLightbox = useCallback(() => setLightbox(null), [])
   const fileCall = async (handle: string, call: () => Promise<{ ok: true; text: string | null } | { ok: false; message: string }>): Promise<void> => {

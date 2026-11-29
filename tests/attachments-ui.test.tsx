@@ -56,7 +56,7 @@ describe("the composer's files", () => {
   test("nothing waiting draws nothing", () => { expect(draw(createElement(StagedChips, { staged: [], progress: {}, onRemove: noop }))).toBe("") })
 
   const members = [{ kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" }] as never
-  const staging = (over: Partial<Staging> = {}): Staging => ({ staged: [], problems: [], busy: false, progress: {}, choose: async () => undefined, paste: async () => undefined, drop: async () => undefined, remove: noop, setPrivate: noop, dismissProblems: noop, handOver: () => [], ...over })
+  const staging = (over: Partial<Staging> = {}): Staging => ({ staged: [], problems: [], busy: false, progress: {}, choose: async () => undefined, paste: async () => undefined, drop: async () => undefined, remove: noop, setPrivate: noop, dismissProblems: noop, submit: (_files, deliver) => deliver(), ...over })
   const composer = (over: Partial<Parameters<typeof GroupComposer>[0]> = {}) => draw(createElement(GroupComposer, { members, iconSeedOf: () => "x", enabled: true, reason: null, groupName: "Crew", onSend: async () => true, ...over }))
   test("the composer has an Attach button where files are accepted, and says why where they are not", () => {
     expect(composer({ staging: staging() })).toContain('aria-label="Attach files"')
@@ -208,7 +208,7 @@ describe("staging state", () => {
     expect(s.staged[1]!.private).toBe(true)
     s = stagingReducer(s, { type: "removed", handle: H(1) })
     expect(s.staged).toHaveLength(2)
-    expect(stagingReducer(s, { type: "handed_over" })).toEqual({ staged: [], problems: [], busy: false })
+    expect(stagingReducer(s, { type: "handed_over", handles: [H(2), H(3)], clearProblems: true })).toEqual({ staged: [], problems: [], busy: false })
   })
   test("progress is kept per file, bounded, never past the total", () => {
     let map = progressReducer({}, { handle: H(1), sent: 500, total: 100 })

@@ -177,7 +177,12 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const dismiss = useCallback((eventId: string): void => {
     const s = latest.current
     const bid = selectedGroupBot(s)
-    if (bid !== null && s.groups.selected !== null) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: s.groups.selected, action: { type: "post_drop", eventId } } })
+    const gid = s.groups.selected
+    if (bid === null || gid === null) return
+    const pending = s.groups.timelines[groupKey(bid, gid)]?.pending.find(post => post.eventId === eventId)
+    if (pending?.status !== "failed") return
+    for (const file of pending.files ?? []) void window.flybots.attachRemove(file.handle)
+    send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_drop", eventId } } })
   }, [send])
 
   const earlierBusy = useRef(false)

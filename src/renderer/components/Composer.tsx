@@ -37,7 +37,9 @@ export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissN
     inFlight.current = true
     setSending(true)
     try {
-      if (await onSend(value, images)) { staging?.handOver(); setText(current => current.startsWith(text) ? current.slice(text.length) : current) }
+      const deliver = () => onSend(value, images)
+      const accepted = await (staging === undefined ? deliver() : staging.submit(images, deliver))
+      if (accepted) { setText(current => current.startsWith(text) ? current.slice(text.length) : current) }
     } finally {
       inFlight.current = false
       setSending(false)

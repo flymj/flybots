@@ -63,6 +63,8 @@ async function main(): Promise<void> {
   writeFileSync(sunset, png(800, 600, [255, 120, 60], "GPS 51.5N 0.1W")); writeFileSync(harbour, png(640, 480, [60, 120, 255])); writeFileSync(tall, png(300, 500, [200, 60, 200])); writeFileSync(lone, png(600, 400, [30, 160, 90]))
   writeFileSync(notes, "Release notes\n".repeat(400)); writeFileSync(report, "%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n" + "x".repeat(60_000))
   const saveTarget = join(dir, "saved-notes.txt")
+  const oversized = join(files, "oversized.txt")
+  writeFileSync(oversized, Buffer.alloc(11 * 1024 * 1024, "x"))
 
   const userData = join(dir, "ud")
   const app: ElectronApplication = await electron.launch({
@@ -212,6 +214,42 @@ async function main(): Promise<void> {
     await win.screenshot({ path: join(shots, "members-files-1100.png") })
     await win.click("button.group-members-toggle")
 
+    // ---- a refused group post owns its files for Retry until it is dismissed
+    const leaveGroup = () => win.locator(".agents button:has-text('Assistant')").click()
+    const reopenGroup = () => win.locator("section.rail-groups .group-row", { hasText: "Release crew" }).click()
+    await answerNextDialogWith([oversized])
+    await win.getByRole("button", { name: "Attach files", exact: true }).click()
+    await win.locator(".group-composer .staged-chip", { hasText: "oversized.txt" }).waitFor()
+    await win.fill("textarea[aria-label='Message']", "Discard the oversized attachment")
+    await win.locator(".group-composer button.primary").click()
+    const refused = win.locator(".group-msg.pending.failed", { hasText: "Discard the oversized attachment" })
+    await refused.waitFor()
+    await refused.getByRole("alert").filter({ hasText: /11 MB.*10 MB/ }).waitFor()
+    await leaveGroup()
+    await reopenGroup()
+    await refused.waitFor()
+    check(await win.locator(".group-composer .staged-chip", { hasText: "oversized.txt" }).count() === 0, "a failed post owns the attachment after reopening the group")
+    await win.click("button.group-members-toggle")
+    const limitPicker = win.getByRole("combobox", { name: "Largest file" })
+    const smallerLimit = String(5 * 1024 * 1024)
+    await limitPicker.selectOption(smallerLimit)
+    await until("the revised file limit was saved", async () => await limitPicker.isEnabled() && await limitPicker.inputValue() === smallerLimit)
+    await win.click("button.group-members-toggle")
+    await refused.getByRole("button", { name: "Retry" }).click()
+    await refused.getByRole("alert").filter({ hasText: /11 MB.*5 MB/ }).waitFor()
+    check(true, "retry used the original 11 MB attachment against the new 5 MB limit")
+    await refused.getByRole("button", { name: "Dismiss" }).click()
+    await refused.waitFor({ state: "detached" })
+    await leaveGroup()
+    await reopenGroup()
+    const stillStaged = await win.evaluate(async groupId => {
+      const flybots = (window as unknown as { flybots: import("../src/shared/ipc.ts").FlybotsApi }).flybots
+      const result = await flybots.attachList(`group:${groupId}`)
+      if (!result.ok) throw new Error(result.error.message)
+      return result.value.map(file => file.name)
+    }, made.value.groupId)
+    check(!stillStaged.includes("oversized.txt"), "dismissing the failed post releases its attachment before reopening")
+
     // ---- the narrow window (720 px): the same message, the composer with chips
     await size(720, 760)
     await answerNextDialogWith([sunset, notes])
@@ -247,11 +285,28 @@ async function main(): Promise<void> {
     walk(join(dir, "data"), 0)
     for (const file of catalogs) { const parsed = JSON.parse(readFileSync(file, "utf8")); for (const entry of Object.values<any>(parsed.catalog)) entry.capabilities = [...new Set([...(entry.capabilities ?? ["text_generation"]), "image_input"])]; writeFileSync(file, JSON.stringify(parsed)) }
     check(catalogs.length > 0, "the model's catalog entry was declared vision-capable")
-    check(await win.locator("button[aria-label='Attach pictures']").isEnabled(), "the Agent's conversation has an Attach pictures button (the engine takes run images)")
+    check(await win.locator("button[aria-label='Attach files or pictures']").isEnabled(), "the Agent's conversation has an attachment button (the engine takes run images)")
     await answerNextDialogWith([harbour])
-    await win.click("button[aria-label='Attach pictures']")
+    await win.click("button[aria-label='Attach files or pictures']")
     await win.waitForSelector(".staged-chip", { timeout: 15_000 })
     check((await win.locator(".staged-chip input[type=checkbox]").count()) === 0, "no private choice in an ordinary conversation")
+    // An auxiliary view preserves the current draft without accepting drops into it.
+    const showView = async (name: string): Promise<void> => {
+      await win.locator("details.views-menu summary").click()
+      await win.getByRole("navigation", { name: "Views" }).getByRole("button", { name }).click()
+    }
+    await showView("Changes")
+    const aux = (await win.locator("main.main").boundingBox())!
+    const auxAt = { x: aux.x + aux.width / 2, y: aux.y + aux.height / 2 }
+    const auxDrag = { items: [], files: [lone], dragOperationsMask: 1 }
+    await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...auxAt, data: auxDrag })
+    await cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...auxAt, data: auxDrag })
+    await cdp.send("Input.dispatchDragEvent", { type: "drop", ...auxAt, data: auxDrag })
+    const dropRefusal = win.getByRole("alert").filter({ hasText: "Drop files into a conversation to attach them." })
+    await dropRefusal.waitFor({ timeout: 10_000 })
+    await showView("Chat")
+    check(await dropRefusal.count() === 0 && await win.locator(".composer .staged-chip").count() === 1
+      && await win.locator(".composer .staged-chip", { hasText: "harbour.png" }).count() === 1, "drops outside Chat leave only the original staged file and no stale notice")
     await win.fill("textarea[aria-label='Message']", "What is in this picture?")
     await win.click("button.primary:has-text('Send')")
     await win.waitForSelector(".turn-images .turn-image img", { timeout: 60_000 })

@@ -611,9 +611,24 @@ export function App() {
   // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
   const imagesOk = bot?.kind === "voxloom" && (bot.capabilities?.runImages === true || bot.capabilities?.runUploads === true) && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
   const imagesReason = bot?.kind === "voxloom" && bot.capabilities?.runImages !== true && bot.capabilities?.runUploads !== true && agent !== null && agent.kind !== "a2a" ? engineWords(NO_RUN_IMAGES) : null
-  const staging = useStaging(imagesOk ? `run:${conversationId}` : null)
-  const [pictureNote, setPictureNote] = useState<string | null>(null)
-  const drop = useDropZone(imagesOk && gate.enabled, (files) => { void staging.drop(files) }, () => setPictureNote(imagesOk ? gate.reason ?? "Pictures cannot be attached right now." : imagesReason ?? "Pictures can be attached to a conversation with an Agent on an engine that takes them."))
+  const staging = useStaging(imagesOk && state.groups.selected === null ? `run:${conversationId}` : null)
+  // ---- the first-run welcome: only when VoxLoom has no configured models at all
+  const modelsConfigured = agentModel.choices !== null && agentModel.choices.length > 0
+  const firstRun = welcome(status, bot, { canAddModel: openAddModel !== undefined, hasConfiguredModels: modelsConfigured })
+  const showingWelcome = showWelcome(firstRun, { conversationId, earlier, turnsCount: visibleTurns(chat).length, agent, modelsLoading: agentModel.loading })
+  const showingComposer = showingConversation && conversationId !== null && !showingWelcome
+  const [pictureNote, setPictureNote] = useState<{ scope: string; text: string } | null>(null)
+  const dropScope = showingConversation ? `run:${conversationId}` : `${state.view}:${state.groups.selected ?? ""}`
+  const canDropAttachments = showingComposer && imagesOk && gate.enabled
+  const drop = useDropZone(canDropAttachments, (files) => { void staging.drop(files) }, () => {
+    const text = !showingComposer ? "Drop files into a conversation to attach them."
+      : imagesOk ? gate.reason ?? "Files cannot be attached right now."
+      : imagesReason ?? "Open a conversation with an Agent that can receive files or pictures."
+    setPictureNote({ scope: dropScope, text })
+  })
+  const dropNotice = pictureNote?.scope === dropScope && (
+    <p className="note warn" role="alert">{pictureNote.text} <button type="button" className="quiet" onClick={() => setPictureNote(null)}>Dismiss</button></p>
+  )
   const hint = setupHint(bot, state.onboarding, conversationId, agent?.name ?? null)
   const endSetup = (): void => {
     if (conversationId === null) return
@@ -626,9 +641,6 @@ export function App() {
     dispatch({ type: "show_view", view })
   }
   const settingsBot = bot?.kind === "voxloom" ? bot : (state.bots.find((candidate) => candidate.id === "voxloom") ?? state.bots.find((candidate) => candidate.kind === "voxloom") ?? null)
-  // ---- the first-run welcome: only when VoxLoom has no configured models at all
-  const modelsConfigured = agentModel.choices !== null && agentModel.choices.length > 0
-  const firstRun = welcome(status, bot, { canAddModel: openAddModel !== undefined, hasConfiguredModels: modelsConfigured })
   return (
     <div className="app">
       <aside className="sidebar">
@@ -678,13 +690,14 @@ export function App() {
         </details>
       </aside>
       <main className={`main${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
-        {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{imagesOk ? "Drop pictures to attach them" : "Pictures cannot be attached here"}</span></div>}
+        {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{canDropAttachments ? "Drop to attach to your message" : "Files cannot be attached here"}</span></div>}
+        {!showingComposer && dropNotice}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} onChanged={(bots) => dispatch({ type: "bots", bots })} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
-        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showWelcome(firstRun, { conversationId, earlier, turnsCount: visibleTurns(chat).length, agent, modelsLoading: agentModel.loading }) && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
             onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
             onModelEnabled={reloadAfterModel} />
@@ -731,7 +744,7 @@ export function App() {
               />}
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
-              {pictureNote !== null && <p className="note warn" role="alert">{pictureNote} <button type="button" className="quiet" onClick={() => setPictureNote(null)}>Dismiss</button></p>}
+              {dropNotice}
               <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </div>
             {sidebarOpen && bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (

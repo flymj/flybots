@@ -12,7 +12,7 @@ import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
 const noop = () => undefined
 const H = (n: number): string => `handle${String(n).padStart(16, "0")}`
 const picture = (n: number, over: Partial<StagedView> = {}): StagedView => ({ handle: H(n), name: `p${n}.png`, size: 4096, kind: "image", typeWords: "PNG image", private: false, previewHandle: H(n + 50), ...over })
-const staging = (over: Partial<Staging> = {}): Staging => ({ staged: [], problems: [], busy: false, progress: {}, choose: async () => undefined, paste: async () => undefined, drop: async () => undefined, remove: noop, setPrivate: noop, dismissProblems: noop, handOver: () => [], ...over })
+const staging = (over: Partial<Staging> = {}): Staging => ({ staged: [], problems: [], busy: false, progress: {}, choose: async () => undefined, paste: async () => undefined, drop: async () => undefined, remove: noop, setPrivate: noop, dismissProblems: noop, submit: (_files, deliver) => deliver(), ...over })
 const gate = { enabled: true, reason: null, canCancel: false }
 const draw = (props: Partial<Parameters<typeof Composer>[0]> = {}) => renderToStaticMarkup(createElement(Composer, { gate, agentName: "Builder", onSend: async () => true, onCancel: noop, notice: null, ...props }))
 
