@@ -49,7 +49,7 @@ export class ServerPeerPairs {
   #tasks = new Map<string, Promise<void>>()
   #retiring = new Map<string, Promise<void>>()
   #problems = new Map<string, { text: string; retryAt: number }>()
-  #confirmations = new Map<string, object>()
+  #confirmations = new Map<string, ServerPeerPair>()
   #removing = new Set<string>()
   #issuing = 0
 
@@ -102,16 +102,16 @@ export class ServerPeerPairs {
       throw new AgentApiError("unavailable", "Connect both servers and their SSH collaboration before pairing.", 0)
     }
     if (this.#confirmations.has(id)) throw new AgentApiError("busy", "This pair is already waiting for confirmation.", 0)
-    const confirmation = {}
-    this.#confirmations.set(id, confirmation)
+    this.#confirmations.set(id, pair)
     try {
       const [firstEngine, secondEngine] = await Promise.all([this.#engine(first), this.#engine(second)])
+      if (this.#confirmations.get(id) !== pair) throw new AgentApiError("unavailable", "The servers changed. Review the current pair and try again.", 0)
       if (firstEngine !== undefined && firstEngine === secondEngine) throw new AgentApiError("invalid_request", "These destinations reach the same VoxLoom engine.", 0)
       if (!(await this.options.confirm(`${first.record.name} (${first.record.host})`, `${second.record.name} (${second.record.host})`))) {
         throw new AgentApiError("not_granted", "The pair was not confirmed.", 403)
       }
       const [againFirst, againSecond] = await Promise.all([this.#engine(first), this.#engine(second)])
-      if (firstEngine !== againFirst || secondEngine !== againSecond || this.#confirmations.get(id) !== confirmation || this.#removing.has(firstId) || this.#removing.has(secondId)
+      if (firstEngine !== againFirst || secondEngine !== againSecond || this.#confirmations.get(id) !== pair || this.#removing.has(firstId) || this.#removing.has(secondId)
         || !this.#same(first, this.options.endpoint(first.record.id)) || !this.#same(second, this.options.endpoint(second.record.id))) {
         throw new AgentApiError("unavailable", "The servers changed. Reconnect both servers and confirm the pair again.", 0)
       }
@@ -124,7 +124,7 @@ export class ServerPeerPairs {
       this.options.onChange()
       this.changed()
     } finally {
-      if (this.#confirmations.get(id) === confirmation) this.#confirmations.delete(id)
+      if (this.#confirmations.get(id) === pair) this.#confirmations.delete(id)
     }
   }
 
@@ -147,6 +147,9 @@ export class ServerPeerPairs {
   /** Stop every route first, then clean while the removed server can still answer. */
   async remove(botId: string): Promise<void> {
     this.#removing.add(botId)
+    for (const [key, pair] of this.#confirmations) {
+      if (pair.firstBotId === botId || pair.secondBotId === botId) this.#confirmations.delete(key)
+    }
     try {
       const { servers, serverPeerPairs, serverPeerCards } = this.options.store.read()
       const host = servers.find(server => server.id === botId)?.host
@@ -155,7 +158,6 @@ export class ServerPeerPairs {
       this.options.store.update(raw => {
         raw.serverPeerPairs = serverPeerPairs.filter(pair => !affected.includes(pair))
       })
-      for (const pair of affected) this.#confirmations.delete(peerPairKey(pair))
       const keys = new Set(servers.filter(server => server.host !== host).map(server => hostKey(host, server.host)))
       for (const card of serverPeerCards) if (card.sourceHost === host || card.targetHost === host) keys.add(cardHosts(card))
       await Promise.all([...keys].map(key => this.#close(key)))

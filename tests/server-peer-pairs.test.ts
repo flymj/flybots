@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { A2aInvite, AgentBackend, AgentInfo } from "../vendor/voxloom-agent-client/src/index.ts"
 import { ServerPeerPairs, type PeerEndpoint } from "../src/main/server-peer-pairs.ts"
 import { sshPeerDescription, type SshPeerReceipt } from "../src/main/ssh-agent-cards.ts"
@@ -19,7 +19,7 @@ async function until(check: () => boolean): Promise<void> {
   throw Error("Timed out waiting for the pair state.")
 }
 
-function fixture(confirmResult = true) {
+function fixture(confirmResult: boolean | Promise<boolean> = true) {
   const store = new SettingsStore(memorySettingsIo(JSON.stringify({ servers })))
   const opens: { target: string; port: number; signal: AbortSignal }[] = []
   const confirmed: string[][] = []
@@ -261,4 +261,22 @@ test("older engines without stable identity can pair under the confirmed owners"
     await until(() => f.service.views()[0]?.state === "ready")
     expect(f.store.read().serverPeerPairs[0]).toEqual({ firstBotId: a.id, secondBotId: b.id, firstOwner: "owner-A", secondOwner: "owner-B" })
   } finally { await f.service.stop() }
+})
+
+test("a failed removal invalidates pending native pairing only for that server", async () => {
+  const confirmation = Promise.withResolvers<boolean>()
+  const f = fixture(confirmation.promise)
+  const touched = f.service.set(a.id, b.id, true)
+  const unrelated = f.service.set(b.id, c.id, true)
+  await until(() => f.confirmed.length === 2)
+  const write = spyOn(f.store, "update").mockImplementationOnce(() => { throw Error("Disk full") })
+  try {
+    await expect(f.service.remove(a.id)).rejects.toThrow("Disk full")
+  } finally { write.mockRestore(); confirmation.resolve(true) }
+  await expect(touched).rejects.toThrow("servers changed")
+  await unrelated
+  expect(f.store.read().serverPeerPairs.map(pair => [pair.firstBotId, pair.secondBotId])).toEqual([[b.id, c.id]])
+  await f.service.set(a.id, b.id, true)
+  expect(f.confirmed).toHaveLength(3)
+  expect(f.store.read().serverPeerPairs).toHaveLength(2)
 })
