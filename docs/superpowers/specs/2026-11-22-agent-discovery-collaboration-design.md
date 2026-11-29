@@ -86,3 +86,5 @@ PAT 保留在 Flybots 主进程。用户明确连接 QCA 后，主进程经已�
 - **协议约束。** 当前 SDK 的 `reviewQcaOutbound` 和 `claimQcaOutbound` 读取账号级队列。投递带目标和消息，缺少可验证的发送者类型、源群和授权代次。队列里也可能有群消息或先前已批准的请求。因此主机配对只能确定目的地，来自服务器的出站正文仍须按次确认。账号心跳与目标注册也没有逐目标的公共注销接口。撤销后桌面会停用该配对，服务端旧目录行的可见性不能作为授权依据。
 
 绑定和引擎身份见 `src/main/qca-peers.ts`，Qoder 发起的私聊见 `src/main/qca-collaboration.ts`，引擎发起的队列投递见 `src/main/qca-outbound.ts`。可用 `bun test tests/qca-peers.test.ts tests/qca-outbound-worker.test.ts` 回放账号变更、切换机器、回复归属和撤销中的投递。
+
+**两个 Qoder Bot。** 目前可把两者加入一个群，由 Alpha 的群消息点名 Beta。固定版本 `e641d832` 的独立私聊子任务仅接受当前账号的本地 Agent。最小复现是先给同一账号成功执行 `registerQcaOutbound(Beta)`，再用 Alpha 的新 `sessionId` 调 `admitManagedCloudParent`，在 `allowedAgentRefs` 中只放 `{ownerAccountId, agentId: Beta.agentId}`。真实 Agent API 返回 HTTP 400、`invalid_request`。同一注册允许普通服务器 Agent 委派给 Beta。要开放 QCA→QCA 直接私聊，需要 VoxLoom 的 managed-parent 目录和子任务账本支持已授权的 QCA 目标，并保留发起方、授权范围、回原调用、取消及循环限制。
