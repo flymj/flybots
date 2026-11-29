@@ -1,5 +1,5 @@
 // The members panel as pure functions: who is in the group and why, which of your Agents can still be added, and the delete confirmation.
-import { LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, NOT_OWNER_TEXT, OTHER_COMPUTER, QCA_LINE, QCA_REASONS, THIS_COMPUTER, notConnectedText, sameAgent, type GroupDetailView, type GroupMachineView, type GroupMemberView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { LOCAL_ENGINE_ID, LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, NOT_OWNER_TEXT, OTHER_COMPUTER, QCA_LINE, QCA_REASONS, THIS_COMPUTER, notConnectedText, sameAgent, type GroupDetailView, type GroupMachineView, type GroupMemberView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView } from "../../shared/model.ts"
 import { agentNamer } from "./groups.ts"
@@ -28,16 +28,33 @@ export function addableRows(agents: readonly AgentView[], detail: GroupDetailVie
 
 export interface QcaAddableRow { botId: string; name: string; target: AgentTarget; line: string; disabled: string | null }
 
-/**
- * The Qoder Cloud Agents of this Flybots that are not in the group yet: addable when this group lives on this computer's VoxLoom and the
- * Agent is registered with it; otherwise listed with the precise reason. `local`: the group's engine is this computer's own VoxLoom.
- */
-export function qcaAddableRows(qca: readonly QcaGroupTargetView[], detail: GroupDetailView, local: boolean): QcaAddableRow[] {
+/** Whether a member engine can join the chosen home through the desktop's group links. */
+export function placementProblem(sourceId: string, homeId: string | null, machines: readonly GroupMachineView[], legacy = false): string | null {
+  if (sourceId === homeId) return null
+  if (legacy) return LEGACY_GROUP_TEXT
+  const home = machines.find(machine => machine.botId === homeId)
+  const source = machines.find(machine => machine.botId === sourceId)
+  if (home === undefined || home.state !== "ready") return notConnectedText(home?.name ?? OTHER_COMPUTER)
+  if (!home.canHost) return home.hostReason ?? NO_HOST_ADDRESS
+  if (source === undefined || source.state !== "ready") return `The Agent’s machine (${source?.name ?? (sourceId === LOCAL_ENGINE_ID ? THIS_COMPUTER : OTHER_COMPUTER)}) is not connected. Connect it to add this Agent.`
+  if (!home.local && !source.local) return `${source.name} cannot reach a group that lives on ${home.name}: each server is connected to this computer only. Let the group live on this computer to include both.`
+  for (const machine of [source, home]) {
+    if (machine.link !== "linked") return `${machine.name} is not linked to your other machines${machine.reason === undefined ? " yet." : `: ${machine.reason}`}`
+  }
+  return null
+}
+
+/** A managed Qoder target is owned by the desktop engine, including in rooms sequenced by an SSH host. */
+export function qcaMemberProblem(item: QcaGroupTargetView, homeId: string | null, machines: readonly GroupMachineView[], legacy = false): string | null {
+  if (item.state !== "ready" || item.agent === null) return QCA_REASONS[item.state === "ready" ? "not_registered" : item.state]
+  return placementProblem(LOCAL_ENGINE_ID, homeId, machines, legacy)
+}
+
+export function qcaAddableRows(qca: readonly QcaGroupTargetView[], detail: GroupDetailView, machines: readonly GroupMachineView[]): QcaAddableRow[] {
   const members = detail.members.flatMap((member) => (member.kind === "agent" ? [member.agent] : []))
   const rows = qca.flatMap((item): QcaAddableRow[] => {
     if (item.agent !== null && members.some((member) => sameAgent(member, item.agent!))) return []
-    const ready = item.state === "ready" && item.agent !== null
-    const disabled = !local ? QCA_REASONS.not_local : ready ? null : QCA_REASONS[item.state === "ready" ? "not_registered" : item.state]
+    const disabled = qcaMemberProblem(item, detail.place.homeBotId, machines, detail.place.legacy)
     return [{ botId: item.botId, name: item.name, target: item.agent ?? { ownerAccountId: "", agentId: item.botId }, line: QCA_LINE, disabled }]
   })
   return [...rows.filter((row) => row.disabled === null), ...rows.filter((row) => row.disabled !== null)]
@@ -63,16 +80,9 @@ export interface MachineAddRow extends AddableRow { machine: string; botId: stri
  * be reached by others, a machine that is not linked, two servers that do not reach each other).
  */
 export function addableAcross(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], detail: GroupDetailView): MachineAddRow[] {
-  const home = machines.find((machine) => machine.botId === detail.place.homeBotId)
   const rows: MachineAddRow[] = []
   for (const machine of machines) {
-    const own = machine.botId === detail.place.homeBotId
-    const why = own ? null
-      : detail.place.legacy ? LEGACY_GROUP_TEXT
-      : home === undefined ? notConnectedText(detail.place.homeName ?? OTHER_COMPUTER)
-      : !home.canHost ? (home.hostReason ?? NO_HOST_ADDRESS)
-      : !machine.local && !home.local ? `${machine.name} cannot reach a group that lives on ${home.name}: each server is connected to ${THIS_COMPUTER.toLowerCase()} only.`
-      : machine.link !== "linked" ? `${machine.name} is not linked to your other machines${machine.reason === undefined ? " yet" : `: ${machine.reason}`}.` : null
+    const why = placementProblem(machine.botId, detail.place.homeBotId, machines, detail.place.legacy)
     for (const row of addableRows(agentsOf(machine.botId) ?? [], detail)) rows.push({ ...row, machine: machine.name, botId: machine.botId, disabled: row.disabled ?? why })
   }
   return [...rows.filter((row) => row.disabled === null), ...rows.filter((row) => row.disabled !== null)]

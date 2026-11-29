@@ -1,7 +1,9 @@
 // The New group dialog as pure state: which Agents can be picked (and why one cannot), the routing choice, and what Create sends.
-import { GROUP_LIMITS, LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, NOT_OWNER_TEXT, QCA_LINE, QCA_REASONS, THIS_COMPUTER, type GroupLinksView, type GroupMachineView, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { GROUP_LIMITS, NOT_OWNER_TEXT, QCA_LINE, THIS_COMPUTER, type GroupLinksView, type GroupMachineView, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView } from "../../shared/model.ts"
+
+import { placementProblem, qcaMemberProblem } from "./group-members.ts"
 
 export const NAME_MAX = GROUP_LIMITS.name
 
@@ -17,8 +19,6 @@ export interface AgentChoice {
   qca?: { line: string }
   /** The machine the Agent runs on, shown as a chip (phase G2: your Agents on every connected machine can be picked). */
   machine?: string
-  /** The bot of that machine (a hint; absent for a Qoder Agent, which is registered with this computer's engine). */
-  botId?: string
 }
 
 /** The machines a group can live on: from the machine list the main process gave (it knows which can host), else the bots that have group chat. */
@@ -33,17 +33,13 @@ export function machinesFrom(bots: readonly BotView[], links: GroupLinksView | n
  * be reached; otherwise the row says why. Two servers do not reach one another (each is connected to this computer only).
  */
 export function remoteAgentChoices(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], hostId: string): AgentChoice[] {
-  const host = machines.find((machine) => machine.botId === hostId)
   const rows: AgentChoice[] = []
   for (const machine of machines) {
     if (machine.botId === hostId) continue
-    const why = host === undefined ? "Choose where the group lives first."
-      : !host.canHost ? (host.hostReason ?? NO_HOST_ADDRESS)
-      : !machine.local && !host.local ? `${machine.name} cannot reach a group that lives on ${host.name}: each server is connected to ${THIS_COMPUTER.toLowerCase()} only. Let the group live on ${THIS_COMPUTER.toLowerCase()}, or pick Agents from ${host.name}.`
-      : machine.link !== "linked" ? `${machine.name} is not linked to your other machines${machine.reason === undefined ? " yet" : `: ${machine.reason}`}.` : null
+    const why = placementProblem(machine.botId, hostId, machines)
     for (const agent of agentsOf(machine.botId) ?? []) {
       rows.push({
-        key: agent.ref, name: agent.name, ...(agent.icon === undefined ? {} : { icon: agent.icon }), machine: machine.name, botId: machine.botId,
+        key: agent.ref, name: agent.name, ...(agent.icon === undefined ? {} : { icon: agent.icon }), machine: machine.name,
         target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
         disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : why,
       })
@@ -52,24 +48,11 @@ export function remoteAgentChoices(agentsOf: (botId: string) => readonly AgentVi
   return rows
 }
 
-/** A group that lives on a machine needs at least one of that machine's Agents (the Agent that makes it the creator's group there); null when it has one. */
-export function hostAgentProblem(picked: readonly string[], choices: readonly AgentChoice[], hostId: string, hostName: string): string | null {
-  if (picked.length === 0) return null
-  const onHost = picked.some((key) => { const choice = choices.find((item) => item.key === key); return choice !== undefined && (choice.botId === undefined || choice.botId === hostId) })
-  return onHost ? null : `A group that lives on ${hostName} needs at least one of ${hostName}'s Agents. Pick one, or choose another machine to live on.`
-}
-
-export { LEGACY_GROUP_TEXT }
-
-/**
- * The rows of the picker. Your own local Agents on this engine can be picked. A Qoder Cloud Agent this Flybots manages is listed as addable
- * when the group lives on this computer's VoxLoom, that VoxLoom offers `qcaOutbound` and the Agent is registered with it (`qca`: what main
- * knows, with the precise reason when not); an imported A2A Agent or one someone else owns is shown disabled ("Only its owner can add this Agent").
- * `local`: the group's engine is this computer's own VoxLoom (the Qoder connection is registered there only).
- */
-export function agentChoices(agents: readonly AgentView[], bots: readonly BotView[], engineBotId: string, qca: readonly QcaGroupTargetView[] = [], local = true, machine?: string): AgentChoice[] {
+/** Choices supplied by the home engine, plus cloud Agents registered with this desktop. */
+export function agentChoices(agents: readonly AgentView[], bots: readonly BotView[], engineBotId: string, qca: readonly QcaGroupTargetView[] = [], machines: readonly GroupMachineView[] = []): AgentChoice[] {
+  const machine = machines.find(item => item.botId === engineBotId)?.name
   const rows: AgentChoice[] = agents.map((agent) => ({
-    key: agent.ref, name: agent.name, botId: engineBotId, ...(machine === undefined ? {} : { machine }), ...(agent.icon === undefined ? {} : { icon: agent.icon }), target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
+    key: agent.ref, name: agent.name, ...(machine === undefined ? {} : { machine }), ...(agent.icon === undefined ? {} : { icon: agent.icon }), target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
     disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : null,
   }))
   for (const bot of bots) {
@@ -80,10 +63,10 @@ export function agentChoices(agents: readonly AgentView[], bots: readonly BotVie
       rows.push({ key: `bot:${bot.id}`, name: bot.name, target: null, disabled: NOT_OWNER_TEXT })
       continue
     }
-    const ready = known.state === "ready" && known.agent !== null
+    const disabled = qcaMemberProblem(known, engineBotId, machines)
     rows.push({
-      key: `qca:${bot.id}`, name: bot.name, target: ready && local ? known.agent : null, qca: { line: QCA_LINE },
-      disabled: !local ? QCA_REASONS.not_local : ready ? null : QCA_REASONS[known.state === "ready" ? "not_registered" : known.state],
+      key: `qca:${bot.id}`, name: bot.name, target: disabled === null ? known.agent : null, machine: THIS_COMPUTER, qca: { line: QCA_LINE },
+      disabled,
     })
   }
   return rows
@@ -140,7 +123,7 @@ export const facilitatorOf = (state: NewGroupDialog): string | null => (state.fa
 /** What Create sends: one Agent needs no routing (the engine answers every message with it); two or more send the chosen policy. */
 export function createPayload(state: NewGroupDialog, choices: readonly AgentChoice[]): { name: string; agents: AgentTarget[]; routing?: GroupRoutingView } | null {
   const byKey = new Map(choices.map((choice) => [choice.key, choice]))
-  const agents = state.picked.flatMap((key) => { const target = byKey.get(key)?.target; return target === null || target === undefined ? [] : [target] })
+  const agents = state.picked.flatMap((key) => { const row = byKey.get(key); return row?.disabled === null && row.target !== null ? [row.target] : [] })
   if (agents.length === 0 || agents.length !== state.picked.length) return null
   const name = state.name.trim()
   if (agents.length === 1) return { name, agents }

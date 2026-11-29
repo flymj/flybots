@@ -228,7 +228,7 @@ export function createCore(options: CoreOptions): Core {
   })
   const handles = new BlobHandles()
   const groups = new GroupsService({
-    registry, engines, ownAccount, links, handles,
+    registry, engines, ownAccount, links, handles, qcaTargets,
     ...(options.log === undefined ? {} : { log: options.log }), ...options.groups,
   })
   presence = new PresenceService({

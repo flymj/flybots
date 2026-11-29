@@ -133,10 +133,17 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
           onRemove={(pinId) => { void pinning(pinId, api.removePin === undefined ? undefined : () => api.removePin!(pinId), true) }} onClose={() => setShowPins(false)} />
       )}
       {showMembers && detail !== undefined && (
-        <GroupMembersPanel detail={detail} agents={agents} qca={qca} local={detail.place.homeBotId === LOCAL_ENGINE_ID} machines={links?.machines.filter((machine) => machine.state === "ready") ?? null} agentsOf={(id) => agentsByBot?.[id]?.agents} readBotId={detail.botId} iconOf={iconOf}
+        <GroupMembersPanel detail={detail} agents={agents} qca={qca} machines={links?.machines.filter((machine) => machine.state === "ready") ?? null} agentsOf={(id) => agentsByBot?.[id]?.agents} readBotId={detail.botId} iconOf={iconOf}
           onMove={async (to) => (await api.moveGroup?.(to))?.message ?? null} onTakeOver={async (to) => (await api.takeOverGroup?.(to))?.message ?? null} onClose={() => setShowMembers(false)}
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
-          onAdd={async (agent) => { if (detail.people?.multiPerson) { const r = await window.flybots.addMyGroupAgents(detail.botId, detail.groupId, [agent]); return r.ok ? null : engineWords(r.error.message) } return (await api.addAgent(agent))?.message ?? null }} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
+          onAdd={async (agent, kind) => {
+            const attestOnDesktop = kind === "qca" && detail.place.homeBotId !== LOCAL_ENGINE_ID && detail.place.viaHome && detail.people?.myRole === "admin"
+            if (detail.people?.multiPerson && !attestOnDesktop) {
+              const result = await window.flybots.addMyGroupAgents(detail.botId, detail.groupId, [agent])
+              return result.ok ? null : engineWords(result.error.message)
+            }
+            return (await api.addAgent(agent))?.message ?? null
+          }} onRemove={async (agent) => (await api.removeAgent(agent))?.message ?? null}
           memory={{ state: groupMemory.state, setPolicy: (policy) => groupMemory.change({ policy }), setAgent: (agent, patch) => groupMemory.change({ agent, ...patch }), forget: groupMemory.forget }}
           people={{ supported: peopleSupported, onInvite: () => setShowInvite(true), onLeft: () => undefined }}
           {...(api.setFiles === undefined ? {} : { onFiles: async (patch) => (await api.setFiles!(patch))?.message ?? null })}

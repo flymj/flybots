@@ -9,13 +9,13 @@
 //  - nothing else crosses to the page: projected events and a state word. No token, origin, account id of a person or SDK object.
 //
 // A bot that is not a VoxLoom, or whose engine does not offer `groups`, answers `unsupported` with this app's own sentence.
-import { AgentApiError, type AgentBackend, type GroupAttachmentInput, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type AgentInfo, type GroupAttachmentInput, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { NO_GROUP_MEMORY, PIN_NOT_FOUND, PIN_TOOL_WORDS } from "../shared/group-memory.ts"
-import { GROUP_LIMITS, LEGACY_GROUP_TEXT, NO_GROUPS, NO_LONGER_WAITING, OTHER_COMPUTER, notConnectedText, type GroupPlaceView, type GroupPresenceState, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
+import { GROUP_LIMITS, LEGACY_GROUP_TEXT, LOCAL_ENGINE_ID, QCA_REASONS, type QcaGroupTargetView, NO_GROUPS, NO_LONGER_WAITING, OTHER_COMPUTER, notConnectedText, type GroupPlaceView, type GroupPresenceState, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
 import { EVENT_GROUP, type AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
-import { GroupLinks } from "./group-links.ts"
+import { GroupLinks, type RemoteMember } from "./group-links.ts"
 import { BlobHandles } from "./blob-handles.ts"
 import { localizeEvent, withSeq } from "./project-files.ts"
 import type { GroupFilesPatch } from "../shared/attachments.ts"
@@ -28,6 +28,8 @@ export interface GroupsOptions {
   registry: Pick<BackendRegistry, "call" | "get" | "has" | "features">
   /** The machines of this person and the wiring between their engines (person link, group links). Absent: every ready bot is its own machine, and nothing is linked. */
   links?: GroupLinks
+  /** The worker's current desktop QCA registrations (separate from ordinary Agents on SSH engines). */
+  qcaTargets?(): readonly QcaGroupTargetView[]
   /** The signed-in account of a bot's engine (its owner), or null while unknown. */
   ownAccount(botId: string): string | null
   /** The engines as the app sees them: a new `generation` (the local key rotates on every engine start) restarts that bot's streams. */
@@ -229,18 +231,32 @@ export class GroupsService {
    * then added through the group links. The group exists once the first step is done: a failure of a later step says so.
    */
   async create(botId: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<GroupDetailView> {
-    const { local, remote } = this.#split(botId, input.agents)
-    if (local.length === 0) throw new AgentApiError("invalid_request", `A group that lives on ${this.#links.nameOf(botId)} needs at least one Agent from ${this.#links.nameOf(botId)}. Pick one, or choose another machine to live on.`, 0)
-    // A routing that names an Agent of another machine is set after that Agent has joined.
-    const facilitatorRemote = input.routing?.facilitator !== undefined && !local.some((agent) => sameAgent(agent, input.routing!.facilitator!))
-    const early = input.routing !== undefined && !facilitatorRemote ? input.routing : undefined
-    let view = await this.#call(botId, (backend) => backend.createGroup({ name: input.name.trim(), agents: local, ...(early === undefined ? {} : { routing: early }) }))
-    this.#places.set(view.groupId, { holders: [botId], homeBot: botId, place: this.#placeOf(view, botId) })
-    if (remote.length > 0) {
-      try { view = await this.#links.addRemote(botId, view.groupId, remote) } catch (error) {
-        throw new AgentApiError(error instanceof AgentApiError ? error.code : "unavailable", `The group “${view.name}” was created on ${this.#links.nameOf(botId)}, but its Agents on other machines were not added. ${error instanceof Error ? error.message : ""} Add them again in Members.`, 0)
+    const owner = this.#o.ownAccount(botId)
+    const generation = this.#generationOf(botId)
+    const { local, remote } = await this.#split(botId, input.agents)
+    if (input.agents.length === 0) throw new AgentApiError("invalid_request", "Pick at least one Agent for the group.", 0)
+    // The creator is the human admin. Validate the remote choices before creating even a temporary empty room.
+    const join = remote.length === 0 ? null : await this.#links.prepareMembers(botId, remote)
+    const routing = input.routing ?? (input.agents.length === 1 ? { policy: "single" as const } : { policy: "mention_only" as const })
+    let view = await this.#call(botId, (backend) => {
+      // With only remote members there is no home-owned Agent in createGroup for the engine to check.
+      // Recheck inside the call so a credential refresh also validates the original home.
+      if (owner === null || generation === null || this.#o.ownAccount(botId) !== owner || this.#generationOf(botId) !== generation) {
+        throw new AgentApiError("unavailable", "The group home or its signed-in account changed. Refresh the machine list and create the group again.", 0)
       }
-      if (input.routing !== undefined) { const routing = input.routing; view = await this.#call(botId, (backend) => backend.updateGroup(view.groupId, { routing })) }
+      return backend.createGroup({ name: input.name.trim(), agents: local, ...(join === null ? { routing } : {}) })
+    })
+    this.#places.set(view.groupId, { holders: [botId], homeBot: botId, place: this.#placeOf(view, botId) })
+    if (join !== null) {
+      const existing = `The group “${view.name}” was created on ${this.#links.nameOf(botId)}.`
+      try { view = await join(view.groupId) } catch (error) {
+        throw new AgentApiError(error instanceof AgentApiError ? error.code : "unavailable", `${existing} ${error instanceof Error ? error.message : ""} Open the existing group and add any missing Agents in Members.`, 0)
+      }
+      if (view.routing.policy !== routing.policy || (routing.facilitator !== undefined && (view.routing.facilitator === undefined || !sameAgent(view.routing.facilitator, routing.facilitator)))) {
+        try { view = await this.#call(botId, (backend) => backend.updateGroup(view.groupId, { routing })) } catch (error) {
+          throw new AgentApiError(error instanceof AgentApiError ? error.code : "unavailable", `${existing} Its Agents joined, but the routing could not be saved. ${error instanceof Error ? error.message : ""} Open Members to set who answers.`, 0)
+        }
+      }
     }
     return await this.#detail(botId, view)
   }
@@ -263,13 +279,14 @@ export class GroupsService {
   /** Agents of the engine the group lives on are added there; Agents of the person's other engines through the group links. */
   async addAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<GroupDetailView> {
     const home = await this.#homeBot(groupId, botId)
-    const { local, remote } = this.#split(home, agents)
+    const { local, remote } = await this.#split(home, agents)
     let view: GroupView | null = null
     if (local.length > 0) view = await this.#call(home, (backend) => backend.addGroupAgents(groupId, local))
     if (remote.length > 0) {
       const current = view ?? await this.#call(home, (backend) => backend.getGroup(groupId))
       if (current.settings?.home === null) throw new AgentApiError("invalid_request", LEGACY_GROUP_TEXT, 0)
-      view = await this.#links.addRemote(home, groupId, remote)
+      const join = await this.#links.prepareMembers(home, remote)
+      view = await join(groupId)
     }
     if (view === null) throw new AgentApiError("invalid_request", "Nothing to add.", 0)
     return await this.#detail(home, view)
@@ -569,16 +586,45 @@ export class GroupsService {
   }
 
   /** The Agents of `agents` that live on `host`'s engine, and the rest with the machine each lives on. An Agent of an account no machine runs is refused. */
-  #split(host: string, agents: readonly AgentTarget[]): { local: AgentTarget[]; remote: Array<{ bot: string; agent: AgentTarget }> } {
+  async #split(host: string, agents: readonly AgentTarget[]): Promise<{ local: AgentTarget[]; remote: RemoteMember[] }> {
     const local: AgentTarget[] = []
-    const remote: Array<{ bot: string; agent: AgentTarget }> = []
-    for (const agent of agents) {
-      const bot = this.#links.botOfAccount(agent.ownerAccountId) ?? (this.#o.ownAccount(host) === agent.ownerAccountId ? host : undefined)
-      if (bot === undefined) throw new AgentApiError("not_granted", `${NOT_OWNER_TEXT}: ask its owner to add it from their own account.`, 0)
-      if (bot === host) local.push(agent)
-      else remote.push({ bot, agent })
+    const remote: RemoteMember[] = []
+    for (const source of await this.memberSources(host, agents)) {
+      if (source.bot === host) local.push(source.agent)
+      else remote.push(source)
     }
     return { local, remote }
+  }
+
+  /** Resolve each pick on its owner. Only the desktop group registration admits a QCA. Private QCA targets
+   * are also visible to an SSH engine's group resolver, but never in its directory of ordinary local Agents. */
+  async memberSources(hint: string, agents: readonly AgentTarget[]): Promise<RemoteMember[]> {
+    const directories = new Map<string, AgentInfo[]>()
+    const sources: RemoteMember[] = []
+    const desktop = this.#o.ownAccount(LOCAL_ENGINE_ID)
+    const targets = this.#o.qcaTargets?.() ?? []
+    for (const agent of agents) {
+      const registered = agent.ownerAccountId === desktop ? targets.find(target => target.botId === agent.agentId) : undefined
+      if (registered !== undefined) {
+        if (registered.state !== "ready" || registered.agent === null || !sameAgent(registered.agent, agent)) {
+          throw new AgentApiError("unavailable", registered.state === "ready" ? QCA_REASONS.not_registered : QCA_REASONS[registered.state], 0)
+        }
+        sources.push({ bot: LOCAL_ENGINE_ID, agent, expectedKind: "qca" })
+        continue
+      }
+      const bot = this.#links.botOfAccount(agent.ownerAccountId) ?? (this.#o.ownAccount(hint) === agent.ownerAccountId ? hint : undefined)
+      if (bot === undefined) throw new AgentApiError("not_granted", `${NOT_OWNER_TEXT}: ask its owner to add it from their own account.`, 0)
+      let directory = directories.get(bot)
+      if (directory === undefined) {
+        directory = await this.#o.registry.call(bot, backend => backend.agents())
+        directories.set(bot, directory)
+      }
+      if (!directory.some(row => sameAgent(row, agent) && row.kind === "local" && row.enabled && row.access !== "imported" && row.a2aSummary === undefined)) {
+        throw new AgentApiError("not_granted", "Choose an enabled Agent you own on that machine or a Qoder Cloud Agent registered on This computer. An imported A2A Agent cannot join.", 0)
+      }
+      sources.push({ bot, agent, expectedKind: "local" })
+    }
+    return sources
   }
 
   /** The bot whose engine runs an Agent (its owner's account), else the hint. */

@@ -337,7 +337,7 @@ describe("New group dialog state", () => {
   describe("Qoder Cloud Agents this Flybots manages", () => {
     const REF = { ownerAccountId: O, agentId: "qoder" }
     const target = (state: QcaGroupTargetView["state"]): QcaGroupTargetView => ({ botId: "qoder", name: "Qoder helper", state, agent: state === "ready" ? REF : null })
-    const row = (qca: QcaGroupTargetView[], local = true) => agentChoices(agents, bots, "voxloom", qca, local).find((c) => c.name === "Qoder helper")!
+    const row = (qca: QcaGroupTargetView[], host = "voxloom") => agentChoices(agents, bots, host, qca).find((c) => c.name === "Qoder helper")!
     test("registered with this computer's engine: addable, with the Qoder line, and the group is created with the engine's ref", () => {
       const ready = row([target("ready")])
       expect(ready).toMatchObject({ key: "qca:qoder", target: REF, disabled: null, qca: { line: "Runs in Qoder's cloud on your Qoder account" } })
@@ -357,8 +357,8 @@ describe("New group dialog state", () => {
       expect(new Set(Object.values(reasons)).size).toBe(5)
       for (const state of ["not_managed", "engine_too_old", "not_registered"] as const) expect(row([target(state)]).target).toBeNull()
     })
-    test("a group on another machine's engine cannot take it: the connection is registered with this computer's VoxLoom only", () => {
-      expect(row([target("ready")], false)).toMatchObject({ target: null, disabled: expect.stringContaining("groups that live on this computer") })
+    test("adding a registered target on a remote home waits for a connected group link", () => {
+      expect(row([target("ready")], "srv-1")).toMatchObject({ target: null, disabled: expect.stringContaining("not connected") })
     })
     test("an imported A2A bot stays disabled with the owner sentence, whatever the Qoder list says", () => {
       expect(agentChoices(agents, bots, "voxloom", [target("ready")]).find((c) => c.name === "Peer")).toMatchObject({ target: null, disabled: "Only its owner can add this Agent" })

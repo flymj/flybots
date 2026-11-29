@@ -13,7 +13,7 @@ import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers } from "../src/
 import { emptyTimeline, groupKey, groupsReducer, initialGroups, timelineReducer, type GroupTimeline, type TimelineAction } from "../src/renderer/state/groups.ts"
 import { appReducer, initialState, selectedGroupBot, type AppState } from "../src/renderer/state/app-state.ts"
 import { addableAcross, managementProblem, moveTargets } from "../src/renderer/state/group-members.ts"
-import { agentChoices, hostAgentProblem, machinesFrom, remoteAgentChoices } from "../src/renderer/state/new-group.ts"
+import { agentChoices, createPayload, machinesFrom, remoteAgentChoices } from "../src/renderer/state/new-group.ts"
 import { GroupMembersPanel } from "../src/renderer/components/GroupMembersPanel.tsx"
 import { GroupRail } from "../src/renderer/components/GroupRail.tsx"
 import { GroupTimeline as TimelineView } from "../src/renderer/components/GroupTimeline.tsx"
@@ -183,19 +183,23 @@ describe("machines on the page", () => {
     expect(html).not.toContain(">This computer<")
   })
 
-  test("New group asks where it lives, says the honest line, shows each Agent's machine and refuses a host without one of its own Agents", () => {
+  test("New group asks where it lives, says the honest line, shows each Agent's machine and can link two remote Agents through a local home without a local Agent", () => {
     const ms = machinesFrom([], { machines })
     expect(ms).toHaveLength(3)
     const bots: BotView[] = [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: null }]
-    const choices = [...agentChoices([agent("a1", O, "Alpha")], bots, "voxloom", [], true, THIS_COMPUTER), ...remoteAgentChoices((id) => (id === "srv-1" ? [agent("b1", S, "Beta")] : undefined), machines, "voxloom")]
-    expect(choices.map((c) => [c.name, c.machine, c.disabled])).toEqual([["Alpha", THIS_COMPUTER, null], ["Beta", "devbox", null]])
-    expect(hostAgentProblem([`${S}/b1`], choices, "voxloom", THIS_COMPUTER)).toContain("needs at least one of This computer's Agents")
-    expect(hostAgentProblem([`${S}/b1`, `${O}/a1`], choices, "voxloom", THIS_COMPUTER)).toBeNull()
-    const html = renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: { ...newGroupDialog("voxloom"), picked: [`${S}/b1`] }, dispatch: noop, choices, agentsError: null, hosts: ms, onHost: noop, onCreate: noop, onClose: noop }))
+    const agentsOf = (id: string) => id === "srv-1" ? [agent("b1", S, "Beta")] : [agent("c1", "acct-s2", "Gamma")]
+    const choices = [...agentChoices([], bots, "voxloom", [], machines), ...remoteAgentChoices(agentsOf, machines, "voxloom")]
+    const dialog = { ...newGroupDialog("voxloom"), name: "Remote team", picked: [`${S}/b1`, "acct-s2/c1"] }
+    const render = (rows: typeof choices) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog, dispatch: noop, choices: rows, agentsError: null, hosts: ms, onHost: noop, onCreate: noop, onClose: noop }))
+    const html = render(choices)
     expect(html).toContain("Lives on")
     expect(html).toContain("Others can post while it is running.")
     expect(html).toContain('class="chip group-machine">devbox<')
-    expect(html).toContain("needs at least one of This computer&#x27;s Agents")
+    expect(html).toMatch(/<button class="primary">Create<\/button>/)
+    expect(createPayload(dialog, choices)?.agents).toEqual([B1, { ownerAccountId: "acct-s2", agentId: "c1" }])
+    const unlinked = remoteAgentChoices(agentsOf, machines.map(machine => machine.botId === "srv-2" ? { ...machine, link: "failed" } : machine), "voxloom")
+    expect(createPayload(dialog, unlinked)).toBeNull()
+    expect(render(unlinked)).toMatch(/<button class="primary" disabled="">Create<\/button>/)
     // Two servers do not reach one another: the Agent of the other server is disabled with the reason.
     const onServer = remoteAgentChoices((id) => (id === "srv-2" ? [agent("c1", "acct-s2", "Gamma")] : undefined), machines, "srv-1")
     expect(onServer[0]!.disabled).toContain("each server is connected to this computer only")

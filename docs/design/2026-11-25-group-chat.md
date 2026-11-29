@@ -11,6 +11,16 @@ Scope: Flybots (this repository) and VoxLoom (`../voxloom`: Chat API, Agent API,
    to the Agent's global, long-term memory.
 4. Files and images.
 
+## Using a group across your machines
+
+From **Local agents → Groups → New group**, choose **This computer** under **Lives on** for a conversation between Agents on two different SSH servers. Pick the two Agents by the machine labels next to their names. The desktop can host this room with just its human administrator. Keep Flybots and both server connections running for live replies. Mention an Agent to give it the turn. A reply that mentions the other Agent can start the next turn under the engine's chain limits. With two or more Agents, **Who answers a message with no @mention** also lets you select a facilitator.
+
+For a room that lives on one SSH server, select that server's Agent and a managed Qoder Cloud Agent marked **This computer**. An existing room offers the same choices in **Members**. Flybots must be running with a fresh desktop collaboration registration. The desktop engine signs for the cloud member. The group home still sequences the conversation, and the cloud Agent replies using the owner's Qoder account. A group turn requires the applicable native Qoder egress approval. A private Agent-call connection registered on a server grants no group membership.
+
+A missing group-link capability, unreachable group home, or expired Qoder registration has a reason in the picker or on submission. Reconnect both machines or update VoxLoom and reopen the picker. When an error says the room was created, open its existing entry in Groups. **Members** shows who joined and lets an administrator add missing members or save the intended routing. One remote member can answer every message.
+
+The app uses the published Agent SDK 1.4.24 in this checkout. The engines must advertise `groups` and `groupLinks` for cross-machine rooms. A Qoder member also needs the desktop engine's managed outbound support. The authority for allowed member sources is `GroupsService.memberSources` in `src/main/groups.ts`. `GroupLinks.prepareMembers` verifies the owner proof and `src/renderer/state/group-members.ts` explains eligibility in New group and Members. Run `bun test tests/group-links.test.ts tests/groups-g2.test.tsx tests/groups-ui.test.tsx` for placement, admission and recovery. `bun test tests/integration-groups-links.test.ts` uses two local VoxLoom processes and a scripted model to exercise group-link transport and the SSH-home Agent → desktop Qoder target → Agent exchange. It requires the sibling VoxLoom checkout and loopback listeners. Real SSH hosts and a live Qoder Forward account are separate acceptance scenarios.
+
 ## What exists today (surveyed 2026-11-25, VoxLoom `093cb0e0`)
 
 | Need | Already there | Missing |

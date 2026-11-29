@@ -58,7 +58,7 @@ import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
 import { AgentLists } from "./state/agent-lists.ts"
 import { appReducer, navigates, type AppAction, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, type View } from "./state/app-state.ts"
-import { agentChoices, createPayload, hostAgentProblem, machinesFrom, newGroupDialog, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
+import { agentChoices, createPayload, machinesFrom, newGroupDialog, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
 import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
 import { agentThreadId } from "../shared/agent-thread.ts"
@@ -123,9 +123,8 @@ export function App() {
   const groupLinks = useGroupLinks(newGroup !== null)
   const hostMachines = machinesFrom(state.bots, groupLinks)
   const newGroupChoices = (dialog: NewGroupDialog): AgentChoice[] => {
-    const host = hostMachines.find((machine) => machine.botId === dialog.botId)
     return [
-      ...agentChoices(state.railGroups[dialog.botId]?.agents ?? [], state.bots, dialog.botId, qcaTargets ?? [], dialog.botId === LOCAL_ENGINE_ID, host?.name),
+      ...agentChoices(state.railGroups[dialog.botId]?.agents ?? [], state.bots, dialog.botId, qcaTargets ?? [], hostMachines),
       ...remoteAgentChoices((id) => state.railGroups[id]?.agents, hostMachines, dialog.botId),
     ]
   }
@@ -802,7 +801,7 @@ export function App() {
         onCreate={() => {
           const choices = newGroupChoices(newGroup)
           const payload = createPayload(newGroup, choices)
-          if (payload === null || hostAgentProblem(newGroup.picked, choices, newGroup.botId, hostMachines.find((machine) => machine.botId === newGroup.botId)?.name ?? "this machine") !== null) return
+          if (payload === null) return
           dispatchNewGroup({ type: "creating" })
           void groups.create(newGroup.botId, payload).then((result) => { if (result.ok) setNewGroup(null); else dispatchNewGroup({ type: "failed", message: result.error.message }) })
         }} />}

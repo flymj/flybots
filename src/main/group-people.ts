@@ -28,7 +28,7 @@ export interface PeopleConfirm {
 
 export interface GroupPeopleOptions {
   registry: Pick<BackendRegistry, "call" | "get" | "has" | "features">
-  groups: Pick<GroupsService, "routeHome" | "routeRead" | "routeOwner" | "groupRaw" | "list">
+  groups: Pick<GroupsService, "routeHome" | "routeRead" | "routeOwner" | "memberSources" | "groupRaw" | "list">
   links: Pick<GroupLinks, "machines" | "ready" | "nameOf" | "ownAccounts" | "isLocal">
   clipboard: ClipboardLike & { writeText?(text: string): Promise<void> | void }
   confirm?: PeopleConfirm
@@ -316,7 +316,11 @@ export class GroupPeople {
   }
 
   async addMyAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<{ state: "added" | "pending"; people: GroupPersonView[] }> {
-    const bot = this.#o.groups.routeOwner(agents[0]!, botId)
+    const sources = await this.#o.groups.memberSources(botId, agents)
+    const bot = sources[0]?.bot
+    if (bot === undefined || sources.some(source => source.bot !== bot)) {
+      throw new AgentApiError("invalid_request", "Choose Agents from one owner machine at a time.", 0)
+    }
     const result = await this.#call(bot, (backend) => backend.addMyGroupAgents!(groupId, agents))
     return { state: result.state, people: this.#peopleOf(result.group) }
   }

@@ -2,7 +2,7 @@ import { engineWords } from "../../shared/engine-words.ts"
 import { LIVES_ON_LINE, ROUTING_LABELS, type GroupMachineView } from "../../shared/groups.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { IpcError } from "../../shared/model.ts"
-import { canCreate, facilitatorOf, hostAgentProblem, nameProblem, NAME_MAX, ownerRowText, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
+import { canCreate, createPayload, facilitatorOf, nameProblem, NAME_MAX, ownerRowText, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
 
@@ -25,15 +25,15 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
   const problem = nameProblem(dialog.name)
   const usable = (choices ?? []).filter((choice) => choice.target !== null && choice.disabled === null)
   const picked = (choices ?? []).filter((choice) => dialog.picked.includes(choice.key))
-  const host = hosts.find((candidate) => candidate.botId === dialog.botId)
-  const hostProblem = host === undefined ? null : hostAgentProblem(dialog.picked, choices ?? [], host.botId, host.name)
+  const unavailable = dialog.picked.filter(key => !usable.some(choice => choice.key === key))
+  const ready = canCreate(dialog) && createPayload(dialog, choices ?? []) !== null
   return (
     <Modal title="New group" busy={working} onClose={onClose}>
       <label className="field">
         <span>Name</span>
         <input autoFocus value={dialog.name} maxLength={NAME_MAX + 20} disabled={working} aria-invalid={problem !== null}
           onChange={(event) => dispatch({ type: "name", value: event.target.value })}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229 && canCreate(dialog)) onCreate() }} />
+          onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229 && ready) onCreate() }} />
       </label>
       {problem !== null && <p className="note warn" role="alert">{problem}</p>}
       {hosts.length > 1 && (
@@ -82,13 +82,13 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
           )}
         </fieldset>
       )}
-      {hostProblem !== null && <p className="note warn" role="alert">{hostProblem}</p>}
+      {unavailable.length > 0 && <p className="note warn" role="alert">A selected Agent is no longer available. <button type="button" className="quiet" disabled={working} onClick={() => { for (const key of unavailable) dispatch({ type: "toggle", key, on: false }) }}>Remove unavailable selections</button></p>}
       {picked.length === 1 && <p className="muted">With one Agent, every message goes to it. Add more Agents later in Members.</p>}
       <p className="muted">If an Agent needs your approval or has a question, it waits for you in the group.</p>
       {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
       {working && <p role="status">Creating the group…</p>}
       <div className="choices">
-        <button className="primary" disabled={!canCreate(dialog) || hostProblem !== null} onClick={onCreate}>{working ? "Creating…" : "Create"}</button>
+        <button className="primary" disabled={!ready} onClick={onCreate}>{working ? "Creating…" : "Create"}</button>
         <button disabled={working} onClick={onClose}>Cancel</button>
       </div>
     </Modal>

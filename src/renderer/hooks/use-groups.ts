@@ -202,7 +202,8 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
 
   const create = useCallback(async (bid: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Outcome<GroupDetailView>> => {
     const result = await window.flybots.createGroup(bid, input)
-    if (!result.ok) return result
+    // A home may have created the room before adding its members or setting the facilitator failed.
+    if (!result.ok) { void readListRef.current(); return result }
     send({ type: "groups", action: { type: "detail", botId: bid, detail: result.value } })
     send({ type: "select_group", botId: bid, groupId: result.value.groupId })
     void readListRef.current()

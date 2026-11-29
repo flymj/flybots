@@ -2,7 +2,7 @@ import type { GroupDeletion } from "../state/group-deletions.ts"
 import { useState } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
-import { GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, livesOnText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { agentKey, sameAgent, GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, livesOnText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView } from "../../shared/model.ts"
 import { addableAcross, addableRows, atMemberLimit, deleteWarning, managementProblem, moveTargets, qcaAddableRows, youExplanation, type AddableRow } from "../state/group-members.ts"
@@ -18,9 +18,8 @@ interface Props {
   detail: GroupDetailView
   /** The engine's Agents (yours first): what can be added. */
   agents: readonly AgentView[]
-  /** The Qoder Cloud Agents of this Flybots (null while being read) and whether this group lives on this computer's VoxLoom, where they are registered. */
+  /** The Qoder Cloud Agents of this Flybots (null while being read). */
   qca?: readonly QcaGroupTargetView[] | null
-  local?: boolean
   /** The machines of this person and how each is linked (null while being read): YOUR Agents on every one of them can be added, and the group can move between them. */
   machines?: readonly GroupMachineView[] | null
   /** The Agents of a machine (by bot id), for the add list. */
@@ -35,7 +34,7 @@ interface Props {
   onRouting(routing: GroupRoutingView): Promise<string | null>
   /** How long a turn that needs you (an approval, a question) waits before it ends. */
   onWaitSeconds(seconds: number): Promise<string | null>
-  onAdd(agent: AgentTarget): Promise<string | null>
+  onAdd(agent: AgentTarget, kind?: "qca"): Promise<string | null>
   onRemove(agent: AgentTarget): Promise<string | null>
   deletion?: GroupDeletion | undefined
   onDelete(): void
@@ -54,7 +53,7 @@ export function PresenceDot({ state }: { state: GroupPresenceState }) {
   return <span className={`presence presence-${state}`} role="img" aria-label={GROUP_PRESENCE_WORDS[state]} title={GROUP_PRESENCE_WORDS[state]}>●</span>
 }
 
-export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, deletion, memory, onFiles, people, onClose }: Props) {
+export function GroupMembersPanel({ detail, agents, qca = null, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, deletion, memory, onFiles, people, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
   const [changing, setBusy] = useState(false)
@@ -68,18 +67,18 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
   const rows: Array<AddableRow & { machine?: string }> = machines !== null && agentsOf !== undefined ? addableAcross(agentsOf, machines, detail) : addableRows(agents, detail)
   const blocked = managementProblem(detail)
   const [takeoverAsk, setTakeoverAsk] = useState(false)
-  const qcaRows = qcaAddableRows(qca ?? [], detail, local)
+  const qcaRows = qcaAddableRows(qca ?? [], detail, machines ?? [])
   const limit = atMemberLimit(detail)
   const routing = detail.routing
   const [policy, setPolicy] = useState<"mention_only" | "facilitator">(routing.policy === "facilitator" ? "facilitator" : "mention_only")
-  const [facilitator, setFacilitator] = useState<string>(routing.facilitator === undefined ? "" : routing.facilitator.agentId)
+  const [facilitator, setFacilitator] = useState<string>(routing.facilitator === undefined ? "" : agentKey(routing.facilitator))
   const run = async (action: () => Promise<string | null>): Promise<void> => {
     setBusy(true); setError(null)
     try { setError(await action()) } finally { setBusy(false) }
   }
   const agentMembers = members.flatMap((member) => (member.kind === "agent" ? [member] : []))
-  const chosen = agentMembers.find((member) => member.agent.agentId === facilitator) ?? agentMembers[0]
-  const routingChanged = agentCount >= 2 && (policy !== (routing.policy === "facilitator" ? "facilitator" : "mention_only") || (policy === "facilitator" && chosen?.agent.agentId !== routing.facilitator?.agentId))
+  const chosen = agentMembers.find((member) => agentKey(member.agent) === facilitator) ?? agentMembers[0]
+  const routingChanged = agentCount >= 2 && (policy !== (routing.policy === "facilitator" ? "facilitator" : "mention_only") || (policy === "facilitator" && (chosen === undefined || routing.facilitator === undefined || !sameAgent(chosen.agent, routing.facilitator))))
   return (
     <aside className="group-members card" aria-label="Members" onKeyDown={(event) => { if (event.key === "Escape") onClose() }}>
       <div className="group-members-head">
@@ -138,7 +137,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
               <li key={row.botId} className="member-row">
                 <span className="group-glyph" aria-hidden="true">Q</span>
                 <span className="member-name">{row.name} <span className="chip qoder-chip">Qoder</span><span className="muted"> — {row.line}</span>{row.disabled !== null && <span className="muted"> — {engineWords(row.disabled)}</span>}</span>
-                <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`Add ${row.name}`} onClick={() => void run(() => onAdd(row.target))}>Add</button>
+                <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`Add ${row.name}`} onClick={() => void run(() => onAdd(row.target, "qca"))}>Add</button>
               </li>
             ))}
           </ul>
@@ -167,7 +166,13 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
         </>
       )}
       <h3 className="card-title">Who answers a message with no @mention</h3>
-      {agentCount < 2 ? <p className="muted">{routing.policy === "single" || agentCount === 1 ? "The one Agent answers every message." : "With no Agent, nobody answers."} With two or more Agents you choose here.</p> : (
+      {agentCount < 2 ? (
+        <>
+          <p className="muted">{agentCount === 0 ? "With no Agent, nobody answers." : routing.policy === "single" ? "The one Agent answers every message." : `Now: ${routingWords(routing, nameOf)}.`}</p>
+          {agentCount === 1 && routing.policy === "mention_only" && members.some(member => member.kind === "you" && member.role === "admin") &&
+            <button type="button" disabled={busy || blocked !== null} onClick={() => void run(() => onRouting({ policy: "single" }))}>Let {agentMembers[0]!.name} answer every message</button>}
+        </>
+      ) : (
         <fieldset className="choice-group" disabled={busy || blocked !== null}>
           {(["mention_only", "facilitator"] as const).map((value) => (
             <label key={value} className="choice">
@@ -176,8 +181,8 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
             </label>
           ))}
           {policy === "facilitator" && (
-            <select aria-label="Agent that answers" value={chosen?.agent.agentId ?? ""} onChange={(event) => setFacilitator(event.target.value)}>
-              {agentMembers.map((member) => <option key={member.agent.agentId} value={member.agent.agentId}>{member.name}</option>)}
+            <select aria-label="Agent that answers" value={chosen === undefined ? "" : agentKey(chosen.agent)} onChange={(event) => setFacilitator(event.target.value)}>
+              {agentMembers.map((member) => <option key={agentKey(member.agent)} value={agentKey(member.agent)}>{member.name}</option>)}
             </select>
           )}
           <p className="muted">Now: {routingWords(routing, nameOf)}.</p>

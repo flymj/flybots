@@ -16,6 +16,9 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { LocalVoxloomBot } from "../src/main/backends.ts"
 import { createCore, type Core } from "../src/main/core.ts"
+import type { QcaGroupTargetView } from "../src/shared/groups.ts"
+import type { AgentBackend, QcaOutboundDelivery } from "../vendor/voxloom-agent-client/src/index.ts"
+import { reviewText } from "../src/main/qca-review.ts"
 import { GroupLinks } from "../src/main/group-links.ts"
 import { GroupsService } from "../src/main/groups.ts"
 import { noDesktop, type DesktopHooks } from "../src/main/desktop.ts"
@@ -104,7 +107,8 @@ suite(`group chat across two real engines (${voxloomUnderTest(options)})`, () =>
         machines: () => [{ botId: "voxloom", name: "VoxLoom", local: true }, { botId: "srv-1", name: "devbox", local: false }],
         personId: { get: () => store.read().personId ?? null, set: (id) => { store.update((raw) => { raw.personId = id }) } },
       })
-      const groups = new GroupsService({ registry: a.core.registry, engines, ownAccount, links, backoffMs: () => 200, historyTimeoutMs: 20_000 })
+      const registered: QcaGroupTargetView[] = []
+      const groups = new GroupsService({ registry: a.core.registry, engines, ownAccount, links, qcaTargets: () => registered, backoffMs: () => 200, historyTimeoutMs: 20_000 })
 
       // What each engine advertises under this setup: the SSH A2A origin it was started with, with the SHA-256 of its certificate.
       const factsA = await links.facts("voxloom")
@@ -122,6 +126,37 @@ suite(`group chat across two real engines (${voxloomUnderTest(options)})`, () =>
       expect(await stored(b.core)).toBe(1)
       await links.sync()
       expect(await stored(a.core)).toBe(1)
+
+      // The SSH engine sequences the room. The desktop registers/attests its cloud Agent and authorizes the transcript locally.
+      const cloud = { ownerAccountId: a.agent.ownerAccountId, agentId: "qca-cloud-peer" }
+      const engine = <T,>(run: (backend: AgentBackend) => Promise<T>) => a.core.registry.call("voxloom", run)
+      await engine(backend => backend.registerQcaOutbound!({ agentId: cloud.agentId, name: "CloudPeer", region: "global", templateId: "tmpl_integration", identityId: "idn_integration", cardUrl: "https://api.qoder.com/api/v1/forward/templates/tmpl_integration/a2a/agent-card.json?identity_id=idn_integration" }))
+      registered.push({ botId: cloud.agentId, name: "CloudPeer", state: "ready", agent: cloud })
+      const peerRoom = await groups.create("srv-1", { name: "Remote review", agents: [b.agent, cloud], routing: { policy: "mention_only" } })
+      expect(peerRoom.members.find(member => member.kind === "agent" && member.agent.agentId === cloud.agentId)).toMatchObject({ agentKind: "qca", machine: "This computer" })
+      await until(async () => (await groups.get("srv-1", peerRoom.groupId)).members.some(m => m.kind === "agent" && m.agent.agentId === cloud.agentId && m.presence === "connected"), 60_000, "the QCA member engine to connect")
+      await groups.post("srv-1", peerRoom.groupId, { eventId: "fb-peer-review-01", text: "ROUTE-TO-CLOUD-TEST", mentions: [b.agent] })
+      let review = await engine(backend => backend.reviewQcaOutbound!())
+      await until(async () => { review = await engine(backend => backend.reviewQcaOutbound!()); return review.length > 0 }, 120_000, "the remote Agent's mention to reach the desktop QCA egress review")
+      expect(reviewText(review[0]!).group).toBe("Remote review")
+      await engine(backend => backend.decideQcaOutbound!({ deliveryId: review[0]!.deliveryId, digest: review[0]!.digest, approve: true }))
+      let delivery: QcaOutboundDelivery | null = null
+      await until(async () => { delivery = await engine(backend => backend.claimQcaOutbound!()); return delivery !== null }, 30_000, "the approved QCA delivery")
+      const claimed = delivery as QcaOutboundDelivery | null
+      if (claimed === null) throw new Error("The approved cloud review was not claimed.")
+      const report = (eventId: string, state: "session_opened" | "running" | "completed", text?: string) => engine(backend => backend.reportQcaOutbound!({
+        deliveryId: claimed.deliveryId, leaseId: claimed.leaseId, eventId, state, sessionId: "sess_peer_review", ...(text === undefined ? {} : { text }),
+      }))
+      await report("peer-session", "session_opened")
+      await report("peer-running", "running")
+      await report("peer-reply", "completed", "@Beta review approved.")
+      await until(async () => {
+        const { events } = await groups.history("srv-1", peerRoom.groupId, { limit: 100 })
+        return events.filter(e => e.type === "turn.ended" && e.outcome === "replied").length === 3
+      }, 120_000, "the home to sequence the QCA reply and the remote Agent's answer")
+      const peerHistory = (await groups.history("srv-1", peerRoom.groupId, { limit: 100 })).events
+      expect(peerHistory.flatMap(e => e.type === "message.posted" && e.author.kind === "agent" ? [e.author.agent] : [])).toEqual([b.agent, cloud, b.agent])
+      expect(peerHistory.flatMap(e => e.type === "turn.granted" ? [e.reason] : [])).toEqual(["mention", "relay", "relay"])
 
       // Create on A with A's Agent, then add B's Agent (attest on B, add on A, put the link on B).
       const created = await groups.create("voxloom", { name: "Two machines", agents: [a.agent] })

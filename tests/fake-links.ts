@@ -4,10 +4,11 @@
 import { AgentApiError, type AgentAttestation, type AgentRef, type GroupEvent, type GroupEventsOptions, type GroupHomeInfo, type GroupLinkGrant, type GroupMember, type GroupStreamMessage, type GroupSummary, type GroupView, type Meta, type PersonLink, type PersonLinkSignature, type PostGroupMessageInput, type SignedPersonLink, type CreateGroupInput, type UpdateGroupInput, type AgentInfo } from "../vendor/voxloom-agent-client/src/index.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { GroupLinks } from "../src/main/group-links.ts"
+import type { QcaGroupTargetView } from "../src/shared/groups.ts"
 import { GroupsService } from "../src/main/groups.ts"
 import { FakeBackend, FakeBot } from "./fakes.ts"
 
-interface WorldGroup { id: string; name: string; home: string; legacy: boolean; events: GroupEvent[]; members: GroupMember[]; routing: { policy: "single" | "mention_only" } }
+interface WorldGroup { id: string; name: string; home: string; legacy: boolean; events: GroupEvent[]; members: GroupMember[]; routing: GroupSummary["routing"] }
 
 export class LinkWorld {
   readonly engines = new Map<string, LinkEngine>()
@@ -34,6 +35,7 @@ export class LinkEngine extends FakeBackend {
   readonly holds = new Map<string, { homeEngineId: string; token: string }>()
   /** Posts this engine accepted for a home that was away: groupId -> posts. */
   readonly outbox = new Map<string, Array<{ eventId: string; text: string; at: number }>>()
+  readonly qca = new Set<string>()
   readonly agentNames = new Map<string, string>()
   /** The last replicated head per group while the home was away. */
   readonly frozen = new Map<string, number>()
@@ -57,7 +59,7 @@ export class LinkEngine extends FakeBackend {
       ...(this.linksCapability ? { engine: { id: this.engineId, publicKey: `pk-${this.botId}`, fingerprint: "ab:cd", ...(this.link === undefined ? {} : { link: this.link }) } } : {}) } as Meta
   }
   addAgent(agentId: string, name: string): AgentRef { this.agentNames.set(agentId, name); return { ownerAccountId: this.accountId, agentId } }
-  override async agents(): Promise<AgentInfo[]> { return [...this.agentNames].map(([agentId, name]) => ({ ref: `${this.accountId}/${agentId}`, ownerAccountId: this.accountId, agentId, revision: 1, name, access: "owner", serviceProfile: "local", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true } }) as AgentInfo) }
+  override async agents(): Promise<AgentInfo[]> { return [...this.agentNames].filter(([agentId]) => !this.qca.has(agentId)).map(([agentId, name]) => ({ ref: `${this.accountId}/${agentId}`, ownerAccountId: this.accountId, agentId, revision: 1, name, access: "owner", serviceProfile: "local", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true } }) as AgentInfo) }
 
   #g(id: string): WorldGroup { const group = this.world.groups.get(id); if (group === undefined) throw new AgentApiError("not_found", "Group not found.", 404); return group }
   #holdsGroup(group: WorldGroup): boolean { return group.home === this.engineId || this.holds.has(group.id) }
@@ -107,17 +109,17 @@ export class LinkEngine extends FakeBackend {
   async getGroup(id: string): Promise<GroupView> { this.calls.push("getGroup"); this.fail("getGroup"); const g = this.#g(id); if (!this.#holdsGroup(g)) throw new AgentApiError("not_found", "Group not found.", 404); return this.#view(g) }
   async createGroup(input: CreateGroupInput): Promise<GroupView> {
     this.calls.push("createGroup"); this.log.push("createGroup"); this.fail("createGroup")
-    const group: WorldGroup = { id: ID(this.world.groups.size + 1), name: input.name, home: this.engineId, legacy: false, events: [], members: [], routing: { policy: input.agents.length === 1 ? "single" : "mention_only" } }
+    const group: WorldGroup = { id: ID(this.world.groups.size + 1), name: input.name, home: this.engineId, legacy: false, events: [], members: [], routing: input.routing ?? { policy: input.agents.length === 1 ? "single" : "mention_only" } }
     this.world.groups.set(group.id, group)
     this.#append(group, { kind: "human", accountId: this.accountId }, "group.created", { name: group.name })
     group.members.push({ ref: { kind: "human", accountId: this.accountId }, handle: "You", displayName: "You", role: "admin", via: input.agents, own: false, joinedSeq: 2 })
     for (const agent of input.agents) this.#join(group, agent, undefined)
     return this.#view(group)
   }
-  #join(group: WorldGroup, agent: AgentRef, engineId: string | undefined): void {
+  #join(group: WorldGroup, agent: AgentRef, engineId: string | undefined, kind?: "local" | "qca"): void {
     const name = this.world.engines.get(engineId === undefined ? this.botId : [...this.world.engines.values()].find((e) => e.engineId === engineId)!.botId)!.agentNames.get(agent.agentId) ?? agent.agentId
     const ref = { kind: "agent" as const, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, ...(engineId === undefined ? {} : { engineId }) }
-    group.members.push({ ref, handle: name, displayName: name, role: "member", via: [], own: false, joinedSeq: group.events.length + 1 })
+    group.members.push({ ref, ...(kind === "qca" ? { agentKind: kind } : {}), handle: name, displayName: name, role: "member", via: [], own: false, joinedSeq: group.events.length + 1 })
     this.#append(group, { kind: "system" }, "member.joined", { member: ref, role: "member", handle: name, displayName: name })
   }
   async updateGroup(id: string, patch: UpdateGroupInput): Promise<GroupView> {
@@ -125,6 +127,7 @@ export class LinkEngine extends FakeBackend {
     const group = this.#g(id)
     if (!this.#isHome(group)) throw new AgentApiError("placement_elsewhere", "This engine holds a copy of the group; the engine that sequences it takes this change.", 409, "not_home")
     if (patch.name !== undefined) group.name = patch.name
+    if (patch.routing !== undefined) group.routing = patch.routing
     this.#append(group, { kind: "human", accountId: this.accountId }, "settings.changed", { ...(patch.name === undefined ? {} : { name: patch.name }) })
     return this.#view(group)
   }
@@ -181,7 +184,7 @@ export class LinkEngine extends FakeBackend {
   async attestGroupAgent(agent: AgentRef): Promise<AgentAttestation> {
     this.calls.push("attestGroupAgent"); this.log.push(`attest:${agent.agentId}`); this.fail("attestGroupAgent")
     if (!this.agentNames.has(agent.agentId) || agent.ownerAccountId !== this.accountId) throw new AgentApiError("not_owner", "not yours", 403)
-    return { body: { engineId: this.engineId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: this.agentNames.get(agent.agentId)!, kind: "local", issuedAt: 1, expiresAt: 600_001 }, publicKey: `pk-${this.botId}`, signature: "s" }
+    return { body: { engineId: this.engineId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: this.agentNames.get(agent.agentId)!, kind: this.qca.has(agent.agentId) ? "qca" : "local", issuedAt: 1, expiresAt: 600_001 }, publicKey: `pk-${this.botId}`, signature: "s" }
   }
   async addRemoteGroupAgents(id: string, remote: AgentAttestation[]): Promise<{ group: GroupView; links?: GroupLinkGrant[] }> {
     this.calls.push("addRemoteGroupAgents"); this.log.push("addRemote"); this.fail("addRemoteGroupAgents")
@@ -193,7 +196,7 @@ export class LinkEngine extends FakeBackend {
       const there = [...this.world.engines.values()].find((e) => e.engineId === attestation.body.engineId)
       const mine = [...this.signed.values()].find((signed) => signed.link.accounts.some((a) => a.engineId === attestation.body.engineId))
       if (there === undefined || mine === undefined) throw new AgentApiError("not_owner", "no person link ties these accounts", 403)
-      this.#join(group, { ownerAccountId: attestation.body.ownerAccountId, agentId: attestation.body.agentId }, attestation.body.engineId)
+      this.#join(group, { ownerAccountId: attestation.body.ownerAccountId, agentId: attestation.body.agentId }, attestation.body.engineId, attestation.body.kind)
       if (!this.world.tokens.has(`${id}|${attestation.body.engineId}`) && !links.some((l) => l.engineId === attestation.body.engineId)) links.push(this.#mint(id, attestation.body.engineId))
     }
     return { group: this.#view(group), ...(links.length === 0 ? {} : { links }) }
@@ -296,7 +299,7 @@ export interface Setup {
 }
 
 /** The local engine (bot `voxloom`, advertising a link) and `servers` more (`srv-1`...), wired into a registry, GroupLinks and GroupsService. */
-export function setup(options: { servers?: number; serverLinks?: boolean } = {}): Setup {
+export function setup(options: { servers?: number; serverLinks?: boolean; qcaTargets?: () => QcaGroupTargetView[] } = {}): Setup {
   const world = new LinkWorld()
   const local = new LinkEngine(world, "voxloom", "acct-local", { origin: "https://127.0.0.1:47823", certPin: "a".repeat(64) })
   const servers = Array.from({ length: options.servers ?? 1 }, (_, i) => new LinkEngine(world, `srv-${i + 1}`, `acct-s${i + 1}`, options.serverLinks === false ? undefined : { origin: `https://127.0.0.1:${47824 + i}`, certPin: String(i + 1).repeat(64) }))
@@ -318,6 +321,6 @@ export function setup(options: { servers?: number; serverLinks?: boolean } = {})
     confirmTakeover: async (input) => { confirmations.push(input); return confirm.answer },
     sleep: async () => undefined,
   })
-  const groups = new GroupsService({ registry, engines, ownAccount: (botId) => world.engines.get(botId)?.accountId ?? null, links, backoffMs: () => 5, historyTimeoutMs: 2_000 })
+  const groups = new GroupsService({ ...(options.qcaTargets === undefined ? {} : { qcaTargets: options.qcaTargets }), registry, engines, ownAccount: (botId) => world.engines.get(botId)?.accountId ?? null, links, backoffMs: () => 5, historyTimeoutMs: 2_000 })
   return { world, local, servers, registry, up, links, groups, personId, confirmations, confirm, removed, restart: (botId) => { epochs.set(botId, (epochs.get(botId) ?? 0) + 1) } }
 }

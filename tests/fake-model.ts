@@ -106,6 +106,7 @@ export function startFakeModel(options: { selfName: string; log?: string }): Fak
       const noteTool = request.tools?.map((t) => t.function.name).find((n) => /agent.?self.*memory.?note/iu.test(n))
       // The conversation replays earlier turns' inputs: the newest "Answer message #N" is this turn's.
       const seq = [...joined.matchAll(/Answer message #(\d+) as one message/gu)].at(-1)?.[1]
+      if (seq !== undefined && new RegExp(`^#${seq} [^:\\n]+: ROUTE-TO-CLOUD-TEST$`, "mu").test(joined.replace(/\\n/gu, "\n"))) return done("@CloudPeer please review this change.")
       const which = seq === undefined ? null : new RegExp(`^#${seq} [^:\\n]+: (${NOTE_SENTINEL}|${PIN_SENTINEL})`, "mu").exec(joined.replace(/\\n/gu, "\n"))?.[1] ?? null
       if (noteTool !== undefined && which !== null && !request.messages.some((m) => m.role === "tool")) {
         return { call: { name: noteTool, args: which === PIN_SENTINEL ? { text: SCRIPTED_PIN, idempotency_key: `fake-pin-${seq}`, seqs: [Number(seq)], pin: true } : { text: SCRIPTED_NOTE, idempotency_key: `fake-note-${seq}`, seqs: [Number(seq)] } } }

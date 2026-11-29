@@ -3,6 +3,7 @@
 // Agent that lives on another engine with each partial failure, moving the home, the forced takeover that only a native confirmation allows,
 // healing a link left behind, and what removing a server cleans up.
 import { describe, expect, test } from "bun:test"
+import { GroupPeople } from "../src/main/group-people.ts"
 import { setup, legacyGroup } from "./fake-links.ts"
 import { LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, notConnectedText } from "../src/shared/groups.ts"
 
@@ -194,15 +195,114 @@ describe("adding an Agent that lives on another engine", () => {
     expect(view.place).toMatchObject({ homeName: "This computer", viaHome: true })
     const onServer = await s.groups.create("srv-1", { name: "There", agents: [b1, a1] })
     expect(onServer.place).toMatchObject({ homeName: "devbox-1" })
-    // A group on a machine needs one of that machine's Agents.
-    await expect(s.groups.create("srv-1", { name: "x", agents: [a1] })).rejects.toMatchObject({ message: expect.stringContaining("needs at least one Agent from devbox-1") })
   })
 
-  test("create: the group exists when a later step fails, and the error says so", async () => {
+  test("a desktop home sequences two remote Agents without adding a desktop Agent, then sets the chosen remote facilitator", async () => {
+    const s = setup({ servers: 2 })
+    const left = s.servers[0]!.addAgent("a", "Dev")
+    const right = s.servers[1]!.addAgent("b", "Review")
+    const routing = { policy: "facilitator" as const, facilitator: right }
+    const view = await s.groups.create("voxloom", { name: "Two peers", agents: [left, right], routing })
+    expect(view.members.filter(member => member.kind === "agent").map(member => member.agent)).toEqual([left, right])
+    expect(view.routing).toEqual(routing)
+    expect(s.servers.every(engine => engine.holds.has(view.groupId))).toBe(true)
+    expect(s.local.log.some(call => call.startsWith("attest:"))).toBe(false)
+    const one = await s.groups.create("voxloom", { name: "Just Dev", agents: [left] })
+    expect(one.routing.policy).toBe("single")
+    await expect(s.groups.create("voxloom", { name: "None", agents: [] })).rejects.toMatchObject({ code: "invalid_request" })
+  })
+
+  test("adding a managed QCA to an SSH home takes the desktop owner's attestation and its live registration", async () => {
+    let registered = true
+    const agent = { ownerAccountId: "acct-local", agentId: "cloud" }
+    const s = setup({ qcaTargets: () => [{ botId: "cloud", name: "Cloud", state: registered ? "ready" : "not_registered", agent: registered ? agent : null }] })
+    s.local.addAgent("cloud", "Cloud")
+    s.local.qca.add("cloud")
+    const remote = s.servers[0]!.addAgent("a", "Dev")
+    const group = await s.groups.create("srv-1", { name: "One", agents: [remote] })
+    registered = false
+    await expect(s.groups.addAgents("srv-1", group.groupId, [agent])).rejects.toMatchObject({ message: expect.stringContaining("Not registered") })
+    expect(s.servers[0]!.calls).not.toContain("addRemoteGroupAgents")
+    registered = true
+    const joined = await s.groups.addAgents("srv-1", group.groupId, [agent])
+    expect(joined.members.find(m => m.kind === "agent" && m.agent.agentId === "cloud")).toMatchObject({ agentKind: "qca", machine: "This computer" })
+    expect(s.local.holds.has(group.groupId)).toBe(true)
+    expect(s.local.log).toContain("attest:cloud")
+    const onlyCloud = await s.groups.create("srv-1", { name: "Only cloud", agents: [agent] })
+    expect(onlyCloud.members.filter(m => m.kind === "agent")).toHaveLength(1)
+    expect(onlyCloud.routing.policy).toBe("single")
+  })
+
+  test("a private SSH QCA target cannot join through create, Members or Add my Agent", async () => {
+    const desktop = { ownerAccountId: "acct-local", agentId: "cloud" }
+    const s = setup({ qcaTargets: () => [{ botId: "cloud", name: "Cloud", state: "ready", agent: desktop }] })
+    const server = s.servers[0]!
+    const target = server.addAgent("cloud", "Private QCA connection")
+    server.qca.add(target.agentId)
+    const ordinary = server.addAgent("a", "Dev")
+    const existing = await s.groups.create(server.botId, { name: "Dev room", agents: [ordinary] })
+    const people = new GroupPeople({ registry: s.registry, groups: s.groups, links: s.links, localBotId: "voxloom", clipboard: { readText: async () => "" } })
+    const refused = { code: "not_granted", message: expect.stringContaining("This computer") }
+    await expect(s.groups.create(server.botId, { name: "Wrong source", agents: [target] })).rejects.toMatchObject(refused)
+    await expect(s.groups.addAgents(server.botId, existing.groupId, [target])).rejects.toMatchObject(refused)
+    await expect(s.groups.create("voxloom", { name: "Wrong proof", agents: [target] })).rejects.toMatchObject(refused)
+    await expect(people.addMyAgents(server.botId, existing.groupId, [target])).rejects.toMatchObject(refused)
+    expect(s.world.groups.size).toBe(1)
+    expect(server.calls).not.toContain("addGroupAgents")
+    expect(server.calls).not.toContain("attestGroupAgent")
+    // A real owned local Agent on the server can share an opaque id with a desktop QCA.
+    server.qca.delete(target.agentId)
+    expect((await s.groups.addAgents(server.botId, existing.groupId, [target])).agentCount).toBe(2)
+  })
+
+  test("an unsupported member engine or a mismatched attestation leaves no provisional group", async () => {
+    const s = setup({ servers: 1 })
+    const remote = s.servers[0]!
+    const target = remote.addAgent("r", "Remote")
+    remote.linksCapability = false
+    await expect(s.groups.create("voxloom", { name: "Old engine", agents: [target] })).rejects.toMatchObject({ code: "unsupported" })
+    remote.linksCapability = true
+    s.restart(remote.botId)
+    const attest = remote.attestGroupAgent.bind(remote)
+    remote.attestGroupAgent = async ref => {
+      const result = await attest(ref)
+      return { ...result, body: { ...result.body, agentId: "another" } }
+    }
+    await expect(s.groups.create("voxloom", { name: "Changed owner", agents: [target] })).rejects.toMatchObject({ code: "not_granted" })
+    expect(await s.groups.list()).toEqual([])
+  })
+
+  test.each(["account", "engine"])("a home %s change during a remote member's attestation leaves no group", async change => {
+    const s = setup()
+    const server = s.servers[0]!
+    const agent = server.addAgent("dev", "Dev")
+    const attest = server.attestGroupAgent.bind(server)
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    server.attestGroupAgent = async ref => {
+      started.resolve()
+      await release.promise
+      return await attest(ref)
+    }
+    const creating = s.groups.create("voxloom", { name: "Review", agents: [agent] })
+    await started.promise
+    if (change === "account") Object.assign(s.local, { accountId: "another-owner" })
+    else s.restart("voxloom")
+    release.resolve()
+    await expect(creating).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining("Refresh") })
+    expect(s.world.groups.size).toBe(0)
+    expect(s.local.calls).not.toContain("createGroup")
+  })
+
+  test("a join or final routing failure reports the existing group and how to recover it", async () => {
     const { s, a1, b1 } = await ready()
-    s.servers[0]!.failures.attestGroupAgent = [new Error("nope")]
-    await expect(s.groups.create("voxloom", { name: "Half", agents: [a1, b1] })).rejects.toMatchObject({ message: expect.stringContaining("was created on This computer, but its Agents on other machines were not added") })
-    expect((await s.groups.list()).map((row) => row.name)).toContain("Half")
+    s.local.failures.addRemoteGroupAgents = [new Error("nope")]
+    await expect(s.groups.create("voxloom", { name: "Half", agents: [a1, b1] })).rejects.toMatchObject({ message: expect.stringMatching(/Half.+created.+Members/u) })
+    const existing = (await s.groups.list())[0]!
+    expect((await s.groups.addAgents("voxloom", existing.groupId, [b1])).agentCount).toBe(2)
+    s.local.failures.updateGroup = [new Error("could not save")]
+    await expect(s.groups.create("voxloom", { name: "Routing", agents: [b1] })).rejects.toMatchObject({ message: expect.stringMatching(/Routing.+created.+Members/u) })
+    expect((await s.groups.list()).map(row => row.name).sort()).toEqual(["Half", "Routing", "Two machines"])
   })
 })
 

@@ -1,3 +1,4 @@
+import type { AgentTarget } from "../src/shared/ipc.ts"
 import { describe, expect, test } from "bun:test"
 import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
 import { GroupPeople } from "../src/main/group-people.ts"
@@ -41,7 +42,7 @@ function setup(options: { capable?: boolean; fail?: Record<string, AgentApiError
     decideGroupDraft: rec("decideGroupDraft", { grantSeq: 7, state: "approved" }),
   }
   const registry = { has: () => true, get: () => ({ kind: "voxloom" }) as never, features: async () => ({ groupInvitations: options.capable !== false }) as never, call: async (_b: string, fn: (b: never) => Promise<unknown>) => fn(backend as never) }
-  const groups = { routeHome: async () => "voxloom", routeRead: async () => "voxloom", routeOwner: () => "voxloom", groupRaw: async () => group as never }
+  const groups = { routeHome: async () => "voxloom", routeRead: async () => "voxloom", routeOwner: () => "voxloom", memberSources: async (_bot: string, agents: AgentTarget[]) => agents.map(agent => ({ bot: "voxloom", agent, expectedKind: "local" as const })), groupRaw: async () => group as never }
   const links = { machines: () => [{ botId: "voxloom", name: "VoxLoom", local: true }], ready: () => true, nameOf: () => "this computer", ownAccounts: () => [ME], isLocal: () => true }
   let n = 0
   const confirms: string[] = []

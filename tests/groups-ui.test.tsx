@@ -14,7 +14,7 @@ import { GroupComposer, MentionList } from "../src/renderer/components/GroupComp
 import { GroupView } from "../src/renderer/components/GroupView.tsx"
 import { NewGroupDialogView } from "../src/renderer/components/NewGroupDialog.tsx"
 import { agentMembers, mentionCandidates } from "../src/renderer/state/mentions.ts"
-import { agentChoices, newGroupDialog, newGroupReducer } from "../src/renderer/state/new-group.ts"
+import { agentChoices, createPayload, newGroupDialog, newGroupReducer } from "../src/renderer/state/new-group.ts"
 import { emptyTimeline, timelineReducer, type GroupTimeline as Timeline, type TimelineAction } from "../src/renderer/state/groups.ts"
 
 const O = "acct-owner"
@@ -231,6 +231,23 @@ describe("members panel", () => {
     expect(html).not.toContain('aria-label="Add Builder"')
   })
 
+  test("a sole mention-only member has an explicit way to answer all messages, available to a connected admin", () => {
+    const solo = detail({ members: members.slice(0, 2), agentCount: 1, routing: { policy: "mention_only" } })
+    const html = draw(solo)
+    expect(html).toContain("only @mentioned Agents answer")
+    expect(html).not.toContain("The one Agent answers every message.")
+    expect(html).toMatch(/<button type="button">Let Builder answer every message<\/button>/)
+    expect(draw({ ...solo, place: { ...solo.place, viaHome: false, away: true } })).toMatch(/<button type="button" disabled="">Let Builder answer every message/)
+    expect(draw({ ...solo, members: [{ ...members[0]!, role: "member" }, members[1]!] })).not.toContain("Let Builder answer every message")
+  })
+
+  test("two machines may have the same Agent id: the saved facilitator is selected by owner and Agent", () => {
+    const peer = { ownerAccountId: "devbox-account", agentId: A1.agentId }
+    const html = draw(detail({ routing: { policy: "facilitator", facilitator: peer }, members: [members[0]!, members[1]!, { kind: "agent", agent: peer, name: "Devbox Builder", role: "member", handle: "devbox-builder" }] }))
+    expect(html).toMatch(/<option [^>]*selected="">Devbox Builder<\/option>/)
+    expect(html).not.toMatch(/<option [^>]*selected="">Builder<\/option>/)
+  })
+
   test("routing is a choice with two Agents, a sentence with one; delete asks first", () => {
     expect(draw()).toContain("Only when mentioned")
     expect(draw()).toContain("Now: only @mentioned Agents answer.")
@@ -376,7 +393,12 @@ describe("Qoder Cloud Agents in groups", () => {
   const REF = { ownerAccountId: O, agentId: "qoder" }
   const qcaBots = [bot(true), { id: "qoder", kind: "a2a" as const, name: "Qoder helper", host: "api.qoder.com", capabilities: null, removable: true, hasKey: true }]
   const target = (state: QcaGroupTargetView["state"]): QcaGroupTargetView => ({ botId: "qoder", name: "Qoder helper", state, agent: state === "ready" ? REF : null })
-  const dialogWith = (state: QcaGroupTargetView["state"], local = true) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: newGroupDialog("voxloom"), dispatch: noop, choices: agentChoices([agent("a1")], qcaBots, "voxloom", [target(state)], local), agentsError: null, hosts: [bot(true)], onHost: noop, onCreate: noop, onClose: noop }))
+  const machines = [
+    { botId: "voxloom", name: "This computer", local: true, state: "ready", link: "linked", canHost: true },
+    { botId: "srv-1", name: "Devbox", local: false, state: "ready", link: "linked", canHost: true },
+  ] as const
+  const remotePlace = { ...here, homeBotId: "srv-1", homeName: "Devbox" }
+  const dialogWith = (state: QcaGroupTargetView["state"], host = "voxloom") => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: newGroupDialog(host), dispatch: noop, choices: agentChoices([agent("a1")], qcaBots, host, [target(state)], machines), agentsError: null, hosts: machines, onHost: noop, onCreate: noop, onClose: noop }))
   const qcaMember: GroupMemberView = { kind: "agent", agent: REF, name: "Qoder helper", handle: "Qoder helper", role: "member", agentKind: "qca" }
   const withQca = (): GroupDetailView => detail({ members: [...members, qcaMember], memberCount: 4, agentCount: 3 })
 
@@ -387,17 +409,32 @@ describe("Qoder Cloud Agents in groups", () => {
     expect(html).toMatch(/<input type="checkbox"\/>[^]*Qoder helper/u)
   })
 
+  test("an SSH home takes the registered desktop Qoder ref and refuses it after a link or registration change", () => {
+    const dialog = { ...newGroupDialog("srv-1"), name: "Review", picked: ["qca:qoder"] }
+    const current = (state: QcaGroupTargetView["state"], links: Parameters<typeof agentChoices>[4]) => agentChoices([], qcaBots, "srv-1", [target(state)], links)
+    const choices = current("ready", machines)
+    expect(choices.find(choice => choice.qca)).toMatchObject({ target: REF, disabled: null, machine: "This computer" })
+    expect(createPayload(dialog, choices)).toEqual({ name: "Review", agents: [REF] })
+    expect(createPayload(dialog, current("not_registered", machines))).toBeNull()
+    for (const machine of machines) {
+      const disconnected = machines.map(item => item.botId === machine.botId ? { ...item, link: "failed" as const } : item)
+      const unavailable = current("ready", disconnected)
+      expect(unavailable.find(choice => choice.qca)?.disabled).toContain(machine.name)
+      expect(createPayload(dialog, unavailable)).toBeNull()
+    }
+  })
+
   test("New group: a Qoder Agent that cannot join is disabled with the precise reason, for every missing piece", () => {
     expect(dialogWith("not_registered")).toContain("Not registered with VoxLoom yet")
     expect(dialogWith("worker_not_running")).toContain("Qoder connection to VoxLoom is not running")
     expect(dialogWith("engine_too_old")).toContain("too old for Qoder Agents in groups")
     expect(dialogWith("not_managed")).toContain("Connected without collaboration")
-    expect(dialogWith("ready", false)).toContain("groups that live on this computer")
+    expect(dialogWith("ready", "srv-1")).toContain('class="chip group-machine">This computer<')
     for (const html of [dialogWith("not_registered"), dialogWith("engine_too_old")]) expect(html).toMatch(/<input type="checkbox" disabled=""\/>[^]*Qoder helper/u)
   })
 
   test("the members panel marks a Qoder member, and offers the Qoder Agents that are not in the group yet", () => {
-    const panel = (d: GroupDetailView, qca: QcaGroupTargetView[] | null, local = true) => renderToStaticMarkup(createElement(GroupMembersPanel, { detail: d, agents: [], qca, local, iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
+    const panel = (d: GroupDetailView, qca: QcaGroupTargetView[] | null) => renderToStaticMarkup(createElement(GroupMembersPanel, { detail: d, agents: [], qca, machines, iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
     const member = panel(withQca(), [target("ready")])
     expect(member).toContain("Qoder helper")
     expect(member).toContain("Runs in Qoder&#x27;s cloud on your Qoder account")
@@ -407,7 +444,12 @@ describe("Qoder Cloud Agents in groups", () => {
     expect(offer).toMatch(/aria-label="Add Qoder helper"/u)
     expect(offer).not.toMatch(/disabled="" aria-label="Add Qoder helper"/u)
     expect(panel(detail(), [target("engine_too_old")])).toMatch(/disabled="" aria-label="Add Qoder helper"/u)
-    expect(panel(detail(), [target("ready")], false)).toContain("groups that live on this computer")
+    const remote = detail({ botId: "srv-1", place: remotePlace, members: [] })
+    expect(panel(remote, [target("ready")])).not.toContain('disabled="" aria-label="Add Qoder helper"')
+    expect(panel({ ...remote, place: { ...remotePlace, legacy: true } }, [target("ready")])).toContain('disabled="" aria-label="Add Qoder helper"')
+    // A member can have joined from the desktop without an Agent; the owner engine checks their actual membership at Add time.
+    expect(panel({ ...remote, people: { multiPerson: true, myRole: "member", closed: null } }, [target("ready")])).not.toContain('disabled="" aria-label="Add Qoder helper"')
+    expect(panel({ ...remote, people: { multiPerson: true, myRole: "admin", closed: null } }, [target("ready")])).not.toContain('disabled="" aria-label="Add Qoder helper"')
     expect(panel(detail(), null)).not.toContain("Qoder Cloud Agent")
   })
 

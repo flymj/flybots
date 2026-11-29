@@ -19,6 +19,13 @@ import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
 import { PERSON_ID } from "./settings.ts"
 
+export interface RemoteMember {
+  bot: string
+  agent: AgentTarget
+  /** The owner must attest the same kind of Agent as its directory or desktop group registration. */
+  expectedKind: "qca" | "local"
+}
+
 export interface MachineInfo { botId: string; name: string; local: boolean }
 
 /** What an engine says about itself (`meta.engine`) and the account the app is signed in as there. */
@@ -247,26 +254,39 @@ export class GroupLinks {
    * returns (once) the token of each member engine that had none, and that engine is given the link. A link that cannot be put is tried again,
    * then re-minted; if it still cannot be completed the member is taken out again and the failure says so.
    */
-  async addRemote(home: string, groupId: string, members: ReadonlyArray<{ bot: string; agent: AgentTarget }>): Promise<GroupView> {
+  async prepareMembers(home: string, members: readonly RemoteMember[]): Promise<(groupId: string) => Promise<GroupView>> {
     const homeFacts = await this.#need(home)
     if (homeFacts.link === undefined) throw new AgentApiError("unavailable", `${this.nameOf(home)} cannot host a group that other machines join. ${NO_HOST_ADDRESS}`, 0)
     const bots = [...new Set(members.map((member) => member.bot))]
+    const sources = new Map<string, EngineFacts>()
     for (const bot of bots) {
       if (!this.reachable(home, bot)) throw new AgentApiError("unavailable", `Agents on ${this.nameOf(bot)} cannot join a group that lives on ${this.nameOf(home)}: your servers are each connected to ${THIS_COMPUTER.toLowerCase()}, not to one another. Move the group to ${THIS_COMPUTER.toLowerCase()}, or pick Agents from ${this.nameOf(home)} or ${THIS_COMPUTER.toLowerCase()}.`, 0)
-      await this.#need(bot)
+      sources.set(bot, await this.#need(bot))
     }
     if (this.#anyUnlinked(bots, home)) await this.sync()
     for (const bot of [home, ...bots]) {
       const state = this.#states.get(bot)
-      if (state !== undefined && state.link !== "linked") throw new AgentApiError("unavailable", `${this.nameOf(bot)} is not linked to your other machines yet${state.reason === undefined ? "" : `: ${state.reason}`}`, 0)
+      if (state?.link !== "linked") throw new AgentApiError("unavailable", `${this.nameOf(bot)} is not linked to your other machines yet${state?.reason === undefined ? "" : `: ${state.reason}`}`, 0)
     }
     // 1. each member engine vouches for its Agent.
     const attestations: AgentAttestation[] = []
     for (const member of members) {
-      try { attestations.push(await this.#withBackend(member.bot, (backend) => backend.attestGroupAgent(member.agent))) } catch (error) {
+      const source = sources.get(member.bot)!
+      let proof: AgentAttestation
+      try { proof = await this.#withBackend(member.bot, (backend) => backend.attestGroupAgent(member.agent)) } catch (error) {
         throw new AgentApiError(codeOf(error) ?? "unavailable", `${this.nameOf(member.bot)} would not vouch for the Agent: ${reasonOf(error)}`, 0)
       }
+      if (proof.body.engineId !== source.engineId || proof.publicKey !== source.publicKey ||
+          proof.body.ownerAccountId !== source.accountId || proof.body.ownerAccountId !== member.agent.ownerAccountId ||
+          proof.body.agentId !== member.agent.agentId || proof.body.kind !== member.expectedKind) {
+        throw new AgentApiError("not_granted", `${this.nameOf(member.bot)} returned a proof for a different Agent or owner. Refresh the Agent list and try again.`, 0)
+      }
+      attestations.push(proof)
     }
+    return (groupId) => this.#addMembers(home, groupId, members, attestations)
+  }
+
+  async #addMembers(home: string, groupId: string, members: readonly RemoteMember[], attestations: AgentAttestation[]): Promise<GroupView> {
     // 2. the home adds them (the member joins at once; each engine without a token gets one, returned once).
     let added: { group: GroupView; links?: GroupLinkGrant[] }
     try { added = await this.#withBackend(home, (backend) => backend.addRemoteGroupAgents(groupId, attestations)) } catch (error) {
@@ -277,7 +297,7 @@ export class GroupLinks {
     for (const grant of added.links ?? []) {
       const bot = this.botOfEngine(grant.engineId)
       const mine = members.filter((member) => bot !== undefined && member.bot === bot)
-      if (bot === undefined) { problems.push("One of the machines is not one Flybots runs, so its link could not be put."); continue }
+      if (bot === undefined || mine.length === 0) { problems.push("The home returned a link for a machine outside this request. Check the group in Members."); continue }
       const problem = await this.#deliver(home, bot, groupId, grant)
       if (problem === null) continue
       // The member can never connect: take it out again rather than leave it there.
