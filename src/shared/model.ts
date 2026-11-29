@@ -64,6 +64,7 @@ export interface ServerPeerPairView {
 
 export interface PeerConnectionsView {
   serverPairs: ServerPeerPairView[]
+  qca: Array<{ botId: string; label: string; serverId: string | null; ready: boolean; reason?: string }>
 }
 
 /** A server's engine, as `AppStatus` tells it for the one on this machine. */
@@ -159,6 +160,7 @@ export interface HostEnvironmentView {
 }
 
 export interface BotView {
+  qcaGroupOnly?: true
   id: string
   kind: "voxloom" | "a2a"
   name: string

@@ -148,7 +148,7 @@ macOS (arm64, macOS 15+): `package:macos` runs electron-builder for the `.app`, 
 ## Bots on another machine
 
 When the machine you sit at (a login server with a display) is not the machine with your code, add the other one on the
-**Bots** page under *Run bots on another machine*: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
+**Local agents → Network** page under *Remote SSH servers*: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
 an alias from `~/.ssh/config`) and confirm it in the system dialog. It appears in the left panel next to the bots on this
 machine; its **+** creates a bot that works in that machine's files, with your rights there.
 
@@ -159,9 +159,19 @@ Each server keeps its own bots and its own models, so a model is added once per 
 stay on the server and return when it is added again. Running Flybots from source, set `FLYBOTS_REMOTE_VOXLOOM_BIN` to the
 path of a `voxloom` already on the server.
 
+### Ask another Agent for help
+
+- **Two Agents on one server.** In Local agents, open the first Agent’s chat and ask it to delegate a task to the second Agent by name. Expand **Show steps** to see the child task and its result.
+- **Agents on two SSH servers.** Open **Local agents → Network → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
+- **A shared conversation.** Create a group, choose the remote Agents or connected Qoder Bots, then mention a member by its group handle. A group hosted on this computer can have only remote Agents. Members and replies stay visible in the group history.
+
 ## Qoder Cloud Agents
 
 In **Import Agent… → Qoder Cloud Agent**, select an A2A-enabled Forward template and its runtime identity. To generate a new agent, choose **Create a new cloud agent…**, enter a name, select its Qoder environment and click **Create and connect**. The new template uses Qoder's `auto` model. Flybots opens the resulting agent as a standalone bot. Removing that bot disconnects Flybots and leaves the cloud template available for reuse.
+
+To use an existing Qoder Bot in Flybots groups, open **Local agents → Import Agent… → Qoder Cloud Agent**, select **连接已有助手**, and choose the same region, template and runtime identity as the Bot. Check **启用 Flybots 群聊与助手协作**, then choose **连接助手**. Flybots verifies the template and Agent Card, reusing the saved connection for that identity. The confirmation says whether the Bot supports group text replies or also has the private collaboration tools. Add a group-capable Bot in the room’s members panel and mention it with **@**.
+
+For a private request to another Agent, the template must provide the compatible custom tools `flybots_agent_call` and `flybots_ask_caller`. A newly created template with collaboration enabled includes both. For an existing group-only template, expand **查看需要在 Qoder 添加的工具** in the connection receipt, add the two displayed definitions to the template’s existing tools in Qoder, and reconnect the same identity with collaboration enabled. To delegate to Agents on one of your SSH servers, open **Network**, select that Bot’s **Private collaboration machine**, and review the native confirmation. Wait for **Ready for two-way delegation** before requesting help from an Agent on that server.
 
 In a local VoxLoom chat with management enabled, type **帮我连 Qoder，建一个项目助手**. Flybots fills in the name and opens setup. Choose the account region. On first use, open the Qoder token page and enter your PAT in the separate secure window. Confirm the runtime identity and environment to create the assistant. Flybots opens its chat and sends a verification message. Repeat with another name to add another assistant using the saved credential for that region. Existing installations can also use `VOXLOOM_QCA_PAT` from the login environment. For a China account, set `VOXLOOM_QCA_ENDPOINT=https://api.qoder.com.cn/api/v1/cloud` there as well. Restart Flybots after changing these variables. The account needs access to the template, environment and runtime identity. The main process saves the connection credential using the OS keyring. Existing Managed-mode agents and Forward templates have separate catalogs. [Qoder Forward template API](https://docs.qoder.com/cloud-agents/api/forward/templates/create) · [Qoder A2A integration](https://docs.qoder.com/cloud-agents/a2a-integration)
 

@@ -18,6 +18,7 @@ import type { A2aTransferService } from "./a2a-transfer.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import type { Runs } from "./runs.ts"
 import { MAX_SERVERS, SSH_A2A_PORT, type ServerRecord, type SettingsStore } from "./settings.ts"
+import { forgetQcaPeerHost } from "./qca-peer-access.ts"
 import { ServerPeerPairs } from "./server-peer-pairs.ts"
 import { syncSshAgentCards } from "./ssh-agent-cards.ts"
 import { SidecarManager, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
@@ -66,7 +67,7 @@ export class ServersService {
         return {
           record: entry.record,
           owner: entry.sidecar.view.state === "running" ? entry.keys.current()?.account.accountId : undefined,
-          forwarding: entry.sidecar.collaborationReady,
+          forwarding: !this.isRemoving(id) && entry.sidecar.collaborationReady,
           open: (port, signal) => entry.sidecar.openPeerForward(port, signal),
         }
       },
@@ -109,6 +110,7 @@ export class ServersService {
   }
 
   has(botId: string): boolean { return this.#entries.has(botId) }
+  isRemoving(botId: string): boolean { return this.#removing.has(botId) }
   /** The engine behind a bot on a server (its sidecar manager and key holder), or undefined for every other bot. */
   engine(botId: string): { sidecar: SidecarManager; keys: KeyHolder } | undefined { return this.#entries.get(botId) }
 
@@ -133,7 +135,7 @@ export class ServersService {
     if (!(await desktop.confirmServer(host))) throw new AgentApiError("not_granted", "The server was not confirmed, so it was not added.", 0)
     const current = store.read().servers
     const currentServer = current.find(server => server.host === host)
-    if (currentServer?.id !== existing?.id || currentServer?.collaborationPort !== undefined || (existing === undefined && current.length >= MAX_SERVERS)) {
+    if (currentServer?.id !== existing?.id || (currentServer && this.isRemoving(currentServer.id)) || currentServer?.collaborationPort !== undefined || (existing === undefined && current.length >= MAX_SERVERS)) {
       throw new AgentApiError("invalid_request", "The server list changed. Review it and try again.", 0)
     }
     const collaborationPort = Array.from({ length: MAX_SERVERS }, (_, index) => SSH_A2A_PORT + index)
@@ -144,7 +146,7 @@ export class ServersService {
       const old = this.#entries.get(record.id)
       this.#deps.runs.stopBot(record.id)
       await old?.sidecar.stop()
-      if (!store.read().servers.some(server => server.id === record.id)) throw new AgentApiError("not_found", "The server was removed.", 404)
+      if (this.isRemoving(record.id) || !store.read().servers.some(server => server.id === record.id)) throw new AgentApiError("not_found", "The server was removed.", 404)
       this.#deps.registry.remove(record.id)
       old?.keys.clear()
     }
@@ -157,34 +159,36 @@ export class ServersService {
   async remove(botId: string): Promise<void> {
     const { store, registry, runs } = this.#deps
     const entry = this.#entries.get(botId)
-    if (entry === undefined || this.#removing.has(botId)) throw new AgentApiError("not_found", "No such server.", 404)
+    if (entry === undefined) throw new AgentApiError("not_found", "No such server.", 404)
+    if (this.isRemoving(botId)) throw new AgentApiError("conflict", "This server is being removed. Wait for removal to finish, then refresh Network.", 0)
     this.#removing.add(botId)
     try {
       this.#deps.onRemovingPeerHost?.(botId)
       await this.#peers.remove(botId)
+      await this.#syncs.get(entry)
+      if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
+      // Its Agents leave groups while the server's engine, account and registry entry are still available to cleanup.
+      await this.#deps.groupLinks?.removing(botId).catch(() => undefined)
+      await this.#purge(botId)
+      store.update(raw => {
+        const current = store.read()
+        if (Array.isArray(raw.servers)) raw.servers = raw.servers.filter(record => record?.id !== botId)
+        forgetQcaPeerHost(raw, botId)
+        const quick = current.quickAsk
+        const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))
+        raw.quickAsk = { selection: quick.selection?.botId === botId ? null : quick.selection, conversations }
+        raw.agentIcons = Object.fromEntries(Object.entries(current.agentIcons).filter(([key]) => !key.startsWith(`${botId}|`)))
+      })
       this.#entries.delete(botId)
+      registry.remove(botId)
+      runs.stopBot(botId)
+      await entry.sidecar.stop()
+      entry.keys.clear()
+      this.#deps.groupLinks?.removed()
     } finally {
       this.#removing.delete(botId)
+      this.#deps.onChange()
     }
-    await this.#syncs.get(entry)
-    if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
-    // Its Agents leave the groups homed elsewhere and its group links go (best effort: an engine that is offline is cleaned when it is added again).
-    await this.#deps.groupLinks?.removing(botId).catch(() => undefined)
-    await this.#purge(botId)
-    registry.remove(botId)
-    runs.stopBot(botId)
-    store.update((raw) => {
-      const current = store.read()
-      raw.servers = current.servers.filter((record) => record.id !== botId)
-      const quick = current.quickAsk
-      const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))
-      raw.quickAsk = { selection: quick.selection?.botId === botId ? null : quick.selection, conversations }
-      raw.agentIcons = Object.fromEntries(Object.entries(current.agentIcons).filter(([key]) => !key.startsWith(`${botId}|`)))
-    })
-    await entry.sidecar.stop()
-    entry.keys.clear()
-    this.#deps.groupLinks?.removed()
-    this.#deps.onChange()
   }
 
   /**
@@ -228,7 +232,7 @@ export class ServersService {
   }
 
   #scheduleSync(entry: Entry): void {
-    if (this.#timer === undefined || this.#entries.get(entry.record.id) !== entry || this.#syncs.has(entry)) return
+    if (this.#timer === undefined || this.isRemoving(entry.record.id) || this.#entries.get(entry.record.id) !== entry || this.#syncs.has(entry)) return
     const pending = this.#sync(entry).then(() => {
       if (entry.collaborationProblem === undefined) return
       delete entry.collaborationProblem

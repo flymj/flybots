@@ -449,7 +449,7 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
                 {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
                 {shown !== null && <p className={`note ${shown.tone === "bad" ? "warn" : ""}`} role="status">{shown.text}</p>}
                 {bot.collabGrant === true && (
-                  <p className="note" role="status">Collaboration authorized: QCA ↔ VoxLoom, all connections and local assistants, both directions, across restarts, without per-message confirmation. <button onClick={() => void revokeCollab(bot.id)}>Revoke authorization</button></p>
+                  <p className="note" role="status">All Qoder connections may exchange requests with Agents on this computer across restarts without per-message confirmation. <button onClick={() => void revokeCollab(bot.id)}>Revoke desktop authorization</button></p>
                 )}
                 {bot.removable && (
                   <div className="choices">

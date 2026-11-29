@@ -1,3 +1,4 @@
+import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
@@ -105,6 +106,7 @@ export interface HandlerDeps {
   bots: BotsService
   /** Absent in tests that have no servers. */
   servers?: ServersService
+  qcaPeerAccess?: QcaPeerAccess
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
   /** What Agents keep from groups: pins excepted, which are the group's (absent in tests that have none). */
@@ -620,11 +622,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return buildStatus(deps)
     }),
     [CHANNELS.peersList]: handler(CHANNELS.peersList, async () => ({
-      serverPairs: deps.servers?.peerPairs() ?? [],
+      serverPairs: deps.servers?.peerPairs() ?? [], qca: deps.qcaPeerAccess?.list() ?? [],
     })),
     [CHANNELS.peersSetPair]: handler(CHANNELS.peersSetPair, async ({ firstBotId, secondBotId, enabled }) => {
       if (!deps.servers) throw new AgentApiError("unavailable", "Open Network in Flybots to manage SSH servers.", 0)
       await deps.servers.setPeerPair(firstBotId, secondBotId, enabled)
+      return null
+    }),
+    [CHANNELS.peersSetQcaHost]: handler(CHANNELS.peersSetQcaHost, async ({ botId, serverId }) => {
+      if (!deps.qcaPeerAccess) throw new AgentApiError("unavailable", "Open Network in Flybots to manage Qoder collaboration.", 0)
+      await deps.qcaPeerAccess.select(botId, serverId)
       return null
     }),
     [CHANNELS.serversAdd]: handler(CHANNELS.serversAdd, async (input) => {
@@ -636,7 +643,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return deps.imeAssets.read(name)
     }),
     [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => deps.bots.add(input)),
-    [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { if (deps.servers?.has(botId) === true) await deps.servers.remove(botId); else deps.bots.remove(botId); return null }),
+    [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => {
+      if (deps.servers?.has(botId)) await deps.servers.remove(botId)
+      else { deps.bots.remove(botId); deps.qcaPeerAccess?.removedBot(botId) }
+      return null
+    }),
     [CHANNELS.botsRevokeCollab]: handler(CHANNELS.botsRevokeCollab, async ({ botId }) => { deps.bots.revokeCollab(botId); return null }),
     [CHANNELS.botsTest]: handler(CHANNELS.botsTest, (target) => deps.bots.test(target)),
     [CHANNELS.agentExchanges]: handler(CHANNELS.agentExchanges, async ({ botId = LOCAL_VOXLOOM_ID, ...ref }) => {

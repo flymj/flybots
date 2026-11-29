@@ -19,12 +19,13 @@ export function PeerConnections({ bots }: { bots: readonly BotView[] }) {
       if (generation.current === id) setReadError("Could not read collaboration connections. Refresh to try again.")
     }
   }, [])
+  const servers = bots.filter(bot => bot.server !== undefined)
   const catalogKey = bots.map(bot => bot.id).join("|")
   useEffect(() => {
     void reload()
     return () => { generation.current++ }
   }, [reload, catalogKey])
-  const monitoring = view?.serverPairs.some(pair => pair.enabled)
+  const monitoring = view?.serverPairs.some(pair => pair.enabled) || view?.qca.some(row => row.serverId !== null)
   useEffect(() => {
     if (!monitoring) return
     const timer = setInterval(() => { if (!document.hidden) void reload() }, 5000)
@@ -52,7 +53,7 @@ export function PeerConnections({ bots }: { bots: readonly BotView[] }) {
     if (!bot) return "Unavailable connection"
     return bot.server && bot.name !== bot.server ? `${bot.name} (${bot.server})` : bot.name
   }
-  if (!readError && !view?.serverPairs.length) return null
+  if (!readError && !(view?.serverPairs.length || view?.qca.length)) return null
   return <section className="card form" aria-label="Agent collaboration">
     <h3 className="card-title">Agent collaboration</h3>
     {readError && <p className="note warn" role="alert">{readError}</p>}
@@ -67,6 +68,20 @@ export function PeerConnections({ bots }: { bots: readonly BotView[] }) {
           onClick={() => void change(() => window.flybots.setServerPeerPair({ firstBotId: pair.firstBotId, secondBotId: pair.secondBotId, enabled: !pair.enabled }))}>
           {pair.enabled ? "Disconnect" : "Connect servers…"}
         </button>
+      </div>
+    })}
+    {view?.qca.map(row => {
+      const label = row.label
+      const selectHost = (id: string | null) => change(() => window.flybots.setQcaPeerHost({ botId: row.botId, serverId: id }))
+      return <div className="field" key={row.botId}>
+        <label>{label} · Private collaboration machine
+          <select value={row.serverId ?? ""} disabled={busy} onChange={e => void selectHost(e.target.value || null)}>
+            <option value="">This computer</option>
+            {servers.map(server => <option key={server.id} value={server.id}>{name(server.id)}</option>)}
+          </select>
+        </label>
+        {row.serverId !== null && <span role="status">{row.ready ? "Ready for two-way delegation" : row.reason ?? "Waiting for the server to register this Qoder connection."}</span>}
+        {row.serverId !== null && !row.ready && <button type="button" disabled={busy} onClick={() => void selectHost(row.serverId)}>Review connection…</button>}
       </div>
     })}
     <div><button type="button" className="quiet" onClick={() => void reload()}>Refresh connections</button></div>

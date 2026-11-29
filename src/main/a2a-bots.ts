@@ -125,7 +125,8 @@ export class A2aBot implements Bot {
   readonly pin: string | undefined
   readonly #deps: A2aBotDeps
   readonly #record: BotRecord
-  #backend: Promise<AgentBackend> | null = null
+  #ordinary: Promise<AgentBackend> | null = null
+  #managed: AgentBackend | null = null
   #described: { at: number; view: BotView } | null = null
 
   constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.pin = record.pin; this.#deps = deps; this.#record = record }
@@ -133,15 +134,34 @@ export class A2aBot implements Bot {
   get host(): string { return new URL(this.agentUrl).host }
 
   async backend(): Promise<AgentBackend> {
-    if (this.#backend !== null) return this.#backend
+    const ordinary = await this.#ordinaryBackend()
+    if (!this.#record.managedQca || this.#record.qcaGroupOnly || !this.#deps.manageQca) return ordinary
+    this.#managed ??= this.#deps.manageQca(this.#record, ordinary)
+    return this.#managed
+  }
+
+  // Preserve the A2A session/context cache when an existing connection opts into collaboration.
+  updateQca(record: BotRecord, credentialAdded: boolean): void {
+    Object.assign(this.#record, record)
+    if (!record.qcaGroupOnly) delete this.#record.qcaGroupOnly
+    this.#described = null
+    if (credentialAdded) this.#ordinary = null
+  }
+
+  async #ordinaryBackend(): Promise<AgentBackend> {
+    if (this.#ordinary !== null) return this.#ordinary
     let key: string | undefined
     try { key = this.#deps.keys.get(this.id) } catch (error) {
       if (isKeyStoreError(error)) throw new AgentApiError("unauthorized", error.message, 401)
       throw error
     }
     const fetchImpl = guardedFetch(this.pin === undefined ? (this.#deps.fetch ?? fetch) : pinnedFetch(this.pin), { origin: new URL(this.agentUrl).origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
-    this.#backend = connectBackend(this.#deps.createBackend ?? createA2aBackend, this.agentUrl, key, fetchImpl).then(backend => this.#record.managedQca && this.#deps.manageQca ? this.#deps.manageQca(this.#record, backend) : backend).catch(error => { this.#backend = null; throw error })
-    return this.#backend
+    const pending = connectBackend(this.#deps.createBackend ?? createA2aBackend, this.agentUrl, key, fetchImpl)
+    this.#ordinary = pending
+    try { return await pending } catch (error) {
+      if (this.#ordinary === pending) this.#ordinary = null
+      throw error
+    }
   }
 
   /** A key of a bot is fixed by the user; there is nothing to refresh. */
@@ -150,6 +170,7 @@ export class A2aBot implements Bot {
   /** What is known without asking the bot: capabilities stay null until `describe()` has read its card. */
   summary(): BotView {
     return { id: this.id, kind: this.kind, name: this.name, capabilities: null, removable: true, hasKey: this.#deps.keys.has(this.id), host: this.host,
+      ...(this.#record.qcaGroupOnly ? { qcaGroupOnly: true } : {}),
       ...(this.#record.managedQca && this.#deps.grants?.has() === true ? { collabGrant: true } : {}) }
   }
 
@@ -261,21 +282,70 @@ export class BotsService {
     this.#deps.bot.grants?.revoke()
   }
 
-  add(input: { name: string; agentUrl: string; key?: string; pin?: string; managedQca?: true }): BotView {
+  /** Reconnect the same Forward region/template/identity in place, even when its public name changed. */
+  async connectQca(input: { name: string; agentUrl: string; key: string; enroll: boolean; privateTools: boolean }): Promise<BotView> {
+    const { store, keys, registry } = this.#deps
+    if (!isQcaCard(new URL(input.agentUrl))) throw new AgentApiError("invalid_request", "Choose an official Qoder template and runtime identity.", 0)
+    const find = () => store.read().bots.find(bot => bot.agentUrl === input.agentUrl)
+    const before = find()
+    const savedKey = before !== undefined && keys.has(before.id)
+    const checked = await this.test(savedKey ? { botId: before.id } : { agentUrl: input.agentUrl, key: input.key })
+    if (!checked.ok) throw new AgentApiError("invalid_request", `The template exists in Qoder. Check access to this template and identity and reconnect. ${checked.message}`, 0)
+    const existing = find()
+    if (existing?.id !== before?.id) {
+      // Another connection may have finished its card check first. Verify that record's credential before adopting it.
+      if (before === undefined && existing !== undefined) return this.connectQca(input)
+      throw new AgentApiError("conflict", "This connection changed during setup. Refresh the list and reconnect.", 0)
+    }
+    if (existing?.managedQca && !existing.qcaGroupOnly && !input.privateTools) {
+      throw new AgentApiError("conflict", "This template no longer advertises its private collaboration tools. Restore flybots_agent_call and flybots_ask_caller in Qoder and reconnect to keep using this connection and its history. For group-only access, finish any active turns, remove this Bot in Network, then reconnect it. The replacement opens a new local thread.", 0)
+    }
+    const enrolled = input.enroll || existing?.managedQca === true
+    // Refreshing an enrolled group-only connection never expands its scope without another opt-in.
+    const groupOnly = enrolled && (!input.privateTools || (existing?.qcaGroupOnly === true && !input.enroll))
+    if (!existing) {
+      return this.add({ name: input.name, agentUrl: input.agentUrl, key: input.key, ...(enrolled ? { managedQca: true } : {}), ...(groupOnly ? { qcaGroupOnly: true } : {}) })
+    }
+    const bot = registry.get(existing.id)
+    if (!(bot instanceof A2aBot)) throw new AgentApiError("conflict", "The saved Qoder connection changed. Reopen Flybots and reconnect.", 0)
+    const changed = (existing.managedQca === true) !== enrolled || (existing.qcaGroupOnly === true) !== groupOnly
+    if (!changed && savedKey) return bot.summary()
+    const record = { ...existing }
+    if (enrolled) record.managedQca = true
+    if (groupOnly) record.qcaGroupOnly = true
+    else delete record.qcaGroupOnly
+    if (enrolled && !groupOnly && (!existing.managedQca || existing.qcaGroupOnly)) record.qcaHasOrdinaryHistory = true
+    if (!savedKey) keys.set(existing.id, input.key)
+    try {
+      if (changed) store.update(raw => {
+        // Patch only these verified flags. Other fields, including fields a newer build added, belong to their owners.
+        for (const item of Array.isArray(raw.bots) ? raw.bots : []) if (item?.id === existing.id) {
+          if (record.managedQca) item.managedQca = true
+          if (record.qcaGroupOnly) item.qcaGroupOnly = true
+          else delete item.qcaGroupOnly
+          if (record.qcaHasOrdinaryHistory) item.qcaHasOrdinaryHistory = true
+        }
+      })
+    } catch (error) { if (!savedKey) keys.remove(existing.id); throw error }
+    bot.updateQca(record, !savedKey)
+    return bot.summary()
+  }
+
+  add(input: { name: string; agentUrl: string; key?: string; pin?: string; managedQca?: true; qcaGroupOnly?: true }): BotView {
     const { store, keys, registry } = this.#deps
     const settings = store.read()
     if (settings.bots.length >= MAX_BOTS) throw new AgentApiError("invalid_request", `At most ${MAX_BOTS} bots can be added. Remove one first.`, 0)
     const existing = settings.bots.find((bot) => bot.agentUrl === input.agentUrl)
     if (existing !== undefined) throw new AgentApiError("invalid_request", `This address is already added as "${existing.name}".`, 0)
     if (input.key !== undefined && !keys.available()) throw new AgentApiError("key_storage_unavailable", KEY_STORAGE_UNAVAILABLE, 0)
-    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.managedQca ? { managedQca: true } : {}), ...(input.pin === undefined ? {} : { pin: input.pin }) }
+    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.managedQca ? { managedQca: true } : {}), ...(input.qcaGroupOnly ? { qcaGroupOnly: true } : {}), ...(input.pin === undefined ? {} : { pin: input.pin }) }
     if (input.key !== undefined) {
       try { keys.set(record.id, input.key) } catch (error) {
         if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)
         throw error
       }
     }
-    try { store.update((raw) => { raw.bots = [...settings.bots, record] }) } catch (error) { keys.remove(record.id); throw error }
+    try { store.update((raw) => { raw.bots = [...(Array.isArray(raw.bots) ? raw.bots : []), record] }) } catch (error) { keys.remove(record.id); throw error }
     const bot = new A2aBot(record, this.#deps.bot)
     registry.add(bot)
     return bot.summary()
@@ -291,7 +361,8 @@ export class BotsService {
     keys.remove(botId)
     store.update((raw) => {
       const current = store.read()
-      raw.bots = current.bots.filter((record) => record.id !== botId)
+      if (Array.isArray(raw.bots)) raw.bots = raw.bots.filter(record => record?.id !== botId)
+      if (Array.isArray(raw.qcaPeerGrants)) raw.qcaPeerGrants = raw.qcaPeerGrants.filter(grant => grant?.botId !== botId)
       const quick = current.quickAsk
       const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))
       raw.quickAsk = { selection: quick.selection?.botId === botId ? null : quick.selection, conversations }

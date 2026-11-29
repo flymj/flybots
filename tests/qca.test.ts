@@ -96,6 +96,7 @@ test("new Qoder assistants publish the confirmed purpose and example on their A2
       inputs.push(JSON.parse(String(init.body)))
       return Response.json({ id: "tmpl_created", name: "项目助手" })
     }
+    if (route === "tmpl_created") return Response.json({ id: route, name: "项目助手", a2a: { enabled: true } })
     const row = route === "identities" ? { id: "idn_selected", name: "Test identity" }
       : route === "environments" ? { id: "env_selected", name: "Test environment" } : null
     return Response.json({ data: row ? [row] : [] })
@@ -106,8 +107,7 @@ test("new Qoder assistants publish the confirmed purpose and example on their A2
       purpose: "从提交的周报中识别风险", example: "这份周报里有哪些风险？",
     }, {
       keyStorageAvailable: () => true,
-      test: async () => ({ ok: true, name: "项目助手", description: "", streaming: false, keyVerified: true }),
-      add: input => ({ id: "created", kind: "a2a", name: input.name, capabilities: null, removable: true, hasKey: true }),
+      connectQca: async input => ({ id: "created", kind: "a2a", name: input.name, capabilities: null, removable: true, hasKey: true }),
     })
     expect(value.name).toBe("项目助手")
     expect(inputs).toEqual([{
@@ -120,4 +120,55 @@ test("new Qoder assistants publish the confirmed purpose and example on their A2
   } finally {
     remote.mockRestore()
   }
+})
+
+test("adopting an existing template checks its detail and custom-tool contracts without writing the template", async () => {
+  const id = "tmpl_selected"
+  const identity = "idn_selected"
+  const envId = "env_selected"
+  let detail: Record<string, unknown> = {}
+  let postedTools: unknown
+  let writes = 0
+  const remote = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (...[url, init]: Parameters<typeof fetch>) => {
+    const resource = new URL(String(url)).pathname.split("/").at(-1)
+    if (init?.method === "POST") {
+      writes++
+      postedTools = JSON.parse(String(init.body)).tools
+      detail = { id, name: "Original", a2a: { enabled: true }, tools: postedTools }
+      return Response.json({ id, name: "Original" })
+    }
+    if (resource === id) return Response.json(detail)
+    const row = resource === "templates" ? { id, name: "Catalog label", a2a: { enabled: true } }
+      : { id: resource === "identities" ? identity : envId, name: "Runtime" }
+    return Response.json({ data: [row] })
+  }, { preconnect: () => undefined }))
+  const api = qcaProfile({ VOXLOOM_QCA_PAT: "test" }, undefined, []).current()
+  const checks: Array<{ name: string; agentUrl: string; enroll: boolean; privateTools: boolean }> = []
+  const bots = {
+    keyStorageAvailable: () => true,
+    connectQca: async (input: { name: string; agentUrl: string; enroll: boolean; privateTools: boolean }) => {
+      checks.push(input)
+      return { id: "saved", kind: "a2a" as const, name: input.name, capabilities: null, removable: true, hasKey: true }
+    },
+  }
+  try {
+    await api.setup({ name: "Original", identity, environment: envId, submission: "create-once", managedQca: true }, bots)
+    expect(checks.at(-1)?.privateTools).toBe(true)
+    const connect = () => api.setup({ template: id, identity, managedQca: true }, bots)
+    await connect()
+    expect(checks.at(-1)).toMatchObject({ name: "Original", enroll: true, privateTools: true, agentUrl: `https://api.qoder.com/api/v1/forward/templates/${id}/a2a/agent-card.json?identity_id=${identity}` })
+    for (const tools of [undefined, [], [{ type: "custom", name: "flybots_agent_call" }], (postedTools as Array<{ type: string; name?: string }>).filter(tool => tool.name !== "flybots_ask_caller")]) {
+      detail.tools = tools
+      await connect()
+      expect(checks.at(-1)?.privateTools).toBe(false)
+    }
+    const before = checks.length
+    detail.id = "tmpl_other"
+    await expect(connect()).rejects.toThrow("different template")
+    detail.id = id
+    detail.a2a = { enabled: false }
+    await expect(connect()).rejects.toThrow("active A2A card")
+    expect(checks).toHaveLength(before)
+    expect(writes).toBe(1)
+  } finally { remote.mockRestore() }
 })

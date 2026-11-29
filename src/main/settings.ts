@@ -12,9 +12,10 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/networ
 import type { A2aSharingSettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
 
 /** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
-export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string; managedQca?: true }
+export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string; managedQca?: true; qcaGroupOnly?: true; qcaHasOrdinaryHistory?: true; qcaLocalEpoch?: string }
 
 /** A server the user added: bots created there run there (src/main/servers.ts). `host` is an ssh destination. */
+import type { QcaPeerGrant } from "./qca-peers.ts"
 import type { SshAgentCard } from "./ssh-agent-cards.ts"
 
 export const SSH_A2A_PORT = 47824
@@ -74,6 +75,7 @@ export interface Settings {
   /** The icon picked for an Agent, by `botId|agentRef`. This app's own decoration: safe to lose (the default icon shows). */
   agentIcons: Record<string, string>
   /** Standing QCA <-> VoxLoom collaboration authorization (granted-at ms): one confirmation covers every managed Qoder connection and every local assistant, both directions, across restarts, until revoked. */
+  qcaPeerGrants?: QcaPeerGrant[]
   collabGrantAt?: number
   /** Proxy preference for VoxLoom (`system` inherits launch/shell env, `direct` strips proxy vars, `manual` sets them). */
   proxy?: ProxySettings
@@ -111,7 +113,13 @@ function parseBots(value: unknown): BotRecord[] {
     const checked = checkAgentUrl(item.agentUrl)
     if (!checked.ok || out.some((bot) => bot.id === item.id || bot.agentUrl === checked.url)) continue // a doctored entry is dropped, not repaired
     if (item.pin !== undefined && (typeof item.pin !== "string" || !/^[a-f0-9]{64}$/u.test(item.pin) || !checked.url.startsWith("https:"))) continue
-    out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url, ...(item.managedQca === true && isQcaCard(new URL(checked.url)) ? { managedQca: true } : {}), ...(item.pin === undefined ? {} : { pin: item.pin }) })
+    const managed = item.managedQca === true && isQcaCard(new URL(checked.url))
+    out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url,
+      ...(managed ? { managedQca: true } : {}),
+      ...(managed && item.qcaHasOrdinaryHistory === true ? { qcaHasOrdinaryHistory: true } : {}),
+      ...(managed && item.qcaGroupOnly === true ? { qcaGroupOnly: true } : {}),
+      ...(managed && typeof item.qcaLocalEpoch === "string" && OPAQUE_ID.test(item.qcaLocalEpoch) ? { qcaLocalEpoch: item.qcaLocalEpoch } : {}),
+      ...(item.pin === undefined ? {} : { pin: item.pin }) })
     if (out.length >= MAX_BOTS) break
   }
   return out
@@ -260,6 +268,20 @@ export function parseSettings(text: string | null): Settings {
   }
   const servers = parseServers(record.servers)
   const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
+  if (Array.isArray(record.qcaPeerGrants)) {
+    const grants: QcaPeerGrant[] = []
+    for (const row of record.qcaPeerGrants) {
+      if (!isRecord(row)) continue
+      const { botId, serverId, ownerAccountId, engineId, grantId } = row
+      if (typeof botId !== "string" || !out.bots.some(bot => bot.id === botId && bot.managedQca && !bot.qcaGroupOnly)
+        || typeof serverId !== "string" || !out.servers.some(server => server.id === serverId)
+        || typeof ownerAccountId !== "string" || !OPAQUE_ID.test(ownerAccountId)
+        || typeof engineId !== "string" || !OPAQUE_ID.test(engineId)
+        || typeof grantId !== "string" || !OPAQUE_ID.test(grantId) || grants.some(grant => grant.botId === botId)) continue
+      grants.push({ botId, serverId, ownerAccountId, engineId, grantId })
+    }
+    if (grants.length) out.qcaPeerGrants = grants
+  }
   const collabGrantAt = parseCollabGrant(record.collabGrantAt)
   if (collabGrantAt !== undefined) out.collabGrantAt = collabGrantAt
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()

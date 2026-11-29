@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from "node:util"
 import { AgentApiError, openForwardSession, resumeForwardSession } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { QcaCatalog, QcaRegion, QcaSetup } from "../shared/ipc.ts"
-import { isQcaCard } from "../shared/agent-url.ts"
+import { QCA_COLLABORATION_TOOLS } from "../shared/qca-collaboration-tools.ts"
+import { isQcaCard, qcaCardIdentity } from "../shared/agent-url.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { BotRecord } from "./settings.ts"
 import type { BotsService } from "./a2a-bots.ts"
@@ -12,13 +14,38 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
+function schemaShape(value: unknown): unknown {
+  if (Array.isArray(value)) return value.every(item => typeof item === "string") ? [...value].sort() : value.map(schemaShape)
+  if (value === null || typeof value !== "object") return value
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !["description", "title", "$comment", "examples"].includes(key))
+    .map(([key, entry]) => [key, schemaShape(entry)]))
+}
+
+function hasCollaborationTools(tools: unknown): boolean {
+  if (!Array.isArray(tools)) return false
+  return QCA_COLLABORATION_TOOLS.every(tool => {
+    if (tool.type !== "custom") return true
+    const matches = tools.filter(actual => actual?.type === "custom" && actual.name === tool.name)
+    return matches.length === 1 && isDeepStrictEqual(schemaShape(matches[0].input_schema), schemaShape(tool.input_schema))
+  })
+}
+
+export function qcaOrigin(region: QcaRegion): string {
+  return region === "cn" ? "https://api.qoder.com.cn" : "https://api.qoder.com"
+}
+
+export function qcaCardAddress(origin: string, templateId: string, identityId: string): string {
+  return `${origin}/api/v1/forward/templates/${templateId}/a2a/agent-card.json?identity_id=${identityId}`
+}
+
 export function qcaProfile(env: Env, keys: BotKeyStore | undefined, bots: readonly BotRecord[], choice?: QcaRegion, options?: QcaApiOptions) {
   const endpoint = env.VOXLOOM_QCA_ENDPOINT?.trim().replace(/\/+$/u, "") || "https://api.qoder.com/api/v1/cloud"
   const match = /^(https:\/\/api\.qoder\.com(?:\.cn)?)(?:\/api\/v1\/(?:cloud|forward))?$/u.exec(endpoint)
   if (!match) throw invalid("Set VOXLOOM_QCA_ENDPOINT to the official Qoder global or China gateway for your token and restart Flybots.")
   const envRegion = match[1]!.endsWith(".cn") ? "cn" : "global"
   const region = choice ?? (!env.VOXLOOM_QCA_ENDPOINT && !env.VOXLOOM_QCA_PAT && keys?.has("qoder-account-cn") && !keys.has("qoder-account-global") ? "cn" : envRegion)
-  const origin = region === "cn" ? "https://api.qoder.com.cn" : "https://api.qoder.com"
+  const origin = qcaOrigin(region)
   const slot = "qoder-account-" + region
   const connection = (pat: string) => qcaApi(origin, pat, options)
   function current() {
@@ -129,7 +156,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     const [templates, identities, environments] = await Promise.all([list("templates"), list("identities"), list("environments")])
     return { templates, identities, environments }
   }
-  async function setup(input: QcaSetup, bots: Pick<BotsService, "keyStorageAvailable" | "test" | "add">) {
+  async function setup(input: QcaSetup, bots: Pick<BotsService, "keyStorageAvailable" | "connectQca">) {
     if (!bots.keyStorageAvailable()) throw invalid("Unlock the system keyring and try again so Flybots can save this connection.")
     const choices = await catalog()
     if (!choices.identities.some(row => row.id === input.identity)) throw invalid("The Qoder identity is unavailable. Reload and choose an enabled identity.")
@@ -141,22 +168,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
       if (!choices.environments.some(row => row.id === input.environment)) throw invalid("The Qoder environment is unavailable. Reload and choose an environment.")
       selected = await request("/templates", { submission: input.submission, body: {
         name: input.name, environment_id: input.environment, model: "auto",
-        ...(input.managedQca ? {
-          tools: [
-            { type: "agent_toolset_20260401" },
-            { type: "custom", name: "flybots_ask_caller",
-              description: "When acting on a delegated request from a Flybots assistant, ask the calling assistant a clarifying question. After receiving the reply, continue to a final answer.",
-              input_schema: { type: "object", required: ["question"], additionalProperties: false, properties: { question: { type: "string" } } },
-            },
-            { type: "custom", name: "flybots_agent_call",
-              description: "Discover and talk to assistants in the current Flybots work scope. Use list or find before calling. A call can ask for input. Use send_input to answer or ask a follow-up before finishing. Only available in a Flybots-managed session.",
-              input_schema: { type: "object", required: ["operation", "args"], additionalProperties: false, properties: {
-                operation: { type: "string", enum: ["list", "find", "describe", "call", "submit", "wait", "get", "send_input", "cancel"] },
-                args: { type: "object", description: "list: {}; find: {query}; describe: {target:{agent_id,owner_account_id}}; call/submit: {target:{agent_id,owner_account_id},message}; wait/get/cancel: {call_id}; send_input: {call_id,message}." },
-              } },
-            },
-          ],
-        } : {}),
+        ...(input.managedQca ? { tools: QCA_COLLABORATION_TOOLS } : {}),
         a2a: {
           enabled: true,
           ...(input.purpose ? {
@@ -166,18 +178,24 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
         },
       } })
     }
-    if (typeof selected.id !== "string" || !/^tmpl_[\w-]+$/u.test(selected.id) || typeof selected.name !== "string") throw invalid("Qoder did not return a template. Reload the list before retrying.")
-    const agentUrl = `${base}/templates/${selected.id}/a2a/agent-card.json?identity_id=${input.identity}`
-    const checked = await bots.test({ agentUrl, key })
-    if (!checked.ok) throw invalid(`The template exists in Qoder. Reconnect it after checking its access. ${checked.message}`)
-    return bots.add({ agentUrl, key, name: selected.name.slice(0, 80), ...("managedQca" in input && input.managedQca ? { managedQca: true } : {}) })
+    if (typeof selected.id !== "string" || !TEMPLATE_ID.test(selected.id) || !/^idn_[\w-]{1,128}$/u.test(input.identity)) throw invalid("Qoder did not return a valid template and identity. Reload the list before retrying.")
+    const template = await request("/templates/" + selected.id)
+    if (template.id !== selected.id) throw invalid("Qoder returned a different template. Refresh the catalog and choose the intended assistant.")
+    if (typeof template.name !== "string" || !template.name.trim() || (template.status !== undefined && template.status !== "active") || template.enabled === false || template.archived_at || (template.a2a as { enabled?: unknown } | null)?.enabled !== true) {
+      throw invalid("The selected Qoder template no longer has an active A2A card. Enable it in Qoder and refresh the list.")
+    }
+    return bots.connectQca({
+      name: template.name.trim().slice(0, 80), agentUrl: qcaCardAddress(origin, selected.id, input.identity), key,
+      enroll: input.managedQca === true, privateTools: hasCollaborationTools(template.tools),
+    })
   }
   // A2A context IDs are opaque. Bind callbacks only to a Forward session we
   // created for this identity and template, never to an account-wide event list.
   function sessionAddress(cardAddress: string) {
     const card = new URL(cardAddress)
-    if (!isQcaCard(card) || card.origin !== origin) throw invalid("Choose a Qoder assistant in the current region.")
-    return { identity: card.searchParams.get("identity_id")!, template: card.pathname.split("/")[5]! }
+    const identity = qcaCardIdentity(card)
+    if (!identity || card.origin !== origin) throw invalid("Choose a Qoder assistant in the current region.")
+    return { identity: identity.identityId, template: identity.templateId }
   }
   function openSession(cardAddress: string, submission: string) {
     const { identity, template } = sessionAddress(cardAddress)

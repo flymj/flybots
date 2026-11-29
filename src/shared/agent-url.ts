@@ -15,6 +15,13 @@ export function isQcaCard(url: URL): boolean {
     && /^\?identity_id=idn_[\w-]+$/u.test(url.search) && !url.hash && !url.username && !url.password
 }
 
+/** Public identifiers shared by template setup, the outbound queue and native consent. */
+export function qcaCardIdentity(card: URL) {
+  if (!isQcaCard(card)) return null
+  return { region: card.hostname === "api.qoder.com.cn" ? "cn" as const : "global" as const,
+    templateId: card.pathname.split("/")[5]!, identityId: card.searchParams.get("identity_id")! }
+}
+
 export type AgentUrlCheck = { ok: true; url: string; host: string } | { ok: false; message: string }
 
 const isLoopbackHost = (hostname: string): boolean => {

@@ -48,7 +48,7 @@ function qcaRegion(region: unknown): QcaRegionInput {
   throw new IpcValidationError("Choose the global or China Qoder region.")
 }
 export type QcaSetup = QcaRegionInput & { identity: string } & (
-  { template: string } | { name: string; environment: string; submission: string; purpose?: string; example?: string; managedQca?: true }
+  { template: string; managedQca?: true } | { name: string; environment: string; submission: string; purpose?: string; example?: string; managedQca?: true }
 )
 export const CONVERSATION_ID = /^[A-Za-z0-9._-]{1,64}$/u
 /** Bot, agent, run and approval ids: opaque server or registry strings, restricted to a safe alphabet. */
@@ -114,6 +114,7 @@ export const CHANNELS = {
   serversAdd: "flybots:servers.add",
   peersList: "flybots:peers.list",
   peersSetPair: "flybots:peers.setPair",
+  peersSetQcaHost: "flybots:peers.setQcaHost",
   botsTest: "flybots:bots.test",
   a2aPublish: "flybots:a2a.publish",
   a2aShareCopy: "flybots:a2a.shareCopy",
@@ -411,6 +412,7 @@ export interface Payloads {
   /** `host` is an ssh destination (shared/remote-host.ts); the main process asks the user to confirm it natively. */
   [CHANNELS.peersList]: undefined
   [CHANNELS.peersSetPair]: { firstBotId: string; secondBotId: string; enabled: boolean }
+  [CHANNELS.peersSetQcaHost]: { botId: string; serverId: string | null }
   [CHANNELS.serversAdd]: { host: string; name?: string }
   [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
   [CHANNELS.qcaCatalog]: QcaRegionInput | undefined
@@ -635,6 +637,7 @@ export interface Responses {
   [CHANNELS.botsRevokeCollab]: null
   [CHANNELS.peersList]: PeerConnectionsView
   [CHANNELS.peersSetPair]: null
+  [CHANNELS.peersSetQcaHost]: null
   [CHANNELS.serversAdd]: BotView
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
@@ -820,7 +823,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsActivity]: MAIN, [CHANNELS.agentExchanges]: MAIN,
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
-  [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN,
+  [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
@@ -1208,7 +1211,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.qcaCredential]: raw => qcaRegion(record(raw, "qca.credential", ["region"]).region),
   [CHANNELS.qcaSetup]: (raw) => {
     const existing = typeof raw === "object" && raw !== null && "template" in raw
-    const r = record(raw, "qca.setup", existing ? ["identity", "template", "region"] : ["identity", "name", "environment", "submission", "region", "purpose", "example", "managedQca"])
+    const r = record(raw, "qca.setup", existing ? ["identity", "template", "region", "managedQca"] : ["identity", "name", "environment", "submission", "region", "purpose", "example", "managedQca"])
     const id = (field: string, prefix: string) => {
       const value = opaque(r[field], field)
       if (!value.startsWith(prefix) || !/^[A-Za-z0-9_-]+$/u.test(value)) throw new IpcValidationError(`Invalid Qoder ${field}.`)
@@ -1220,7 +1223,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const example = r.example === undefined ? undefined : text(r.example, "example", 512).trim()
     if (r.managedQca !== undefined && r.managedQca !== true) throw new IpcValidationError("Invalid Qoder collaboration setting.")
     if (example && !purpose) throw new IpcValidationError("Enter the assistant's public purpose before adding an example.")
-    return existing ? { ...region, identity, template: id("template", "tmpl_") }
+    return existing ? { ...region, identity, template: id("template", "tmpl_"), ...(r.managedQca === true ? { managedQca: true as const } : {}) }
       : { ...region, identity, environment: id("environment", "env_"), name: botName(r.name), submission: opaque(r.submission, "submission"), ...(purpose ? { purpose } : {}), ...(example ? { example } : {}), ...(r.managedQca === true ? { managedQca: true as const } : {}) }
   },
   [CHANNELS.peersList]: nothing,
@@ -1230,6 +1233,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const secondBotId = opaque(r.secondBotId, "secondBotId")
     if (firstBotId === secondBotId || typeof r.enabled !== "boolean") throw new IpcValidationError("Choose two different servers and a collaboration setting.")
     return { firstBotId, secondBotId, enabled: r.enabled }
+  },
+  [CHANNELS.peersSetQcaHost]: raw => {
+    const r = record(raw, "peers.setQcaHost", ["botId", "serverId"])
+    return { botId: opaque(r.botId, "botId"), serverId: r.serverId === null ? null : opaque(r.serverId, "serverId") }
   },
   [CHANNELS.serversAdd]: (raw) => {
     const r = record(raw, "servers.add", ["host", "name"])
@@ -1962,6 +1969,7 @@ export interface FlybotsApi {
   /** Adds a server (an ssh destination) whose bots run there. The user confirms it in a system dialog. */
   peerConnections(): Promise<Result<PeerConnectionsView>>
   setServerPeerPair(input: { firstBotId: string; secondBotId: string; enabled: boolean }): Promise<Result<null>>
+  setQcaPeerHost(input: { botId: string; serverId: string | null }): Promise<Result<null>>
   addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
   addBot(input: { name: string; agentUrl: string; key?: string }): Promise<Result<BotView>>
   qcaCatalog(input?: QcaRegionInput): Promise<Result<QcaCatalog & { region: QcaRegion }>>

@@ -1,3 +1,5 @@
+import { QcaPeerAccess } from "./qca-peer-access.ts"
+import { QcaPeers } from "./qca-peers.ts"
 import { QcaOutboundWorker } from "./qca-outbound.ts"
 import { collabGrants } from "./collab-grants.ts"
 import { qcaGroupTargets } from "./qca-group.ts"
@@ -140,13 +142,23 @@ export function createCore(options: CoreOptions): Core {
   registry.placements = (onBotId, raw) => resolvePlacement(raw, onBotId, machinesOf(store.read().servers))
   const keyStore = options.keyStore ?? new BotKeyStore("/nonexistent/bot-keys.json", { isEncryptionAvailable: () => false, encryptString: () => { throw new Error("unavailable") }, decryptString: () => { throw new Error("unavailable") } })
   const desktop = options.desktop ?? noDesktop
+  const qcaPeers: QcaPeers = new QcaPeers({
+    registry, store, keys: keyStore, ...(desktop.confirmCloud ? { confirm: desktop.confirmCloud } : {}),
+    owner: (id): string | undefined => {
+      if (servers.isRemoving(id)) return undefined
+      const engine = servers.engine(id)
+      const key = engine?.keys.current()
+      return engine?.sidecar.view.state === "running" && key && key.origin === engine.sidecar.origin ? key.account.accountId : undefined
+    },
+  })
+  const qcaPeerAccess = new QcaPeerAccess(store, qcaPeers, desktop.confirmCloud)
   const a2a = options.a2a ?? {}
   const bots = new BotsService({
     store, keys: keyStore, registry, runs,
     bot: { keys: keyStore, grants,
       ...(options.qcaHistory && desktop.confirmCloud ? { manageQca: (record, backend) => managedQcaBackend(record, backend, {
         registry, keys: keyStore, owner: () => keys.current()?.account.accountId,
-        confirm: desktop.confirmCloud!, history: options.qcaHistory!, grants,
+        confirm: desktop.confirmCloud!, history: options.qcaHistory!, grants, peers: qcaPeers,
       }) } : {}), ...(a2a.createBackend === undefined ? {} : { createBackend: a2a.createBackend }), ...(a2a.fetch === undefined ? {} : { fetch: a2a.fetch }), ...(a2a.headersMs === undefined ? {} : { headersMs: a2a.headersMs }), ...(a2a.describeTimeoutMs === undefined ? {} : { describeTimeoutMs: a2a.describeTimeoutMs }), ...(a2a.describeTtlMs === undefined ? {} : { describeTtlMs: a2a.describeTtlMs }) },
     ...(a2a.timeoutMs === undefined ? {} : { test: { timeoutMs: a2a.timeoutMs } }),
   })
@@ -192,7 +204,8 @@ export function createCore(options: CoreOptions): Core {
   // eslint-disable-next-line prefer-const
   let links: GroupLinks
   const servers = new ServersService({
-    store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => emit(),
+    store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => { qcaPeers.sync(); emit() },
+    onRemovingPeerHost: id => qcaPeerAccess.removingServer(id),
     groupLinks: {
       removing: async (botId) => { for (const note of await links.removing(botId)) options.log?.(note, undefined) },
       removed: () => { void links.sync({ force: true }).catch((error) => options.log?.("group links: person link after a removal", error)) },
@@ -267,7 +280,7 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     botKeys: keyStore,
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -323,8 +336,8 @@ export function createCore(options: CoreOptions): Core {
     onWatchTriggered(listener) { watchTriggeredListeners.add(listener); return () => { watchTriggeredListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
-    async start() { servers.startAll(); presence.start(); await sidecar.start() },
-    async stop() { presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async start() { servers.startAll(); qcaPeers.sync(); presence.start(); await sidecar.start() },
+    async stop() { qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }

@@ -374,3 +374,93 @@ describe("handlers are honest about A2A limits", () => {
     expect(await call(CHANNELS.botsAdd, { name: "x", agentUrl: "http://remote.example/a" })).toMatchObject({ ok: false, error: { code: "invalid_request" } })
   })
 })
+
+test("verified Qoder reconnection reuses the exact card, key, settings and original A2A backend", async () => {
+  const { store, keys, registry } = setup()
+  const card = "https://api.qoder.com/api/v1/forward/templates/tmpl_saved/a2a/agent-card.json?identity_id=idn_saved"
+  const wrapped: AgentBackend[] = []
+  const ordinary = new FakeA2aBackend()
+  const managed = new FakeA2aBackend()
+  const service = new BotsService({
+    store, keys, registry, runs: new Runs(registry),
+    bot: {
+      keys, createBackend: () => ordinary,
+      fetch: async () => Response.json({ name: "Official name", supportedInterfaces: [{ protocolVersion: "1.0", protocolBinding: "JSONRPC", url: card.replace("/agent-card.json", "") }] }),
+      manageQca: (_record, backend) => { wrapped.push(backend); return managed },
+    },
+  })
+  const first = service.add({ name: "My label", agentUrl: card, key: "previous-key" })
+  store.update(raw => {
+    const bots = raw.bots as Array<Record<string, unknown>>
+    bots[0]!.futureSetting = "preserved"
+    raw.quickAsk = { selection: { botId: first.id, agentRef: "o/a" }, conversations: {} }
+  })
+  const testCard = spyOn(service, "test").mockResolvedValue({ ok: true, name: "Official name", description: "", keyVerified: true, streaming: false })
+  const connection = { name: "Official name", agentUrl: card, key: "profile-key", enroll: true, privateTools: false }
+  try {
+    const registryBot = registry.get(first.id)!
+    const group = await service.connectQca(connection)
+    expect(group).toMatchObject({ id: first.id, name: "My label", qcaGroupOnly: true })
+    expect(testCard).toHaveBeenLastCalledWith({ botId: first.id })
+    expect(await registryBot.backend()).toBe(ordinary)
+    expect(wrapped).toEqual([])
+    expect(store.read().bots[0]).toMatchObject({ id: first.id, managedQca: true, qcaGroupOnly: true })
+    const beforeOptIn = await service.connectQca({ ...connection, enroll: false, privateTools: true })
+    expect(beforeOptIn.qcaGroupOnly).toBe(true)
+    expect(await registryBot.backend()).toBe(ordinary)
+    const full = await service.connectQca({ ...connection, privateTools: true })
+    expect(full.id).toBe(first.id)
+    expect(full.qcaGroupOnly).toBeUndefined()
+    expect(registry.get(first.id)).toBe(registryBot)
+    expect(await registryBot.backend()).toBe(managed)
+    expect(wrapped).toEqual([ordinary])
+    expect(await service.connectQca({ ...connection, privateTools: true })).toEqual(full)
+    expect(keys.get(first.id)).toBe("previous-key")
+    expect(store.read().quickAsk.selection?.botId).toBe(first.id)
+    expect(store.read().bots[0]?.qcaHasOrdinaryHistory).toBe(true)
+    const other = await service.connectQca({ ...connection, agentUrl: card.replace("idn_saved", "idn_second") })
+    expect(other.id).not.toBe(first.id)
+    expect(store.read().bots).toHaveLength(2)
+    expect(keys.get(other.id)).toBe("profile-key")
+    store.update(raw => { expect((raw.bots as Array<Record<string, unknown>>)[0]!.futureSetting).toBe("preserved") })
+    const grant = { botId: first.id, serverId: "srv-lab", ownerAccountId: "owner", engineId: "engine-lab", grantId: "grant-lab" }
+    store.update(raw => {
+      raw.servers = [{ id: grant.serverId, name: "Lab", host: "lab" }]
+      raw.qcaPeerGrants = [grant]
+      const saved = (raw.bots as Array<Record<string, unknown>>)[0]!
+      saved.qcaLocalEpoch = "desktop-before"
+    })
+    const prior = store.read()
+    expect(prior.qcaPeerGrants).toEqual([grant])
+    await expect(service.connectQca(connection)).rejects.toThrow("Restore flybots_agent_call")
+    expect(store.read()).toEqual(prior)
+    expect(await registryBot.backend()).toBe(managed)
+    expect(await service.connectQca({ ...connection, privateTools: true })).toEqual(full)
+    expect(wrapped).toEqual([ordinary])
+    expect(store.read().qcaPeerGrants).toEqual([grant])
+    expect(store.read().bots[0]?.qcaLocalEpoch).toBe("desktop-before")
+    testCard.mockResolvedValue({ ok: false, code: "unauthorized", message: "Refused this identity." })
+    await expect(service.connectQca({ ...connection, privateTools: true })).rejects.toThrow("Refused this identity.")
+    expect(store.read().bots).toHaveLength(2)
+    expect(keys.get(first.id)).toBe("previous-key")
+  } finally { testCard.mockRestore() }
+})
+
+test("concurrent connections to one verified Qoder identity create one bot", async () => {
+  const { service, store, keys } = setup()
+  const input = { name: "Research", agentUrl: "https://api.qoder.com/api/v1/forward/templates/tmpl_same/a2a/agent-card.json?identity_id=idn_same", key: "test-key", enroll: true, privateTools: true }
+  const gate = Promise.withResolvers<void>()
+  const probe = spyOn(service, "test").mockImplementation(async () => {
+    await gate.promise
+    return { ok: true, name: "Research", description: "", keyVerified: true, streaming: false }
+  })
+  try {
+    const pending = [service.connectQca(input), service.connectQca(input)]
+    gate.resolve()
+    const [a, b] = await Promise.all(pending)
+    expect(a?.id).toBe(b?.id)
+    expect(store.read().bots).toHaveLength(1)
+    expect(keys.get(a!.id)).toBe("test-key")
+    expect(store.read().bots[0]?.qcaHasOrdinaryHistory).toBeUndefined()
+  } finally { probe.mockRestore() }
+})
