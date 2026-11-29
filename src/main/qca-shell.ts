@@ -21,10 +21,13 @@ import type {
   QcaNotificationState, QcaOutcome, QcaRegion, QcaSession,
 } from "../qca-ui/model.ts"
 import { applyEvents, initProjection, normalizeQcaEvent, projectSession, type QcaProjectionState } from "../qca-ui/projection.ts"
-import type { RunStreamMessage } from "../shared/model.ts"
+import type { OpenTarget, RunStreamMessage } from "../shared/model.ts"
+import { agentThreadId } from "../shared/agent-thread.ts"
+import type { BackendRegistry } from "./backends.ts"
+import type { DesktopHooks } from "./desktop.ts"
 import { qcaSessionChannel, QCA_EVENT_ID } from "../shared/ipc.ts"
 import { KeyStoreError, type BotKeyStore } from "./key-store.ts"
-import { qcaProfile } from "./qca.ts"
+import { qcaCardAddress, qcaOrigin, qcaProfile } from "./qca.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { BotRecord, SettingsIo } from "./settings.ts"
 
@@ -126,6 +129,7 @@ export class QcaShellService implements QcaGateway {
   readonly #connectTimeoutMs: number | undefined
   readonly #cache: Cache
   readonly #invalid = new Set<QcaRegion>()
+  readonly #navigation = new WeakMap<QcaFrameSink, { qcaBotId: string; target?: OpenTarget }>()
   readonly #streams = new Map<string, LiveSession>()
   readonly #projections = new Map<string, QcaProjectionState>()
 
@@ -218,6 +222,40 @@ export class QcaShellService implements QcaGateway {
   }
 
   // ------------------------------------------------------------ sessions
+
+  /** Resolve the workspace selection against the exact private collaboration enrollment on this desktop. */
+  #privateCollaborationBot(qcaBotId: string): string {
+    const bot = own(this.#cache.bots, qcaBotId)
+    if (bot && botIdentity(bot.region, bot.templateId, bot.identityId).id === qcaBotId) {
+      const card = qcaCardAddress(qcaOrigin(bot.region), bot.templateId, bot.identityId)
+      const saved = this.#bots().find(entry => entry.agentUrl === card)
+      if (saved?.managedQca && !saved.qcaGroupOnly) return saved.id
+      if (saved?.qcaGroupOnly) throw invalid("This Bot is connected for group replies. Enable flybots_agent_call and flybots_ask_caller on its Qoder template, then reconnect this template and runtime identity under Local agents → Import Agent → Qoder Cloud Agent.")
+    }
+    throw invalid("Open Local agents → Import Agent → Qoder Cloud Agent. Choose this Bot’s region, template and runtime identity, enable Flybots collaboration, and connect it.")
+  }
+
+  /** Card discovery can finish after the user switches Bots or leaves the page. Only the still-selected Bot commits the navigation. */
+  async navigateToCollaboration(qcaBotId: string, phase: "prepare" | "open", sink: QcaFrameSink, registry: BackendRegistry, desktop: DesktopHooks): Promise<void> {
+    const botId = this.#privateCollaborationBot(qcaBotId)
+    if (phase === "open") {
+      const pending = this.#navigation.get(sink)
+      if (pending?.qcaBotId !== qcaBotId || pending.target?.botId !== botId || !registry.has(botId)) {
+        throw new AgentApiError("conflict", "The Bot connection changed. Open its details and try again.", 0)
+      }
+      this.#navigation.delete(sink)
+      desktop.openInFlybots(pending.target)
+      return
+    }
+    const pending: { qcaBotId: string; target?: OpenTarget } = { qcaBotId }
+    this.#navigation.set(sink, pending)
+    const agents = await registry.call(botId, backend => backend.agents())
+    const agent = agents[0]
+    if (agents.length !== 1 || !agent?.enabled || !agent.callable.submitTask) {
+      throw new AgentApiError("unavailable", "This connection did not return one callable Agent. Check its Qoder template and runtime identity, then retry.", 0)
+    }
+    pending.target = { botId, agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, conversationId: agentThreadId(agent, botId) }
+  }
 
   async sessions(input: { botId: string }): Promise<QcaSession[]> {
     const bot = this.#bot(input.botId)
@@ -319,6 +357,7 @@ export class QcaShellService implements QcaGateway {
 
   /** The renderer behind `sink` is gone (navigation, close): stop its streams. */
   detach(sink: QcaFrameSink): void {
+    this.#navigation.delete(sink)
     for (const stream of [...this.#streams.values()]) if (stream.sink === sink) this.#stop(stream)
   }
 

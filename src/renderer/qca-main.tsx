@@ -66,6 +66,10 @@ function DesktopRoot({ api }: { api: FlybotsApi }) {
       gateway={gatewayRef.current}
       {...(streamFailure !== undefined ? { streamFailure } : {})}
       onOpenLocal={() => { void api.appPage("local") }}
+      onOpenCollaboration={async (qcaBotId, signal) => {
+        await unwrap(api.qcaShell.openCollaboration(qcaBotId, "prepare"))
+        if (!signal.aborted) await unwrap(api.qcaShell.openCollaboration(qcaBotId, "open"))
+      }}
       onSecureEnded={(listener) => api.onSecureEnded(() => listener())}
     />
   )

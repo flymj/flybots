@@ -6,18 +6,19 @@
 import { useEffect, useLayoutEffect, useState } from "react"
 import type { QcaGateway } from "./gateway.ts"
 import { AccountPanel } from "./AccountPanel.tsx"
-import { BotInspector } from "./BotInspector.tsx"
+import { BotInspector, type OpenCollaboration } from "./BotInspector.tsx"
 import { BotList, credentialLabel } from "./BotList.tsx"
 import { ConversationView } from "./ConversationView.tsx"
 import { NewBotDialog } from "./NewBotDialog.tsx"
 import { accentStyle } from "./BotList.tsx"
 import { layoutOf, useQcaWorkspace, visibleBotRows } from "./useQcaWorkspace.ts"
 
-export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onSecureEnded }: {
+export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollaboration, onSecureEnded }: {
   gateway: QcaGateway
   streamFailure?: { sessionId: string; message: string }
   /** Desktop only: opens the complete local VoxLoom app through the typed page switch. */
   onOpenLocal?: () => void
+  onOpenCollaboration?: OpenCollaboration
   /** Desktop only: subscribe to the secure-input window closing, so a freshly stored Qoder token is picked up. Returns an unsubscribe. */
   onSecureEnded?: (listener: () => void) => () => void
 }) {
@@ -111,12 +112,12 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onSecureEnde
         )
         : placeholder)}
       {layout === "desktop" && (bot
-        ? <BotInspector api={api} bot={bot} layout={layout} onClose={closeInspector} />
+        ? <BotInspector key={bot.id} api={api} bot={bot} layout={layout} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />
         : <aside className="inspector" aria-label="Bot details"><p className="inspector-note">Pick a bot to see its conversations. QCA account: {credentialLabel(state)}.</p></aside>)}
       {layout !== "desktop" && bot && state.inspectorOpen && (
         <div className="inspector-drawer">
           <button type="button" className="scrim" aria-label="Close details" onClick={closeInspector} />
-          <BotInspector api={api} bot={bot} layout={layout} onClose={closeInspector} />
+          <BotInspector key={bot.id} api={api} bot={bot} layout={layout} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />
         </div>
       )}
       {state.accountOpen && <AccountPanel api={api} onClose={() => dispatch({ type: "account", open: false })} />}

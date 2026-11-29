@@ -1030,6 +1030,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return null
     }),
     // ------------------------------------------------------------ qcaShell (Task 2): main-window only, PAT and origin stay here
+    [CHANNELS.qcaShellOpenCollaboration]: handler(CHANNELS.qcaShellOpenCollaboration, async ({ qcaBotId, phase }, { sink }) => {
+      await qcaShell.navigateToCollaboration(qcaBotId, phase, sink, registry, desktop)
+      return null
+    }),
     [CHANNELS.qcaShellCatalog]: handler(CHANNELS.qcaShellCatalog, (input) => qcaShell.catalog(input ?? {})),
     [CHANNELS.qcaShellCreateBot]: handler(CHANNELS.qcaShellCreateBot, (input) => qcaShell.createBot(input)),
     [CHANNELS.qcaShellSessions]: handler(CHANNELS.qcaShellSessions, ({ qcaBotId }) => qcaShell.sessions({ botId: qcaBotId })),

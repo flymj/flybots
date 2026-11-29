@@ -270,6 +270,7 @@ export const CHANNELS = {
   // The desktop QCA shell (Task 2): main-window only. `qcaBotId` names a projected
   // Forward bot, never a VoxLoom registry bot; no payload carries a PAT or an origin.
   qcaShellCatalog: "flybots:qcaShell.catalog",
+  qcaShellOpenCollaboration: "flybots:qcaShell.openCollaboration",
   qcaShellCreateBot: "flybots:qcaShell.createBot",
   qcaShellSessions: "flybots:qcaShell.sessions",
   qcaShellSession: "flybots:qcaShell.session",
@@ -592,6 +593,7 @@ export interface Payloads {
   [CHANNELS.attachRemoveFile]: { handle: string }
 
   [CHANNELS.qcaShellCatalog]: QcaRegionInput | undefined
+  [CHANNELS.qcaShellOpenCollaboration]: { qcaBotId: string; phase: "prepare" | "open" }
   [CHANNELS.qcaShellCreateBot]: QcaBotCreate
   [CHANNELS.qcaShellSessions]: { qcaBotId: string }
   [CHANNELS.qcaShellSession]: { sessionId: string }
@@ -781,6 +783,7 @@ export interface Responses {
   [CHANNELS.attachRemoveFile]: { state: "removed" | "pending"; note: string }
 
   [CHANNELS.qcaShellCatalog]: QcaCatalogView
+  [CHANNELS.qcaShellOpenCollaboration]: null
   [CHANNELS.qcaShellCreateBot]: QcaBot
   [CHANNELS.qcaShellSessions]: QcaSession[]
   [CHANNELS.qcaShellSession]: QcaSession
@@ -870,6 +873,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.attachClear]: MAIN, [CHANNELS.attachSave]: MAIN, [CHANNELS.attachOpen]: MAIN, [CHANNELS.attachRemoveFile]: MAIN,
 
   // The QCA shell belongs to the main window's two pages (the QCA workspace and the local app): credentials, sessions and streams never reach the quick-ask or secure windows.
+  [CHANNELS.qcaShellOpenCollaboration]: ["qca"],
   [CHANNELS.qcaShellCatalog]: WORKSPACE, [CHANNELS.qcaShellCreateBot]: WORKSPACE, [CHANNELS.qcaShellSessions]: WORKSPACE, [CHANNELS.qcaShellSession]: WORKSPACE,
   [CHANNELS.qcaShellHistory]: WORKSPACE, [CHANNELS.qcaShellCreateSession]: WORKSPACE, [CHANNELS.qcaShellSend]: WORKSPACE, [CHANNELS.qcaShellConfirm]: WORKSPACE,
   [CHANNELS.qcaShellCancel]: WORKSPACE, [CHANNELS.qcaShellAttach]: WORKSPACE, [CHANNELS.qcaShellDetach]: WORKSPACE, [CHANNELS.qcaShellCredentialState]: WORKSPACE,
@@ -1892,6 +1896,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   // ------------------------------------------------------------ qcaShell (Task 2)
   [CHANNELS.qcaShellCatalog]: (raw) => raw === undefined || raw === null ? undefined : qcaRegion(record(raw, "qcaShell.catalog", ["region"]).region),
+  [CHANNELS.qcaShellOpenCollaboration]: (raw) => {
+    const { qcaBotId, phase } = record(raw, "qcaShell.openCollaboration", ["qcaBotId", "phase"])
+    if (phase !== "prepare" && phase !== "open") throw new IpcValidationError("Choose a collaboration navigation step.")
+    return { qcaBotId: pattern(qcaBotId, "qcaBotId", /^qca-[0-9a-f]{32}$/u), phase }
+  },
   [CHANNELS.qcaShellCreateBot]: (raw) => {
     const r = record(raw, "qcaShell.createBot", ["region", "name", "purpose", "identityId", "environmentId", "submission"])
     const region = qcaRegion(r.region).region
@@ -2153,6 +2162,7 @@ export interface FlybotsApi {
    */
   qcaShell: {
     catalog(input?: QcaRegionInput): Promise<Result<QcaCatalogView>>
+    openCollaboration(qcaBotId: string, phase: "prepare" | "open"): Promise<Result<null>>
     createBot(input: QcaBotCreate): Promise<Result<QcaBot>>
     sessions(qcaBotId: string): Promise<Result<QcaSession[]>>
     session(sessionId: string): Promise<Result<QcaSession>>

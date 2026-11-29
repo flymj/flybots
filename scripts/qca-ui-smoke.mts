@@ -128,9 +128,19 @@ function installFixture(): void {
       log.push("createBot")
       await new Promise(resolve => setTimeout(resolve, 250))
       const bot = { id: nid("qca"), region: "global", templateId: nid("tpl"), identityId: "idn_main", name: input.name, description: input.purpose, accent: "#2f9e44" }
+      log.push(`createdBot:${bot.name}:${bot.id}`)
       bots.push(bot)
       sessions[bot.id] = []
       return ok({ ...bot })
+    },
+    async openCollaboration(qcaBotId: string, phase: string) {
+      log.push(`collaboration:${phase}:${qcaBotId}`)
+      if (phase === "prepare" && qcaBotId === "qca-atlas") {
+        await new Promise<void>(resolve => { w.__finishNavigation = resolve })
+        delete w.__finishNavigation
+      }
+      if (qcaBotId === "qca-nova") return { ok: false, error: { code: "invalid_request", message: "Connect Nova under Local agents → Import Agent → Qoder Cloud Agent." } }
+      return ok(null)
     },
     async sessions(qcaBotId: string) {
       log.push(`sessions:${qcaBotId}`)
@@ -534,6 +544,23 @@ try {
   const submissions = await page.evaluate(() => (window as unknown as { __qcaSmokeCreate: { submissions: string[] } }).__qcaSmokeCreate.submissions.slice(-2))
   check("create: retry in the originating bot reuses the submission key", submissions.length === 2 && submissions[0] === submissions[1])
   await page.locator(".timeline-empty").waitFor()
+
+  // A cloud Agent Card may resolve after the user has chosen another workspace Bot.
+  const collaboration = page.getByRole("button", { name: "Open private collaboration", exact: true })
+  await collaboration.click()
+  await scout.click()
+  await page.evaluate(() => (window as unknown as { __finishNavigation: () => void }).__finishNavigation())
+  await page.waitForFunction(() => !("__finishNavigation" in window))
+  await collaboration.click()
+  const scoutId = await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.find(line => line.startsWith("createdBot:Scout:"))!.split(":")[2]!)
+  await page.waitForFunction(id => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.includes(`collaboration:open:${id}`), scoutId)
+  const navigated = await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.filter(line => line.startsWith("collaboration:open:")))
+  check("private collaboration: only the currently selected Bot opens", JSON.stringify(navigated) === JSON.stringify([`collaboration:open:${scoutId}`]), JSON.stringify(navigated))
+  await page.locator(".bot-row", { hasText: "Nova" }).click()
+  await collaboration.click()
+  await page.getByText("Connect Nova under Local agents → Import Agent → Qoder Cloud Agent.").waitFor()
+  await atlas.click()
+  check("private collaboration: setup guidance belongs to the originating Bot", await page.getByText("Connect Nova under Local agents", { exact: false }).count() === 0)
 
   // ---- first frame: a fresh phone page never paints desktop -------------------
   const phonePage = await browser.newPage({ viewport: { width: 390, height: 844 } })

@@ -205,6 +205,7 @@ const api: FlybotsApi = {
   qcaShell: {
     catalog: (input) => call(CHANNELS.qcaShellCatalog, input),
     createBot: (input) => call(CHANNELS.qcaShellCreateBot, input),
+    openCollaboration: (qcaBotId, phase) => call(CHANNELS.qcaShellOpenCollaboration, { qcaBotId, phase }),
     sessions: (qcaBotId) => call(CHANNELS.qcaShellSessions, { qcaBotId }),
     session: (sessionId) => call(CHANNELS.qcaShellSession, { sessionId }),
     history: (sessionId, after) => call(CHANNELS.qcaShellHistory, { sessionId, ...(after === undefined ? {} : { after }) }),

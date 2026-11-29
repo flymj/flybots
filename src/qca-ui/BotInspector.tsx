@@ -1,16 +1,38 @@
 // Bot details: identity, plain-language description and the Bot's conversations.
 // Persistent on desktop, a drawer on tablet, a full level on phone. No
 // Template/Identity/Webhook vocabulary — people manage bots and conversations.
+import { useLayoutEffect, useRef, useState } from "react"
 import type { QcaBot } from "./model.ts"
 import { BotTile, outcomeDotClass } from "./BotList.tsx"
 import { isoTime, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
 
-export function BotInspector({ api, bot, layout, onClose }: {
+export type OpenCollaboration = (qcaBotId: string, signal: AbortSignal) => Promise<void>
+
+export function BotInspector({ api, bot, layout, onClose, onOpenCollaboration }: {
   api: WorkspaceApi
   bot: QcaBot
   layout: QcaLayout
   onClose: () => void
+  onOpenCollaboration?: OpenCollaboration | undefined
 }) {
+  const pending = useRef<AbortController | null>(null)
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState("")
+  useLayoutEffect(() => () => pending.current?.abort(), [bot.id])
+  async function openCollaboration() {
+    if (!onOpenCollaboration || pending.current) return
+    const request = new AbortController()
+    pending.current = request
+    setOpening(true)
+    setOpenError("")
+    try { await onOpenCollaboration(bot.id, request.signal) }
+    catch (error) {
+      if (!request.signal.aborted) setOpenError(error instanceof Error ? error.message : "Could not open private collaboration. Try again from this Bot’s details.")
+    } finally {
+      pending.current = null
+      if (!request.signal.aborted) setOpening(false)
+    }
+  }
   const { state, dispatch } = api
   const sessions = state.sessionsByBot[bot.id]
   const rows = [...(sessions?.rows ?? [])].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -30,6 +52,14 @@ export function BotInspector({ api, bot, layout, onClose }: {
         )}
       </div>
       {bot.description !== "" && <p className="inspector-desc">{bot.description}</p>}
+      {onOpenCollaboration && (
+        <div className="inspector-note">
+          <button type="button" className="qbtn" disabled={opening} onClick={() => { void openCollaboration() }}>
+            {opening ? "Opening private collaboration…" : "Open private collaboration"}
+          </button>
+          {openError && <p className="qnotice bad" role="alert">{openError}</p>}
+        </div>
+      )}
       <div className="inspector-section">
         <h3>Conversations</h3>
         <button type="button" className="qbtn" onClick={() => api.createSession(bot.id)} disabled={creating}>

@@ -2,6 +2,8 @@
 // main-window only, payloads are validated shapes (never a PAT, origin, URL or
 // header bag), and results fold failures into {code, message}.
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { agentThreadId } from "../src/shared/agent-thread.ts"
+import type { OpenTarget } from "../src/shared/model.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { BotsService } from "../src/main/a2a-bots.ts"
 import { noDesktop, type DesktopHooks } from "../src/main/desktop.ts"
@@ -160,7 +162,7 @@ function setup(desktop?: DesktopHooks) {
   const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
   const secure = secureDeps(registry)
   const opened: string[] = []
-  const qcaShell = new QcaShellService({ env: {}, keys: keyStore, io: memorySettingsIo(), secure: secure.secure, openExternal: (url) => { opened.push(url) }, sleep: async () => undefined })
+  const qcaShell = new QcaShellService({ env: {}, keys: keyStore, bots: () => store.read().bots, io: memorySettingsIo(), secure: secure.secure, openExternal: (url) => { opened.push(url) }, sleep: async () => undefined })
   const handlers = createHandlers({
     ...secure, sidecar, keys, registry, runs, bots, bundles, settings, store, botKeys: keyStore, qcaShell,
     ...(desktop !== undefined ? { desktop } : {}),
@@ -169,7 +171,7 @@ function setup(desktop?: DesktopHooks) {
   const frames: { channel: string; message: unknown }[] = []
   const sink = { send: (channel: string, message: never) => { frames.push({ channel, message }); return true } }
   return {
-    handlers, qcaShell, frames, sink, opened, secure, keyStore,
+    handlers, qcaShell, frames, sink, opened, secure, keyStore, bots,
     call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" | "qca" | "secure" = "main") => handlers[channel](payload, { sink, surface }),
   }
 }
@@ -182,6 +184,60 @@ function catalogRoute(call: Call): Response | undefined {
   if (path === "/api/v1/forward/environments") return Response.json(page([{ id: "env_a", name: "Default" }]))
   return undefined
 }
+
+describe("opening private collaboration from a workspace Bot", () => {
+  const navigation = CHANNELS.qcaShellOpenCollaboration
+  const payload = { qcaBotId: "qca-" + "a".repeat(32), phase: "prepare" }
+
+  test("only the QCA surface can prepare or open a known Bot, without choosing any local target", async () => {
+    const { call } = setup()
+    expect(CHANNEL_SURFACES[navigation]).toEqual(["qca"])
+    for (const surface of ["main", "secure", "quick"] as const) {
+      expect(await call(navigation, payload, surface)).toMatchObject({ ok: false, error: { code: "not_granted" } })
+    }
+    for (const bad of [{ ...payload, url: "https://api.qoder.com" }, { ...payload, botId: "voxloom" }, { ...payload, phase: "send" }, { ...payload, qcaBotId: "voxloom" }]) reject(navigation, bad)
+    expect(await call(navigation, payload, "qca")).toMatchObject({ ok: false, error: { message: expect.stringContaining("Local agents → Import Agent") } })
+  })
+
+  test("rechecks the same region, template and identity and opens its SDK Agent thread without sending", async () => {
+    const opened: OpenTarget[] = []
+    const { call, bots, qcaShell, sink } = setup({ ...noDesktop, openInFlybots: target => { opened.push(target) } })
+    const address = "https://api.qoder.com/api/v1/forward/templates/tmpl_a/a2a/agent-card.json?identity_id=idn_a"
+    const calls = wire(call => catalogRoute(call) ?? (call.url.href === address ? Response.json({
+      name: "Support assistant", supportedInterfaces: [{ protocolVersion: "1.0", protocolBinding: "JSONRPC", url: address.replace("/agent-card.json", "") }],
+    }) : undefined))
+    const catalog = await call(CHANNELS.qcaShellCatalog, {}, "qca") as { ok: true; value: { bots: { id: string }[] } }
+    const qcaBotId = catalog.value.bots[0]!.id
+    const open = (phase: "prepare" | "open") => call(navigation, { qcaBotId, phase }, "qca")
+    for (const wrong of [address.replace("idn_a", "idn_b"), address.replace("tmpl_a", "tmpl_b"), address.replace(".com/", ".com.cn/")]) {
+      bots.add({ name: "Support assistant", agentUrl: wrong, managedQca: true })
+    }
+    expect(await open("prepare")).toMatchObject({ ok: false, error: { message: expect.stringContaining("Local agents → Import Agent") } })
+    const ordinary = bots.add({ name: "Support assistant", agentUrl: address })
+    expect(await open("prepare")).toMatchObject({ ok: false, error: { message: expect.stringContaining("enable Flybots collaboration") } })
+    bots.remove(ordinary.id)
+    const group = bots.add({ name: "Support assistant", agentUrl: address, managedQca: true, qcaGroupOnly: true })
+    expect(await open("prepare")).toMatchObject({ ok: false, error: { message: expect.stringContaining("group replies") } })
+    bots.remove(group.id)
+    const first = bots.add({ name: "My custom label", agentUrl: address, managedQca: true })
+    expect(await open("open")).toMatchObject({ ok: false })
+    expect(await open("prepare")).toEqual({ ok: true, value: null })
+    qcaShell.detach(sink)
+    expect(await open("open")).toMatchObject({ ok: false })
+    expect(await open("prepare")).toEqual({ ok: true, value: null })
+    bots.remove(first.id)
+    const second = bots.add({ name: "Different local name", agentUrl: address, managedQca: true })
+    expect(await open("open")).toMatchObject({ ok: false })
+    expect(opened).toEqual([])
+    expect(await open("prepare")).toEqual({ ok: true, value: null })
+    expect(await open("open")).toEqual({ ok: true, value: null })
+    const agent = { ownerAccountId: "api.qoder.com", agentId: "tmpl_a" }
+    expect(opened).toEqual([{ botId: second.id, agent, conversationId: agentThreadId(agent, second.id) }])
+    expect(await open("open")).toMatchObject({ ok: false })
+    expect(calls.every(c => c.method === "GET")).toBe(true)
+    expect(calls.filter(c => c.url.pathname.endsWith("/agent-card.json")).map(c => c.url.href)).toEqual([address, address])
+  })
+})
 
 describe("qcaShell handlers", () => {
   test("the quick-ask window is served none of the qcaShell channels", async () => {
