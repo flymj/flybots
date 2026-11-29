@@ -9,7 +9,8 @@ export function AgentActions({ name, onShare, onExport, onMoveUp, onMoveDown }: 
 }) {
   const id = useId()
   const menu = useRef<HTMLDivElement>(null)
-  if (onShare === undefined && onExport === undefined && onMoveUp === undefined && onMoveDown === undefined) return null
+  const reorder = onMoveUp !== undefined || onMoveDown !== undefined
+  if (onShare === undefined && onExport === undefined && !reorder) return null
 
   function act(action: () => void) {
     menu.current?.hidePopover()
@@ -18,7 +19,8 @@ export function AgentActions({ name, onShare, onExport, onMoveUp, onMoveDown }: 
 
   return (
     <>
-      <button className="agent-more" type="button" popoverTarget={id} aria-haspopup="dialog" aria-label={`Actions for ${name}`} title="Agent actions">⋯</button>
+      <button className="agent-more" type="button" popoverTarget={id} aria-haspopup="dialog" aria-label={`Actions for ${name}`}
+        data-reorder={reorder || undefined} title={reorder ? "Drag to reorder or click for actions" : "Agent actions"}>⋯</button>
       <div id={id} ref={menu} popover="auto" role="dialog" aria-label={`Actions for ${name}`} className="agent-actions">
         {onMoveUp !== undefined && <button type="button" onClick={() => act(onMoveUp)}>Move up</button>}
         {onMoveDown !== undefined && <button type="button" onClick={() => act(onMoveDown)}>Move down</button>}

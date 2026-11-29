@@ -1,5 +1,5 @@
 import { agentPollMs } from "../state/account-refresh.ts"
-import { Fragment, useEffect, useState } from "react"
+import { Fragment, useEffect, useRef, useState, type PointerEvent } from "react"
 import { engineReady, type AgentView, type AppStatus, type BotView } from "../../shared/model.ts"
 import type { AppState } from "../state/app-state.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
@@ -50,6 +50,9 @@ function readOrder(): string[] {
 export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot }: Props) {
   const [order, setOrder] = useState(readOrder)
   const [orderError, setOrderError] = useState(false)
+  const [preview, setPreview] = useState<{ key: string; target: string } | null>(null)
+  const drag = useRef<{ key: string; pointerId: number; start: number; active: boolean } | null>(null)
+  const suppressClick = useRef(false)
   const selectedBot = bots.find(bot => bot.id === selectedBotId)
   const host = selectedBot?.kind === "voxloom" ? selectedBot : bots.find(bot => bot.id === "voxloom")
   const availability = newAgentAvailability(host ?? null)
@@ -62,12 +65,13 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
   }).sort((a, b) => (rank.get(a.key) ?? order.length) - (rank.get(b.key) ?? order.length))
   const firstByBot = new Set<string>()
 
-  function move(index: number, direction: -1 | 1) {
+  function move(key: string, target: string) {
     const current = rows.map(row => row.key)
-    const next = index + direction
-    const key = current[index]!
-    current[index] = current[next]!
-    current[next] = key
+    const from = current.indexOf(key)
+    const to = current.indexOf(target)
+    if (from < 0 || to < 0 || from === to) return
+    current.splice(from, 1)
+    current.splice(to, 0, key)
     const visible = new Set(current)
     const all = [...new Set([...order, ...rows.map(row => row.key)])]
     let position = 0
@@ -78,6 +82,47 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
       setOrderError(false)
     } catch { setOrderError(true) }
   }
+
+  function startDrag(event: PointerEvent<HTMLUListElement>) {
+    if (event.button !== 0 || !event.isPrimary) return
+    suppressClick.current = false
+    const handle = (event.target as HTMLElement).closest<HTMLButtonElement>(".agent-more[data-reorder]")
+    const key = handle?.closest<HTMLElement>("[data-agent-key]")?.dataset.agentKey
+    if (!handle || key === undefined) return
+    handle.setPointerCapture(event.pointerId)
+    drag.current = { key, pointerId: event.pointerId, start: event.clientY, active: false }
+  }
+
+  function updateDrag(event: PointerEvent<HTMLUListElement>) {
+    const gesture = drag.current
+    if (!gesture || gesture.pointerId !== event.pointerId) return
+    if (!gesture.active && Math.abs(event.clientY - gesture.start) < 5) return
+    gesture.active = true
+    const items = event.currentTarget.querySelectorAll<HTMLElement>("[data-agent-key]")
+    let destination = 0
+    for (const item of items) {
+      if (item.dataset.agentKey === gesture.key) continue
+      const rect = item.getBoundingClientRect()
+      if (event.clientY < rect.top + rect.height / 2) break
+      destination += 1
+    }
+    const target = rows[destination]?.key
+    if (target === undefined) return
+    if (event.type === "pointerup") move(gesture.key, target)
+    else setPreview({ key: gesture.key, target })
+  }
+
+  function finishDrag(event: PointerEvent<HTMLUListElement>) {
+    if (drag.current?.pointerId !== event.pointerId) return
+    if (event.type === "pointerup") {
+      updateDrag(event)
+      suppressClick.current = drag.current.active
+    }
+    drag.current = null
+    setPreview(null)
+  }
+
+  const draggedIndex = rows.findIndex(row => row.key === preview?.key)
   return <section className="rail" aria-label="Agents">
     <div className="rail-heading">
       <span>Agents</span>
@@ -87,7 +132,13 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
           title={availability.kind === "disabled" ? availability.reason : "New Agent"} onClick={() => onNewAgent(host)}>+</button>
       </div>}
     </div>
-    <ul className="agents">
+    <ul className="agents" onPointerDown={startDrag} onPointerMove={updateDrag} onPointerUp={finishDrag}
+      onPointerCancel={finishDrag} onLostPointerCapture={finishDrag} onClickCapture={event => {
+        if (!suppressClick.current || event.detail === 0) return
+        suppressClick.current = false
+        event.preventDefault()
+        event.stopPropagation()
+      }}>
       {rows.map(({ bot, agent, key }, index) => {
         const selected = bot.id === selectedBotId
         const unread = unreadByBot?.[bot.id] ?? []
@@ -98,7 +149,10 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
         const standalone = bot.kind === "a2a"
         const name = standalone ? bot.name : agent?.name ?? bot.name
         const canManage = selected && agent?.owned && agent.kind !== "a2a" && !standalone
-        return <li key={key} className="agent-line">
+        const drop = draggedIndex >= 0 && preview?.target === key && draggedIndex !== index
+          ? (index < draggedIndex ? "before" : "after") : undefined
+        return <li key={key} className="agent-line" data-agent-key={key}
+          data-dragging={preview?.key === key || undefined} data-drop={drop}>
           {standalone ? <button className={`row agent ${selected ? "selected" : ""}`} aria-current={selected || undefined}
               title={bot.problem ?? bot.host} onClick={() => agent ? onSelect(bot.id, agent.ref) : onSelectBot(bot.id)}>
               <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
@@ -117,8 +171,8 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button>}
           <AgentActions name={name}
-            onMoveUp={index > 0 ? () => move(index, -1) : undefined}
-            onMoveDown={index < rows.length - 1 ? () => move(index, 1) : undefined}
+            onMoveUp={index > 0 ? () => move(key, rows[index - 1]!.key) : undefined}
+            onMoveDown={index < rows.length - 1 ? () => move(key, rows[index + 1]!.key) : undefined}
             onExport={canManage && bot.capabilities?.bundles ? () => onExport(agent) : undefined}
             onShare={canManage && agent.callable && !bot.server ? () => onPublish(agent) : undefined} />
         </li>
