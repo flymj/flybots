@@ -1566,9 +1566,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { target: marketplaceTarget(input.target), query: text(input.query, "query", 200, { empty: true }), ...(input.refresh !== undefined && { refresh: input.refresh }) }
   },
   [CHANNELS.marketplaceApply]: (raw) => {
-    const input = record(raw, "marketplace.apply", ["target", "revision", "packageId", "entryId", "enable"])
+    const input = record(raw, "marketplace.apply", ["target", "revision", "packageId", "entryId", "enable", "importIntoQca"])
     if (typeof input.enable !== "boolean") throw new IpcValidationError("enable must be true or false.")
-    return { target: marketplaceTarget(input.target), enable: input.enable, revision: pattern(input.revision, "revision", /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
+    if (input.importIntoQca !== undefined && typeof input.importIntoQca !== "boolean") throw new IpcValidationError("importIntoQca must be true or false.")
+    return { target: marketplaceTarget(input.target), ...(input.importIntoQca === true && { importIntoQca: true }), enable: input.enable, revision: pattern(input.revision, "revision", /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
       packageId: text(input.packageId, "packageId", 180), entryId: text(input.entryId, "entryId", 180) }
   },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),

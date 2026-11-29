@@ -12,6 +12,7 @@ export interface MarketplaceSelection {
   packageId: string
   entryId: string
   enable: boolean
+  importIntoQca?: boolean
 }
 
 export interface MarketplaceEntryView {
@@ -27,7 +28,7 @@ export interface MarketplaceEntryView {
   installedVersion?: string
   enabled?: boolean
   reason?: string
-  action?: "Install and enable package" | "Update package" | "Enable for this Agent" | "Switch Agent skill version"
+  action?: "Install and enable package" | "Update package" | "Enable for this Agent" | "Switch Agent skill version" | "Import to Qoder and enable"
 }
 
 export interface MarketplaceSearchView {

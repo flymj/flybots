@@ -13,6 +13,7 @@
 //  - a 401 stops the region's streams and marks the credential invalid until the
 //    secure window stores a working token again; an expired stream cursor
 //    rebuilds history, it is never reported as a deleted session.
+import type { QcaSkillFile } from "./qca-marketplace-package.ts"
 import { createHash, randomUUID } from "node:crypto"
 import { AgentApiError, readSse, type SseMessage } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
@@ -258,6 +259,12 @@ export class QcaShellService implements QcaGateway {
     const target = this.#settingsTarget(botId)
     await this.#settingsWrites.get(botId)?.catch(() => undefined)
     return this.#call(target.region, api => api.readMarketplaceSkills(target, wanted))
+  }
+
+  async createMarketplaceSkill(botId: string, files: readonly QcaSkillFile[], submission: string) {
+    const target = this.#settingsTarget(botId)
+    await this.#settingsWrites.get(botId)?.catch(() => undefined)
+    return this.#call(target.region, api => api.createMarketplaceSkill(target, files, submission))
   }
 
   async updateAgentSettings(botId: string, change: AgentSettingsMutation): Promise<AgentSettingsView> {

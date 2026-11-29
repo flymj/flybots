@@ -39,7 +39,7 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
     catalog: input => unwrap(shell.catalog(input?.region === undefined ? undefined : { region: input.region })),
     ...(typeof api.marketplaceSearch === "function" && typeof api.marketplaceApply === "function" ? {
       searchMarketplace: (qcaBotId, query, refresh) => unwrap(api.marketplaceSearch({ target: { qcaBotId }, query, refresh })),
-      applyMarketplace: (qcaBotId, revision, packageId, entryId, enable) => unwrap(api.marketplaceApply({ target: { qcaBotId }, revision, packageId, entryId, enable })),
+      applyMarketplace: (qcaBotId, revision, packageId, entryId, enable, importIntoQca) => unwrap(api.marketplaceApply({ target: { qcaBotId }, revision, packageId, entryId, enable, ...(importIntoQca === true && { importIntoQca }) })),
     } : {}),
     agentSettings: botId => unwrapSettings(shell.agentSettings(botId)),
     updateAgentSettings: (botId, change) => unwrapSettings(shell.updateAgentSettings(botId, change)),

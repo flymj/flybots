@@ -1,4 +1,4 @@
-import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
+import { QCA_SETTINGS_SKILL_ID, QCA_SETTINGS_SKILL_VERSION, type AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import { isDeepStrictEqual } from "node:util"
 import { AgentApiError, openForwardSession, resumeForwardSession } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { QcaCatalog, QcaRegion, QcaSetup } from "../shared/ipc.ts"
@@ -11,6 +11,7 @@ import type { BotKeyStore } from "./key-store.ts"
 import type { BotRecord } from "./settings.ts"
 import type { BotsService } from "./a2a-bots.ts"
 import { qcaConnectionApi } from "./qca-connections.ts"
+import type { QcaSkillFile } from "./qca-marketplace-package.ts"
 import { forwardAgentSettings } from "./qca-settings-api.ts"
 
 type Env = Readonly<Record<string, string | undefined>>
@@ -117,6 +118,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 30) * 1000 : 1000
   }
   async function request(path: string, init?: { body?: unknown; submission: string }, settings = false, retryBusy = true) {
+    const multipart = init?.body instanceof FormData
     // A 503 (session materialization busy) is retried with the SAME body and the
     // SAME idempotency key — an uncertain retry never mints a new key.
     for (let attempt = 0; ; attempt++) {
@@ -125,9 +127,9 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
         headers: {
           authorization: `Bearer ${key}`,
           ...(init && { "idempotency-key": "flybots-" + init.submission }),
-          ...(init?.body !== undefined && { "content-type": "application/json" }),
+          ...(!multipart && init?.body !== undefined && { "content-type": "application/json" }),
         },
-        ...(init?.body !== undefined && { body: JSON.stringify(init.body) }),
+        ...(init?.body !== undefined && { body: multipart ? init.body as FormData : JSON.stringify(init.body) }),
       }).catch(() => { throw new AgentApiError("unavailable", settings && init
         ? "Qoder did not confirm the change. Reload settings to check whether it was applied before trying again."
         : "Qoder did not respond. Check the network, then retry.", 0) })
@@ -152,6 +154,28 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
   }
   const settingsRequest = (path: string, init?: { body?: unknown; submission: string }) => request(path, init, true)
   const settings = forwardAgentSettings(settingsRequest)
+  async function createMarketplaceSkill(target: { identityId: string; templateId: string }, files: readonly QcaSkillFile[], submission: string) {
+    // The Identity-scoped list accepts a PAT for this selected Identity. A SAT
+    // is refused when the explicit ownership parameter is present.
+    const before = await settings.readMarketplaceSkills(target, [])
+    if (!before.skills.action.available) throw invalid(before.skills.action.reason)
+    const body = new FormData()
+    body.set("type", "custom")
+    for (const file of files) body.append("files", new Blob([new Uint8Array(file.bytes)]), file.path)
+    const query = new URLSearchParams({ identity_id: target.identityId })
+    const receipt = await settingsRequest("/skills?" + query, { body, submission })
+    if (receipt.identity_id !== target.identityId || receipt.source !== "custom"
+      || typeof receipt.id !== "string" || !QCA_SETTINGS_SKILL_ID.test(receipt.id)
+      || typeof receipt.latest_version !== "string" || !QCA_SETTINGS_SKILL_VERSION.test(receipt.latest_version)) {
+      throw new AgentApiError("unavailable", "Qoder did not confirm an imported Skill for this Identity. Check the Qoder library before retrying.", 0)
+    }
+    const native = { id: receipt.id, version: receipt.latest_version }
+    const observed = await settings.readMarketplaceSkills(target, [native])
+    if (!observed.available.some(pair => pair.id === native.id && pair.version === native.version)) {
+      throw new AgentApiError("unavailable", "Qoder accepted the Skill import but has not listed that version yet. Refresh and retry the same import.", 0)
+    }
+    return native
+  }
   async function list(resource: keyof QcaCatalog, settingsRead = false): Promise<QcaCatalog["templates"]> {
     const rows: QcaCatalog["templates"] = []
     const cursors = new Set<string>()
@@ -419,5 +443,5 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
   }
 
-  return { catalog, connectionIdentities, setup, openSession, resumeSession, createTemplate, createEnvironment, listSessions, getSession, createSession, events, send, cancel, stream, ...settings, ...qcaConnectionApi((path, init) => request(path, init, true, init === undefined)) }
+  return { catalog, connectionIdentities, setup, openSession, resumeSession, createTemplate, createEnvironment, listSessions, getSession, createSession, events, send, cancel, stream, ...settings, createMarketplaceSkill, ...qcaConnectionApi((path, init) => request(path, init, true, init === undefined)) }
 }

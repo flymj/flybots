@@ -165,7 +165,7 @@ function QcaSettingsEditor({ bot, gateway, secureRevision }: { bot: QcaBot; gate
   const market = gateway.searchMarketplace && gateway.applyMarketplace ? <MarketplaceSkills
     market={{
       search: (query, refresh) => gateway.searchMarketplace!(bot.id, query, refresh),
-      apply: (revision, packageId, entryId, enable) => gateway.applyMarketplace!(bot.id, revision, packageId, entryId, enable),
+      apply: (revision, packageId, entryId, enable, importIntoQca) => gateway.applyMarketplace!(bot.id, revision, packageId, entryId, enable, importIntoQca),
     }}
     onChanged={async () => { if (!(await refresh())) throw new Error("Settings refresh failed.") }} /> : undefined
 

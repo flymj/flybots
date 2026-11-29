@@ -45,7 +45,7 @@ export interface QcaBotDirectory {
   agentSettings?(botId: string): Promise<AgentSettingsView>
   updateAgentSettings?(botId: string, change: AgentSettingsMutation): Promise<AgentSettingsView>
   searchMarketplace?(qcaBotId: string, query: string, refresh: boolean): Promise<MarketplaceSearchView>
-  applyMarketplace?(qcaBotId: string, revision: string, packageId: string, entryId: string, enable: boolean): Promise<MarketplaceApplyView>
+  applyMarketplace?(qcaBotId: string, revision: string, packageId: string, entryId: string, enable: boolean, importIntoQca?: boolean): Promise<MarketplaceApplyView>
 }
 
 /** Read Sessions and paginated Event history. */

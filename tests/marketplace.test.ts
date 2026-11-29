@@ -26,7 +26,10 @@ function fixture() {
   mkdirSync(source)
   const git = (...args: string[]) => execFileSync("git", ["-C", source, ...args], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim()
   git("init", "--quiet")
-  function publish(version: string) {
+  function publish(version: string, executable = false) {
+    mkdirSync(join(source, "packages/slides/skills/slides"), { recursive: true })
+    writeFileSync(join(source, "packages/slides/skills/slides/SKILL.md"), "---\nname: slides\ndescription: Make slides\n---\nCreate a deck.\n")
+    writeFileSync(join(source, "packages/slides/skills/slides/reference.txt"), "Helpful context.\n")
     writeFileSync(join(source, "catalog.json"), JSON.stringify({
       schemaVersion: 1,
       packages: [{
@@ -34,10 +37,11 @@ function fixture() {
         entries: [{ ...entry, entryId: "ce-work", taskWords: [] }, entry], components: ["skills"], source: {},
       }, {
         packageId: "slides", kind: "standalone-skill", version, path: "packages/slides",
-        entries: [{ ...entry, entryId: "slides", taskWords: ["PPT"] }], components: ["skills"], source: {},
+        entries: [{ ...entry, entryId: "slides", installPath: "skills/slides/SKILL.md", taskWords: ["PPT"] }], components: ["skills"], source: {},
       }],
     }))
-    git("add", "catalog.json")
+    git("add", "catalog.json", "packages")
+    if (executable) git("update-index", "--chmod=+x", "packages/slides/skills/slides/reference.txt")
     git("-c", "user.name=Flybots", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", version)
     return git("rev-parse", "HEAD")
   }
@@ -137,4 +141,69 @@ test("two remote VoxLoom targets keep separate installations, with refreshed rev
   expect(await offline.search({ target: qcaA, query: "PPT", refresh: true })).toMatchObject({
     revision: candidate.revision, syncWarning: expect.stringContaining("refresh failed"), entries: [{ entryId: "slides" }],
   })
+})
+
+test("standalone QCA import stages exact files, saves the scoped mapping, and retries only a failed binding", async () => {
+  const { source, cache, publish, revision } = fixture()
+  const native = { id: "skill_uploaded", version: "6" }
+  const env = { FLYBOTS_VIVARIUM_SOURCE: source, FLYBOTS_VIVARIUM_QCA_IMPORT: "1" }
+  let imports = 0
+  let binding = false
+  const qca = {
+    async readMarketplaceSkills(botId: string, wanted: readonly { id: string; version: string }[]) {
+      const available = botId === botA && imports > 0 ? [...wanted] : []
+      return { available, skills: section(available.map(item => ({ ...item, name: "slides", bound: binding }))) }
+    },
+    async createMarketplaceSkill(botId: string, files: readonly { path: string; bytes: Uint8Array }[], submission: string) {
+      expect(botId).toBe(botA)
+      expect(submission).toMatch(/^[0-9a-f]{64}$/u)
+      expect(files.map(file => [file.path, new TextDecoder().decode(file.bytes)])).toEqual([
+        ["slides/SKILL.md", "---\nname: slides\ndescription: Make slides\n---\nCreate a deck.\n"],
+        ["slides/reference.txt", "Helpful context.\n"],
+      ])
+      imports++
+      return native
+    },
+    async updateAgentSettings(botId: string) {
+      expect(botId).toBe(botA)
+      if (!binding) throw new Error("binding failed")
+      return { skills: section([{ ...native, name: "slides", bound: true }]) } as AgentSettingsView
+    },
+  }
+  const registry = new BackendRegistry([])
+  const market = new VivariumMarketplace(cache, env, registry, qca)
+  const lookup = (target: typeof qcaA) => market.search({ target, query: "PPT" })
+  const request = { target: qcaA, packageId: "slides", entryId: "slides", revision, enable: true }
+  expect((await lookup(qcaA)).entries[0]?.action).toBe("Import to Qoder and enable")
+  expect((await market.search({ target: qcaA, query: "ce-plan" })).entries[0]?.action).toBeUndefined()
+  await expect(market.apply(request)).rejects.toMatchObject({ code: "unsupported" })
+  expect(await market.apply({ ...request, importIntoQca: true })).toMatchObject({ message: expect.stringContaining("could not confirm the Bot binding") })
+  expect((await lookup(qcaA)).entries[0]?.action).toBe("Enable for this Agent")
+  expect((await lookup(qcaB)).entries[0]?.installed).toBe(false)
+  expect(imports).toBe(1)
+
+  const reopened = new VivariumMarketplace(cache, { FLYBOTS_VIVARIUM_SOURCE: source }, registry, qca)
+  expect((await reopened.search({ target: qcaA, query: "PPT" })).entries[0]?.installedVersion).toBe(native.version)
+  binding = true
+  await expect(reopened.apply(request)).resolves.toMatchObject({ message: expect.stringContaining("confirmed") })
+  expect(imports).toBe(1)
+
+  const next = publish("2.0")
+  expect((await market.search({ target: qcaA, query: "PPT", refresh: true })).entries[0]?.action).toBeUndefined()
+  await expect(market.apply({ ...request, revision: next, importIntoQca: true })).rejects.toMatchObject({ code: "conflict" })
+})
+
+test("QCA import rejects an executable resource before calling the native upload", async () => {
+  const { source, cache, publish } = fixture()
+  const revision = publish("2.0", true)
+  let uploaded = false
+  const market = new VivariumMarketplace(cache, { FLYBOTS_VIVARIUM_SOURCE: source, FLYBOTS_VIVARIUM_QCA_IMPORT: "1" }, new BackendRegistry([]), {
+    async readMarketplaceSkills() { return { available: [], skills: section() } },
+    async createMarketplaceSkill() { uploaded = true; throw new Error("not used") },
+    async updateAgentSettings() { throw new Error("not used") },
+  })
+  await market.search({ target: qcaA, query: "PPT" })
+  await expect(market.apply({ target: qcaA, revision, packageId: "slides", entryId: "slides", enable: true, importIntoQca: true }))
+    .rejects.toMatchObject({ code: "unsupported" })
+  expect(uploaded).toBe(false)
 })

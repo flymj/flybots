@@ -212,7 +212,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const requireMarketplace = () => {
     if (!deps.marketplaceCacheDir) throw new AgentApiError("unsupported", "Vivarium marketplace is unavailable on this build.", 0)
     const env = deps.hostEnv ?? {}
-    const config = JSON.stringify([env.FLYBOTS_VIVARIUM_SOURCE, env.FLYBOTS_VIVARIUM_QCA_MAPPINGS])
+    const config = JSON.stringify([env.FLYBOTS_VIVARIUM_SOURCE, env.FLYBOTS_VIVARIUM_QCA_MAPPINGS, env.FLYBOTS_VIVARIUM_QCA_IMPORT])
     if (marketplace === undefined || marketplaceConfig !== config) {
       marketplace = new VivariumMarketplace(deps.marketplaceCacheDir, env, registry, qcaShell)
       marketplaceConfig = config

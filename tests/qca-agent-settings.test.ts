@@ -31,9 +31,10 @@ function merge(current: Record<string, unknown>, patch: Record<string, unknown>)
   return next
 }
 
-function setup(options: { stored?: Record<string, unknown>; status?: number; absent?: boolean; timeout?: boolean; ignoreWrite?: boolean } = {}) {
+function setup(options: { stored?: Record<string, unknown>; status?: number; absent?: boolean; timeout?: boolean; ignoreWrite?: boolean; denyIdentitySkills?: boolean } = {}) {
   const requests: Array<{ url: URL; init: RequestInit | undefined; body: unknown }> = []
   let stored = options.stored ?? raw
+  let imported = false
   globalThis.fetch = (async (req: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(req))
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined
@@ -60,7 +61,25 @@ function setup(options: { stored?: Record<string, unknown>; status?: number; abs
       { id: "ultimate", display_name: "Ultimate", efforts: ["high", "max"], default_effort: "high", speed: ["high"], support_disable_reasoning: true },
       { id: "swift", display_name: "Swift", efforts: ["low"], default_effort: "low", speed: ["standard"] },
     ] })
+    if (endpoint === "/skills" && init?.method === "POST") {
+      expect(url.searchParams.get("identity_id")).toBe("idn_alice")
+      expect(new Headers(init.headers).get("idempotency-key")).toBe("flybots-stable-submission")
+      expect(new Headers(init.headers).has("content-type")).toBe(false)
+      expect(init.body).toBeInstanceOf(FormData)
+      const upload = init.body as FormData
+      expect(upload.get("type")).toBe("custom")
+      const part = upload.get("files") as File
+      expect(part.name).toBe("demo/SKILL.md")
+      expect(await part.text()).toBe("source bytes")
+      const wire = new Request(url.href, init)
+      expect(wire.headers.get("content-type")).toMatch(/^multipart\/form-data; boundary=/u)
+      expect(await wire.text()).toContain('filename="demo/SKILL.md"')
+      imported = true
+      return Response.json({ id: "skill_uploaded", identity_id: "idn_alice", source: "custom", latest_version: "7" }, { status: 201 })
+    }
+    if (endpoint === "/skills" && url.searchParams.has("identity_id") && options.denyIdentitySkills) return new Response(null, { status: 403 })
     if (endpoint === "/skills") return Response.json({ data: url.searchParams.has("identity_id") ? [
+      ...(imported ? [{ id: "skill_uploaded", identity_id: "idn_alice", display_title: "Imported", source: "custom", latest_version: "7" }] : []),
       { id: "skill_owned", identity_id: "idn_alice", display_title: "Owned", source: "custom", latest_version: "2" },
       { id: "skill_wrong", identity_id: "idn_bob", display_title: "Wrong owner", source: "custom", latest_version: "1" },
     ] : [{ id: "skill_account", identity_id: null, display_title: "Account", source: "qoder", latest_version: "8" }] })
@@ -134,6 +153,16 @@ test("Marketplace validates older versions and excludes inaccessible mappings", 
   expect(versions.available).toEqual([{ id: "skill_owned", version: "1" }])
   await expect(api.updateAgentSettings(target, { kind: "skill", mode: "set", id: "skill_owned", version: "4" })).rejects.toThrow("unreadable")
   expect(writes()).toHaveLength(0)
+})
+
+test("QCA uploads multipart only to the authorized Identity and reads back the native version", async () => {
+  const { api, writes } = setup()
+  const files = [{ path: "demo/SKILL.md", bytes: new TextEncoder().encode("source bytes") }]
+  await expect(api.createMarketplaceSkill(target, files, "stable-submission")).resolves.toEqual({ id: "skill_uploaded", version: "7" })
+  expect(writes()).toHaveLength(1)
+  const denied = setup({ denyIdentitySkills: true })
+  await expect(denied.api.createMarketplaceSkill(target, files, "stable-submission")).rejects.toMatchObject({ status: 403 })
+  expect(denied.writes()).toHaveLength(0)
 })
 
 test("MCP and WebFetch edits preserve definitions, credentials and unrelated tools", async () => {

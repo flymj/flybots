@@ -3,7 +3,7 @@ import type { MarketplaceApplyView, MarketplaceEntryView, MarketplaceSearchView 
 
 export interface MarketplaceSettings {
   search(query: string, refresh: boolean): Promise<MarketplaceSearchView>
-  apply(revision: string, packageId: string, entryId: string, enable: boolean): Promise<MarketplaceApplyView>
+  apply(revision: string, packageId: string, entryId: string, enable: boolean, importIntoQca?: boolean): Promise<MarketplaceApplyView>
 }
 
 export function MarketplaceSkills({ market, onChanged }: { market: MarketplaceSettings; onChanged(): void | Promise<void> }) {
@@ -47,7 +47,7 @@ export function MarketplaceSkills({ market, onChanged }: { market: MarketplaceSe
     setError(null)
     setMessage(null)
     try {
-      const result = await market.apply(view.revision, entry.packageId, entry.entryId, entry.action !== "Update package")
+      const result = await market.apply(view.revision, entry.packageId, entry.entryId, entry.action !== "Update package", entry.action === "Import to Qoder and enable")
       if (current.current === request) setMessage(result.message)
     } catch (failure) {
       if (current.current === request) setError(failure instanceof Error ? failure.message : "Could not confirm the marketplace change. Refresh the Agent before retrying.")
