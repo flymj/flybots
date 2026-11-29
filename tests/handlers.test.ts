@@ -6,6 +6,7 @@ import { noDesktop } from "../src/main/desktop.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
+import type { ServersService } from "../src/main/servers.ts"
 import { createHandlers } from "../src/main/ipc-handlers.ts"
 import { toRunView, toScheduleView, toTurnView } from "../src/main/project.ts"
 import { BundleService } from "../src/main/bundles.ts"
@@ -13,7 +14,7 @@ import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
 import { secureDeps, FakeBackend, FakeBot, runView } from "./fakes.ts"
 
-function setup(options?: { dataDir?: string }) {
+function setup(options?: { dataDir?: string; servers?: ServersService }) {
   const backend = new FakeBackend()
   const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
   const opened: string[] = []
@@ -25,12 +26,43 @@ function setup(options?: { dataDir?: string }) {
   const bots = new BotsService({ store, keys: keyStore, registry, runs, bot: { keys: keyStore } })
   const settings = new SettingsService({ store, keys: keyStore, desktop: noDesktop })
   const bundles = new BundleService({ registry, files: { chooseSavePath: async () => null, chooseOpenPath: async () => null, read: () => ({ ok: false, reason: "unreadable" }), write: () => undefined } })
-  const handlers = createHandlers({ ...secureDeps(registry), sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
+  const handlers = createHandlers({ ...secureDeps(registry), ...(options?.servers ? { servers: options.servers } : {}), sidecar, keys, registry, runs, bots, bundles, settings, store, clipboard: { readText: async () => "" }, appVersion: "0.0.0", openExternal: (url) => { opened.push(url) } })
   const sink = { send: () => true }
-  return { backend, handlers, opened, store, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
+  return { backend, registry, handlers, opened, store, call: (channel: keyof typeof handlers, payload?: unknown, surface: "main" | "quick" = "main") => handlers[channel](payload, { sink, surface }) }
 }
 
 describe("IPC handlers", () => {
+  test("exchanges come from the selected engine and never return after its signed-in owner changes", async () => {
+    let owner = "remote-owner"
+    const keys = { current: () => ({ account: { accountId: owner } }) }
+    const servers = { engine: (id: string) => id === "srv-a" ? { keys } : undefined } as unknown as ServersService
+    const { backend, registry, call } = setup({ servers })
+    let reads = 0
+    const receipt = { id: "remote-call", peerRef: "colleague", peerName: "Colleague", direction: "incoming" as const,
+      conversationId: null, firstAt: 1, lastAt: 2, count: 1, state: "completed" }
+    let wait: Promise<void> = Promise.resolve()
+    const started = Promise.withResolvers<void>()
+    const remote = Object.assign(new FakeBackend(), { agentExchanges: async () => {
+      if (++reads === 2) started.resolve()
+      await wait
+      return [receipt]
+    } })
+    registry.add(new FakeBot("srv-a", remote))
+    Object.assign(backend, { agentExchanges: async () => [{ ...receipt, id: "desktop" }] })
+    const target = { botId: "srv-a", ownerAccountId: owner, agentId: "same" }
+    expect(await call(CHANNELS.agentExchanges, target)).toEqual({ ok: true, value: [receipt] })
+    expect(await call(CHANNELS.agentExchanges, { ...target, ownerAccountId: "o" })).toEqual({ ok: true, value: [] })
+    expect(await call(CHANNELS.agentExchanges, { ownerAccountId: "o", agentId: "same" })).toMatchObject({ ok: true, value: [{ id: "desktop" }] })
+    const done = Promise.withResolvers<void>()
+    wait = done.promise
+    const late = call(CHANNELS.agentExchanges, target)
+    await started.promise
+    owner = "different-owner"
+    done.resolve()
+    expect(await late).toEqual({ ok: true, value: [] })
+    expect(reads).toBe(2)
+  })
+
   test("the desktop directory omits SSH replicas while keeping original and manually imported Agents", async () => {
     const { backend, call, store } = setup()
     const callable = { submitTask: true, getTask: true, update: true }

@@ -624,9 +624,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => { if (deps.servers?.has(botId) === true) await deps.servers.remove(botId); else deps.bots.remove(botId); return null }),
     [CHANNELS.botsRevokeCollab]: handler(CHANNELS.botsRevokeCollab, async ({ botId }) => { deps.bots.revokeCollab(botId); return null }),
     [CHANNELS.botsTest]: handler(CHANNELS.botsTest, (target) => deps.bots.test(target)),
-    [CHANNELS.agentExchanges]: handler(CHANNELS.agentExchanges, (ref) => registry.call("voxloom", async (backend) => {
-      if (backend.agentExchanges === undefined || deps.keys.current()?.account.accountId !== ref.ownerAccountId) return []
-      const rows = await backend.agentExchanges(ref)
+    [CHANNELS.agentExchanges]: handler(CHANNELS.agentExchanges, async ({ botId = LOCAL_VOXLOOM_ID, ...ref }) => {
+      const keyHolder = () => botId === LOCAL_VOXLOOM_ID ? deps.keys : deps.servers?.engine(botId)?.keys
+      if (!keyHolder()) return []
+      const rows = await registry.call(botId, async backend => {
+        const owner = keyHolder()
+        if (!owner || !backend.agentExchanges || owner.current()?.account.accountId !== ref.ownerAccountId) return []
+        const receipts = await backend.agentExchanges(ref)
+        return keyHolder() === owner && owner.current()?.account.accountId === ref.ownerAccountId ? receipts : []
+      })
       if (!Array.isArray(rows)) return []
       return rows.slice(0, 60).flatMap((row) => {
         if (row === null || typeof row !== "object" || typeof row.id !== "string" || row.id.length > 128 ||
@@ -638,7 +644,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           direction: row.direction, conversationId: typeof row.conversationId === "string" && /^[A-Za-z0-9._-]{1,64}$/u.test(row.conversationId) ? row.conversationId : null,
           firstAt: row.firstAt, lastAt: row.lastAt, count: row.count, state: typeof row.state === "string" ? row.state.slice(0, 32) : "unknown" }]
       })
-    })),
+    }),
     [CHANNELS.a2aImport]: handler(CHANNELS.a2aImport, async () => {
       const connection = readConnection(await deps.clipboard.readText())
       const result = await deps.bots.test(connection)

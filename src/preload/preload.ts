@@ -28,7 +28,7 @@ const api: FlybotsApi = {
   approve: (botId, runId, approvalId, input) => call(CHANNELS.runsApprove, { botId, runId, approvalId, ...input }),
   cancel: (botId, runId) => call(CHANNELS.runsCancel, { botId, runId }),
   runActivity: (botId, runId, after) => call(CHANNELS.runsActivity, { botId, runId, ...(after === undefined ? {} : { after }) }),
-  agentExchanges: (agent) => call(CHANNELS.agentExchanges, agent),
+  agentExchanges: (agent, botId) => call(CHANNELS.agentExchanges, { ...agent, botId }),
   openExternal: (url) => call(CHANNELS.openExternal, { url }),
   retrySidecar: (botId) => call(CHANNELS.sidecarRetry, botId === undefined ? undefined : { botId }),
   restartSidecar: () => call(CHANNELS.sidecarRestart),

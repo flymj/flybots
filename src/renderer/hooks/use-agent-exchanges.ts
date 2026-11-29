@@ -1,43 +1,58 @@
-import { useEffect, useRef, type Dispatch } from "react"
+import { useCallback, useEffect, useRef, type Dispatch } from "react"
 import { LOCAL_ENGINE_ID } from "../../shared/groups.ts"
-import { engineReady, type AgentExchangeView } from "../../shared/model.ts"
+import { engineReady, type AgentExchangeView, type AgentView } from "../../shared/model.ts"
 import type { AppAction, AppState } from "../state/app-state.ts"
 
 const empty: AgentExchangeView[] = []
+type Target = { key: string; botId: string; agent: AgentView }
 
 export function useAgentExchanges(state: AppState, dispatch: Dispatch<AppAction>): AgentExchangeView[] {
-  // agents.exchanges is routed to the local engine by main.
-  const bot = state.bots.find(candidate => candidate.id === LOCAL_ENGINE_ID)
-  const enabled = bot?.capabilities?.chatTimeline === true && engineReady(state.status, LOCAL_ENGINE_ID)
-  const targets = enabled ? (state.railGroups[LOCAL_ENGINE_ID]?.agents ?? []).filter(agent => agent.owned && agent.kind !== "a2a") : []
-  const selected = state.selectedBotId === LOCAL_ENGINE_ID && state.view === "chat" && state.groups.selected === null
-    ? targets.find(agent => agent.ref === state.selectedAgentRef)?.ref ?? null : null
+  const selectedBot = state.view === "chat" && state.groups.selected === null ? state.selectedBotId : null
+  const targets = state.bots.flatMap(bot => {
+    if (!bot.capabilities?.chatTimeline || bot.kind !== "voxloom" || !engineReady(state.status, bot.id)) return []
+    return (state.railGroups[bot.id]?.agents ?? []).filter(agent => agent.owned && agent.kind !== "a2a"
+      && (bot.id === LOCAL_ENGINE_ID || (bot.id === selectedBot && agent.ref === state.selectedAgentRef)))
+      .map(agent => ({ agent, botId: bot.id, key: JSON.stringify([bot.id, agent.ref]) }))
+  })
+  const selected = targets.find(({ agent, botId }) => botId === selectedBot && agent.ref === state.selectedAgentRef)
   const latest = useRef({ targets, selected })
   latest.current = { targets, selected }
-  const targetKey = JSON.stringify(targets.map(agent => agent.ref))
+  const active = useRef(new Map<string, { pending: boolean }>())
+  const read = useCallback(async ({ key, agent, botId }: Target) => {
+    const slot = active.current.get(key)
+    if (!slot || slot.pending || document.hidden) return
+    slot.pending = true
+    try {
+      const { ownerAccountId, agentId } = agent
+      const response = await window.flybots.agentExchanges({ ownerAccountId, agentId }, botId)
+      if (slot === active.current.get(key) && response.ok) dispatch({ type: "agent_exchanges", botId, agent, exchanges: response.value })
+    } catch { /* Keep the last confirmed receipts until the engine returns. */ }
+    finally { slot.pending = false }
+  }, [dispatch])
+
   useEffect(() => {
-    if (targetKey === "[]") return
-    let disposed = false
-    const pending = new Set<string>()
-    const read = (background: boolean) => {
-      if (document.hidden) return
-      const { targets, selected } = latest.current
-      for (const agent of targets) {
-        if ((!background && agent.ref !== selected) || pending.has(agent.ref)) continue
-        pending.add(agent.ref)
-        const { ownerAccountId, agentId } = agent
-        void window.flybots.agentExchanges({ ownerAccountId, agentId }).then(response => {
-          if (!disposed && response.ok) dispatch({ type: "agent_exchanges", botId: LOCAL_ENGINE_ID, agent, exchanges: response.value })
-        }).catch(() => { /* Keep the last confirmed receipts until the desktop connection returns. */ })
-          .finally(() => pending.delete(agent.ref))
-      }
-    }
-    const refresh = () => read(true)
-    refresh()
-    const foregroundTimer = setInterval(() => read(false), 2_000)
-    const backgroundTimer = setInterval(refresh, 15_000)
+    const refresh = () => { for (const target of latest.current.targets) void read(target) }
+    const foreground = setInterval(() => { if (latest.current.selected) void read(latest.current.selected) }, 2_000)
+    const background = setInterval(refresh, 15_000)
     document.addEventListener("visibilitychange", refresh)
-    return () => { disposed = true; clearInterval(foregroundTimer); clearInterval(backgroundTimer); document.removeEventListener("visibilitychange", refresh) }
-  }, [targetKey, dispatch])
-  return selected === null ? empty : state.exchangeActivityByBot[LOCAL_ENGINE_ID]?.[selected] ?? empty
+    return () => {
+      active.current.clear()
+      clearInterval(foreground)
+      clearInterval(background)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [read])
+
+  const targetKey = JSON.stringify(targets.map(target => target.key))
+  useEffect(() => {
+    const current = latest.current.targets
+    const keys = new Set(current.map(target => target.key))
+    for (const key of active.current.keys()) if (!keys.has(key)) active.current.delete(key)
+    for (const target of current) {
+      if (active.current.has(target.key)) continue
+      active.current.set(target.key, { pending: false })
+      void read(target)
+    }
+  }, [targetKey, read])
+  return selected ? state.exchangeActivityByBot[selected.botId]?.[selected.agent.ref] ?? empty : empty
 }

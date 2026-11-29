@@ -402,7 +402,7 @@ export interface Payloads {
   [CHANNELS.runsCancel]: { botId: string; runId: string }
   /** `after`: the `nextAfter` of the previous page (0 or absent: from the start). */
   [CHANNELS.runsActivity]: { botId: string; runId: string; after?: number }
-  [CHANNELS.agentExchanges]: AgentTarget
+  [CHANNELS.agentExchanges]: AgentTarget & { botId?: string }
   [CHANNELS.openExternal]: { url: string }
   [CHANNELS.sidecarRetry]: { botId?: string }
   [CHANNELS.sidecarRestart]: undefined
@@ -1292,8 +1292,8 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.quickShowMain]: nothing,
   [CHANNELS.agentExchanges]: (raw) => {
-    const agent = record(raw, "agents.exchanges", ["ownerAccountId", "agentId"])
-    return { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
+    const agent = record(raw, "agents.exchanges", ["ownerAccountId", "agentId", "botId"])
+    return { ...(agent.botId === undefined ? {} : { botId: opaque(agent.botId, "botId") }), ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
   },
   [CHANNELS.a2aPublish]: (raw) => {
     const agent = record(raw, "a2a.publish", ["ownerAccountId", "agentId"])
@@ -1940,7 +1940,7 @@ export interface FlybotsApi {
   cancel(botId: string, runId: string): Promise<Result<RunViewModel>>
   /** What a run did so far (thinking, tool calls, calls to other Agents), from `after` on. Only for a bot whose capabilities say `activity`. */
   runActivity(botId: string, runId: string, after?: number): Promise<Result<RunActivityView>>
-  agentExchanges(agent: AgentTarget): Promise<Result<AgentExchangeView[]>>
+  agentExchanges(agent: AgentTarget, botId?: string): Promise<Result<AgentExchangeView[]>>
   openExternal(url: string): Promise<Result<null>>
   retrySidecar(botId?: string): Promise<Result<AppStatus>>
   restartSidecar(): Promise<Result<AppStatus>>
