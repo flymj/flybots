@@ -1,6 +1,6 @@
 {
   "name": "flybots",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Desktop app for talking to personal agents (VoxLoom sidecar, Agent API client)",
   "main": "dist/main.cjs",
