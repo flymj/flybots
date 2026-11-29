@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
-import { enginesKey, statusFor, type IpcError, type Result, type WatchViewModel } from "../shared/model.ts"
+import { enginesKey, statusFor, type IpcError, type Result } from "../shared/model.ts"
 import { engineKind, engineWords, setEngineKind } from "../shared/engine-words.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
@@ -12,6 +12,7 @@ import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
 import { Chat } from "./components/Chat.tsx"
 import { ApprovalDock } from "./components/ApprovalDock.tsx"
 import { WatchDock } from "./components/WatchDock.tsx"
+import { Watches, emptyWatchScope } from "./state/watches.ts"
 import { DreamCard } from "./components/DreamCard.tsx"
 import { useDream } from "./hooks/use-dream.ts"
 import { usePersonalMemory } from "./hooks/use-personal-memory.ts"
@@ -296,38 +297,18 @@ export function App() {
   useEffect(() => { void refreshSchedules() }, [refreshSchedules])
 
   // ---- generic background async Watches for the selected Agent (docked above ApprovalDock & Composer)
-  const [watchList, setWatchList] = useState<{ key: string; rows: WatchViewModel[] } | null>(null)
-  const [watchBusyIds, setWatchBusyIds] = useState<Set<string>>(() => new Set())
-  const latestWatchRefresh = useRef(0)
-  const watchesSupported = bot?.kind === "voxloom" && bot.capabilities?.watches === true
-  const activeWatches = watchList?.key === scheduleKey ? watchList.rows : []
+  const [watches] = useState(() => new Watches(window.flybots))
+  const watchAgentId = ready && agent?.owned && agent.kind !== "a2a"
+    && bot?.kind === "voxloom" && bot.capabilities?.watches === true ? agent.agentId : null
+  const readWatchScope = useCallback(() => botId === null || watchAgentId === null
+    ? emptyWatchScope : watches.view(botId, watchAgentId), [watches, botId, watchAgentId])
+  const watchScope = useSyncExternalStore(watches.subscribe, readWatchScope)
   const refreshWatches = useCallback(async () => {
-    const request = ++latestWatchRefresh.current
-    if (botId === null || scheduleKey === null || !ready || agent === null || !agent.owned || agent.kind === "a2a" || !watchesSupported) return
-    const r = await unwrap(window.flybots.listWatches(botId, { agentId: agent.agentId, status: "active" }))
-    if (request !== latestWatchRefresh.current) return
-    if (!r.ok || r.value.status === "unsupported") return
-    setWatchList({ key: scheduleKey, rows: r.value.watches })
-  }, [botId, ready, agent?.agentId, agent?.owned, agent?.kind, scheduleKey, watchesSupported])
+    if (botId !== null && watchAgentId !== null) await watches.refresh(botId, watchAgentId)
+  }, [watches, botId, watchAgentId])
   useEffect(() => { void refreshWatches() }, [refreshWatches])
   const refreshWatchesRef = useRef(refreshWatches)
   refreshWatchesRef.current = refreshWatches
-  const handleCheckWatchNow = useCallback((watchId: string) => {
-    if (botId === null) return
-    setWatchBusyIds((prev) => new Set(prev).add(watchId))
-    void unwrap(window.flybots.checkWatch(botId, watchId)).finally(() => {
-      setWatchBusyIds((prev) => { const next = new Set(prev); next.delete(watchId); return next })
-      void refreshWatchesRef.current()
-    })
-  }, [botId])
-  const handleCancelWatch = useCallback((watchId: string) => {
-    if (botId === null) return
-    setWatchBusyIds((prev) => new Set(prev).add(watchId))
-    void unwrap(window.flybots.cancelWatch(botId, watchId)).finally(() => {
-      setWatchBusyIds((prev) => { const next = new Set(prev); next.delete(watchId); return next })
-      void refreshWatchesRef.current()
-    })
-  }, [botId])
 
   const allExchanges = useAgentExchanges(state, dispatch)
   const threadId = agent === null || botId === null ? null : agentThreadId(agent, botId)
@@ -740,7 +721,13 @@ export function App() {
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
               <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
-              <WatchDock watches={activeWatches} now={now} busyIds={watchBusyIds} onCheckNow={handleCheckWatchNow} onCancel={handleCancelWatch} />
+              {botId !== null && watchAgentId !== null && <WatchDock
+                watches={watchScope.rows} now={now} pending={watchScope.pending} feedback={watchScope.feedback} listError={watchScope.listError}
+                onCheckNow={(watchId) => { void watches.act(botId, watchAgentId, watchId, "check") }}
+                onCancel={(watchId) => { void watches.act(botId, watchAgentId, watchId, "cancel") }}
+                onRefresh={() => { void refreshWatches() }}
+                onDismiss={(watchId) => watches.dismiss(botId, watchAgentId, watchId)}
+              />}
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               {pictureNote !== null && <p className="note warn" role="alert">{pictureNote} <button type="button" className="quiet" onClick={() => setPictureNote(null)}>Dismiss</button></p>}
