@@ -70,7 +70,7 @@ test("QCA discovers entries directly and binds an exact native version only for 
   const match = await market.search({ target: qcaA, query: "规划" })
   expect(match.entries).toEqual([expect.objectContaining({ entryId: entry.entryId, installedVersion: "3", enabled: false, action: "Enable for this Agent" })])
   const missing = await market.search({ target: qcaB, query: "ce-plan" })
-  expect(missing.entries[0]).toEqual(expect.objectContaining({ reason: expect.stringContaining("Qoder Cloud Agents → Skills") }))
+  expect(missing.entries[0]).toEqual(expect.objectContaining({ reason: expect.stringContaining("Create a Skill API") }))
   expect(missing.entries[0]?.action).toBeUndefined()
   await expect(market.apply({ target: qcaB, revision, ...selection, enable: true })).rejects.toMatchObject({ code: "unsupported" })
   await expect(market.apply({ target: qcaA, revision, ...selection, enable: true })).resolves.toEqual({ message: "Qoder confirmed the Skill binding for this Bot." })

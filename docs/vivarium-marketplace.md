@@ -13,7 +13,9 @@ refreshing. The VoxLoom that Flybots starts on this machine receives the same so
 exposes the same revision. The VoxLoom version must advertise the `marketplaceSkills` capability.
 
 QCA bindings use explicit mappings because Qoder skill IDs and versions differ from Vivarium package and entry IDs.
-Import the skill in the appropriate Qoder account and Identity, then set `FLYBOTS_VIVARIUM_QCA_MAPPINGS` to a JSON array
+Use Qoder Forward to import the skill for the appropriate account and Identity. [Qoder Forward Create a Skill](https://docs.qoder.com/cloud-agents/api/forward/skills/create)
+
+Set `FLYBOTS_VIVARIUM_QCA_MAPPINGS` to a JSON array
 before starting Flybots. The `qcaBotId` is the Bot key in the desktop application's `qca-shell.json` view cache. Match its
 region, template, and Identity before configuring the mapping. Each mapping applies to the same configured Vivarium
 source and one Vivarium package version.

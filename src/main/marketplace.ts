@@ -6,7 +6,7 @@ import type { BackendRegistry } from "./backends.ts"
 import type { QcaShellService } from "./qca-shell.ts"
 
 export const DEFAULT_VIVARIUM_SOURCE = "git@code.alibaba-inc.com:luoti.mj/vivarium.git"
-const unavailable = "This QCA instance does not provide this version. Import the Skill under Qoder Cloud Agents → Skills and configure a Vivarium mapping for this Bot."
+const unavailable = "This QCA instance does not provide this version. Use Qoder Forward’s Create a Skill API to import it, then configure a Vivarium mapping for this Bot."
 const targetUnavailable = "Could not confirm marketplace status for this Agent. Check its connection and refresh."
 const catalogUnavailable = "Could not load Vivarium. Check the configured Git source or local mirror and try Refresh marketplace."
 type Snapshot = Awaited<ReturnType<typeof loadCatalog>>
