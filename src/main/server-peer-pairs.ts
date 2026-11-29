@@ -294,7 +294,9 @@ export class ServerPeerPairs {
       if (target !== undefined && transfer !== undefined) {
         try {
           const rows = await this.options.registry.call(target.record.id, backend => backend.agents())
-          const found = rows.filter(row => peerReceiptMatches(row, { owner: card.targetOwner, port: card.sourcePort, marker: card.marker }))
+          // Only a still-unresolved import needs marker-based discovery. A user may have copied the card since we stored its ref.
+          const found = rows.filter(row => (card.targetRef === null || row.ref === card.targetRef)
+            && peerReceiptMatches(row, { owner: card.targetOwner, port: card.sourcePort, marker: card.marker }))
           if (found.length > 1) throw new Error("The imported Agent Card cannot be uniquely identified.")
           const owned = found[0]
           if (owned !== undefined) await transfer.removeA2aAgent(target.record.id, owned.ref)

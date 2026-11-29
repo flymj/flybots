@@ -640,6 +640,13 @@ closes both routes and revokes its pair's Agent Cards. If a server is offline, t
 it when that enrolled host and owner are reachable. Quitting closes both routes and keeps the consent for the next start. Flybots cleans
 up the old pair's cards before reopening a route, then issues cards for its currently enabled Agents.
 
+At the current engine revision, the applied import Change can omit its generated Agent ref. Flybots writes a unique receipt marker to the
+replica’s profile and checks the owner, pinned loopback port and bearer authentication on readback. VoxLoom derives a single-line tagline
+from the first 100 UTF-16 units of the 600-unit description. The importer keeps both cuts valid for Unicode. Once the SDK returns the
+new Agent row, cleanup is restricted to that exact ref. A manual copy of the card remains the user’s Agent. The pinned SDK declares
+`AgentInfo.serviceProfile` as a string, while the real owned-agent response supplies an object with `intro`. Returning the affected ref on
+the applied import Change and typing the owned profile would remove the need for this correlation.
+
 ### The e2e smoke script
 
 - **The bridge check.** `scripts/e2e-bridge.mts` (shared with `tests/e2e-bridge.test.ts`). The old check matched `/origin|token|key/` on the names of the

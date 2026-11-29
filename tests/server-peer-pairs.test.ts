@@ -280,3 +280,24 @@ test("a failed removal invalidates pending native pairing only for that server",
   expect(f.confirmed).toHaveLength(3)
   expect(f.store.read().serverPeerPairs).toHaveLength(2)
 })
+
+test("disconnect keeps manual copies of a paired card, even if the original was deleted", async () => {
+  const f = fixture()
+  f.service.start()
+  try {
+    await f.service.set(a.id, b.id, true)
+    await until(() => f.service.views()[0]?.state === "ready")
+    for (const target of [a, b]) {
+      const saved = f.store.read().serverPeerCards.find(card => card.targetHost === target.host)!
+      const rows = f.rows.get(target.id)!
+      const original = rows.find(row => row.ref === saved.targetRef)!
+      const copy = { ...original, agentId: "copy", ref: `${original.ownerAccountId}/copy` }
+      f.rows.set(target.id, [...rows.filter(row => target === a || row !== original), copy])
+    }
+    await f.service.set(a.id, b.id, false)
+    expect(f.removed.map(([target]) => target)).toEqual([a.id])
+    expect(f.rows.get(a.id)?.some(row => row.agentId === "copy")).toBe(true)
+    expect(f.rows.get(b.id)?.some(row => row.agentId === "copy")).toBe(true)
+    expect(f.store.read().serverPeerCards).toEqual([])
+  } finally { await f.service.stop() }
+})

@@ -49,6 +49,22 @@ test("only the main Flybots window can publish an Agent, import/export A2A, or m
   expect(ipc.parsers[ipc.CHANNELS.a2aRefreshAgent]({ botId: "voxloom", ref: "o/peer" })).toEqual({ botId: "voxloom", ref: "o/peer" })
 })
 
+test("private SSH card descriptions fit both VoxLoom plain-text profile fields", () => {
+  const marker = "d".repeat(32)
+  const receipt = sshPeerDescription(marker)
+  expect(sshPeerDescription(marker, "Reviews code.")).toBe(`Reviews code. ${receipt}`)
+  expect(sshPeerDescription(marker, "  Reviews\n\tcode.\u0000\u0085Handles Unicode.  ")).toBe(`Reviews code. Handles Unicode. ${receipt}`)
+
+  const emojiBoundary = sshPeerDescription(marker, "a".repeat(99) + "😀 follows.")
+  expect(emojiBoundary.slice(0, 100)).toBe("a".repeat(99) + " ")
+  expect(emojiBoundary.slice(100)).toBe(`😀 follows. ${receipt}`)
+
+  const long = sshPeerDescription(marker, "😀".repeat(400) + " outside the stored intro.")
+  expect(long.length).toBeLessThanOrEqual(600)
+  expect(long.endsWith(` ${receipt}`)).toBe(true)
+  expect(long).not.toMatch(/[\uD800-\uDFFF]/u)
+})
+
 test("private SSH import correlates the exact new owned replica when the applied Change omits agent", async () => {
   const fake = new FakeBackend()
   fake.metaValue = { ...fake.metaValue, capabilities: { a2aImport: true, changes: true, changeFields: true } }

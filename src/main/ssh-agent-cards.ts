@@ -23,8 +23,17 @@ export function replicaName(name: string, machine: string | undefined): string {
 export interface SshPeerReceipt { owner: string; port: number; marker: string; description?: string; onChangeId?(id: string): void }
 export function sshPeerDescription(marker: string, description?: string): string {
   const receipt = `Flybots private SSH Agent Card (${marker})`
-  const intro = description?.slice(0, 600 - receipt.length - 1).trim() ?? ""
-  return intro === "" ? receipt : `${intro}\n${receipt}`
+  const normalized = description?.replace(/[\s\u0000-\u001f\u007f-\u009f]+/gu, " ").trim().replace(/[\uD800-\uDFFF]/gu, "\ufffd") ?? ""
+  const limit = 600 - receipt.length - 1
+  let intro = ""
+  for (const char of normalized) {
+    if (intro.length + char.length > limit) break
+    // VoxLoom also copies the first 100 UTF-16 code units into a plain-text tagline.
+    if (intro.length === 99 && char.length === 2) intro += " "
+    intro += char
+  }
+  intro = intro.trimEnd()
+  return intro === "" ? receipt : `${intro} ${receipt}`
 }
 
 /** Identify only our exact import, even when an older SDK Change omits the affected Agent. */
@@ -34,7 +43,8 @@ export function peerReceiptMatches(row: AgentInfo, receipt: SshPeerReceipt): boo
     && row.a2aSummary?.host === `127.0.0.1:${receipt.port}`
     && row.a2aSummary.pinned && row.a2aSummary.auth === "bearer" && !row.a2aSummary.allowPrivate
     && typeof profile === "object" && profile !== null && "intro" in profile && typeof profile.intro === "string"
-    && (profile.intro === sshPeerDescription(receipt.marker) || profile.intro.endsWith(`\n${sshPeerDescription(receipt.marker)}`))
+    && (profile.intro === sshPeerDescription(receipt.marker) || profile.intro.endsWith(` ${sshPeerDescription(receipt.marker)}`)
+      || profile.intro.endsWith(`\n${sshPeerDescription(receipt.marker)}`))
 }
 
 export async function syncSshAgentCards(input: {
