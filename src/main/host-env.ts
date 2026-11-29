@@ -237,7 +237,7 @@ export function mergeProxyEnv(
 // ---------------------------------------------------------------- the packaged engine's own environment
 
 /** What Flybots itself sets for the engine it starts (main.ts): these always pass. */
-const FLYBOTS_ENGINE_ENV = new Set(["VOXLOOM_NO_WEB_UI", "VOXLOOM_SHELL_ENV_RESOLVED"])
+const FLYBOTS_ENGINE_ENV = new Set(["VOXLOOM_NO_WEB_UI", "VOXLOOM_SHELL_ENV_RESOLVED", "VOXLOOM_VIVARIUM_SOURCE"])
 const FLYBOTS_ENGINE_ENV_PREFIXES = ["VOXLOOM_PERSONAL_A2A_", "VOXLOOM_PERSONAL_SSH_A2A_"] as const
 /**
  * `VOXLOOM_*` variables of the user's shell that configure services, not an install: they are as right for the packaged engine as

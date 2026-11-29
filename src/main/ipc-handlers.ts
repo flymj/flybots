@@ -1,3 +1,4 @@
+import { VivariumMarketplace } from "./marketplace.ts"
 import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
@@ -132,6 +133,7 @@ export interface HandlerDeps {
   imeAssets?: ImeAssetReader
   /** The desktop QCA shell (Task 2); tests without one get an in-memory instance. */
   qcaShell?: QcaShellService
+  marketplaceCacheDir?: string
   /** Hands an already validated http(s) URL to the system browser. */
   openExternal(url: string): void | Promise<void>
   restartSidecar?: () => Promise<void>
@@ -205,6 +207,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     env: deps.hostEnv ?? {}, keys: deps.botKeys, bots: () => deps.store.read().bots,
     io: memorySettingsIo(), secure: deps.secure, openExternal: deps.openExternal,
   })
+  let marketplace: VivariumMarketplace | undefined
+  let marketplaceConfig: string | undefined
+  const requireMarketplace = () => {
+    if (!deps.marketplaceCacheDir) throw new AgentApiError("unsupported", "Vivarium marketplace is unavailable on this build.", 0)
+    const env = deps.hostEnv ?? {}
+    const config = JSON.stringify([env.FLYBOTS_VIVARIUM_SOURCE, env.FLYBOTS_VIVARIUM_QCA_MAPPINGS])
+    if (marketplace === undefined || marketplaceConfig !== config) {
+      marketplace = new VivariumMarketplace(deps.marketplaceCacheDir, env, registry, qcaShell)
+      marketplaceConfig = config
+    }
+    return marketplace
+  }
   const a2aTransfer = deps.a2aTransfer ?? new A2aTransferService({
     registry, sidecar, keys: deps.keys, bots: deps.bots, clipboard: deps.clipboard, secure: deps.secure, store: deps.store, getSharing: () => desktop.a2aSharing,
   })
@@ -795,6 +809,14 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.agentsSetEffort]: handler(CHANNELS.agentsSetEffort, async ({ botId, ref, effort }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_MODELS, 0)
       return await setAgentEffort(registry, catalog, { botId, ref, effort })
+    }),
+    [CHANNELS.marketplaceSearch]: handler(CHANNELS.marketplaceSearch, (input, { surface }) => {
+      if (surface === "qca" && !("qcaBotId" in input.target)) throw new AgentApiError("forbidden", "Select a Bot in Qoder Cloud Agents.", 403)
+      return requireMarketplace().search(input)
+    }),
+    [CHANNELS.marketplaceApply]: handler(CHANNELS.marketplaceApply, (input, { surface }) => {
+      if (surface === "qca" && !("qcaBotId" in input.target)) throw new AgentApiError("forbidden", "Select a Bot in Qoder Cloud Agents.", 403)
+      return requireMarketplace().apply(input)
     }),
     [CHANNELS.skillsList]: handler(CHANNELS.skillsList, async ({ botId }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)

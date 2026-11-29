@@ -1,3 +1,4 @@
+import { MarketplaceSkills } from "../agent-settings/MarketplaceSkills.tsx"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { AgentSettingSelect, AgentSettingsPanel, SettingsCommands, SettingsResources, type SettingsItem, type SettingsSection } from "../agent-settings/AgentSettingsPanel.tsx"
 import { validQcaSecretName, type AgentSettingItem, type AgentSettingsMutation, type AgentSettingsSection, type AgentSettingsView, type QcaConnectionHelp, type QcaIdentityConnectionTarget } from "../shared/agent-settings.ts"
@@ -161,6 +162,13 @@ function QcaSettingsEditor({ bot, gateway, secureRevision }: { bot: QcaBot; gate
     void run(async () => { replace(await update(bot.id, change)) }, writeError, true)
   }
 
+  const market = gateway.searchMarketplace && gateway.applyMarketplace ? <MarketplaceSkills
+    market={{
+      search: (query, refresh) => gateway.searchMarketplace!(bot.id, query, refresh),
+      apply: (revision, packageId, entryId, enable) => gateway.applyMarketplace!(bot.id, revision, packageId, entryId, enable),
+    }}
+    onChanged={async () => { if (!(await refresh())) throw new Error("Settings refresh failed.") }} /> : undefined
+
   if (view === null) {
     const unavailable = gateway.agentSettings === undefined
       ? "This platform does not expose Qoder agent settings. Open this bot in Flybots on desktop or manage it in Qoder Cloud Agents."
@@ -170,7 +178,7 @@ function QcaSettingsEditor({ bot, gateway, secureRevision }: { bot: QcaBot; gate
       items: [], reason: gateway.agentSettings === undefined ? "Open this bot in Flybots on desktop." : "Settings were not loaded.",
     }
     return <AgentSettingsPanel name={bot.name} backend="Qoder Cloud Agents" modelNote={loadingView ? "Loading this bot’s settings…" : unavailable}
-      skills={section} mcp={section} webFetch={section} connections={section} busy={loadingView}>
+      skills={{ ...section, footer: market }} mcp={section} webFetch={section} connections={section} busy={loadingView}>
       {gateway.agentSettings !== undefined && !loadingView && <SettingsCommands commands={[{ label: "Retry settings", run: () => { void refresh() } }]} />}
     </AgentSettingsPanel>
   }
@@ -205,7 +213,7 @@ function QcaSettingsEditor({ bot, gateway, secureRevision }: { bot: QcaBot; gate
       { label: "Use default for WebFetch", run: () => save({ kind: "webFetch", mode: "inherit" }) },
     ] : [],
   }
-  return <AgentSettingsPanel name={bot.name} backend="Qoder Cloud Agents" skills={skills} mcp={mcp} webFetch={webFetch} connections={connections}
+  return <AgentSettingsPanel name={bot.name} backend="Qoder Cloud Agents" skills={{ ...skills, footer: market }} mcp={mcp} webFetch={webFetch} connections={connections}
     busy={disabled} progress={loadingView ? "Refreshing settings…" : busy ? "Working…" : undefined} message={notice}>
     <ModelEditor key={viewRevision} model={view.model} busy={disabled} canWrite={canWrite} save={save} />
     {!canWrite && <p>This platform reads settings. Open the Bot in Flybots on desktop or manage it in Qoder Cloud Agents to make changes.</p>}

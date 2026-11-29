@@ -1,8 +1,16 @@
+import { MarketplaceSkills } from "../../agent-settings/MarketplaceSkills.tsx"
+import type { Result } from "../../shared/model.ts"
 import { useEffect, useRef, useState } from "react"
 import { AgentSettingsPanel, type SettingsCommand, type SettingsItem, type SettingsSection, type SettingsSelect } from "../../agent-settings/AgentSettingsPanel.tsx"
 import { engineWords } from "../../shared/engine-words.ts"
 import type { AgentView, LibrarySkillView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
+
+async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
+  const result = await call
+  if (!result.ok) throw new Error(result.error.message)
+  return result.value
+}
 
 type Library = { state: SettingsSection["state"]; skills: LibrarySkillView[]; reason?: string }
 
@@ -124,6 +132,16 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
     skills={{
       state: skillState,
       items: skills,
+      footer: typeof window.flybots.marketplaceSearch === "function" && typeof window.flybots.marketplaceApply === "function" && <MarketplaceSkills
+        key={JSON.stringify([botId, agent.ref])}
+        market={{
+          search: (query, refresh) => unwrap(window.flybots.marketplaceSearch({ target: { botId, ref: agent.ref }, query, refresh })),
+          apply: (marketRevision, packageId, entryId, enable) => unwrap(window.flybots.marketplaceApply({ target: { botId, ref: agent.ref }, revision: marketRevision, packageId, entryId, enable })),
+        }}
+        onChanged={async () => {
+          setRevision(value => value + 1)
+          await onRefreshAgents()
+        }} />,
       reason: library.reason ?? (agent.skills === undefined ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine." : undefined),
       unavailable: agent.skills === undefined && skillNames.length > 0 ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine."
         : !canAttach ? "Direct attachment requires the engine’s Changes capability. Ask the Agent to propose the change from chat." : undefined,

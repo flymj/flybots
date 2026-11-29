@@ -254,6 +254,12 @@ export class QcaShellService implements QcaGateway {
     })
   }
 
+  async readMarketplaceSkills(botId: string, wanted: readonly { id: string; version: string }[]) {
+    const target = this.#settingsTarget(botId)
+    await this.#settingsWrites.get(botId)?.catch(() => undefined)
+    return this.#call(target.region, api => api.readMarketplaceSkills(target, wanted))
+  }
+
   async updateAgentSettings(botId: string, change: AgentSettingsMutation): Promise<AgentSettingsView> {
     const target = this.#settingsTarget(botId)
     if (this.#settingsWrites.has(botId)) {

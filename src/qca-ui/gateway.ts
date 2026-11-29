@@ -3,6 +3,7 @@
 // bridge. Every method accepts typed resource references and validated payloads
 // only: no method anywhere accepts a PAT, an arbitrary origin, an arbitrary
 // URL or a header bag. Authentication is attached inside the adapter.
+import type { MarketplaceApplyView, MarketplaceSearchView } from "../shared/marketplace.ts"
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "../shared/qca-environment.ts"
 import type { AgentModelOption, AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type {
@@ -43,6 +44,8 @@ export interface QcaBotDirectory {
   /** Supported by adapters that manage settings for an enrolled Forward Bot. */
   agentSettings?(botId: string): Promise<AgentSettingsView>
   updateAgentSettings?(botId: string, change: AgentSettingsMutation): Promise<AgentSettingsView>
+  searchMarketplace?(qcaBotId: string, query: string, refresh: boolean): Promise<MarketplaceSearchView>
+  applyMarketplace?(qcaBotId: string, revision: string, packageId: string, entryId: string, enable: boolean): Promise<MarketplaceApplyView>
 }
 
 /** Read Sessions and paginated Event history. */

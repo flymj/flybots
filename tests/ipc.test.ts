@@ -39,6 +39,16 @@ describe("validators", () => {
     reject(CHANNELS.conversationsRuns, { botId: "b", conversationId: "a b" })
   })
 
+  test("marketplace limits the workspace to typed targets and immutable revisions", () => {
+    const qcaBotId = "qca-" + "a".repeat(32)
+    expect(parsers[CHANNELS.marketplaceSearch]({ target: { qcaBotId }, query: "ce-plan" })).toEqual({ target: { qcaBotId }, query: "ce-plan" })
+    reject(CHANNELS.marketplaceSearch, { target: { qcaBotId, botId: "voxloom", ref: "owner/agent" }, query: "" })
+    reject(CHANNELS.marketplaceSearch, { target: { qcaBotId }, query: "", source: "https://example.com" })
+    reject(CHANNELS.marketplaceApply, { target: { qcaBotId }, revision: "HEAD", packageId: "ce", entryId: "ce-plan", enable: true })
+    expect(CHANNELS.marketplaceApply).toBe("flybots:marketplace.apply")
+    expect(CHANNEL_SURFACES[CHANNELS.marketplaceApply]).toEqual(["main", "qca"])
+  })
+
   test("openExternal takes http and https only, without credentials", () => {
     expect(parseExternalUrl("https://example.com/a?b=1")).toBe("https://example.com/a?b=1")
     expect(parseExternalUrl("http://127.0.0.1:4000/")).toBe("http://127.0.0.1:4000/")

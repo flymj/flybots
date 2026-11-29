@@ -278,6 +278,37 @@ export function forwardAgentSettings(request: Request) {
     return choices
   }
 
+  async function verifySkillVersion(target: Target, skill: Skill, version: string) {
+    if (!safeId(version, versionId)) throw invalid("Choose a valid Skill version from Qoder.")
+    const query = skill.identity ? "?identity_id=" + target.identityId : ""
+    const found = await request("/skills/" + skill.id + "/versions/" + version + query)
+    if (found.skill_id !== skill.id || found.version !== version) throw unreadable()
+  }
+
+  async function readMarketplaceSkills(target: Target, wanted: readonly { id: string; version: string }[]) {
+    const state = await snapshot(target)
+    if (!Array.isArray(state.effective.skills)) {
+      return { skills: section("unreported", [], blocked("Qoder did not report Skill bindings. Check the Bot in Qoder and reload.")), available: [] }
+    }
+    const choices = await skills(target)
+    const verified: { id: string; version: string }[] = []
+    for (const pair of wanted) {
+      if (verified.some(item => item.id === pair.id && item.version === pair.version)) continue
+      const choice = choices.find(item => item.id === pair.id)
+      if (!choice) continue
+      if (choice.latest !== pair.version) {
+        try { await verifySkillVersion(target, choice, pair.version) }
+        catch (error) {
+          if (error instanceof AgentApiError && (error.status === 404 || error.status === 403)) continue
+          throw error
+        }
+      }
+      verified.push(pair)
+    }
+    const action = state.template.status === "archived" ? blocked(archivedReason) : available
+    return { skills: section("reported", skillItems(state, choices), action), available: verified }
+  }
+
   function skillItems(state: Snapshot, choices: Skill[]): AgentSettingItem[] {
     const local = row(state.raw.skills)
     const current = new Map(rows(state.effective.skills).map(item => [item.skill_id, item]))
@@ -373,14 +404,8 @@ export function forwardAgentSettings(request: Request) {
           return { skills: { [mutation.id]: mutation.mode === "inherit" ? null : { enabled: false } } }
         }
         if (!skill) throw invalid("This Skill is missing from the accessible Qoder catalog. Check its ownership or version in Qoder.")
-        let version = mutation.version ?? skill.latest
-        if (version !== undefined) {
-          if (!safeId(version, versionId)) throw invalid("Choose a valid Skill version from Qoder.")
-          const query = skill.identity ? "?identity_id=" + target.identityId : ""
-          const found = await request("/skills/" + skill.id + "/versions/" + version + query)
-          if (found.skill_id !== skill.id || !safeId(found.version, versionId)) throw unreadable()
-          version = found.version
-        }
+        const version = mutation.version ?? skill.latest
+        if (version !== undefined) await verifySkillVersion(target, skill, version)
         return { skills: { [skill.id]: { type: skill.type, enabled: true, ...(version === undefined ? {} : { version }) } } }
       }
       case "mcp":
@@ -454,6 +479,6 @@ export function forwardAgentSettings(request: Request) {
     agentSettingsWithVaults: async (target: Target) => settingsWithVaults(target, await snapshot(target)),
     updateAgentSettingsWithVaults: async (target: Target, mutation: AgentSettingsMutation) => settingsWithVaults(target, await update(target, mutation)),
     vaultBindingState: async (target: Target) => vaultBindings(await snapshot(target)),
-    sessionModels, validateModelChoice, updateVaultBinding,
+    sessionModels, validateModelChoice, updateVaultBinding, readMarketplaceSkills,
   }
 }

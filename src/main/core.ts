@@ -50,6 +50,7 @@ export interface CoreOptions {
   qcaHistory?: SettingsIo
   /** Where qca-shell.json lives (the QCA view cache); in memory when absent (tests). */
   qcaShellIo?: SettingsIo
+  marketplaceCacheDir?: string
   /** Encrypted bot keys; a store that refuses keys when absent (tests, sessions without one). */
   keyStore?: BotKeyStore
   clipboard?: ClipboardLike
@@ -279,6 +280,7 @@ export function createCore(options: CoreOptions): Core {
   })
   const deps = {
     botKeys: keyStore,
+    ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
     sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),

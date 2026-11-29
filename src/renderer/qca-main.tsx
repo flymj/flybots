@@ -37,6 +37,10 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
     workspaceConnections: input => unwrapSettings(shell.workspaceConnections(input)),
     openConnectionHelp: async input => { await unwrapSettings(shell.openConnectionHelp(input)) },
     catalog: input => unwrap(shell.catalog(input?.region === undefined ? undefined : { region: input.region })),
+    ...(typeof api.marketplaceSearch === "function" && typeof api.marketplaceApply === "function" ? {
+      searchMarketplace: (qcaBotId, query, refresh) => unwrap(api.marketplaceSearch({ target: { qcaBotId }, query, refresh })),
+      applyMarketplace: (qcaBotId, revision, packageId, entryId, enable) => unwrap(api.marketplaceApply({ target: { qcaBotId }, revision, packageId, entryId, enable })),
+    } : {}),
     agentSettings: botId => unwrapSettings(shell.agentSettings(botId)),
     updateAgentSettings: (botId, change) => unwrapSettings(shell.updateAgentSettings(botId, change)),
     createEnvironment: input => unwrap(shell.createEnvironment(input)),

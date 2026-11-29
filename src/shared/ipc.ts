@@ -2,6 +2,7 @@
 // main process applies to every payload. The renderer is untrusted input: a handler never sees a value that did not
 // pass through the matching `parse*` function here. This module must stay free of Node and DOM APIs (it is bundled
 // into the preload script and the renderer too).
+import type { MarketplaceApplyView, MarketplaceSearchInput, MarketplaceSearchView, MarketplaceSelection, MarketplaceTarget } from "./marketplace.ts"
 import { checkAccelerator } from "./accelerator.ts"
 import {
   QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MCP_ID, QCA_SETTINGS_MODEL_ID,
@@ -165,6 +166,8 @@ export const CHANNELS = {
   agentsSetModel: "flybots:agents.setModel",
   agentsSetEffort: "flybots:agents.setEffort",
   skillsList: "flybots:skills.list",
+  marketplaceSearch: "flybots:marketplace.search",
+  marketplaceApply: "flybots:marketplace.apply",
   onboardingList: "flybots:onboarding.list",
   onboardingSet: "flybots:onboarding.set",
   modelsSpec: "flybots:models.spec",
@@ -490,6 +493,8 @@ export interface Payloads {
   /** `effort`: a level the Agent's model offers, `auto`, or null for the model default. The pick is the owner's confirmation of that one change. */
   [CHANNELS.agentsSetEffort]: { botId: string; ref: string; effort: string | null }
   [CHANNELS.skillsList]: { botId: string }
+  [CHANNELS.marketplaceSearch]: MarketplaceSearchInput
+  [CHANNELS.marketplaceApply]: MarketplaceSelection
   [CHANNELS.onboardingList]: undefined
   /** `on`: the conversation is in setup mode (the main process then attaches the interview note to its runs); off ends it. */
   [CHANNELS.onboardingSet]: { conversationId: string; on: boolean }
@@ -711,6 +716,8 @@ export interface Responses {
   [CHANNELS.agentsSetModel]: AgentModelOutcome
   [CHANNELS.agentsSetEffort]: AgentEffortOutcome
   [CHANNELS.skillsList]: SkillsListOutcome
+  [CHANNELS.marketplaceSearch]: MarketplaceSearchView
+  [CHANNELS.marketplaceApply]: MarketplaceApplyView
   [CHANNELS.onboardingList]: OnboardingState
   [CHANNELS.onboardingSet]: OnboardingState
   [CHANNELS.modelsSpec]: ModelSpecOutcome
@@ -874,6 +881,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Standing approvals are managed in the chat window's Settings only.
   [CHANNELS.standingList]: MAIN, [CHANNELS.standingRevoke]: MAIN, [CHANNELS.standingSetTtl]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
+  [CHANNELS.marketplaceSearch]: WORKSPACE, [CHANNELS.marketplaceApply]: WORKSPACE,
   [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
@@ -1083,6 +1091,15 @@ function qcaConnectionPayload(raw: unknown, what: string, fields: readonly strin
   const botScoped = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "botId")
   const r = record(raw, what, [...(botScoped ? ["botId"] : ["region", "identityId"]), ...fields])
   return { r, target: botScoped ? { botId: pattern(r.botId, "botId", /^qca-[a-f0-9]{32}$/u) } : qcaIdentityConnectionTarget(r) }
+}
+
+function marketplaceTarget(raw: unknown): MarketplaceTarget {
+  const target = record(raw, "marketplace target", ["qcaBotId", "botId", "ref"])
+  if (target.qcaBotId !== undefined) {
+    if (target.botId !== undefined || target.ref !== undefined) throw new IpcValidationError("Choose one marketplace target.")
+    return { qcaBotId: pattern(target.qcaBotId, "qcaBotId", /^qca-[0-9a-f]{32}$/u) }
+  }
+  return { botId: opaque(target.botId, "botId"), ref: pattern(target.ref, "ref", AGENT_REF) }
 }
 
 function qcaSettingsMutation(raw: unknown): AgentSettingsMutation {
@@ -1542,6 +1559,17 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "agents.setEffort", ["botId", "ref", "effort"])
     if (!("effort" in r)) throw new IpcValidationError("effort is required (a level, auto, or null for the model default)")
     return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), effort: thinkingEffort(r.effort) }
+  },
+  [CHANNELS.marketplaceSearch]: (raw) => {
+    const input = record(raw, "marketplace.search", ["target", "query", "refresh"])
+    if (input.refresh !== undefined && typeof input.refresh !== "boolean") throw new IpcValidationError("refresh must be true or false.")
+    return { target: marketplaceTarget(input.target), query: text(input.query, "query", 200, { empty: true }), ...(input.refresh !== undefined && { refresh: input.refresh }) }
+  },
+  [CHANNELS.marketplaceApply]: (raw) => {
+    const input = record(raw, "marketplace.apply", ["target", "revision", "packageId", "entryId", "enable"])
+    if (typeof input.enable !== "boolean") throw new IpcValidationError("enable must be true or false.")
+    return { target: marketplaceTarget(input.target), enable: input.enable, revision: pattern(input.revision, "revision", /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
+      packageId: text(input.packageId, "packageId", 180), entryId: text(input.entryId, "entryId", 180) }
   },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
   [CHANNELS.onboardingList]: nothing,
@@ -2197,6 +2225,8 @@ export interface FlybotsApi {
   setAgentEffort(botId: string, ref: string, effort: string | null): Promise<Result<AgentEffortOutcome>>
   /** The owner's installed library skills (name, description, access level). */
   librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
+  marketplaceSearch(input: MarketplaceSearchInput): Promise<Result<MarketplaceSearchView>>
+  marketplaceApply(input: MarketplaceSelection): Promise<Result<MarketplaceApplyView>>
   /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */
   onboarding(): Promise<Result<OnboardingState>>
   setOnboarding(conversationId: string, on: boolean): Promise<Result<OnboardingState>>

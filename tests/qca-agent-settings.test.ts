@@ -67,6 +67,10 @@ function setup(options: { stored?: Record<string, unknown>; status?: number; abs
     if (endpoint === "/skills/skill_owned/versions/2" && url.searchParams.get("identity_id") === "idn_alice") {
       return Response.json({ skill_id: "skill_owned", version: "2" })
     }
+    if (endpoint === "/skills/skill_owned/versions/1" && url.searchParams.get("identity_id") === "idn_alice") {
+      return Response.json({ skill_id: "skill_owned", version: "1" })
+    }
+    if (endpoint === "/skills/skill_owned/versions/4") return Response.json({ skill_id: "skill_owned", version: "2" })
     return new Response(null, { status: 404 })
   }) as typeof fetch
   return {
@@ -120,6 +124,16 @@ test("Skill binds only a known version in the owning catalog", async () => {
   expect(writes().map(request => request.body)).toEqual([
     { identity_config: { skills: { skill_owned: { type: "custom", enabled: true, version: "2" } } } },
   ])
+})
+
+test("Marketplace validates older versions and excludes inaccessible mappings", async () => {
+  const { api, writes } = setup()
+  const versions = await api.readMarketplaceSkills(target, [
+    { id: "skill_owned", version: "1" }, { id: "skill_owned", version: "999" }, { id: "skill_wrong", version: "1" },
+  ])
+  expect(versions.available).toEqual([{ id: "skill_owned", version: "1" }])
+  await expect(api.updateAgentSettings(target, { kind: "skill", mode: "set", id: "skill_owned", version: "4" })).rejects.toThrow("unreadable")
+  expect(writes()).toHaveLength(0)
 })
 
 test("MCP and WebFetch edits preserve definitions, credentials and unrelated tools", async () => {

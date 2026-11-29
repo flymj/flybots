@@ -114,7 +114,16 @@ function installFixture(): void {
   const ev = (sessionId: string, type: string, extra: Record<string, unknown>): Record<string, unknown> =>
     ({ id: nid("evt"), sessionId, type, at: Date.now(), ...extra })
 
+  const boundSkills = new Set<string>()
+  const available = { available: true }
+  const settingsSection = { state: "reported", items: [], action: available }
   const shell = {
+    async agentSettings() {
+      return ok({
+        model: { source: "default", options: [], canSet: available, canInherit: available },
+        skills: settingsSection, mcp: settingsSection, webFetch: settingsSection, connections: settingsSection,
+      })
+    },
     async catalog(input?: { region?: string }) {
       const region = input?.region ?? "global"
       log.push(`catalog:${region}`)
@@ -271,6 +280,29 @@ function installFixture(): void {
   let fullscreenListener: ((value: boolean) => void) | undefined
   w.flybots = {
     qcaShell: shell,
+    async marketplaceSearch(input: { target: { qcaBotId: string }; query: string }) {
+      const id = input.target.qcaBotId
+      log.push(`marketplace:search:${id}:${input.query}`)
+      if (input.query === "late") {
+        await new Promise<void>(resolve => { w.__finishMarketplaceSearch = resolve })
+        delete w.__finishMarketplaceSearch
+      }
+      const name = input.query === "late" ? "late-atlas-skill" : "ce-plan"
+      return ok({
+        revision: "a".repeat(40), entries: [{
+          packageId: "compound-engineering", entryId: name, version: "1.0", description: "Plan the work",
+          ...(id === "qca-atlas" ? {
+            installed: true, installedVersion: "3", enabled: boundSkills.has(id),
+            ...(!boundSkills.has(id) && { action: "Enable for this Agent" }),
+          } : { reason: "This QCA instance does not provide this version." }),
+        }],
+      })
+    },
+    async marketplaceApply(input: { target: { qcaBotId: string }; entryId: string; enable: boolean }) {
+      log.push(`marketplace:bind:${input.target.qcaBotId}:${input.entryId}:${input.enable}`)
+      boundSkills.add(input.target.qcaBotId)
+      return ok({ message: "Qoder confirmed the Skill binding for this Bot." })
+    },
     async fullscreenStatus() { return ok(fullscreen) },
     onFullscreenChanged(listener: (value: boolean) => void) { fullscreenListener = listener; return () => { fullscreenListener = undefined } },
     async exitFullscreen() { fullscreen = false; fullscreenListener?.(false); return ok(undefined) },
@@ -363,6 +395,32 @@ try {
   check("desktop: selection auto-opens latest conversation with history", await page.locator(".bubble-user").count() === 1)
   check("desktop: inspector lists both conversations", await page.locator(".session-row").count() === 2)
   check("desktop: completed turn reads Ready", (await page.locator(".chat-head-status").textContent())?.includes("Ready") === true)
+
+  // ---- marketplace: bind a mapped version and discard a previous Bot's result ----
+  const agentSettings = page.getByRole("button", { name: "Agent settings", exact: true })
+  const marketplaceQuery = page.getByLabel("Search marketplace skills")
+  const marketplaceSearch = page.getByRole("button", { name: "Search", exact: true })
+  await agentSettings.click()
+  await marketplaceQuery.fill("ce-plan")
+  await marketplaceSearch.click()
+  await page.getByRole("button", { name: "Enable for this Agent", exact: true }).click()
+  await page.getByText("Enabled for this Agent", { exact: true }).waitFor()
+  check("marketplace: binding targets selected Bot", await page.evaluate(() =>
+    (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.includes("marketplace:bind:qca-atlas:ce-plan:true")))
+  await marketplaceQuery.fill("late")
+  await marketplaceSearch.click()
+  await page.waitForFunction(() => Boolean((window as unknown as { __finishMarketplaceSearch?: () => void }).__finishMarketplaceSearch))
+  await page.locator(".bot-row", { hasText: "Nova" }).click()
+  if (!(await marketplaceQuery.isVisible())) await agentSettings.click()
+  await marketplaceQuery.fill("ce-plan")
+  await marketplaceSearch.click()
+  await page.getByText("This QCA instance does not provide this version.").waitFor()
+  await page.evaluate(() => (window as unknown as { __finishMarketplaceSearch: () => void }).__finishMarketplaceSearch())
+  check("marketplace: late Atlas results do not replace Nova results", await page.getByText("late-atlas-skill").count() === 0
+    && await page.getByRole("button", { name: "Enable for this Agent", exact: true }).count() === 0)
+  await agentSettings.click()
+  await page.locator(".bot-row", { hasText: "Atlas" }).click()
+  await page.getByText("Summarize the launch plan").waitFor()
 
   await page.getByLabel("Search bots").fill("nov")
   check("desktop: search filters to Nova", await page.locator(".bot-row").count() === 1

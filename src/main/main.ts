@@ -1,6 +1,7 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
@@ -63,12 +64,14 @@ let resolvedBaseEnv: Record<string, string | undefined> = buildFallbackHostEnv(p
 const sidecarEnv: Record<string, string | undefined> = {
   ...mergeProxyEnv(resolvedBaseEnv, settings.proxy),
   VOXLOOM_NO_WEB_UI: "1",
+  VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
 }
 
 function syncProxyIntoSidecarEnv(proxy: ProxySettings | undefined): void {
   const next: Record<string, string | undefined> = {
     ...mergeProxyEnv(resolvedBaseEnv, proxy),
     VOXLOOM_NO_WEB_UI: "1",
+    VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
   }
   if (a2aIdentity !== null) {
     next.VOXLOOM_PERSONAL_A2A_ORIGIN = a2aIdentity.origin
@@ -343,6 +346,7 @@ const core: Core = createCore({
   settingsIo: fileSettingsIo(settingsFile),
   qcaHistory: fileSettingsIo(join(userData, "managed-qca-history.json")),
   qcaShellIo: fileSettingsIo(join(userData, "qca-shell.json")),
+  marketplaceCacheDir: join(userData, "vivarium-marketplace"),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
   clipboard: { readText: () => clipboard.readText(), writeText: (text: string) => clipboard.writeText(text) },
   desktop,
