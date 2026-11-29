@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path"
 import { build } from "./build.ts"
 import { createInterface } from "node:readline/promises"
-import { BUNDLE_COMPILE_COMMAND, BUNDLE_FEATURES, defaultVoxloomBinary, readFeatures, stageLinuxFiles, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
+import { BUNDLED_RUNTIME_REVISION, BUNDLE_COMPILE_COMMAND, BUNDLE_FEATURES, defaultVoxloomBinary, readFeatures, stageLinuxFiles, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
 
 const root = resolve(import.meta.dir, "..")
 const stage = join(root, ".package")
@@ -33,7 +33,7 @@ if (args.includes("--voxloom") && voxloomArg === undefined) fail("--voxloom need
 const noVoxloom = args.includes("--no-voxloom")
 if (noVoxloom && args.includes("--voxloom")) fail("--voxloom and --no-voxloom cannot be used together")
 const buildVoxloom = args.includes("--build-voxloom")
-if (buildVoxloom && (noVoxloom || args.includes("--voxloom"))) fail("--build-voxloom cannot be used with --voxloom or --no-voxloom")
+if (buildVoxloom && (noVoxloom || voxloomArg !== undefined)) fail("--build-voxloom requires the default VoxLoom input")
 const allowNoA2a = args.includes("--allow-no-a2a")
 const validateOnly = args.includes("--validate-only")
 const onMac = process.platform === "darwin"
@@ -59,8 +59,9 @@ async function confirmBuild(message: string): Promise<boolean> {
 // The input is checked before anything is built: a missing default is the commonest mistake.
 const voxloom = noVoxloom ? null : resolve(voxloomArg ?? defaultVoxloomBinary(root))
 const siblingVoxloom = resolve(root, "..", "voxloom")
-if (voxloom !== null && voxloomArg === undefined && !existsSync(voxloom)) {
+if (voxloom !== null && voxloomArg === undefined && (buildVoxloom || !existsSync(voxloom))) {
   const canBuild = existsSync(join(siblingVoxloom, "package.json"))
+  if (buildVoxloom && !canBuild) fail(`cannot build VoxLoom: ${siblingVoxloom}/package.json is missing`)
   const shouldBuild = canBuild && (buildVoxloom || await confirmBuild(
     `package: the default VoxLoom (A2A-enabled) is not at ${voxloom}.\nBuild it now in ${siblingVoxloom} (${BUNDLE_COMPILE_COMMAND})? [y/N] `,
   ))
@@ -85,6 +86,7 @@ try {
     platform,
     arch: platform === "linux" ? "x64" : "arm64",
     requiredFeatures: allowNoA2a ? [] : BUNDLE_FEATURES,
+    requiredRuntimeRevision: voxloomArg === undefined ? BUNDLED_RUNTIME_REVISION : undefined,
     // On macOS a binary needs a signature to run on Apple silicon, and signing rewrites the file, so it happens before the manifest hashes it.
     prepare: platform === "macos" && onMac ? (path) => run("/usr/bin/codesign", ["--force", "--sign", identity, path]) : undefined,
   })

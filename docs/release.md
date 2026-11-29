@@ -71,10 +71,9 @@ latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) 
    (`dist/voxloom-a2a+group-memory-basic+outcome-memory+personal-memory`; the script puts a non-default feature set in the
    file name, and a `<target>` before it when cross-compiling). Do not substitute an ad-hoc
    `bun build --compile`: the binary must be stamped as compiled by that script. Linux x64 release binaries are built in the
-   family's older-glibc container, as for the other desktop package. The script refuses generated Console / Workbench bundles that
-   differ from what this machine's Bun (and its `../aerie` checkout) would build, and VoxLoom pins no Bun version: build where the
-   committed bundles were made, or rebuild them (`bun run console:build`, `workbench-ime:build`, `workbench-client:build`) and commit
-   that in VoxLoom first. Compile with the checkout's own `bun install --frozen-lockfile`: a shared `node_modules` is refused.
+   family's older-glibc container, as for the other desktop package. Use the Bun version in VoxLoom's `packageManager` field.
+   The script refuses generated Console / Workbench bundles that differ from what this machine's Bun and its `../aerie`
+   checkout would build. Compile with the checkout's own `bun install --frozen-lockfile`: a shared `node_modules` is refused.
    **Agent memory lives in that binary.** Flybots has no memory of its own: the Agent's long-term memory, and the `memory_search`,
    `memory_get` and `memory_note` operations the Agent calls in every run (quick ask included), are the bundled VoxLoom's. A change to
    memory behaviour reaches users only when the binary is rebuilt from a VoxLoom that contains it, with the bundle feature set
@@ -82,7 +81,10 @@ latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) 
    re-installed. Before packaging, check the app's own run path against the sibling's working tree (scripted model, nothing real):
    `FLYBOTS_VOXLOOM_WORKING_TREE=1 bun test tests/integration-memory.test.ts` (skips without the variable or without `../voxloom`'s
    `src/memory/agent-memory.ts`).
-5. **Package** with the binary as input:
+5. **Package** with the binary as input. The default binary must report the clean `flyclaw-runtime` revision pinned by
+   `BUNDLED_RUNTIME_REVISION` in `scripts/lib/package-lib.ts`. Check out that revision in `../flyclaw-runtime` and refresh
+   VoxLoom's installed Runtime dependency before compiling. An explicit `--voxloom PATH` or `FLYBOTS_VOXLOOM_BINARY` selects
+   a custom binary and overrides the Runtime pin.
    - Linux: `bun run package:linux` (takes the binary of step 4 from `../voxloom/dist/` by default; `--voxloom PATH` names another)
    - macOS (on an Apple-silicon Mac, macOS 15): `bun run package:macos` (or `--voxloom <darwin-arm64 voxloom>`)
    The script checks `version --json` for `a2a`, `group-memory-basic`, `outcome-memory`, and `personal-memory`.

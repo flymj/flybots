@@ -46,6 +46,8 @@ export function readVersion(binary: string, timeoutMs = 10_000): string | null {
  * default build leaves out. The package's default VoxLoom is the build with it: VoxLoom's main line plus `a2a`.
  */
 export const BUNDLE_FEATURES = ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] as const
+/** flyclaw-runtime on alibaba/master, used by the default VoxLoom bundle. */
+export const BUNDLED_RUNTIME_REVISION = "b7ebed8bd2cf3fe325a7228952f0558892103e3d"
 /** How to build it, in VoxLoom's checkout. */
 export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join(",")} bun run compile`
 
@@ -62,9 +64,14 @@ export function parseFeaturesOutput(output: string): string[] | null {
 
 /** What the binary says it was compiled with (`<binary> version --json`); null when it cannot be asked (another platform's binary, a hang). */
 export function readFeatures(binary: string, timeoutMs = 10_000): string[] | null {
+  const output = readBuildReport(binary, timeoutMs)
+  return output === null ? null : parseFeaturesOutput(output)
+}
+
+function readBuildReport(binary: string, timeoutMs = 10_000): string | null {
   const result = spawnSync(binary, ["version", "--json"], { encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 16 })
   if (result.error !== undefined || result.status !== 0) return null
-  return parseFeaturesOutput(result.stdout)
+  return result.stdout
 }
 
 export interface StageOptions {
@@ -72,6 +79,7 @@ export interface StageOptions {
   arch: string
   /** Features the binary must report before it can be bundled. */
   requiredFeatures?: readonly string[]
+  requiredRuntimeRevision?: string | undefined
   features?: (path: string) => string[] | null
   /** Runs on the staged copy before it is hashed (macOS: ad-hoc signing, which rewrites the file). */
   prepare?: ((stagedPath: string) => void) | undefined
@@ -92,10 +100,21 @@ export function stageVoxloom(dir: string, binary: string | null, options: StageO
   copyFileSync(binary, target)
   chmodSync(target, 0o755)
   options.prepare?.(target)
+  const buildHint = `Build it in VoxLoom's checkout with: ${BUNDLE_COMPILE_COMMAND}`
   const requiredFeatures = options.requiredFeatures ?? []
+  const output = options.requiredRuntimeRevision !== undefined || (requiredFeatures.length > 0 && options.features === undefined)
+    ? readBuildReport(target)
+    : null
+  if (options.requiredRuntimeRevision !== undefined) {
+    let report: { runtimeRevision?: unknown; runtimeDirty?: unknown } | null = null
+    try { report = JSON.parse(output ?? "null") } catch { /* Invalid build report. */ }
+    const revision = typeof report?.runtimeRevision === "string" ? report.runtimeRevision : "unknown"
+    if (revision !== options.requiredRuntimeRevision || report?.runtimeDirty !== false) {
+      throw new Error(`${binary} reports Runtime ${revision} (clean source: ${report?.runtimeDirty === false}). Expected clean flyclaw-runtime ${options.requiredRuntimeRevision}. Check out that revision and refresh VoxLoom's Runtime dependency before compiling. ${buildHint}`)
+    }
+  }
   if (requiredFeatures.length > 0) {
-    const features = (options.features ?? readFeatures)(target)
-    const buildHint = `Build it in VoxLoom's checkout with: ${BUNDLE_COMPILE_COMMAND}`
+    const features = options.features === undefined ? parseFeaturesOutput(output ?? "") : options.features(target)
     if (features === null) throw new Error(`${binary} did not say which features it was compiled with (\`version --json\`). ${buildHint}`)
     const missing = requiredFeatures.filter(feature => !features.includes(feature))
     if (missing.length > 0) throw new Error(`${binary} is missing required features: ${missing.join(", ")}. ${buildHint}`)

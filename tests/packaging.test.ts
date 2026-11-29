@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { appPng, APP_ICON_SIZES, icns, ICONS, png } from "../scripts/make-tray-icons.ts"
-import { defaultVoxloomBinary, executableKind, parseFeaturesOutput, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
+import { BUNDLED_RUNTIME_REVISION, defaultVoxloomBinary, executableKind, parseFeaturesOutput, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
 import { checkBundled } from "../src/main/bundled-voxloom.ts"
 import { appPaths } from "../src/main/paths.ts"
 import { cleanup, script, tempDir } from "./helpers.ts"
@@ -73,6 +73,22 @@ describe("electron-builder configuration", () => {
 
 describe("staging the VoxLoom binary", () => {
   const options = { platform: "linux" as const, arch: "x64", version: () => "0.1.6" }
+  test("the Runtime pin requires a matching clean build report", () => {
+    const dir = tempDir()
+    const pinned = { ...options, requiredRuntimeRevision: BUNDLED_RUNTIME_REVISION }
+    const report = (name: string, fields: object) => script(dir, name, `echo '${JSON.stringify(fields)}'`)
+    const matching = report("matching", { runtimeRevision: BUNDLED_RUNTIME_REVISION, runtimeDirty: false })
+    const old = report("old", { runtimeRevision: "old", runtimeDirty: false })
+    const dirty = report("dirty", { runtimeRevision: BUNDLED_RUNTIME_REVISION, runtimeDirty: true })
+    const missing = report("missing", { features: [] })
+    expect(stageVoxloom(join(dir, "accepted"), matching, pinned)).not.toBeNull()
+    expect(stageVoxloom(join(dir, "custom"), old, options)).not.toBeNull()
+    for (const binary of [old, dirty, missing]) {
+      const target = join(dir, "rejected")
+      expect(() => stageVoxloom(target, binary, pinned)).toThrow(`Expected clean flyclaw-runtime ${BUNDLED_RUNTIME_REVISION}`)
+      expect(existsSync(join(target, "manifest.json"))).toBe(false)
+    }
+  })
   test("a release rejects an A2A-only binary when the full bundle features are required", () => {
     const dir = tempDir()
     const input = script(dir, "a2a-only", `echo '{"version":"0.1.7","features":["a2a"]}'`)
