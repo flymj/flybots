@@ -13,6 +13,8 @@ export interface DesktopHooks {
   showMain(): void
   /** Shows the main window on one of its two pages (the QCA workspace or the local VoxLoom app) and brings it forward. */
   showPage(page: AppPage): void
+  fullscreenStatus(): boolean
+  exitFullscreen(): void
   /** Shows the main window on this conversation. */
   openInFlybots(target: OpenTarget): void
   /** A native confirmation that the page cannot click: used before the app is pointed at another binary. */
@@ -52,6 +54,8 @@ export const noDesktop: DesktopHooks = {
   resizeQuick: () => undefined,
   showMain: () => undefined,
   showPage: () => undefined,
+  fullscreenStatus: () => false,
+  exitFullscreen: () => undefined,
   openInFlybots: () => undefined,
   showSecureInput: () => undefined,
   closeSecureInput: () => undefined,

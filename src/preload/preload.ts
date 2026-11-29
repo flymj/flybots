@@ -3,7 +3,7 @@
 // `ipcRenderer` through this bridge with arbitrary values.
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
 import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
 
@@ -16,6 +16,13 @@ const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> 
 const api: FlybotsApi = {
   status: () => call(CHANNELS.appStatus),
   appPage: (page) => call(CHANNELS.appPage, { page }),
+  fullscreenStatus: () => call(CHANNELS.fullscreenStatus),
+  exitFullscreen: () => call(CHANNELS.fullscreenExit),
+  onFullscreenChanged(listener) {
+    const wrapped = (_event: IpcRendererEvent, fullscreen: unknown): void => { if (typeof fullscreen === "boolean") listener(fullscreen) }
+    ipcRenderer.on(EVENT_FULLSCREEN_CHANGED, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_FULLSCREEN_CHANGED, wrapped) }
+  },
   bots: (botId) => call(CHANNELS.botsList, botId === undefined ? {} : { botId }),
   agents: (botId) => call(CHANNELS.agentsList, { botId }),
   conversations: (botId) => call(CHANNELS.conversationsList, { botId }),

@@ -1,0 +1,17 @@
+.desktop-window { height: 100%; display: flex; flex-direction: column; }
+.desktop-window-content { flex: 1; min-height: 0; }
+.desktop-window-content > .qca { height: 100%; }
+.fullscreen-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 5px 12px;
+  background: var(--panel, Canvas);
+  color: var(--text, CanvasText);
+  border-bottom: 1px solid var(--line, ButtonBorder);
+  font: 13px system-ui, sans-serif;
+  color-scheme: light dark;
+}
+.fullscreen-toolbar button { font: inherit; padding: 4px 10px; }

@@ -9,7 +9,7 @@ import { showsModel, type ModelOption } from "./agent-model.ts"
 export const DEFAULT_EFFORT_VALUE = ""
 
 const LEVEL_LABELS: Record<string, string> = {
-  none: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra",
+  none: "Disable thinking", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra",
 }
 export const effortLabel = (level: string): string => LEVEL_LABELS[level] ?? level
 

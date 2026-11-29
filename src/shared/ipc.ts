@@ -89,6 +89,8 @@ export const MODEL_LIST_MAX = 32
 export const CHANNELS = {
   appStatus: "flybots:app.status",
   appPage: "flybots:app.page",
+  fullscreenStatus: "flybots:window.fullscreenStatus",
+  fullscreenExit: "flybots:window.fullscreenExit",
   botsList: "flybots:bots.list",
   agentsList: "flybots:agents.list",
   conversationsList: "flybots:conversations.list",
@@ -293,6 +295,7 @@ export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
 /** Main to renderer, no reply expected. */
 export const EVENT_STATUS_CHANGED = "flybots:app.statusChanged"
+export const EVENT_FULLSCREEN_CHANGED = "flybots:window.fullscreenChanged"
 /** Main to the main window: show this conversation. */
 export const EVENT_OPEN_CONVERSATION = "flybots:app.openConversation"
 /** Main to the quick-ask window: it was just shown (focus the input, refresh). */
@@ -316,6 +319,7 @@ export const EVENT_ATTACH_PROGRESS = "flybots:attach.progress"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
+  [EVENT_FULLSCREEN_CHANGED]: ["main", "qca"],
   [EVENT_OPEN_CONVERSATION]: ["main"],
   [EVENT_QUICK_SHOWN]: ["quick"],
   [EVENT_SECURE_REQUESTED]: ["secure"],
@@ -390,6 +394,8 @@ export interface BundleExportPayload { botId: string; agent: AgentTarget; memory
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
+  [CHANNELS.fullscreenStatus]: undefined
+  [CHANNELS.fullscreenExit]: undefined
   /** The main window's two pages: the QCA workspace (default) and the complete local VoxLoom app. The page names one; the main process loads the file. */
   [CHANNELS.appPage]: { page: AppPage }
   [CHANNELS.botsList]: { botId?: string }
@@ -614,6 +620,8 @@ export interface Payloads {
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
+  [CHANNELS.fullscreenStatus]: boolean
+  [CHANNELS.fullscreenExit]: undefined
   [CHANNELS.appPage]: { page: AppPage }
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
@@ -820,6 +828,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
+  [CHANNELS.fullscreenStatus]: WORKSPACE, [CHANNELS.fullscreenExit]: WORKSPACE,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   [CHANNELS.runsSteer]: MAIN,
   // What a run did (thinking, tools, calls to other Agents) is drawn by the chat window only.
@@ -1159,6 +1168,8 @@ const seqNumber = (value: unknown, field: string): number => {
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
   [CHANNELS.appStatus]: nothing,
+  [CHANNELS.fullscreenStatus]: nothing,
+  [CHANNELS.fullscreenExit]: nothing,
   [CHANNELS.appPage]: (raw) => {
     const r = record(raw, "app.page", ["page"])
     if (r.page !== "qca" && r.page !== "local") throw new IpcValidationError("page must be qca or local")
@@ -1956,6 +1967,9 @@ export interface FlybotsApi {
   status(): Promise<Result<AppStatus>>
   /** Switches the main window between the QCA workspace ("qca") and the complete local VoxLoom app ("local"). The main process loads the page; the renderer never names a URL. */
   appPage(page: AppPage): Promise<Result<{ page: AppPage }>>
+  fullscreenStatus(): Promise<Result<boolean>>
+  exitFullscreen(): Promise<Result<undefined>>
+  onFullscreenChanged(listener: (fullscreen: boolean) => void): () => void
   bots(activeBotId?: string): Promise<Result<BotView[]>>
   agents(botId: string): Promise<Result<AgentView[]>>
   conversations(botId: string): Promise<Result<ConversationView[]>>

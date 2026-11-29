@@ -450,6 +450,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
     [CHANNELS.appPage]: handler(CHANNELS.appPage, async ({ page }) => { desktop.showPage(page); return { page } }),
+    [CHANNELS.fullscreenStatus]: handler(CHANNELS.fullscreenStatus, async () => desktop.fullscreenStatus()),
+    [CHANNELS.fullscreenExit]: handler(CHANNELS.fullscreenExit, async () => { desktop.exitFullscreen(); return undefined }),
     [CHANNELS.botsList]: handler(CHANNELS.botsList, ({ botId }) => registry.describeAll(botId)),
     [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, async input => {
       const profile = qcaProfile(deps.hostEnv ?? {}, deps.botKeys, deps.store.read().bots, input?.region)

@@ -57,7 +57,7 @@ export async function build(): Promise<void> {
     entrypoints: [join(root, "src/mobile/main.tsx")], outdir: join(dist, "mobile"), naming: "app.js", target: "browser", format: "iife",
     define: { "process.env.NODE_ENV": JSON.stringify("production") }, minify: true,
   })
-  for (const file of ["index.html", "styles.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
+  for (const file of ["index.html", "styles.css", "desktop-window.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
   copyFileSync(join(root, "src/renderer/quick/index.html"), join(dist, "renderer", "quick.html"))
   copyFileSync(join(root, "src/renderer/secure/index.html"), join(dist, "renderer", "secure.html"))
   copyFileSync(join(root, "src/renderer/qca.html"), join(dist, "renderer", "qca.html"))

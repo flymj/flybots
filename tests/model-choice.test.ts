@@ -205,8 +205,9 @@ describe("toModelChoices: the reasoning control", () => {
       { id: "b", label: "b", isDefault: false }, { id: "c", label: "c", isDefault: false }, { id: "d", label: "d", isDefault: false }, { id: "e", label: "e", isDefault: false },
     ])
   })
-  test("the default must be one of the levels; offAllowed only when explicitly false; only the first 16 entries are read", () => {
-    expect(toModelChoices([{ modelId: "a", reasoning: { levels: ["low"], default: "high", offAllowed: true } }])[0]!.reasoning).toEqual({ levels: ["low"] })
+  test("explicit off support adds none; the default must be supported; only the first 16 entries are read", () => {
+    expect(toModelChoices([{ modelId: "a", reasoning: { levels: ["low"], default: "high", offAllowed: true } }])[0]!.reasoning).toEqual({ levels: ["none", "low"] })
+    expect(toModelChoices([{ modelId: "a", reasoning: { levels: [], offAllowed: true } }])[0]!.reasoning).toEqual({ levels: ["none"] })
     expect(toModelChoices([{ modelId: "a", reasoning: { levels: ["low"], offAllowed: false } }])[0]!.reasoning).toEqual({ levels: ["low"], offAllowed: false })
     expect(toModelChoices([{ modelId: "a", reasoning: { levels: [...Array.from({ length: 16 }, () => "sideways"), "high"] } }])[0]).not.toHaveProperty("reasoning")
   })
@@ -247,10 +248,10 @@ describe("the Agent's thinking effort in the conversation header", () => {
 
   test("the options: Default first naming the model's default, the offered levels, Auto last; Off hidden when forbidden; an unsupported current value stays visible, disabled", () => {
     expect(effortOptions(PROFILE, null)).toEqual([
-      { value: "", label: "Default (Medium)" }, { value: "none", label: "Off" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "auto", label: "Auto (let the model decide)" },
+      { value: "", label: "Default (Medium)" }, { value: "none", label: "Disable thinking" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "auto", label: "Auto (let the model decide)" },
     ])
     expect(effortOptions({ levels: ["low", "high"], offAllowed: false }, "none")).toEqual([
-      { value: "", label: "Default" }, { value: "low", label: "Low" }, { value: "high", label: "High" }, { value: "auto", label: "Auto (let the model decide)" }, { value: "none", label: "Off (not supported by this model)", disabled: true },
+      { value: "", label: "Default" }, { value: "low", label: "Low" }, { value: "high", label: "High" }, { value: "auto", label: "Auto (let the model decide)" }, { value: "none", label: "Disable thinking (not supported by this model)", disabled: true },
     ])
     expect(effortOptions({ levels: ["low"] }, "ultra").at(-1)).toEqual({ value: "ultra", label: "Ultra (not supported by this model)", disabled: true })
     expect(effortValue(null)).toBe("")

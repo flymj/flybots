@@ -17,8 +17,8 @@ const oneLine = (value: string, max: number): string => value.replace(/[\u0000-\
 
 /**
  * The reasoning control a model row carries, as the page may hold it: only known effort levels (deduplicated, bounded), a default
- * that is one of them, and `offAllowed` only when the server explicitly forbids turning thinking off. A row without usable levels
- * offers no control at all.
+ * that is one of them, and `none` when the server explicitly allows turning thinking off. A row without usable levels offers
+ * no control at all.
  */
 export function toReasoning(raw: unknown): ModelReasoningView | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
@@ -29,6 +29,7 @@ export function toReasoning(raw: unknown): ModelReasoningView | undefined {
       if (typeof level === "string" && (THINKING_EFFORT_LEVELS as readonly string[]).includes(level) && !levels.includes(level)) levels.push(level)
     }
   }
+  if (r.offAllowed === true && !levels.includes("none")) levels.unshift("none")
   if (levels.length === 0) return undefined
   return {
     levels,
@@ -291,7 +292,7 @@ export function effortProposalMatches(change: ChangeInfo, target: string | null)
 async function effectiveReasoning(registry: BackendRegistry, catalog: ModelCatalog, botId: string, modelId: unknown): Promise<ModelReasoningView | undefined> {
   const listed = await catalog.list(botId)
   if (listed.status !== "listed") return undefined
-  const choice = typeof modelId === "string" && modelId !== ""
+  const choice = typeof modelId === "string" && modelId !== "" && modelId !== FOLLOW_DEFAULT
     ? listed.models.find((model) => model.id === modelId)
     : listed.models.find((model) => model.isDefault)
   return choice?.reasoning

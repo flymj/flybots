@@ -7,7 +7,7 @@ import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/i
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 
 import { BLOB_SCHEME } from "../shared/attachments.ts"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import type { ProxySettings } from "../shared/model.ts"
@@ -246,6 +246,8 @@ const desktop: DesktopHooks = {
   resizeQuick: (height) => resizeQuick(height),
   showMain: () => { showMain(); hideQuick() },
   showPage: (page) => showPage(page),
+  fullscreenStatus: () => mainWindow?.isFullScreen() ?? false,
+  exitFullscreen: () => { if (mainWindow?.isFullScreen()) mainWindow.setFullScreen(false) },
   openInFlybots: (target) => openInFlybots(target),
   showSecureInput: () => showSecure(),
   closeSecureInput: () => closeSecure(),
@@ -392,6 +394,8 @@ function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWi
   const page = options.page ?? "qca"
   mainPage = page
   const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, pageFile(page))
+  win.on("enter-full-screen", () => win.webContents.send(EVENT_FULLSCREEN_CHANGED, true))
+  win.on("leave-full-screen", () => win.webContents.send(EVENT_FULLSCREEN_CHANGED, false))
   win.once("ready-to-show", () => { if (options.show) win.show() })
   win.on("close", (event) => {
     const decision = closeDecision({ trayAvailable: tray !== null, quitting })

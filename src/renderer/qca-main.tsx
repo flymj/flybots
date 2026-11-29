@@ -9,6 +9,7 @@ import type { FlybotsApi } from "../shared/ipc.ts"
 import type { Result } from "../shared/model.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
+import { DesktopWindow } from "./components/DesktopWindow.tsx"
 
 type StreamFailure = { sessionId: string; message: string }
 
@@ -93,5 +94,5 @@ if (!api || !api.qcaShell) {
   box.append(note)
   root.append(box)
 } else {
-  createRoot(root).render(<DesktopRoot api={api} />)
+  createRoot(root).render(<DesktopWindow api={api}><DesktopRoot api={api} /></DesktopWindow>)
 }
