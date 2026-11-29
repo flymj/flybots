@@ -21,14 +21,42 @@ const PAT = "pat-ipc-test-secret"
 const reject = (channel: keyof typeof parsers, payload: unknown): void => { expect(() => parsers[channel](payload)).toThrow(IpcValidationError) }
 
 const QCA_CHANNELS = [
-  CHANNELS.qcaShellCatalog, CHANNELS.qcaShellCreateBot, CHANNELS.qcaShellSessions, CHANNELS.qcaShellSession,
-  CHANNELS.qcaShellHistory, CHANNELS.qcaShellCreateSession, CHANNELS.qcaShellSend, CHANNELS.qcaShellConfirm,
+  CHANNELS.qcaShellCatalog, CHANNELS.qcaShellCreateEnvironment, CHANNELS.qcaShellCreateBot, CHANNELS.qcaShellSessions, CHANNELS.qcaShellSession,
+  CHANNELS.qcaShellHistory, CHANNELS.qcaShellSessionModels, CHANNELS.qcaShellCreateSession, CHANNELS.qcaShellSend, CHANNELS.qcaShellConfirm,
   CHANNELS.qcaShellCancel, CHANNELS.qcaShellAttach, CHANNELS.qcaShellDetach, CHANNELS.qcaShellCredentialState,
   CHANNELS.qcaShellConnect, CHANNELS.qcaShellDisconnect, CHANNELS.qcaShellNotificationState,
   CHANNELS.qcaShellRegisterNotifications, CHANNELS.qcaShellUnregisterNotifications,
+  CHANNELS.qcaShellAgentSettings, CHANNELS.qcaShellUpdateAgentSettings,
 ] as const
 
 describe("qcaShell validators", () => {
+  test("session overrides accept only fixed model and effort fields", () => {
+    const qcaBotId = "qca-" + "a".repeat(32)
+    const input = { qcaBotId, submission: "session-123", modelOverride: { model: "ultimate", effort: "high" } }
+    expect(parsers[CHANNELS.qcaShellSessionModels]({ qcaBotId })).toEqual({ qcaBotId })
+    expect(parsers[CHANNELS.qcaShellCreateSession](input)).toEqual(input)
+    reject(CHANNELS.qcaShellCreateSession, { ...input, modelOverride: { ...input.modelOverride, headers: {} } })
+    reject(CHANNELS.qcaShellCreateSession, { ...input, modelOverride: { ...input.modelOverride, effort: "arbitrary" } })
+    reject(CHANNELS.qcaShellCreateSession, { ...input, modelOverride: { effort: "high" } })
+  })
+
+  test("Agent settings take an opaque Bot and a closed change shape", () => {
+    const qcaBotId = "qca-" + "a".repeat(32)
+    const update = CHANNELS.qcaShellUpdateAgentSettings
+    for (const change of [
+      { kind: "model", mode: "set", model: "qoder-standard", effort: "high" },
+      { kind: "model", mode: "inherit" },
+      { kind: "skill", mode: "set", id: "skill_a", version: "3" },
+      { kind: "mcp", mode: "off", id: "server-a" },
+      { kind: "webFetch", mode: "inherit" },
+    ] as const) expect(parsers[update]({ qcaBotId, change })).toEqual({ qcaBotId, change })
+    reject(CHANNELS.qcaShellAgentSettings, { qcaBotId, identityId: "idn_other" })
+    reject(CHANNELS.qcaShellAgentSettings, { qcaBotId: "tmpl_a" })
+    reject(update, { qcaBotId, change: { kind: "model", mode: "inherit", model: "standard" } })
+    reject(update, { qcaBotId, change: { kind: "mcp", mode: "set", id: "known", headers: { Authorization: PAT } } })
+    reject(update, { qcaBotId, change: { kind: "webFetch", mode: "set", url: "https://example.test" } })
+  })
+
   test("accept the documented shapes", () => {
     expect(parsers[CHANNELS.qcaShellCatalog](undefined)).toBeUndefined()
     expect(parsers[CHANNELS.qcaShellCatalog]({ region: "cn" })).toEqual({ region: "cn" })
@@ -48,6 +76,29 @@ describe("qcaShell validators", () => {
     expect(parsers[CHANNELS.qcaShellNotificationState](undefined)).toBeUndefined()
     expect(parsers[CHANNELS.qcaShellCreateBot]({ region: "global", name: "Risk helper", purpose: "Finds risks", identityId: "idn_a", environmentId: "env_a", submission: "sub-12345678" }))
       .toEqual({ region: "global", name: "Risk helper", purpose: "Finds risks", identityId: "idn_a", environmentId: "env_a", submission: "sub-12345678" })
+  })
+
+  test("new Bot starting models and region-scoped catalogs use typed inputs", () => {
+    const modelCatalog = CHANNELS.qcaShellSessionModels
+    expect(parsers[modelCatalog]({ region: "cn" })).toEqual({ region: "cn" })
+    reject(modelCatalog, { region: "global", qcaBotId: "qca-abc123" })
+    reject(modelCatalog, { region: "https://api.qoder.com" })
+    const input = {
+      region: "global" as const, name: "Research", purpose: "Research", identityId: "idn_a", environmentId: "env_a",
+      submission: "sub-12345678", startingModel: { model: "ultimate", effort: "high" },
+    }
+    expect(parsers[CHANNELS.qcaShellCreateBot](input)).toEqual(input)
+    reject(CHANNELS.qcaShellCreateBot, { ...input, startingModel: { ...input.startingModel, context_window: 1000 } })
+    reject(CHANNELS.qcaShellCreateBot, { ...input, startingModel: { model: "ultimate", effort: "unsupported" } })
+  })
+
+  test("environment creation accepts only a name and fixed package choices", () => {
+    const input = { region: "global" as const, name: "Cloud development", git: false, cursorOrigin: true, submission: "sub-12345678" }
+    expect(parsers[CHANNELS.qcaShellCreateEnvironment]({ ...input, name: "  Cloud development " })).toEqual(input)
+    reject(CHANNELS.qcaShellCreateEnvironment, { ...input, setup_script: "untrusted" })
+    reject(CHANNELS.qcaShellCreateEnvironment, { ...input, network: { enabled: true } })
+    reject(CHANNELS.qcaShellCreateEnvironment, { ...input, git: "true" })
+    reject(CHANNELS.qcaShellCreateEnvironment, { ...input, name: "  " })
   })
 
   test("ids are restricted to the Forward shapes; a session id can never name another channel", () => {
@@ -118,12 +169,12 @@ interface Call { method: string; url: URL; headers: Headers; body: Record<string
 let restoreFetch: (() => void) | null = null
 afterEach(() => { restoreFetch?.(); restoreFetch = null })
 
-function wire(route: (call: Call) => Response | undefined) {
+function wire(route: (call: Call) => Response | Promise<Response> | undefined) {
   const calls: Call[] = []
   const spy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (...[input, init]: Parameters<typeof fetch>) => {
     const call: Call = { method: init?.method ?? "GET", url: new URL(String(input)), headers: new Headers(init?.headers), body: typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined }
     calls.push(call)
-    const response = route(call)
+    const response = await route(call)
     if (response === undefined) throw new Error(`unexpected fetch ${call.method} ${call.url.pathname}`)
     return response
   }, { preconnect: () => undefined }))
@@ -240,6 +291,138 @@ describe("opening private collaboration from a workspace Bot", () => {
 })
 
 describe("qcaShell handlers", () => {
+  test("workspace Connections list and securely add credentials for an Identity with zero Bots", async () => {
+    const { call, secure, opened } = setup()
+    const identity = { region: "global", identityId: "idn_workspace" } as const
+    const vault = { id: "vault_workspace", type: "vault", identity_id: identity.identityId, display_name: "Development" }
+    const credential = {
+      id: "vcred_workspace", type: "vault_credential", vault_id: vault.id,
+      auth: { type: "environment_variable", secret_name: "GH_TOKEN", secret_value: "secret-canary" },
+    }
+    let stored = false
+    let catalogAvailable = true
+    const calls = wire(({ method, url, body }) => {
+      if (url.pathname === "/api/v1/forward/identities") {
+        return Response.json(page([{ id: identity.identityId, name: "Personal workspace" }]))
+      }
+      if (url.pathname === "/api/v1/forward/templates" && catalogAvailable) return Response.json(page([]))
+      if (url.pathname === "/api/v1/forward/environments" && catalogAvailable) return Response.json(page([]))
+      if (url.searchParams.get("identity_id") !== identity.identityId) return undefined
+      if (url.pathname === "/api/v1/forward/vaults") return Response.json(page([vault]))
+      if (url.pathname === "/api/v1/forward/vaults/vault_workspace/credentials") {
+        if (method === "POST") {
+          expect(body).toEqual({ auth: credential.auth })
+          stored = true
+          return Response.json(credential)
+        }
+        return Response.json(page(stored ? [credential] : []))
+      }
+      return undefined
+    })
+    expect(await call(CHANNELS.qcaShellCatalog, { region: "global" }, "qca")).toMatchObject({ ok: true, value: { bots: [] } })
+    catalogAvailable = false
+    expect(await call(CHANNELS.qcaShellWorkspaceConnections, { ...identity, identityId: "idn_other" }, "qca")).toMatchObject({ ok: false, error: { code: "not_found" } })
+    expect(await call(CHANNELS.qcaShellWorkspaceConnections, identity, "quick")).toMatchObject({ ok: false, error: { code: "not_granted" } })
+    const listing = await call(CHANNELS.qcaShellWorkspaceConnections, identity, "qca")
+    if (!listing.ok) throw new Error("Expected workspace Vaults for the listed Identity")
+    expect(listing.value).toMatchObject({ state: "reported", items: [], vaults: [{ name: "Development", state: "Identity Vault" }] })
+    const handle = (listing.value as { vaults: { id: string }[] }).vaults[0]!.id
+    expect(await call(CHANNELS.qcaShellAddConnection, { ...identity, vault: handle, name: "GH_TOKEN" }, "qca")).toMatchObject({ ok: true, value: { status: "opened" } })
+    const request = secure.secure.view()!
+    expect(request.summary).toContain("Personal workspace")
+    expect(await secure.secure.submit(request.requestId, { credential: "secret-canary" })).toEqual({ status: "done" })
+    const refreshed = await call(CHANNELS.qcaShellWorkspaceConnections, identity, "qca")
+    expect(refreshed).toMatchObject({ ok: true, value: { items: [{ name: "GH_TOKEN", state: "Configured" }] } })
+    expect(JSON.stringify(refreshed)).not.toMatch(/secret-canary|vault_workspace|vcred_workspace/u)
+    expect(await call(CHANNELS.qcaShellConnectionHelp, { ...identity, destination: "qoder" }, "qca")).toEqual({ ok: true, value: null })
+    expect(opened).toEqual(["https://qoder.com/cloud/quickstart"])
+    expect(calls.filter(request => request.url.pathname.endsWith("/templates"))).toHaveLength(1)
+  })
+
+  test("settings refuse unknown Bot handles before contacting Forward", async () => {
+    const { call } = setup()
+    const calls = wire(() => undefined)
+    const qcaBotId = "qca-" + "a".repeat(32)
+    expect(await call(CHANNELS.qcaShellAgentSettings, { qcaBotId }, "qca")).toMatchObject({ ok: false, error: { code: "not_found" } })
+    expect(await call(CHANNELS.qcaShellUpdateAgentSettings, { qcaBotId, change: { kind: "model", mode: "inherit" } }, "qca")).toMatchObject({ ok: false, error: { code: "not_found" } })
+    expect(await call(CHANNELS.qcaShellAgentSettings, { qcaBotId }, "secure")).toMatchObject({ ok: false, error: { code: "not_granted" } })
+    expect(calls).toEqual([])
+  })
+
+  test("settings resolve the Bot's region and identity and read back an isolated default", async () => {
+    const { call, keyStore } = setup()
+    keyStore.set("qoder-account-cn", "cn-" + PAT)
+    const overrides = new Map<string, string>()
+    const writeStarted = Promise.withResolvers<void>()
+    const releaseWrite = Promise.withResolvers<void>()
+    const calls = wire(async request => {
+      const { method, url, body } = request
+      const path = url.pathname
+      if (path === "/api/v1/forward/identities") {
+        return Response.json(page([{ id: "idn_a", name: "Identity A" }, { id: "idn_b", name: "Identity B" }]))
+      }
+      const catalog = catalogRoute(request)
+      if (catalog) return catalog
+      if (path === "/api/v1/forward/templates/tmpl_a") return Response.json({ id: "tmpl_a", model: "standard" })
+      if (path === "/api/v1/forward/models") return Response.json({ data: [{ id: "standard" }, { id: "advanced" }] })
+      const setting = /\/identities\/(idn_[ab])\/templates\/tmpl_a\/(effective|config)$/u.exec(path)
+      if (!setting) return new Response(null, { status: 404 })
+      const [, identityId, endpoint] = setting
+      const key = url.hostname + "/" + identityId
+      const target = { identity_id: identityId, template_id: "tmpl_a" }
+      if (endpoint === "effective") return Response.json({ ...target, agent: { model: overrides.get(key) ?? "standard" } })
+      if (method === "POST") {
+        expect(body).toEqual({ identity_config: { model: { id: "advanced" } } })
+        writeStarted.resolve()
+        await releaseWrite.promise
+        overrides.set(key, "advanced")
+      }
+      const model = overrides.get(key)
+      return model === undefined ? new Response(null, { status: 404 }) : Response.json({ ...target, identity_config: { model: { id: model } } })
+    })
+    const global = await call(CHANNELS.qcaShellCatalog, { region: "global" })
+    const china = await call(CHANNELS.qcaShellCatalog, { region: "cn" })
+    if (!global.ok || !china.ok) throw new Error("Expected catalogs from both regions")
+    const globalBots = (global.value as { bots: { id: string; identityId: string }[] }).bots
+    const chinaBots = (china.value as { bots: { id: string; identityId: string }[] }).bots
+    const target = chinaBots.find(bot => bot.identityId === "idn_b")!
+    const update = call(CHANNELS.qcaShellUpdateAgentSettings, {
+      qcaBotId: target.id, change: { kind: "model", mode: "set", model: "advanced" },
+    }, "qca")
+    await writeStarted.promise
+    let reopenedResolved = false
+    const reopened = call(CHANNELS.qcaShellAgentSettings, { qcaBotId: target.id }, "qca").then(result => {
+      reopenedResolved = true
+      return result
+    })
+    try {
+      expect(await call(CHANNELS.qcaShellUpdateAgentSettings, {
+        qcaBotId: target.id, change: { kind: "model", mode: "inherit" },
+      }, "qca")).toMatchObject({ ok: false, error: { code: "conflict" } })
+      expect(await call(CHANNELS.qcaShellUpdateAgentSettings, {
+        qcaBotId: target.id, change: { kind: "vault", mode: "off", id: "a".repeat(32) },
+      }, "qca")).toMatchObject({ ok: false, error: { code: "conflict" } })
+      const other = await call(CHANNELS.qcaShellAgentSettings, { qcaBotId: globalBots[0]!.id }, "qca")
+      expect(other).toMatchObject({ ok: true, value: { model: { value: "standard", source: "default" } } })
+      expect(reopenedResolved).toBe(false)
+    } finally {
+      releaseWrite.resolve()
+    }
+    const updated = await update
+    expect(updated).toMatchObject({ ok: true, value: { model: { value: "advanced", source: "override" } } })
+    expect(await reopened).toMatchObject({ ok: true, value: { model: { value: "advanced", source: "override" } } })
+    for (const bot of [...chinaBots.filter(bot => bot !== target), ...globalBots]) {
+      const settings = await call(CHANNELS.qcaShellAgentSettings, { qcaBotId: bot.id }, "qca")
+      expect(settings).toMatchObject({ ok: true, value: { model: { value: "standard", source: "default" } } })
+    }
+    const writes = calls.filter(request => request.method === "POST")
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.url.href).toBe("https://api.qoder.com.cn/api/v1/forward/identities/idn_b/templates/tmpl_a/config")
+    expect(writes[0]?.headers.get("authorization")).toBe("Bearer cn-" + PAT)
+    expect(JSON.stringify(updated)).not.toContain(PAT)
+    expect(JSON.stringify(updated)).not.toContain("api.qoder.com")
+  })
+
   test("the quick-ask window is served none of the qcaShell channels", async () => {
     const { call } = setup()
     for (const channel of QCA_CHANNELS) {

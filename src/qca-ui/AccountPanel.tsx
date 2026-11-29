@@ -2,6 +2,8 @@
 // and notification delivery. The PAT never appears here — Connect opens the
 // platform's own secure entry. Also exports the shared modal scaffolding.
 import { useEffect, useRef, type ReactNode } from "react"
+import type { QcaGateway } from "./gateway.ts"
+import { WorkspaceConnections } from "./QcaAgentSettings.tsx"
 import type { QcaRegion } from "./model.ts"
 import type { WorkspaceApi } from "./useQcaWorkspace.ts"
 
@@ -91,7 +93,7 @@ function notificationText(api: WorkspaceApi): string {
   }
 }
 
-export function AccountPanel({ api, onClose }: { api: WorkspaceApi; onClose: () => void }) {
+export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: WorkspaceApi; gateway: QcaGateway; secureRevision: number; onClose: () => void }) {
   const { state, dispatch } = api
   const notifications = state.notifications
   const notificationOn = notifications?.state === "connected"
@@ -125,6 +127,11 @@ export function AccountPanel({ api, onClose }: { api: WorkspaceApi; onClose: () 
           </div>
         )
       })}
+      {state.credentials[state.region]?.state === "connected" && <>
+        <hr className="account-divider" />
+        <WorkspaceConnections key={state.region} catalog={state.catalog.view?.region === state.region ? state.catalog.view : undefined}
+          gateway={gateway} secureRevision={secureRevision} />
+      </>}
       <hr className="account-divider" />
       <div className="account-row">
         <span className={notificationOn ? "qdot ok" : notifications?.state === "failed" || notifications?.state === "denied" ? "qdot bad" : "qdot"} aria-hidden="true" />

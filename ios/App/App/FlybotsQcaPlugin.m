@@ -12,6 +12,7 @@ CAP_PLUGIN(FlybotsQcaPlugin, "FlybotsQca",
     CAP_PLUGIN_METHOD(sessions, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(session, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(history, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(sessionModels, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(createSession, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(send, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(confirm, CAPPluginReturnPromise);

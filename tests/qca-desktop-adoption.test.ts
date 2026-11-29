@@ -9,7 +9,7 @@ import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers, surfaceOfUrl }
 
 const QCA_CHANNELS = [
   CHANNELS.qcaShellCatalog, CHANNELS.qcaShellCreateBot, CHANNELS.qcaShellSessions, CHANNELS.qcaShellSession,
-  CHANNELS.qcaShellHistory, CHANNELS.qcaShellCreateSession, CHANNELS.qcaShellSend, CHANNELS.qcaShellConfirm,
+  CHANNELS.qcaShellHistory, CHANNELS.qcaShellSessionModels, CHANNELS.qcaShellCreateSession, CHANNELS.qcaShellSend, CHANNELS.qcaShellConfirm,
   CHANNELS.qcaShellCancel, CHANNELS.qcaShellAttach, CHANNELS.qcaShellDetach, CHANNELS.qcaShellCredentialState,
   CHANNELS.qcaShellConnect, CHANNELS.qcaShellDisconnect, CHANNELS.qcaShellNotificationState,
   CHANNELS.qcaShellRegisterNotifications, CHANNELS.qcaShellUnregisterNotifications,

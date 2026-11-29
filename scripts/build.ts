@@ -62,8 +62,10 @@ export async function build(): Promise<void> {
   copyFileSync(join(root, "src/renderer/secure/index.html"), join(dist, "renderer", "secure.html"))
   copyFileSync(join(root, "src/renderer/qca.html"), join(dist, "renderer", "qca.html"))
   copyFileSync(join(root, "src/qca-ui/qca.css"), join(dist, "renderer", "qca.css"))
+  copyFileSync(join(root, "src/agent-settings/agent-settings.css"), join(dist, "renderer", "agent-settings.css"))
   copyFileSync(join(root, "src/mobile/index.html"), join(dist, "mobile", "index.html"))
   copyFileSync(join(root, "src/qca-ui/qca.css"), join(dist, "mobile", "qca.css"))
+  copyFileSync(join(root, "src/agent-settings/agent-settings.css"), join(dist, "mobile", "agent-settings.css"))
   writeBuildInfo()
 }
 

@@ -1,0 +1,20 @@
+.agent-settings { display: grid; gap: 12px; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.agent-settings h3, .agent-settings h4, .agent-settings p { margin: 0; }
+.agent-settings-title { display: grid; gap: 2px; }
+.agent-settings-title h3 { font-size: 16px; }
+.agent-settings-section { display: grid; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line, var(--qline)); }
+.agent-settings-section h4 { font-size: 13px; }
+.agent-settings p, .agent-settings-items li > span { color: var(--muted, var(--qmuted)); }
+.agent-settings p.agent-settings-error { color: var(--danger, var(--qbad, #b34242)); }
+.agent-settings-items { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.agent-settings-items li { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--line, var(--qline)); border-radius: 8px; }
+.agent-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-settings-field { display: grid; gap: 4px; }
+.agent-settings-field select, .agent-settings-field input { min-width: 0; width: 100%; }
+.agent-settings select, .agent-settings button, .agent-settings input {
+  color: inherit; background: var(--panel, var(--qpanel, transparent)); border: 1px solid var(--line, var(--qline));
+  border-radius: 6px; padding: 6px 8px; font: inherit;
+}
+.agent-settings button:disabled { opacity: .55; cursor: default; }
+.agent-settings-entry { margin: 0; padding: 12px 16px; }
+.agent-settings-entry > .agent-settings { margin-top: 12px; }

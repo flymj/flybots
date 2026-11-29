@@ -31,7 +31,8 @@ if (!syncOnly) {
   }
   copyFileSync(join(root, "src/mobile/index.html"), join(out, "index.html"))
   copyFileSync(join(root, "src/qca-ui/qca.css"), join(out, "qca.css"))
-  console.log("built dist/mobile/ (index.html, app.js, qca.css)")
+  copyFileSync(join(root, "src/agent-settings/agent-settings.css"), join(out, "agent-settings.css"))
+  console.log("built dist/mobile/ (index.html, app.js, qca.css, agent-settings.css)")
 }
 
 if (!noSync) {

@@ -1032,15 +1032,22 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return null
     }),
     // ------------------------------------------------------------ qcaShell (Task 2): main-window only, PAT and origin stay here
+    [CHANNELS.qcaShellAddConnection]: handler(CHANNELS.qcaShellAddConnection, (input) => qcaShell.addConnection(input)),
+    [CHANNELS.qcaShellWorkspaceConnections]: handler(CHANNELS.qcaShellWorkspaceConnections, (input) => qcaShell.workspaceConnections(input)),
+    [CHANNELS.qcaShellConnectionHelp]: handler(CHANNELS.qcaShellConnectionHelp, async (input) => { await qcaShell.openConnectionHelp(input); return null }),
     [CHANNELS.qcaShellOpenCollaboration]: handler(CHANNELS.qcaShellOpenCollaboration, async ({ qcaBotId, phase }, { sink }) => {
       await qcaShell.navigateToCollaboration(qcaBotId, phase, sink, registry, desktop)
       return null
     }),
     [CHANNELS.qcaShellCatalog]: handler(CHANNELS.qcaShellCatalog, (input) => qcaShell.catalog(input ?? {})),
+    [CHANNELS.qcaShellAgentSettings]: handler(CHANNELS.qcaShellAgentSettings, ({ qcaBotId }) => qcaShell.agentSettings(qcaBotId)),
+    [CHANNELS.qcaShellUpdateAgentSettings]: handler(CHANNELS.qcaShellUpdateAgentSettings, ({ qcaBotId, change }) => qcaShell.updateAgentSettings(qcaBotId, change)),
+    [CHANNELS.qcaShellCreateEnvironment]: handler(CHANNELS.qcaShellCreateEnvironment, (input) => qcaShell.createEnvironment(input)),
     [CHANNELS.qcaShellCreateBot]: handler(CHANNELS.qcaShellCreateBot, (input) => qcaShell.createBot(input)),
     [CHANNELS.qcaShellSessions]: handler(CHANNELS.qcaShellSessions, ({ qcaBotId }) => qcaShell.sessions({ botId: qcaBotId })),
     [CHANNELS.qcaShellSession]: handler(CHANNELS.qcaShellSession, (input) => qcaShell.session(input)),
     [CHANNELS.qcaShellHistory]: handler(CHANNELS.qcaShellHistory, (input) => qcaShell.history(input)),
+    [CHANNELS.qcaShellSessionModels]: handler(CHANNELS.qcaShellSessionModels, (input) => "qcaBotId" in input ? qcaShell.sessionModels(input.qcaBotId) : qcaShell.botModels(input.region)),
     [CHANNELS.qcaShellCreateSession]: handler(CHANNELS.qcaShellCreateSession, ({ qcaBotId, ...input }) => qcaShell.createSession({ botId: qcaBotId, ...input })),
     [CHANNELS.qcaShellSend]: handler(CHANNELS.qcaShellSend, (input) => qcaShell.send(input)),
     [CHANNELS.qcaShellConfirm]: handler(CHANNELS.qcaShellConfirm, (input) => qcaShell.confirm(input)),

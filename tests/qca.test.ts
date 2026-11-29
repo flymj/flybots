@@ -111,7 +111,7 @@ test("new Qoder assistants publish the confirmed purpose and example on their A2
     })
     expect(value.name).toBe("项目助手")
     expect(inputs).toEqual([{
-      name: "项目助手", environment_id: "env_selected", model: "auto",
+      name: "项目助手", environment_id: "env_selected", model: "auto", system: expect.stringContaining("Flybots"),
       a2a: {
         enabled: true, description: "从提交的周报中识别风险",
         skills: [{ id: "primary", name: "项目助手", description: "从提交的周报中识别风险", examples: ["这份周报里有哪些风险？"] }],

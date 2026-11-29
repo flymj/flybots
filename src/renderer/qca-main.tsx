@@ -7,7 +7,7 @@ import { useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import type { FlybotsApi } from "../shared/ipc.ts"
 import type { Result } from "../shared/model.ts"
-import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
+import { QcaSettingsError, type QcaGateway, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
 import { DesktopWindow } from "./components/DesktopWindow.tsx"
 
@@ -19,18 +19,34 @@ async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
   return result.value
 }
 
+async function unwrapSettings<T>(call: Promise<Result<T>>): Promise<T> {
+  const result = await call.catch(() => {
+    throw new QcaSettingsError("unavailable", "Flybots could not reach Qoder settings. Reopen the Bot’s settings and try again.")
+  })
+  if (!result.ok) throw new QcaSettingsError(result.error.code, result.error.message)
+  return result.value
+}
+
 function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure | undefined) => void): QcaGateway {
   const shell = api.qcaShell
   return {
     credentialState: input => unwrap(shell.credentialState(input.region)),
     connect: input => unwrap(shell.connect(input.region)),
     disconnect: input => unwrap(shell.disconnect(input.region)),
+    addConnection: input => unwrapSettings(shell.addConnection(input)),
+    workspaceConnections: input => unwrapSettings(shell.workspaceConnections(input)),
+    openConnectionHelp: async input => { await unwrapSettings(shell.openConnectionHelp(input)) },
     catalog: input => unwrap(shell.catalog(input?.region === undefined ? undefined : { region: input.region })),
+    agentSettings: botId => unwrapSettings(shell.agentSettings(botId)),
+    updateAgentSettings: (botId, change) => unwrapSettings(shell.updateAgentSettings(botId, change)),
+    createEnvironment: input => unwrap(shell.createEnvironment(input)),
+    ...(typeof shell.botModels === "function" ? { botModels: (region: "global" | "cn") => unwrap(shell.botModels(region)) } : {}),
     createBot: input => unwrap(shell.createBot(input)),
     sessions: input => unwrap(shell.sessions(input.botId)),
     session: input => unwrap(shell.session(input.sessionId)),
     history: input => unwrap(shell.history(input.sessionId, input.after)),
-    createSession: input => unwrap(shell.createSession({ qcaBotId: input.botId, ...(input.title !== undefined ? { title: input.title } : {}), submission: input.submission })),
+    ...(typeof shell.sessionModels === "function" ? { sessionModels: (botId: string) => unwrap(shell.sessionModels(botId)) } : {}),
+    createSession: input => unwrap(shell.createSession({ qcaBotId: input.botId, ...(input.modelOverride === undefined ? {} : { modelOverride: input.modelOverride }), ...(input.title !== undefined ? { title: input.title } : {}), submission: input.submission })),
     send: input => unwrap(shell.send(input)),
     confirm: input => unwrap(shell.confirm(input)),
     cancel: input => unwrap(shell.cancel(input.sessionId, input.submission)),

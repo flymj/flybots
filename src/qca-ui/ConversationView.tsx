@@ -74,12 +74,13 @@ function ApprovalCard({ tool, busy, onDecide }: { tool: QcaTool; busy: boolean; 
 
 type TimelineItem = { kind: "message"; at: number; message: QcaMessage } | { kind: "step"; at: number; step: QcaStep }
 
-export function ConversationView({ api, bot, layout, streamFailure, onBack, onToggleInspector }: {
+export function ConversationView({ api, bot, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
   api: WorkspaceApi
   bot: QcaBot
   layout: QcaLayout
   streamFailure?: string | undefined
   onBack: () => void
+  onNewConversation?: () => void
   onToggleInspector: () => void
 }) {
   const { state, dispatch } = api
@@ -87,6 +88,10 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
   const entry = sessionId !== undefined ? state.conversations[sessionId] : undefined
   const conversation = entry?.projection?.conversation
   const sessions = state.sessionsByBot[bot.id]
+  const modelOverride = entry?.session?.modelOverride ?? sessions?.rows.find(row => row.id === sessionId)?.modelOverride
+  const requestedModel = entry?.unconfirmedModelOverride
+  const modelUnconfirmed = requestedModel !== undefined && (modelOverride?.model !== requestedModel.model
+    || (requestedModel.effort !== undefined && modelOverride.effort !== requestedModel.effort))
   const draft = sessionId !== undefined ? state.drafts[sessionId] ?? "" : ""
   const sendable = sessionId !== undefined && canSend(state, sessionId) && draft.trim() !== ""
   const busyTurn = conversation?.outcome === "running" || entry?.session?.outcome === "running" || entry?.cancelling === true
@@ -118,7 +123,7 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
   }, [draft, sessionId])
 
   const refresh = () => { if (sessionId !== undefined) dispatch({ type: "refresh", sessionId }) }
-  const newConversation = () => api.createSession(bot.id)
+  const newConversation = onNewConversation ?? (() => api.createSession(bot.id))
   const creation = state.sessionCreations[bot.id]
   const creating = creation?.status === "pending"
   const sessionError = creation?.status === "failed" ? creation.message : undefined
@@ -197,8 +202,20 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
   return (
     <section className="chat" aria-label={`Conversation with ${bot.name}`}>
       {header}
-      {(entry.stale || streamFailure !== undefined || sessionError !== undefined) && (
+      {modelOverride && (
+        <div className="chat-session-model">
+          <span><strong>Session model override</strong> · {modelOverride.model}{modelOverride.effort !== undefined && ` · Reasoning ${modelOverride.effort}`}</span>
+          <button type="button" className="qbtn" onClick={refresh} disabled={entry.load === "loading"} aria-label="Refresh session model override">Refresh</button>
+        </div>
+      )}
+      {(entry.stale || streamFailure !== undefined || sessionError !== undefined || modelUnconfirmed) && (
         <div className="chat-banners">
+          {modelUnconfirmed && (
+            <div className="qnotice warn" role="alert">
+              <div className="qnotice-body">Qoder created this conversation. The requested override is unconfirmed. Refresh to check the model and reasoning.</div>
+              {!modelOverride && <button type="button" className="qbtn" onClick={refresh} disabled={entry.load === "loading"}>Refresh</button>}
+            </div>
+          )}
           {entry.stale && (
             <div className="qnotice warn" role="alert">
               <div className="qnotice-body"><p className="qnotice-title">Showing saved messages</p><p>{entry.error ?? "The latest state could not be read."}</p></div>

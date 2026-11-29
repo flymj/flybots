@@ -7,6 +7,7 @@
 // `registerPlugin` is resolved per call through the live module binding, so
 // the plugin is never captured at module-evaluation time (test harnesses swap
 // the core module after this file was first loaded).
+import type { AgentModelOption } from "../shared/agent-settings.ts"
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
 import type {
   QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
@@ -23,7 +24,8 @@ export interface MobileQcaPlugin {
   sessions(options: { botId: string }): Promise<{ sessions: QcaSession[] }>
   session(options: { sessionId: string }): Promise<QcaSession>
   history(options: { sessionId: string; after?: string }): Promise<QcaHistory>
-  createSession(options: { botId: string; title?: string; submission: string }): Promise<QcaSession>
+  sessionModels(options: { botId: string }): Promise<{ models: AgentModelOption[] }>
+  createSession(options: { botId: string; title?: string; submission: string; model?: string; effort?: string }): Promise<QcaSession>
   send(options: { sessionId: string; text: string; submission: string }): Promise<QcaSession>
   confirm(options: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<QcaSession>
   cancel(options: { sessionId: string; submission: string }): Promise<QcaSession>
@@ -45,7 +47,8 @@ const ALLOWED_KEYS = {
   sessions: ["botId"],
   session: ["sessionId"],
   history: ["sessionId", "after"],
-  createSession: ["botId", "title", "submission"],
+  sessionModels: ["botId"],
+  createSession: ["botId", "title", "submission", "model", "effort"],
   send: ["sessionId", "text", "submission"],
   confirm: ["sessionId", "toolUseId", "decision", "submission"],
   cancel: ["sessionId", "submission"],
@@ -80,6 +83,7 @@ export const FlybotsQca: MobileQcaPlugin = {
   sessions: guarded("sessions") as MobileQcaPlugin["sessions"],
   session: guarded("session") as MobileQcaPlugin["session"],
   history: guarded("history") as MobileQcaPlugin["history"],
+  sessionModels: guarded("sessionModels") as MobileQcaPlugin["sessionModels"],
   createSession: guarded("createSession") as MobileQcaPlugin["createSession"],
   send: guarded("send") as MobileQcaPlugin["send"],
   confirm: guarded("confirm") as MobileQcaPlugin["confirm"],

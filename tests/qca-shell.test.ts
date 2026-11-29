@@ -167,6 +167,34 @@ test("catalog pages templates with after_id, projects enabled template × identi
   expect(serialized).not.toContain("api.qoder.com")
 })
 
+test("creating a cloud environment uses fixed Qoder config and safely retries the same submission", async () => {
+  const { service: shell, slept } = service()
+  let attempts = 0
+  const calls = wire(({ method, url }) => {
+    if (method === "POST" && url.href === GLOBAL + "/environments") {
+      if (attempts++ === 0) return new Response(null, { status: 503 })
+      return Response.json(environmentRow({ config: { setup_script: "private upstream contents" } }), { status: 201 })
+    }
+  })
+  const input = { region: "global" as const, name: "Default environment", git: false, cursorOrigin: false, submission: "create-env-1" }
+  await expect(shell.createEnvironment(input)).resolves.toEqual({ id: "env_a", name: input.name })
+  await shell.createEnvironment({ ...input, git: true, submission: "create-env-2" })
+  await shell.createEnvironment({ ...input, cursorOrigin: true, submission: "create-env-3" })
+
+  expect(slept).toEqual([1000])
+  expect(calls.map(call => call.headers.get("idempotency-key"))).toEqual([
+    "flybots-create-env-1", "flybots-create-env-1", "flybots-create-env-2", "flybots-create-env-3",
+  ])
+  expect(calls[0]?.body).toEqual({ name: input.name, config: { type: "cloud" } })
+  expect(calls[1]?.body).toEqual(calls[0]?.body)
+  expect(calls[2]?.body).toEqual({ name: input.name, config: { type: "cloud", packages: { apt: ["git"] } } })
+  expect(calls[3]?.body).toEqual({ name: input.name, config: {
+    type: "cloud",
+    packages: { apt: ["git", "curl", "ca-certificates"] },
+    setup_script: expect.stringContaining("https://downloads.cursor.com/origin/install.sh"),
+  } })
+})
+
 test("createBot creates a model-auto template with an A2A card, then reads it back before projecting the bot", async () => {
   const { service: shell, bot } = await seeded({
     route: call => {
@@ -189,7 +217,7 @@ test("createBot posts the documented body with the submission idempotency key an
       if (call.method === "POST" && call.url.pathname === "/api/v1/forward/templates") {
         expect(call.headers.get("idempotency-key")).toBe("flybots-create-bot-2")
         expect(call.body).toEqual({
-          name: "Risk helper", environment_id: "env_a", model: "auto",
+          name: "Risk helper", environment_id: "env_a", model: "auto", system: expect.stringContaining("Flybots"),
           a2a: { enabled: true, description: "Finds risks", skills: [{ id: "primary", name: "Risk helper", description: "Finds risks" }] },
         })
         return Response.json({ id: "tmpl_new", type: "template", name: "Risk helper" })
@@ -207,6 +235,32 @@ test("createBot posts the documented body with the submission idempotency key an
   await expect(shell.createBot({ region: "global", name: "X", purpose: "Y", identityId: "idn_missing", environmentId: "env_a", submission: "create-bot-3" }))
     .rejects.toThrow("identity")
   expect(calls.filter(call => call.method === "POST").length).toBe(posts)
+})
+
+test("New Bot uses the region's model catalog and verifies the selected starting model and effort", async () => {
+  let model = { id: "ultimate", effort: "high" }
+  const { service: shell, calls } = await seeded({
+    route: call => {
+      if (call.url.pathname === "/api/v1/forward/models") {
+        return Response.json(page([{ id: "ultimate", display_name: "Ultimate", is_enabled: true, efforts: ["high"] }]))
+      }
+      if (call.method === "POST" && call.url.pathname === "/api/v1/forward/templates") {
+        expect(call.body?.model).toEqual({ id: "ultimate", effort: "high" })
+        return Response.json({ id: "tmpl_new", type: "template" })
+      }
+      if (call.url.pathname === "/api/v1/forward/templates/tmpl_new") {
+        return Response.json(templateRow({ id: "tmpl_new", model }))
+      }
+      return undefined
+    },
+  })
+  await expect(shell.botModels("global")).resolves.toEqual([{ id: "ultimate", name: "Ultimate", efforts: [{ id: "high", name: "high" }] }])
+  const input = { region: "global" as const, name: "Risk helper", purpose: "Finds risks", identityId: "idn_a", environmentId: "env_a", submission: "create-model-1" }
+  await expect(shell.createBot({ ...input, startingModel: { model: "ultimate", effort: "low" } })).rejects.toThrow("unavailable")
+  expect(calls.filter(call => call.method === "POST")).toHaveLength(0)
+  await expect(shell.createBot({ ...input, startingModel: { model: "ultimate", effort: "high" } })).resolves.toMatchObject({ templateId: "tmpl_new" })
+  model = { id: "ultimate", effort: "medium" }
+  await expect(shell.createBot({ ...input, startingModel: { model: "ultimate", effort: "high" } })).rejects.toThrow("did not confirm its starting model")
 })
 
 // ---------------------------------------------------------------- sessions
@@ -228,6 +282,62 @@ test("createSession posts identity/template, verifies the read-back and persists
   expect(stored.sessions.sess_a!.botId).toBe(bot.id)
   expect(JSON.stringify(session)).not.toContain("api.qoder.com")
   expect(calls.every(call => call.headers.get("authorization") === `Bearer ${PAT}`)).toBe(true)
+})
+
+test("a session model override uses the catalog and changes only the create request", async () => {
+  const { service: shell, bot, calls } = await seeded({
+    route: call => {
+      if (call.method === "GET" && call.url.pathname.endsWith("/models")) {
+        return Response.json(page([{ id: "ultimate", display_name: "Ultimate", efforts: ["high"] }]))
+      }
+      if (call.method === "POST" && call.url.pathname.endsWith("/sessions")) return Response.json(sessionRow())
+      return undefined
+    },
+  })
+  expect(await shell.sessionModels(bot.id)).toEqual([{ id: "ultimate", name: "Ultimate", efforts: [{ id: "high", name: "high" }] }])
+  await expect(shell.createSession({
+    botId: bot.id, submission: "invalid-effort", modelOverride: { model: "ultimate", effort: "low" },
+  })).rejects.toThrow("reasoning")
+  expect(calls.filter(call => call.method === "POST")).toHaveLength(0)
+  await shell.createSession({ botId: bot.id, submission: "model-override", modelOverride: { model: "ultimate", effort: "high" } })
+  expect(calls.filter(call => call.method === "POST").map(call => call.body)).toEqual([
+    { identity_id: "idn_a", template_id: "tmpl_a", config: { model: { id: "ultimate", effort: "high" } } },
+  ])
+})
+
+test("reported session model overrides survive sparse rows and restart without exposing config", async () => {
+  let report = "object"
+  const { service: shell, bot, io } = await seeded({
+    route: call => {
+      if (call.method === "POST" && call.url.pathname.endsWith("/sessions")) {
+        return Response.json(sessionRow({ config: {
+          model: { id: "model-a", effort: "high", context_window: 200000, extra: PAT },
+          environment_variables: { SECRET: PAT },
+        } }))
+      }
+      if (call.method === "GET" && call.url.pathname.endsWith("/sessions/sess_a")) {
+        return Response.json(sessionRow(report === "string" ? { config: { model: "model-b" } } : {}))
+      }
+      if (call.method === "GET" && call.url.pathname.endsWith("/sessions")) {
+        return Response.json(page([
+          sessionRow(),
+          sessionRow({ id: "sess_b", config: { model: { id: "https://invalid.example", effort: PAT } } }),
+        ]))
+      }
+      return undefined
+    },
+  })
+  const result = await shell.createSession({ botId: bot.id, submission: "reported-session" })
+  expect(result.modelOverride).toEqual({ model: "model-a", effort: "high" })
+  const rows = await shell.sessions({ botId: bot.id })
+  expect(rows[0]?.modelOverride).toEqual(result.modelOverride)
+  expect(rows[1]?.modelOverride).toBeUndefined()
+  expect(io.read()).not.toContain(PAT)
+  expect(io.read()).not.toContain("context_window")
+  const restarted = service({ io }).service
+  expect((await restarted.session({ sessionId: result.id })).modelOverride).toEqual(result.modelOverride)
+  report = "string"
+  expect((await restarted.session({ sessionId: result.id })).modelOverride).toEqual({ model: "model-b" })
 })
 
 test("createSession refuses a response for another identity or template", async () => {
@@ -1200,4 +1310,72 @@ test("bot eviction keeps every referenced bot and evicts the rest in determinist
   expect(stored.bots["qca-001"]).toBeUndefined() // unreferenced, lowest ids first
   expect(stored.bots["qca-002"]).toBeUndefined()
   expect(stored.bots["qca-200"]).toBeDefined()
+})
+test("a Qoder Vault credential is written only by the secure window for the selected Identity", async () => {
+  const secret = "vault-secret-canary"
+  const vault = { id: "vault_team", type: "vault", identity_id: "idn_a", display_name: "Developer tools" }
+  const configuration = "/api/v1/forward/identities/idn_a/templates/tmpl_a"
+  let configured = false
+  let binding: { enabled: boolean } | undefined
+  const { service, bot, secure, calls, io, opened } = await seeded({ route: call => {
+    if (call.url.pathname.endsWith("/templates/tmpl_a")) return Response.json(templateRow())
+    if (call.url.pathname === configuration + "/effective") return Response.json({
+      identity_id: "idn_a", template_id: "tmpl_a", agent: {}, session: { vault_ids: binding?.enabled ? [vault.id] : [] },
+    })
+    if (call.url.pathname === configuration + "/config") {
+      if (call.method === "POST") {
+        const incoming = call.body as { identity_config: { vaults: Record<string, typeof binding | null> } }
+        expect(Object.keys(incoming.identity_config)).toEqual(["vaults"])
+        expect(Object.keys(incoming.identity_config.vaults)).toEqual([vault.id])
+        binding = incoming.identity_config.vaults[vault.id] ?? undefined
+      }
+      return Response.json({
+        identity_id: "idn_a", template_id: "tmpl_a",
+        identity_config: { vaults: { vault_unrelated: { enabled: true }, ...(binding && { [vault.id]: binding }) } },
+      })
+    }
+    if (call.url.pathname.endsWith("/models")) return Response.json({ data: [] })
+    if (call.url.pathname.endsWith("/vaults")) {
+      expect(call.url.searchParams.get("identity_id")).toBe("idn_a")
+      return Response.json(page([vault, { ...vault, id: "vault_other", identity_id: "idn_other" }]))
+    }
+    if (call.url.pathname.endsWith("/vaults/vault_team/credentials")) {
+      const row = { id: "vcred_new", type: "vault_credential", vault_id: vault.id, auth: { type: "environment_variable", secret_name: "GH_TOKEN" } }
+      expect(call.url.searchParams.get("identity_id")).toBe("idn_a")
+      if (call.method === "POST") {
+        expect(call.body).toEqual({ auth: { ...row.auth, secret_value: secret } })
+        expect(call.headers.get("idempotency-key")).toMatch(/^flybots-/u)
+        configured = true
+        return Response.json(row)
+      }
+      return Response.json(page(configured ? [row] : []))
+    }
+    return undefined
+  } })
+  const settings = await service.agentSettings(bot.id)
+  const vaults = settings.connections.vaults!
+  expect(vaults).toHaveLength(1)
+  expect(vaults[0]).toMatchObject({ bound: false, state: "Unbound" })
+  await expect(service.addConnection({ botId: bot.id, vault: "0".repeat(32), name: "GH_TOKEN" })).rejects.toMatchObject({ status: 404 })
+  expect(secure.view()).toBeNull()
+  await expect(service.addConnection({ botId: bot.id, vault: vaults[0]!.id, name: "GH_TOKEN" })).resolves.toEqual({ status: "opened" })
+  const entry = secure.view()!
+  expect(entry.purpose).toBe("qca_connection")
+  expect(entry.summary).toContain("Developer tools")
+  expect(calls.filter(call => call.method === "POST")).toHaveLength(0)
+  expect(await secure.submit(entry.requestId, { credential: secret })).toEqual({ status: "done" })
+  const updated = await service.agentSettings(bot.id)
+  expect(updated.connections.items).toMatchObject([{ name: "GH_TOKEN", state: "Configured", bound: false }])
+  expect(JSON.stringify(updated) + io.read()).not.toContain(secret)
+  await expect(service.addConnection({ botId: bot.id, vault: vaults[0]!.id, name: "GH_TOKEN" })).rejects.toMatchObject({ status: 409 })
+  await service.openConnectionHelp({ botId: bot.id, destination: "cursor" })
+  expect(opened).toEqual(["https://cursor.com/docs/origin/cli"])
+  expect(calls.filter(call => call.method === "POST")).toHaveLength(1)
+  const id = vaults[0]!.id
+  await expect(service.updateAgentSettings(bot.id, { kind: "vault", id: "0".repeat(32), mode: "set" })).rejects.toMatchObject({ status: 404 })
+  for (const [mode, state, bound] of [["set", "Identity override", true], ["off", "Disabled", false], ["inherit", "Unbound", false]] as const) {
+    const readback = await service.updateAgentSettings(bot.id, { kind: "vault", id, mode })
+    expect(readback.connections.vaults).toMatchObject([{ id, state, bound }])
+    expect(readback.connections.items[0]?.bound).toBe(bound)
+  }
 })

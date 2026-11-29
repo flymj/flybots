@@ -66,7 +66,7 @@ export function SecureApp() {
   return (
     <main className="secure card">
       <h1>Enter a value only you can type</h1>
-      <p className="muted">{request.purpose === "qoder_pat" ? "Flybots verifies this token with Qoder and saves it encrypted on this device for future assistants. Only enter it here." : "This window is separate from the chat. What you type goes to VoxLoom once, when you approve, and is not kept by Flybots."}</p>
+      <p className="muted">{request.purpose === "qoder_pat" ? "Flybots verifies this token with Qoder and saves it encrypted on this device for future assistants. Only enter it here." : request.purpose === "qca_connection" ? "Flybots sends this credential to the named Qoder Vault. It stays out of chat and Flybots keeps no copy." : "This window is separate from the chat. What you type goes to VoxLoom once, when you approve, and is not kept by Flybots."}</p>
       <p className="card-text" data-testid="secure-summary">{request.summary}</p>
       <ChangeItems items={request.items} />
       {state.phase === "form" && state.notice !== null && <p className="note warn" role="alert">{state.notice}</p>}

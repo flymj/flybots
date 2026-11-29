@@ -13,7 +13,7 @@
 //  - a 401 stops the region's streams and marks the credential invalid until the
 //    secure window stores a working token again; an expired stream cursor
 //    rebuilds history, it is never reported as a deleted session.
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { AgentApiError, readSse, type SseMessage } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import type {
@@ -21,13 +21,16 @@ import type {
   QcaNotificationState, QcaOutcome, QcaRegion, QcaSession,
 } from "../qca-ui/model.ts"
 import { applyEvents, initProjection, normalizeQcaEvent, projectSession, type QcaProjectionState } from "../qca-ui/projection.ts"
-import type { OpenTarget, RunStreamMessage } from "../shared/model.ts"
+import type { QcaEnvironmentCreate, QcaEnvironmentView } from "../shared/qca-environment.ts"
+import type { OpenTarget, RunStreamMessage, SecureOpenOutcome } from "../shared/model.ts"
+import { QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MODEL_ID, validQcaSecretName, type AgentSessionModelOverride, type AgentSettingsMutation, type AgentSettingsSection, type AgentSettingsView, type QcaConnectionAdd, type QcaConnectionHelpInput, type QcaIdentityConnectionTarget } from "../shared/agent-settings.ts"
 import { agentThreadId } from "../shared/agent-thread.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { qcaSessionChannel, QCA_EVENT_ID } from "../shared/ipc.ts"
 import { KeyStoreError, type BotKeyStore } from "./key-store.ts"
 import { qcaCardAddress, qcaOrigin, qcaProfile } from "./qca.ts"
+import { qcaConnectionHelp, readQcaConnections } from "./qca-connections.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { BotRecord, SettingsIo } from "./settings.ts"
 
@@ -57,7 +60,7 @@ export interface QcaShellDeps {
 }
 
 interface CachedBot { region: QcaRegion; templateId: string; identityId: string; name: string; description: string; accent: string }
-interface CachedSession { botId: string; title: string; status: string; updatedAt: number; preview: string; outcome: QcaOutcome; cursor?: string }
+interface CachedSession { botId: string; title: string; status: string; updatedAt: number; preview: string; outcome: QcaOutcome; cursor?: string; modelOverride?: AgentSessionModelOverride }
 interface Cache { bots: Record<string, CachedBot>; sessions: Record<string, CachedSession> }
 
 interface LiveSession {
@@ -112,9 +115,20 @@ function outcomeFor(status: string, cached?: CachedSession): QcaOutcome {
   return "unknown"
 }
 
+function sessionModelOverride(value: unknown, idKey: "id" | "model"): AgentSessionModelOverride | undefined {
+  if (typeof value === "string" && idKey === "id" && QCA_SETTINGS_MODEL_ID.test(value)) return { model: value }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined
+  const spec = value as Record<string, unknown>
+  const model = own(spec, idKey)
+  const effort = own(spec, "effort")
+  if (typeof model !== "string" || !QCA_SETTINGS_MODEL_ID.test(model)) return undefined
+  return { model, ...(typeof effort === "string" && QCA_SETTINGS_EFFORT_ID.test(effort) ? { effort } : {}) }
+}
+
 const toSession = (id: string, cached: CachedSession): QcaSession => ({
   id, botId: cached.botId, title: cached.title, status: cached.status,
   updatedAt: cached.updatedAt, preview: cached.preview, outcome: cached.outcome,
+  ...(cached.modelOverride === undefined ? {} : { modelOverride: cached.modelOverride }),
 })
 
 export class QcaShellService implements QcaGateway {
@@ -131,6 +145,7 @@ export class QcaShellService implements QcaGateway {
   readonly #invalid = new Set<QcaRegion>()
   readonly #navigation = new WeakMap<QcaFrameSink, { qcaBotId: string; target?: OpenTarget }>()
   readonly #streams = new Map<string, LiveSession>()
+  readonly #settingsWrites = new Map<string, Promise<AgentSettingsView>>()
   readonly #projections = new Map<string, QcaProjectionState>()
 
   constructor(deps: QcaShellDeps) {
@@ -209,16 +224,135 @@ export class QcaShellService implements QcaGateway {
     return { region, bots, identities: listed.identities, environments: listed.environments, fetchedAt: this.#now() }
   }
 
+  async createEnvironment(input: QcaEnvironmentCreate): Promise<QcaEnvironmentView> {
+    return this.#call(input.region, (api) => api.createEnvironment(input))
+  }
+
   async createBot(input: QcaBotCreate): Promise<QcaBot> {
     const profile = qcaProfile(this.#env, this.#keys, this.#bots(), input.region, { sleep: this.#sleep })
     const region = profile.region
     const listed = await this.#call(region, (api) => api.catalog())
     if (!listed.identities.some((row) => row.id === input.identityId)) throw invalid("The Qoder identity is unavailable. Reload and choose an enabled identity.")
     if (!listed.environments.some((row) => row.id === input.environmentId)) throw invalid("The Qoder environment is unavailable. Reload and choose an environment.")
-    const created = await this.#call(region, (api) => api.createTemplate({ name: input.name, purpose: input.purpose, environmentId: input.environmentId, submission: input.submission }))
+    const created = await this.#call(region, (api) => api.createTemplate({
+      name: input.name, purpose: input.purpose, environmentId: input.environmentId, submission: input.submission,
+      ...(input.startingModel === undefined ? {} : { startingModel: input.startingModel }),
+    }))
     const bot = this.#projectBot(region, created.id, input.identityId, created.name, created.description)
     this.#persist()
     return bot
+  }
+
+  async agentSettings(botId: string): Promise<AgentSettingsView> {
+    const target = this.#settingsTarget(botId)
+    // An editor reopened during a write needs the resulting state, including
+    // when Forward did not confirm the write and a fresh read is required.
+    await this.#settingsWrites.get(botId)?.catch(() => undefined)
+    return this.#call(target.region, async (api) => {
+      const { view, vaults } = await api.agentSettingsWithVaults(target)
+      return { ...view, connections: await readQcaConnections(api, target.identityId, vaults) }
+    })
+  }
+
+  async updateAgentSettings(botId: string, change: AgentSettingsMutation): Promise<AgentSettingsView> {
+    const target = this.#settingsTarget(botId)
+    if (this.#settingsWrites.has(botId)) {
+      throw new AgentApiError("conflict", "Another change for this Bot is still pending. Wait for it to finish, then review the reloaded settings before trying again.", 409)
+    }
+    const write = this.#call(target.region, async (api) => {
+      if (change.kind === "vault") {
+        const vault = await this.#connectionVault(api, target.identityId, change.id)
+        await api.updateVaultBinding(target, vault.id, change.mode)
+      }
+      const { view, vaults } = change.kind === "vault"
+        ? await api.agentSettingsWithVaults(target) : await api.updateAgentSettingsWithVaults(target, change)
+      return { ...view, connections: await readQcaConnections(api, target.identityId, vaults) }
+    })
+    this.#settingsWrites.set(botId, write)
+    try {
+      return await write
+    } finally {
+      this.#settingsWrites.delete(botId)
+    }
+  }
+
+  async #connectionVault(api: QcaApi, identityId: string, handle: string) {
+    const vault = (await api.connectionVaults(identityId)).find(entry => entry.handle === handle)
+    if (!vault) throw new AgentApiError("not_found", "This Vault is unavailable for the selected Identity. Reload and select its Vault.", 404)
+    return vault
+  }
+
+  async #requireConnectionIdentity(api: QcaApi, identityId: string) {
+    const identity = (await api.connectionIdentities()).find(entry => entry.id === identityId)
+    if (!identity) throw new AgentApiError("not_found", "This Qoder Identity is unavailable in the selected region. Reload the workspace and choose an enabled Identity.", 404)
+    return identity
+  }
+
+  async workspaceConnections(target: QcaIdentityConnectionTarget): Promise<AgentSettingsSection> {
+    return this.#call(target.region, async api => {
+      await this.#requireConnectionIdentity(api, target.identityId)
+      return readQcaConnections(api, target.identityId)
+    })
+  }
+
+  async addConnection(input: QcaConnectionAdd): Promise<SecureOpenOutcome> {
+    const secure = this.#secure
+    if (!secure) throw new AgentApiError("unavailable", "Adding a Vault credential needs the desktop secure window.", 0)
+    if (!validQcaSecretName(input.name)) throw invalid("Enter an environment variable name using letters, digits and underscores, starting with a letter or underscore.")
+    const target = "botId" in input ? this.#settingsTarget(input.botId) : input
+    const { region, identityId } = target
+    const findVault = async (api: QcaApi) => {
+      const identity = "botId" in input ? undefined : await this.#requireConnectionIdentity(api, identityId)
+      const vault = await this.#connectionVault(api, identityId, input.vault)
+      const credentials = await api.connectionCredentials(identityId, vault)
+      if (credentials.some(row => row.secretName === input.name)) {
+        throw new AgentApiError("conflict", "This variable is already configured in the Vault. Reload connections or update the existing credential in Qoder.", 409)
+      }
+      return { vault, identity }
+    }
+    const { vault, identity } = await this.#call(region, findVault)
+    const submission = randomUUID()
+    let submitted = false
+    const identityName = identity?.name.replace(/[\u0000-\u001f\u007f]/gu, "").trim().slice(0, 80)
+    const vaultLabel = identityName ? `${vault.name} for ${identityName}` : vault.name
+    const secureTarget = "botId" in input ? input.botId : "flybots-qca"
+    return secure.openQcaConnection(secureTarget, input.name, vaultLabel, region, async (value, active) => {
+      if (!value.trim() || Buffer.byteLength(value, "utf8") > 8192 || value.includes("\0")) {
+        throw invalid("Enter a non-empty credential of at most 8 KiB.")
+      }
+      if (submitted) throw new AgentApiError("conflict", "Qoder may have received this credential. Close this window and reload connections before trying again.", 409)
+      await this.#call(region, async api => {
+        const { vault: currentVault } = await findVault(api)
+        if (!active()) throw new AgentApiError("not_found", "The secure entry expired or was closed. Open it again from Connections.", 404)
+        submitted = true
+        try {
+          await api.createConnectionCredential(identityId, currentVault, input.name, value, submission)
+        } catch (error) {
+          if (error instanceof AgentApiError && [400, 401, 403, 404, 409, 422].includes(error.status)) throw error
+          // A successful read can confirm whether a credential exists. It
+          // cannot prove which value was stored when another client can write.
+          let configured = false
+          try {
+            configured = (await api.connectionCredentials(identityId, currentVault)).some(row => row.secretName === input.name)
+          } catch (readError) {
+            if (readError instanceof AgentApiError && readError.status === 401) throw readError
+          }
+          const reason = configured
+            ? "Qoder lists this variable, but could not confirm that it saved this value. Close this window and reload connections."
+            : "Qoder could not confirm it saved this credential. Close this window and reload connections before trying again."
+          throw new AgentApiError("unavailable", reason, 0)
+        }
+      })
+    })
+  }
+
+  async openConnectionHelp(input: QcaConnectionHelpInput): Promise<void> {
+    const { region } = "botId" in input ? this.#settingsTarget(input.botId) : input
+    if ("identityId" in input) await this.#call(region, api => this.#requireConnectionIdentity(api, input.identityId))
+    const url = qcaConnectionHelp(region, input.destination)
+    if (this.#openExternal === undefined || !url) throw new AgentApiError("unavailable", "Open the provider’s official documentation in your browser.", 0)
+    try { await this.#openExternal(url) }
+    catch { throw new AgentApiError("unavailable", "Flybots could not open the browser. Open the provider’s official documentation directly.", 0) }
   }
 
   // ------------------------------------------------------------ sessions
@@ -295,10 +429,19 @@ export class QcaShellService implements QcaGateway {
     return { sessionId: input.sessionId, events, ...(page.lastId !== undefined ? { lastEventId: page.lastId } : {}), hasMore: page.hasMore }
   }
 
-  async createSession(input: { botId: string; title?: string; submission: string }): Promise<QcaSession> {
+  async botModels(region: QcaRegion) {
+    return this.#call(region, api => api.sessionModels())
+  }
+
+  async sessionModels(botId: string) {
+    return this.botModels(this.#bot(botId).region)
+  }
+
+  async createSession(input: { botId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }): Promise<QcaSession> {
     const bot = this.#bot(input.botId)
     const row = await this.#call(bot.region, (api) => api.createSession({
       identityId: bot.identityId, templateId: bot.templateId,
+      ...(input.modelOverride === undefined ? {} : { modelOverride: input.modelOverride }),
       ...(input.title !== undefined ? { title: input.title } : {}), submission: input.submission,
     }))
     const id = row.id as string
@@ -316,7 +459,9 @@ export class QcaShellService implements QcaGateway {
       await this.#refreshOnConflict(input.sessionId, region, error)
       throw error
     }
-    const next: CachedSession = { ...cached, status: "running", outcome: "running", updatedAt: Math.max(cached.updatedAt, this.#now()) }
+    const held = own(this.#cache.sessions, input.sessionId)
+    const latest = held?.botId === cached.botId ? held : cached
+    const next: CachedSession = { ...latest, status: "running", outcome: "running", updatedAt: Math.max(latest.updatedAt, this.#now()) }
     this.#cache.sessions[input.sessionId] = next
     this.#persist()
     return toSession(input.sessionId, next)
@@ -330,7 +475,8 @@ export class QcaShellService implements QcaGateway {
       await this.#refreshOnConflict(input.sessionId, region, error)
       throw error
     }
-    return toSession(input.sessionId, cached)
+    const held = own(this.#cache.sessions, input.sessionId)
+    return toSession(input.sessionId, held?.botId === cached.botId ? held : cached)
   }
 
   async cancel(input: { sessionId: string; submission: string }): Promise<QcaSession> {
@@ -404,6 +550,14 @@ export class QcaShellService implements QcaGateway {
     return bot
   }
 
+  #settingsTarget(botId: string): Pick<CachedBot, "region" | "identityId" | "templateId"> {
+    const { region, templateId, identityId } = this.#bot(botId)
+    if (botIdentity(region, templateId, identityId).id !== botId) {
+      throw new AgentApiError("not_found", "This Qoder Bot mapping changed. Reload the catalog and reopen its settings.", 404)
+    }
+    return { region, templateId, identityId }
+  }
+
   #resolve(sessionId: string): { region: QcaRegion; cached: CachedSession } {
     const cached = own(this.#cache.sessions, sessionId)
     const bot = cached === undefined ? undefined : own(this.#cache.bots, cached.botId)
@@ -421,7 +575,12 @@ export class QcaShellService implements QcaGateway {
   /** A session row becomes a cached summary; the durable cursor and an established outcome survive a refresh. */
   #summarize(row: Record<string, unknown>, botId: string): CachedSession {
     const id = str(row.id) ? row.id : ""
-    const prior = own(this.#cache.sessions, id)
+    const held = own(this.#cache.sessions, id)
+    const prior = held?.botId === botId ? held : undefined
+    const config = row.config as Record<string, unknown> | null | undefined
+    // Forward fixes the override when creating the Session. Partial receipts
+    // can omit config, so retain previously reported data for this same bot.
+    const modelOverride = sessionModelOverride(config?.model, "id") ?? prior?.modelOverride
     const status = str(row.status) ? row.status : prior?.status ?? "idle"
     const parsed = str(row.updated_at) ? Date.parse(row.updated_at) : Number.NaN
     return {
@@ -431,6 +590,7 @@ export class QcaShellService implements QcaGateway {
       updatedAt: Number.isFinite(parsed) ? parsed : prior?.updatedAt ?? 0,
       preview: prior?.preview ?? "",
       outcome: outcomeFor(status, prior),
+      ...(modelOverride === undefined ? {} : { modelOverride }),
       ...(prior?.cursor !== undefined ? { cursor: prior.cursor } : {}),
     }
   }
@@ -683,7 +843,9 @@ export class QcaShellService implements QcaGateway {
         for (const [id, value] of Object.entries(raw.sessions as Record<string, unknown>)) {
           const row = value as Partial<CachedSession> | null
           if (row === null || typeof row !== "object" || !str(row.botId) || !/^sess_[\w-]{1,128}$/u.test(id)) continue
+          const modelOverride = sessionModelOverride(row.modelOverride, "model")
           sessions[id] = {
+            ...(modelOverride === undefined ? {} : { modelOverride }),
             botId: row.botId, title: typeof row.title === "string" ? row.title : "",
             status: typeof row.status === "string" ? row.status : "idle",
             updatedAt: typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt) ? row.updatedAt : 0,

@@ -3,16 +3,28 @@
 // bridge. Every method accepts typed resource references and validated payloads
 // only: no method anywhere accepts a PAT, an arbitrary origin, an arbitrary
 // URL or a header bag. Authentication is attached inside the adapter.
+import type { QcaEnvironmentCreate, QcaEnvironmentView } from "../shared/qca-environment.ts"
+import type { AgentModelOption, AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type {
   QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
   QcaHistory, QcaNotificationState, QcaRegion, QcaSession,
 } from "./model.ts"
+import type { SecureOpenOutcome } from "../shared/model.ts"
+import type { AgentSettingsMutation, AgentSettingsSection, AgentSettingsView, QcaConnectionAdd, QcaConnectionHelpInput, QcaIdentityConnectionTarget } from "../shared/agent-settings.ts"
 
 /** Receives normalized events for one attached session. */
 export type QcaEventSink = (event: QcaEvent) => void
 
 /** Detaches the stream and removes the sink. Calling it more than once is safe. */
 export type QcaUnsubscribe = () => void
+
+/** A settings failure expressed in app-facing words by the trusted adapter. */
+export class QcaSettingsError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message)
+    this.name = "QcaSettingsError"
+  }
+}
 
 /** Native credential entry and health. The PAT itself never crosses this boundary. */
 export interface QcaCredentialService {
@@ -25,7 +37,12 @@ export interface QcaCredentialService {
 /** List, read back and create Bots; the catalog also lists Identities and Environments. */
 export interface QcaBotDirectory {
   catalog(input: { region?: QcaRegion }): Promise<QcaCatalogView>
+  createEnvironment?(input: QcaEnvironmentCreate): Promise<QcaEnvironmentView>
+  botModels?(region: QcaRegion): Promise<AgentModelOption[]>
   createBot(input: QcaBotCreate): Promise<QcaBot>
+  /** Supported by adapters that manage settings for an enrolled Forward Bot. */
+  agentSettings?(botId: string): Promise<AgentSettingsView>
+  updateAgentSettings?(botId: string, change: AgentSettingsMutation): Promise<AgentSettingsView>
 }
 
 /** Read Sessions and paginated Event history. */
@@ -37,7 +54,8 @@ export interface QcaConversationStore {
 
 /** Create a Session, send, confirm or deny a tool, cancel, and open one event stream. */
 export interface QcaConversationTransport {
-  createSession(input: { botId: string; title?: string; submission: string }): Promise<QcaSession>
+  sessionModels?(botId: string): Promise<AgentModelOption[]>
+  createSession(input: { botId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }): Promise<QcaSession>
   /** `submission` is the client idempotency key; an uncertain retry reuses the same body and key. */
   send(input: { sessionId: string; text: string; submission: string }): Promise<QcaSession>
   confirm(input: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<QcaSession>
@@ -63,4 +81,8 @@ export interface QcaGateway extends
   QcaBotDirectory,
   QcaConversationStore,
   QcaConversationTransport,
-  QcaNotificationRegistration {}
+  QcaNotificationRegistration {
+  addConnection?(input: QcaConnectionAdd): Promise<SecureOpenOutcome>
+  workspaceConnections?(input: QcaIdentityConnectionTarget): Promise<AgentSettingsSection>
+  openConnectionHelp?(input: QcaConnectionHelpInput): Promise<void>
+}

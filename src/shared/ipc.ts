@@ -3,6 +3,13 @@
 // pass through the matching `parse*` function here. This module must stay free of Node and DOM APIs (it is bundled
 // into the preload script and the renderer too).
 import { checkAccelerator } from "./accelerator.ts"
+import {
+  QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MCP_ID, QCA_SETTINGS_MODEL_ID,
+  QCA_SETTINGS_SKILL_ID, QCA_SETTINGS_SKILL_VERSION, validQcaSecretName,
+  type AgentSettingsSection, type QcaConnectionAdd, type QcaConnectionHelpInput,
+  type QcaConnectionTarget, type QcaIdentityConnectionTarget,
+  type AgentModelOption, type AgentSessionModelOverride, type AgentSettingsMutation, type AgentSettingsView,
+} from "./agent-settings.ts"
 import { ATTACHMENT_HANDLE, ATTACH_LIMITS, ATTACH_SCOPE, FILE_BOUNDS, FILE_RETENTIONS, type GroupFilesPatch, type StageResultView, type StagedView, type UploadProgressView } from "./attachments.ts"
 import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, PeerConnectionsView, ProxySettings } from "./model.ts"
@@ -18,6 +25,7 @@ import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
 import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
+import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
 
 
@@ -272,11 +280,18 @@ export const CHANNELS = {
   // The desktop QCA shell (Task 2): main-window only. `qcaBotId` names a projected
   // Forward bot, never a VoxLoom registry bot; no payload carries a PAT or an origin.
   qcaShellCatalog: "flybots:qcaShell.catalog",
+  qcaShellAddConnection: "flybots:qcaShell.addConnection",
+  qcaShellWorkspaceConnections: "flybots:qcaShell.workspaceConnections",
+  qcaShellConnectionHelp: "flybots:qcaShell.connectionHelp",
+  qcaShellAgentSettings: "flybots:qcaShell.agentSettings",
+  qcaShellUpdateAgentSettings: "flybots:qcaShell.updateAgentSettings",
   qcaShellOpenCollaboration: "flybots:qcaShell.openCollaboration",
+  qcaShellCreateEnvironment: "flybots:qcaShell.createEnvironment",
   qcaShellCreateBot: "flybots:qcaShell.createBot",
   qcaShellSessions: "flybots:qcaShell.sessions",
   qcaShellSession: "flybots:qcaShell.session",
   qcaShellHistory: "flybots:qcaShell.history",
+  qcaShellSessionModels: "flybots:qcaShell.sessionModels",
   qcaShellCreateSession: "flybots:qcaShell.createSession",
   qcaShellSend: "flybots:qcaShell.send",
   qcaShellConfirm: "flybots:qcaShell.confirm",
@@ -599,12 +614,19 @@ export interface Payloads {
   [CHANNELS.attachRemoveFile]: { handle: string }
 
   [CHANNELS.qcaShellCatalog]: QcaRegionInput | undefined
+  [CHANNELS.qcaShellAddConnection]: QcaConnectionAdd
+  [CHANNELS.qcaShellWorkspaceConnections]: QcaIdentityConnectionTarget
+  [CHANNELS.qcaShellConnectionHelp]: QcaConnectionHelpInput
+  [CHANNELS.qcaShellAgentSettings]: { qcaBotId: string }
+  [CHANNELS.qcaShellUpdateAgentSettings]: { qcaBotId: string; change: AgentSettingsMutation }
   [CHANNELS.qcaShellOpenCollaboration]: { qcaBotId: string; phase: "prepare" | "open" }
+  [CHANNELS.qcaShellCreateEnvironment]: QcaEnvironmentCreate
   [CHANNELS.qcaShellCreateBot]: QcaBotCreate
   [CHANNELS.qcaShellSessions]: { qcaBotId: string }
   [CHANNELS.qcaShellSession]: { sessionId: string }
   [CHANNELS.qcaShellHistory]: { sessionId: string; after?: string }
-  [CHANNELS.qcaShellCreateSession]: { qcaBotId: string; title?: string; submission: string }
+  [CHANNELS.qcaShellSessionModels]: { qcaBotId: string } | { region: QcaRegion }
+  [CHANNELS.qcaShellCreateSession]: { qcaBotId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }
   [CHANNELS.qcaShellSend]: { sessionId: string; text: string; submission: string }
   [CHANNELS.qcaShellConfirm]: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }
   [CHANNELS.qcaShellCancel]: { sessionId: string; submission: string }
@@ -791,11 +813,18 @@ export interface Responses {
   [CHANNELS.attachRemoveFile]: { state: "removed" | "pending"; note: string }
 
   [CHANNELS.qcaShellCatalog]: QcaCatalogView
+  [CHANNELS.qcaShellAddConnection]: SecureOpenOutcome
+  [CHANNELS.qcaShellWorkspaceConnections]: AgentSettingsSection
+  [CHANNELS.qcaShellConnectionHelp]: null
+  [CHANNELS.qcaShellAgentSettings]: AgentSettingsView
+  [CHANNELS.qcaShellUpdateAgentSettings]: AgentSettingsView
   [CHANNELS.qcaShellOpenCollaboration]: null
+  [CHANNELS.qcaShellCreateEnvironment]: QcaEnvironmentView
   [CHANNELS.qcaShellCreateBot]: QcaBot
   [CHANNELS.qcaShellSessions]: QcaSession[]
   [CHANNELS.qcaShellSession]: QcaSession
   [CHANNELS.qcaShellHistory]: QcaHistory
+  [CHANNELS.qcaShellSessionModels]: AgentModelOption[]
   [CHANNELS.qcaShellCreateSession]: QcaSession
   [CHANNELS.qcaShellSend]: QcaSession
   [CHANNELS.qcaShellConfirm]: QcaSession
@@ -883,8 +912,12 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
 
   // The QCA shell belongs to the main window's two pages (the QCA workspace and the local app): credentials, sessions and streams never reach the quick-ask or secure windows.
   [CHANNELS.qcaShellOpenCollaboration]: ["qca"],
-  [CHANNELS.qcaShellCatalog]: WORKSPACE, [CHANNELS.qcaShellCreateBot]: WORKSPACE, [CHANNELS.qcaShellSessions]: WORKSPACE, [CHANNELS.qcaShellSession]: WORKSPACE,
-  [CHANNELS.qcaShellHistory]: WORKSPACE, [CHANNELS.qcaShellCreateSession]: WORKSPACE, [CHANNELS.qcaShellSend]: WORKSPACE, [CHANNELS.qcaShellConfirm]: WORKSPACE,
+  [CHANNELS.qcaShellAgentSettings]: WORKSPACE, [CHANNELS.qcaShellUpdateAgentSettings]: WORKSPACE,
+  [CHANNELS.qcaShellAddConnection]: ["qca"],
+  [CHANNELS.qcaShellWorkspaceConnections]: ["qca"],
+  [CHANNELS.qcaShellConnectionHelp]: ["qca"],
+  [CHANNELS.qcaShellCatalog]: WORKSPACE, [CHANNELS.qcaShellCreateEnvironment]: WORKSPACE, [CHANNELS.qcaShellCreateBot]: WORKSPACE, [CHANNELS.qcaShellSessions]: WORKSPACE, [CHANNELS.qcaShellSession]: WORKSPACE,
+  [CHANNELS.qcaShellHistory]: WORKSPACE, [CHANNELS.qcaShellSessionModels]: WORKSPACE, [CHANNELS.qcaShellCreateSession]: WORKSPACE, [CHANNELS.qcaShellSend]: WORKSPACE, [CHANNELS.qcaShellConfirm]: WORKSPACE,
   [CHANNELS.qcaShellCancel]: WORKSPACE, [CHANNELS.qcaShellAttach]: WORKSPACE, [CHANNELS.qcaShellDetach]: WORKSPACE, [CHANNELS.qcaShellCredentialState]: WORKSPACE,
   [CHANNELS.qcaShellConnect]: WORKSPACE, [CHANNELS.qcaShellDisconnect]: WORKSPACE, [CHANNELS.qcaShellNotificationState]: WORKSPACE,
   [CHANNELS.qcaShellRegisterNotifications]: WORKSPACE, [CHANNELS.qcaShellUnregisterNotifications]: WORKSPACE,
@@ -894,6 +927,15 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
 // ---------------------------------------------------------------- validators
 
 type Rec = Record<string, unknown>
+
+function qcaModelChoice(raw: unknown, field: string): AgentSessionModelOverride | undefined {
+  if (raw === undefined) return undefined
+  const choice = record(raw, field, ["model", "effort"])
+  return {
+    model: pattern(choice.model, "model", QCA_SETTINGS_MODEL_ID),
+    ...(choice.effort === undefined ? {} : { effort: pattern(choice.effort, "effort", QCA_SETTINGS_EFFORT_ID) }),
+  }
+}
 
 function record(raw: unknown, what: string, keys: readonly string[]): Rec {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new IpcValidationError(`${what}: an object is required`)
@@ -1028,6 +1070,61 @@ function qcaRequiredRegion(raw: unknown, what: string): { region: QcaRegion } {
   const region = qcaRegion(record(raw, what, ["region"]).region).region
   if (region === undefined) throw new IpcValidationError("Choose the global or China Qoder region.")
   return { region }
+}
+
+function qcaIdentityConnectionTarget({ region, identityId }: Rec): QcaIdentityConnectionTarget {
+  return {
+    ...qcaRequiredRegion({ region }, "Qoder connection"),
+    identityId: pattern(identityId, "identityId", /^idn_[\w-]{1,128}$/u),
+  }
+}
+
+function qcaConnectionPayload(raw: unknown, what: string, fields: readonly string[]): { r: Rec; target: QcaConnectionTarget } {
+  const botScoped = typeof raw === "object" && raw !== null && Object.hasOwn(raw, "botId")
+  const r = record(raw, what, [...(botScoped ? ["botId"] : ["region", "identityId"]), ...fields])
+  return { r, target: botScoped ? { botId: pattern(r.botId, "botId", /^qca-[a-f0-9]{32}$/u) } : qcaIdentityConnectionTarget(r) }
+}
+
+function qcaSettingsMutation(raw: unknown): AgentSettingsMutation {
+  const { kind, mode } = typeof raw === "object" && raw !== null ? raw as Rec : {}
+  const what = "Qoder settings change"
+  if (kind === "model") {
+    if (mode === "set") {
+      const r = record(raw, what, ["kind", "mode", "model", "effort"])
+      const model = pattern(r.model, "model", QCA_SETTINGS_MODEL_ID)
+      const effort = r.effort === undefined ? undefined : pattern(r.effort, "effort", QCA_SETTINGS_EFFORT_ID)
+      return { kind, mode, model, ...(effort === undefined ? {} : { effort }) }
+    }
+    if (mode === "inherit") {
+      record(raw, what, ["kind", "mode"])
+      return { kind, mode }
+    }
+  }
+  if (mode === "set" || mode === "off" || mode === "inherit") {
+    if (kind === "skill" && mode === "set") {
+      const r = record(raw, what, ["kind", "mode", "id", "version"])
+      const id = pattern(r.id, "skill", QCA_SETTINGS_SKILL_ID)
+      const version = r.version === undefined ? undefined : pattern(r.version, "version", QCA_SETTINGS_SKILL_VERSION)
+      return { kind, mode, id, ...(version === undefined ? {} : { version }) }
+    }
+    if (kind === "skill" && mode !== "set") {
+      const { id } = record(raw, what, ["kind", "mode", "id"])
+      return { kind, mode, id: pattern(id, "skill", QCA_SETTINGS_SKILL_ID) }
+    }
+    if (kind === "vault") {
+      const { id } = record(raw, what, ["kind", "mode", "id"])
+      return { kind, mode, id: pattern(id, "Vault handle", /^[a-f0-9]{32}$/u) }
+    }
+    if (kind === "mcp") {
+      const { id } = record(raw, what, ["kind", "mode", "id"])
+      return { kind, mode, id: pattern(id, "MCP server", QCA_SETTINGS_MCP_ID) }
+    }
+    if (kind === "webFetch") {
+      record(raw, what, ["kind", "mode"])
+      return { kind, mode }
+    }
+  }
+  throw new IpcValidationError("Choose a supported Qoder settings change.")
 }
 
 /** The non-secret arguments of Add a model: names from the schema, each a bounded string or a bounded list of strings. */
@@ -1906,14 +2003,45 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }, conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }
   },
   // ------------------------------------------------------------ qcaShell (Task 2)
+  [CHANNELS.qcaShellWorkspaceConnections]: (raw) =>
+    qcaIdentityConnectionTarget(record(raw, "qcaShell.workspaceConnections", ["region", "identityId"])),
+  [CHANNELS.qcaShellAddConnection]: (raw) => {
+    const { r: { vault, name }, target } = qcaConnectionPayload(raw, "qcaShell.addConnection", ["vault", "name"])
+    if (!validQcaSecretName(name)) throw new IpcValidationError("Enter a valid environment variable name.")
+    return { ...target, vault: pattern(vault, "vault", /^[a-f0-9]{32}$/u), name }
+  },
+  [CHANNELS.qcaShellConnectionHelp]: (raw) => {
+    const { r: { destination }, target } = qcaConnectionPayload(raw, "qcaShell.connectionHelp", ["destination"])
+    if (destination !== "qoder" && destination !== "cursor" && destination !== "github") throw new IpcValidationError("Choose a supported provider.")
+    return { ...target, destination }
+  },
   [CHANNELS.qcaShellCatalog]: (raw) => raw === undefined || raw === null ? undefined : qcaRegion(record(raw, "qcaShell.catalog", ["region"]).region),
+  [CHANNELS.qcaShellAgentSettings]: (raw) => {
+    const { qcaBotId } = record(raw, "qcaShell.agentSettings", ["qcaBotId"])
+    return { qcaBotId: pattern(qcaBotId, "qcaBotId", /^qca-[0-9a-f]{32}$/u) }
+  },
+  [CHANNELS.qcaShellUpdateAgentSettings]: (raw) => {
+    const { qcaBotId, change } = record(raw, "qcaShell.updateAgentSettings", ["qcaBotId", "change"])
+    return { qcaBotId: pattern(qcaBotId, "qcaBotId", /^qca-[0-9a-f]{32}$/u), change: qcaSettingsMutation(change) }
+  },
   [CHANNELS.qcaShellOpenCollaboration]: (raw) => {
     const { qcaBotId, phase } = record(raw, "qcaShell.openCollaboration", ["qcaBotId", "phase"])
     if (phase !== "prepare" && phase !== "open") throw new IpcValidationError("Choose a collaboration navigation step.")
     return { qcaBotId: pattern(qcaBotId, "qcaBotId", /^qca-[0-9a-f]{32}$/u), phase }
   },
+  [CHANNELS.qcaShellCreateEnvironment]: (raw) => {
+    const r = record(raw, "qcaShell.createEnvironment", ["region", "name", "git", "cursorOrigin", "submission"])
+    const region = qcaRegion(r.region).region
+    if (region === undefined) throw new IpcValidationError("Choose the global or China Qoder region.")
+    if (typeof r.git !== "boolean" || typeof r.cursorOrigin !== "boolean") {
+      throw new IpcValidationError("Choose which command-line tools to preinstall.")
+    }
+    const name = text(r.name, "name", 80).trim()
+    if (!name) throw new IpcValidationError("Enter an environment name.")
+    return { region, name, git: r.git, cursorOrigin: r.cursorOrigin, submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+  },
   [CHANNELS.qcaShellCreateBot]: (raw) => {
-    const r = record(raw, "qcaShell.createBot", ["region", "name", "purpose", "identityId", "environmentId", "submission"])
+    const r = record(raw, "qcaShell.createBot", ["region", "name", "purpose", "identityId", "environmentId", "submission", "startingModel"])
     const region = qcaRegion(r.region).region
     if (region === undefined) throw new IpcValidationError("Choose the global or China Qoder region.")
     const qcaId = (value: unknown, field: string, prefix: string): string => {
@@ -1923,7 +2051,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
     const purpose = text(r.purpose, "purpose", 512).trim()
     if (purpose === "") throw new IpcValidationError("purpose must not be empty")
-    return { region, name: botName(r.name), purpose, identityId: qcaId(r.identityId, "identityId", "idn_"), environmentId: qcaId(r.environmentId, "environmentId", "env_"), submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+    const startingModel = qcaModelChoice(r.startingModel, "startingModel")
+    return {
+      region, name: botName(r.name), purpose, identityId: qcaId(r.identityId, "identityId", "idn_"),
+      environmentId: qcaId(r.environmentId, "environmentId", "env_"), submission: pattern(r.submission, "submission", SUBMISSION_ID),
+      ...(startingModel === undefined ? {} : { startingModel }),
+    }
   },
   [CHANNELS.qcaShellSessions]: (raw) => ({ qcaBotId: opaque(record(raw, "qcaShell.sessions", ["qcaBotId"]).qcaBotId, "qcaBotId") }),
   [CHANNELS.qcaShellSession]: (raw) => ({ sessionId: pattern(record(raw, "qcaShell.session", ["sessionId"]).sessionId, "sessionId", QCA_SESSION_ID) }),
@@ -1931,10 +2064,20 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "qcaShell.history", ["sessionId", "after"])
     return { sessionId: pattern(r.sessionId, "sessionId", QCA_SESSION_ID), ...(r.after === undefined ? {} : { after: pattern(r.after, "after", QCA_EVENT_ID) }) }
   },
+  [CHANNELS.qcaShellSessionModels]: (raw) => {
+    const r = record(raw, "qcaShell.sessionModels", ["region", "qcaBotId"])
+    if (Object.hasOwn(r, "qcaBotId") && !Object.hasOwn(r, "region")) return { qcaBotId: opaque(r.qcaBotId, "qcaBotId") }
+    if (Object.hasOwn(r, "region") && !Object.hasOwn(r, "qcaBotId")) {
+      const region = qcaRegion(r.region).region
+      if (region !== undefined) return { region }
+    }
+    throw new IpcValidationError("Choose a Qoder region or Bot to list models.")
+  },
   [CHANNELS.qcaShellCreateSession]: (raw) => {
-    const r = record(raw, "qcaShell.createSession", ["qcaBotId", "title", "submission"])
+    const r = record(raw, "qcaShell.createSession", ["qcaBotId", "title", "submission", "modelOverride"])
     const title = r.title === undefined ? undefined : text(r.title, "title", 200).trim()
-    return { qcaBotId: opaque(r.qcaBotId, "qcaBotId"), ...(title === undefined || title === "" ? {} : { title }), submission: pattern(r.submission, "submission", SUBMISSION_ID) }
+    const modelOverride = qcaModelChoice(r.modelOverride, "modelOverride")
+    return { qcaBotId: opaque(r.qcaBotId, "qcaBotId"), ...(modelOverride === undefined ? {} : { modelOverride }), ...(title === undefined || title === "" ? {} : { title }), submission: pattern(r.submission, "submission", SUBMISSION_ID) }
   },
   [CHANNELS.qcaShellSend]: (raw) => {
     const r = record(raw, "qcaShell.send", ["sessionId", "text", "submission"])
@@ -2175,13 +2318,21 @@ export interface FlybotsApi {
    * `submission` is the caller's idempotency key: an uncertain retry reuses it.
    */
   qcaShell: {
+    addConnection(input: QcaConnectionAdd): Promise<Result<SecureOpenOutcome>>
+    workspaceConnections(input: QcaIdentityConnectionTarget): Promise<Result<AgentSettingsSection>>
+    openConnectionHelp(input: QcaConnectionHelpInput): Promise<Result<null>>
+    agentSettings(qcaBotId: string): Promise<Result<AgentSettingsView>>
+    updateAgentSettings(qcaBotId: string, change: AgentSettingsMutation): Promise<Result<AgentSettingsView>>
     catalog(input?: QcaRegionInput): Promise<Result<QcaCatalogView>>
     openCollaboration(qcaBotId: string, phase: "prepare" | "open"): Promise<Result<null>>
+    createEnvironment(input: QcaEnvironmentCreate): Promise<Result<QcaEnvironmentView>>
     createBot(input: QcaBotCreate): Promise<Result<QcaBot>>
     sessions(qcaBotId: string): Promise<Result<QcaSession[]>>
     session(sessionId: string): Promise<Result<QcaSession>>
     history(sessionId: string, after?: string): Promise<Result<QcaHistory>>
-    createSession(input: { qcaBotId: string; title?: string; submission: string }): Promise<Result<QcaSession>>
+    botModels(region: QcaRegion): Promise<Result<AgentModelOption[]>>
+    sessionModels(qcaBotId: string): Promise<Result<AgentModelOption[]>>
+    createSession(input: { qcaBotId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }): Promise<Result<QcaSession>>
     send(input: { sessionId: string; text: string; submission: string }): Promise<Result<QcaSession>>
     confirm(input: { sessionId: string; toolUseId: string; decision: "allow" | "deny"; submission: string }): Promise<Result<QcaSession>>
     cancel(sessionId: string, submission: string): Promise<Result<QcaSession>>

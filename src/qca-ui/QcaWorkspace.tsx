@@ -9,6 +9,7 @@ import { AccountPanel } from "./AccountPanel.tsx"
 import { BotInspector, type OpenCollaboration } from "./BotInspector.tsx"
 import { BotList, credentialLabel } from "./BotList.tsx"
 import { ConversationView } from "./ConversationView.tsx"
+import { NewConversationDialog } from "./NewConversationDialog.tsx"
 import { NewBotDialog } from "./NewBotDialog.tsx"
 import { accentStyle } from "./BotList.tsx"
 import { layoutOf, useQcaWorkspace, visibleBotRows } from "./useQcaWorkspace.ts"
@@ -27,6 +28,8 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollab
   const [initialWidth] = useState(() => window.innerWidth)
   const api = useQcaWorkspace(gateway, initialWidth)
   const { state, dispatch } = api
+  const [secureRevision, setSecureRevision] = useState(0)
+  const [conversationDialog, setConversationDialog] = useState<{ botId: string; navigation: number }>()
 
   useLayoutEffect(() => {
     const measure = () => dispatch({ type: "viewport", width: window.innerWidth })
@@ -43,6 +46,12 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollab
   const showChat = layout !== "phone" || phoneChat
   const closeInspector = () => dispatch({ type: "inspector", open: false })
 
+  const newConversation = () => {
+    if (!bot) return
+    if (gateway.sessionModels === undefined) api.createSession(bot.id)
+    else setConversationDialog({ botId: bot.id, navigation: state.navigation })
+  }
+
   useEffect(() => {
     if (!state.inspectorOpen || layout === "desktop") return
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") closeInspector() }
@@ -53,7 +62,7 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollab
   // A Qoder token stored in the secure-input window must be picked up without a restart.
   useEffect(() => {
     if (!onSecureEnded) return
-    return onSecureEnded(() => api.reloadCredentials())
+    return onSecureEnded(() => { api.reloadCredentials(); setSecureRevision(value => value + 1) })
   }, [onSecureEnded, api.reloadCredentials])
 
   const credential = state.credentials[state.region]
@@ -107,21 +116,25 @@ export function QcaWorkspace({ gateway, streamFailure, onOpenLocal, onOpenCollab
             api={api} bot={bot} layout={layout}
             streamFailure={streamFailure && streamFailure.sessionId === state.selectedSessionId ? streamFailure.message : undefined}
             onBack={() => dispatch({ type: "back" })}
+            onNewConversation={newConversation}
             onToggleInspector={() => dispatch({ type: "inspector", open: true })}
           />
         )
         : placeholder)}
       {layout === "desktop" && (bot
-        ? <BotInspector key={bot.id} api={api} bot={bot} layout={layout} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />
+        ? <BotInspector key={JSON.stringify([bot.region, bot.id])} api={api} bot={bot} gateway={gateway} secureRevision={secureRevision} layout={layout} onNewConversation={newConversation} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />
         : <aside className="inspector" aria-label="Bot details"><p className="inspector-note">Pick a bot to see its conversations. QCA account: {credentialLabel(state)}.</p></aside>)}
       {layout !== "desktop" && bot && state.inspectorOpen && (
         <div className="inspector-drawer">
           <button type="button" className="scrim" aria-label="Close details" onClick={closeInspector} />
-          <BotInspector key={bot.id} api={api} bot={bot} layout={layout} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />
+          <BotInspector key={JSON.stringify([bot.region, bot.id])} api={api} bot={bot} gateway={gateway} secureRevision={secureRevision} layout={layout} onNewConversation={newConversation} onClose={closeInspector} onOpenCollaboration={onOpenCollaboration} />
         </div>
       )}
-      {state.accountOpen && <AccountPanel api={api} onClose={() => dispatch({ type: "account", open: false })} />}
-      {state.newBot.open && <NewBotDialog api={api} onClose={() => dispatch({ type: "newBot", open: false })} />}
+      {bot && conversationDialog?.botId === bot.id && conversationDialog.navigation === state.navigation && gateway.sessionModels && (
+        <NewConversationDialog key={bot.id} bot={bot} api={api} loadModels={gateway.sessionModels} onClose={() => setConversationDialog(undefined)} />
+      )}
+      {state.accountOpen && <AccountPanel api={api} gateway={gateway} secureRevision={secureRevision} onClose={() => dispatch({ type: "account", open: false })} />}
+      {state.newBot.open && <NewBotDialog key={state.region} api={api} loadModels={gateway.botModels} onClose={() => dispatch({ type: "newBot", open: false })} />}
     </div>
   )
 }

@@ -5,10 +5,12 @@
 // alone is not success, and a failed refresh keeps cached content marked stale.
 // No DOM API is used here so both platform builds (and the node typecheck)
 // share this file; viewport measurement lives in QcaWorkspace.tsx.
+import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import { useCallback, useEffect, useReducer, useRef } from "react"
+import type { QcaEnvironmentDraft, QcaEnvironmentView } from "../shared/qca-environment.ts"
 import type { QcaGateway, QcaUnsubscribe } from "./gateway.ts"
 import type {
-  QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
+  QcaBotCreate, QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
   QcaEvent, QcaNotificationState, QcaRegion, QcaSession,
 } from "./model.ts"
 import { applyEvent, applyEvents, initProjection, projectBots, projectSession } from "./projection.ts"
@@ -54,6 +56,8 @@ export type ConversationEntry = {
   projection?: QcaProjectionState | undefined
   /** The last authoritative Session read/response, reconciled with the projection. */
   session?: QcaSession | undefined
+  /** A successful create receipt did not confirm the requested model override. */
+  unconfirmedModelOverride?: AgentSessionModelOverride
   /** The send submission in flight; a retry after an uncertain outcome reuses it. */
   sending?: string | undefined
   /** The exact text the in-flight send submitted; sendOk clears the draft only while it still matches. */
@@ -71,7 +75,7 @@ export type ConversationEntry = {
 
 export type SessionsEntry = { load: LoadState; error?: string | undefined; rows: QcaSession[] }
 
-type SessionCreation = { status: "pending"; navigation: number | undefined } | { status: "failed"; message: string }
+type SessionCreation = { status: "pending"; navigation: number | undefined } | { status: "failed"; message: string; modelOverride?: AgentSessionModelOverride | undefined }
 
 export type WorkspaceState = {
   width: number
@@ -114,8 +118,8 @@ export type WorkspaceAction =
   | { type: "sessionsError"; botId: string; message: string }
   | { type: "selectSession"; sessionId: string }
   | { type: "createSessionStarted"; botId: string }
-  | { type: "createSessionError"; botId: string; message: string }
-  | { type: "newConversation"; session: QcaSession }
+  | { type: "createSessionError"; botId: string; message: string; modelOverride?: AgentSessionModelOverride | undefined }
+  | { type: "newConversation"; session: QcaSession; modelOverride?: AgentSessionModelOverride }
   | { type: "back" }
   | { type: "inspector"; open: boolean }
   | { type: "account"; open: boolean }
@@ -313,13 +317,17 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return startSessionCreation(state, action.botId, state.selectedBotId === action.botId && state.phoneScreen === "chat")
     case "createSessionError":
       if (state.sessionCreations[action.botId]?.status !== "pending") return state
-      return selectDefaultSession({ ...state, sessionCreations: { ...state.sessionCreations, [action.botId]: { status: "failed", message: action.message } } }, action.botId)
+      return selectDefaultSession({ ...state, sessionCreations: { ...state.sessionCreations, [action.botId]: { status: "failed", message: action.message, modelOverride: action.modelOverride } } }, action.botId)
     case "newConversation": {
       const botId = action.session.botId
       const creation = state.sessionCreations[botId]
       if (creation?.status !== "pending") return state
+      const requested = action.modelOverride
+      const reported = action.session.modelOverride
+      const unresolved = requested !== undefined && (reported?.model !== requested.model
+        || (requested.effort !== undefined && reported.effort !== requested.effort))
       const next = {
-        ...state,
+        ...(unresolved ? patchEntry(state, action.session.id, { unconfirmedModelOverride: requested }) : state),
         sessionsByBot: upsertRow(state.sessionsByBot, action.session, true),
         sessionCreations: { ...state.sessionCreations, [botId]: undefined },
       }
@@ -486,8 +494,9 @@ export type WorkspaceApi = {
   send: (sessionId: string) => void
   confirm: (sessionId: string, toolUseId: string, decision: "allow" | "deny") => void
   cancel: (sessionId: string) => void
-  createSession: (botId: string) => void
-  createBot: (input: { name: string; purpose: string; identityId: string; environmentId: string }) => void
+  createSession: (botId: string, modelOverride?: AgentSessionModelOverride) => void
+  createEnvironment?: (input: QcaEnvironmentDraft) => Promise<QcaEnvironmentView | undefined>
+  createBot: (input: Omit<QcaBotCreate, "region" | "submission">) => void
   connect: (region: QcaRegion) => void
   disconnect: (region: QcaRegion) => void
   /** Re-reads credential health after the secure-input window closes; reloads the catalog once connected. */
@@ -658,31 +667,44 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
     )
   }, [gateway, dispatch])
 
-  const startSession = useCallback((botId: string, firstForNewBot = false) => {
+  const startSession = useCallback((botId: string, firstForNewBot = false, modelOverride?: AgentSessionModelOverride) => {
     const generation = generationRef.current
     if (stateRef.current.sessionCreations[botId]?.status === "pending") return
     const key = JSON.stringify(["session", stateRef.current.region, botId])
-    const submission = submissionFor(key, "new")
+    const submission = submissionFor(key, JSON.stringify([modelOverride?.model, modelOverride?.effort]))
     dispatch(firstForNewBot ? { type: "newBotOk", botId } : { type: "createSessionStarted", botId })
     void (async () => {
       try {
-        const session = await gateway.createSession({ botId, submission })
+        const session = await gateway.createSession({ botId, submission, ...(modelOverride === undefined ? {} : { modelOverride }) })
         if (!current(generation)) return
         if (session.botId !== botId) throw new Error("Qoder returned a conversation for a different bot.")
         keysRef.current.delete(key)
         sessionReads.current.get(botId)?.add(session.id)
-        dispatch({ type: "newConversation", session })
+        dispatch({ type: "newConversation", session, ...(modelOverride === undefined ? {} : { modelOverride }) })
       } catch (error) {
-        if (current(generation)) dispatch({ type: "createSessionError", botId, message: messageOf(error) })
+        if (current(generation)) dispatch({ type: "createSessionError", botId, message: messageOf(error), modelOverride })
       }
     })()
   }, [gateway, dispatch])
 
-  const createSession = useCallback((botId: string) => {
-    if (stateRef.current.selectedBotId === botId) startSession(botId)
+  const createSession = useCallback((botId: string, modelOverride?: AgentSessionModelOverride) => {
+    if (stateRef.current.selectedBotId === botId) startSession(botId, false, modelOverride)
   }, [startSession])
 
-  const createBot = useCallback((input: { name: string; purpose: string; identityId: string; environmentId: string }) => {
+  const createEnvironment = gateway.createEnvironment === undefined ? undefined : async (input: QcaEnvironmentDraft) => {
+    const { region, newBot } = stateRef.current
+    if (!newBot.open || newBot.busy) return
+    const generation = generationRef.current
+    const key = `environment:${region}`
+    const submission = submissionFor(key, JSON.stringify(input))
+    const environment = await gateway.createEnvironment?.({ region, ...input, submission })
+    if (keysRef.current.get(key)?.submission === submission) keysRef.current.delete(key)
+    if (!current(generation)) return
+    refreshCatalog()
+    return environment
+  }
+
+  const createBot = useCallback((input: Omit<QcaBotCreate, "region" | "submission">) => {
     const { region, newBot } = stateRef.current
     if (!newBot.open || newBot.busy) return
     const generation = generationRef.current
@@ -772,5 +794,5 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
     )
   }, [gateway, dispatch, refreshCatalog])
 
-  return { state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, confirm, cancel, createSession, createBot, connect, disconnect, registerNotifications, unregisterNotifications, reloadCredentials }
+  return { state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, confirm, cancel, createSession, createBot, ...(createEnvironment && { createEnvironment }), connect, disconnect, registerNotifications, unregisterNotifications, reloadCredentials }
 }

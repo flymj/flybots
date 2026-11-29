@@ -2,17 +2,22 @@
 // Persistent on desktop, a drawer on tablet, a full level on phone. No
 // Template/Identity/Webhook vocabulary — people manage bots and conversations.
 import { useLayoutEffect, useRef, useState } from "react"
+import { QcaAgentSettings } from "./QcaAgentSettings.tsx"
+import type { QcaGateway } from "./gateway.ts"
 import type { QcaBot } from "./model.ts"
 import { BotTile, outcomeDotClass } from "./BotList.tsx"
 import { isoTime, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
 
 export type OpenCollaboration = (qcaBotId: string, signal: AbortSignal) => Promise<void>
 
-export function BotInspector({ api, bot, layout, onClose, onOpenCollaboration }: {
+export function BotInspector({ api, bot, gateway, secureRevision, layout, onClose, onNewConversation, onOpenCollaboration }: {
   api: WorkspaceApi
   bot: QcaBot
+  gateway: QcaGateway
+  secureRevision: number
   layout: QcaLayout
   onClose: () => void
+  onNewConversation?: () => void
   onOpenCollaboration?: OpenCollaboration | undefined
 }) {
   const pending = useRef<AbortController | null>(null)
@@ -52,6 +57,7 @@ export function BotInspector({ api, bot, layout, onClose, onOpenCollaboration }:
         )}
       </div>
       {bot.description !== "" && <p className="inspector-desc">{bot.description}</p>}
+      <QcaAgentSettings bot={bot} gateway={gateway} secureRevision={secureRevision} />
       {onOpenCollaboration && (
         <div className="inspector-note">
           <button type="button" className="qbtn" disabled={opening} onClick={() => { void openCollaboration() }}>
@@ -62,7 +68,7 @@ export function BotInspector({ api, bot, layout, onClose, onOpenCollaboration }:
       )}
       <div className="inspector-section">
         <h3>Conversations</h3>
-        <button type="button" className="qbtn" onClick={() => api.createSession(bot.id)} disabled={creating}>
+        <button type="button" className="qbtn" onClick={onNewConversation ?? (() => api.createSession(bot.id))} disabled={creating}>
           {creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}
         </button>
       </div>

@@ -70,6 +70,7 @@ function installFixture(): void {
   const sinks = new Map<string, Set<(event: unknown) => void>>()
   const timers = new Map<string, Set<ReturnType<typeof setTimeout>>>()
   const log: string[] = []
+  const environments = [{ id: "env_default", name: "Default" }]
   const create = {
     hold: false,
     settle: undefined as ((error?: string) => void) | undefined,
@@ -122,10 +123,23 @@ function installFixture(): void {
         await new Promise(resolve => setTimeout(resolve, 800))
         return ok({ region: "cn", bots: [{ id: "qca-yuan", region: "cn", templateId: "tpl_yuan", identityId: "idn_cn", name: "Yuan", description: "China-region assistant", accent: "#c2255c" }], identities: [{ id: "idn_cn", name: "Personal (CN)" }], environments: [{ id: "env_cn", name: "Default" }], fetchedAt: Date.now() })
       }
-      return ok({ region: "global", bots: bots.map(bot => ({ ...bot })), identities: [{ id: "idn_main", name: "Personal" }], environments: [{ id: "env_default", name: "Default" }], fetchedAt: Date.now() })
+      return ok({ region: "global", bots: bots.map(bot => ({ ...bot })), identities: [{ id: "idn_main", name: "Personal" }], environments, fetchedAt: Date.now() })
     },
-    async createBot(input: { name: string; description?: string; purpose: string }) {
+    async createEnvironment(input: { name: string; git: boolean; cursorOrigin: boolean }) {
+      log.push(`createEnvironment:${input.name}:${input.git}:${input.cursorOrigin}`)
+      const entry = { id: nid("env"), name: input.name }
+      environments.push(entry)
+      return ok(entry)
+    },
+    async botModels() {
+      return ok([{ id: "ultimate", name: "Ultimate", efforts: [{ id: "high", name: "High" }] }])
+    },
+    async createBot(input: { name: string; description?: string; purpose: string; environmentId: string; startingModel?: { model: string; effort?: string } }) {
       log.push("createBot")
+      if (input.startingModel) log.push("startingModel:" + input.startingModel.model + ":" + input.startingModel.effort)
+      if (!environments.some(environment => environment.id === input.environmentId)) {
+        return { ok: false, error: { code: "invalid_request", message: "Choose a listed environment." } }
+      }
       await new Promise(resolve => setTimeout(resolve, 250))
       const bot = { id: nid("qca"), region: "global", templateId: nid("tpl"), identityId: "idn_main", name: input.name, description: input.purpose, accent: "#2f9e44" }
       log.push(`createdBot:${bot.name}:${bot.id}`)
@@ -159,7 +173,11 @@ function installFixture(): void {
       const last = page[page.length - 1]
       return ok({ sessionId, events: page.map(event => ({ ...event })), ...(last !== undefined ? { lastEventId: last.id } : {}), hasMore: false })
     },
-    async createSession(input: { qcaBotId: string; title?: string; submission: string }) {
+    async sessionModels() {
+      return ok([{ id: "ultimate", name: "Ultimate", efforts: [{ id: "high", name: "High" }] }])
+    },
+    async createSession(input: { qcaBotId: string; title?: string; submission: string; modelOverride?: { model: string; effort?: string } }) {
+      if (input.modelOverride) log.push(`sessionModel:${input.qcaBotId}:${input.modelOverride.model}:${input.modelOverride.effort}`)
       log.push(`createSession:${input.qcaBotId}`)
       create.submissions.push(input.submission)
       if (create.hold) {
@@ -168,7 +186,7 @@ function installFixture(): void {
         create.settle = undefined
         if (refusal !== undefined) return { ok: false, error: { code: "offline", message: refusal } }
       }
-      const row = { id: nid("sess"), botId: input.qcaBotId, title: input.title ?? "", status: "idle", updatedAt: Date.now(), preview: "", outcome: "unknown" }
+      const row = { id: nid("sess"), botId: input.qcaBotId, title: input.title ?? "", status: "idle", updatedAt: Date.now(), preview: "", outcome: "unknown", modelOverride: input.modelOverride }
       sessions[input.qcaBotId] = [row, ...(sessions[input.qcaBotId] ?? [])]
       events[row.id] = []
       return ok({ ...row })
@@ -251,6 +269,8 @@ function installFixture(): void {
   }
   w.flybots = {
     qcaShell: shell,
+    async fullscreenStatus() { return ok(false) },
+    onFullscreenChanged() { return () => {} },
     async appPage(page: string) { log.push(`appPage:${page}`); return ok({ page }) },
     onSecureEnded(listener: () => void) {
       const set = (w.__qcaSecureListeners ??= new Set<() => void>()) as Set<() => void>
@@ -466,7 +486,15 @@ try {
   await page.getByText("No conversations yet. Start one and say hello.").waitFor()
   check("phone: session-less bot shows a real empty state", true)
   await page.locator(".qca-placeholder").getByRole("button", { name: "New conversation" }).click()
+  const conversationDialog = page.getByRole("dialog", { name: "New conversation" })
+  await conversationDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
+  await conversationDialog.getByLabel("Reasoning effort", { exact: true }).selectOption("high")
+  await conversationDialog.getByRole("button", { name: "Start conversation" }).click()
+  check("phone: the chosen model and reasoning effort apply to the new session", await page.evaluate(() =>
+    (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.includes("sessionModel:qca-nova:ultimate:high")))
   await page.getByText("This is the very beginning", { exact: false }).waitFor()
+  await page.getByText("Session model override", { exact: true }).waitFor()
+  check("phone: the open conversation shows the override Qoder reported", await page.locator(".chat-session-model").textContent().then(value => value?.includes("ultimate · Reasoning high") === true))
   check("phone: new conversation opens an empty timeline", await page.locator(".timeline-empty").count() === 1)
   await composer.fill("Hello Nova")
   await page.getByLabel("Send", { exact: true }).click()
@@ -493,9 +521,21 @@ try {
   await page.getByRole("dialog", { name: "New bot" }).waitFor()
   await page.getByLabel("Name", { exact: true }).fill("Scout")
   await page.getByLabel("What should it do?").fill("Finds things worth reading")
-  await page.getByRole("button", { name: "Create bot" }).click()
+  await page.getByRole("button", { name: "New cloud environment" }).click()
+  await page.getByLabel("New cloud environment name").fill("Development")
+  await page.getByLabel("Cursor Origin CLI (includes Git)").check()
+  check("phone: Origin preinstall includes Git", await page.getByRole("checkbox", { name: "Git", exact: true }).isChecked())
+  await page.getByRole("button", { name: "Create environment", exact: true }).click()
+  const environmentSelect = page.getByLabel("Environment", { exact: true })
+  await environmentSelect.locator("option", { hasText: "Development" }).waitFor({ state: "attached" })
+  check("phone: the new environment is selected", await environmentSelect.locator("option:checked").textContent() === "Development")
+  const newBotDialog = page.getByRole("dialog", { name: "New bot" })
+  await newBotDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
+  await newBotDialog.getByLabel("Reasoning effort").selectOption("high")
+  await newBotDialog.getByRole("button", { name: "Create bot" }).click()
   await page.getByRole("dialog", { name: "New bot" }).waitFor({ state: "detached", timeout: 8000 })
   await page.locator(".timeline-empty").waitFor({ timeout: 8000 })
+  check("phone: starting model and effort go to Bot creation", await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.includes("startingModel:ultimate:high")))
   check("phone: created bot opens its first conversation", (await page.locator(".chat-head-name").textContent()) === "Scout")
   check("phone: a brand-new conversation reads No activity yet", (await page.locator(".chat-head-status").textContent())?.includes("No activity yet") === true)
   await noOverflow(page, "phone created bot")
@@ -518,6 +558,9 @@ try {
   await page.getByText("Summarize the launch plan").waitFor()
   await armCreate()
   await newConversation.click()
+  await conversationDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
+  await conversationDialog.getByLabel("Reasoning effort", { exact: true }).selectOption("high")
+  await conversationDialog.getByRole("button", { name: "Start conversation" }).click()
   await scout.click()
   await page.locator(".timeline-empty").waitFor()
   await finishCreate()
@@ -532,6 +575,9 @@ try {
   const refusal = "Atlas conversation creation timed out."
   await armCreate()
   await newConversation.click()
+  await conversationDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
+  await conversationDialog.getByLabel("Reasoning effort", { exact: true }).selectOption("high")
+  await conversationDialog.getByRole("button", { name: "Start conversation" }).click()
   await scout.click()
   await finishCreate(refusal)
   await page.waitForFunction(() => !(window as unknown as { __qcaSmokeCreate: { settle?: unknown } }).__qcaSmokeCreate.settle)
@@ -541,6 +587,9 @@ try {
   check("create: a late refusal does not show in Scout", await page.getByText(refusal, { exact: true }).count() === 0)
   await atlas.click()
   await page.locator(".chat-head-actions").getByRole("button", { name: "Retry new conversation" }).click()
+  check("create: retry retains the failed model and effort", await conversationDialog.getByLabel("Model", { exact: true }).inputValue() === "ultimate"
+    && await conversationDialog.getByLabel("Reasoning effort", { exact: true }).inputValue() === "high")
+  await conversationDialog.getByRole("button", { name: "Retry", exact: true }).click()
   const submissions = await page.evaluate(() => (window as unknown as { __qcaSmokeCreate: { submissions: string[] } }).__qcaSmokeCreate.submissions.slice(-2))
   check("create: retry in the originating bot reuses the submission key", submissions.length === 2 && submissions[0] === submissions[1])
   await page.locator(".timeline-empty").waitFor()

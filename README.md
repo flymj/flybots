@@ -51,6 +51,13 @@ attach to a VoxLoom that already runs on the data directory.
   on desktop. Search, per-session drafts, New bot and New conversation are real actions against Qoder Forward. The Qoder
   PAT is entered in the secure window and kept by the OS keyring; it never reaches the page. **Local agents · 本地助手**
   (bottom left) opens the complete local VoxLoom app.
+- **Agent settings.** Open *Agent settings* in a QCA Bot’s details or in the conversation header of an owned VoxLoom Agent.
+  Both show model and thinking effort, skills, MCP servers, WebFetch, and connections. The controls follow the selected
+  backend’s capabilities. QCA Bot defaults apply to new conversations for its runtime identity. *New conversation*
+  can select a different model for that session. A reported session override appears in the conversation. The QCA account
+  panel lists connections for a workspace identity. In *Agent settings → Connections*, check which Vault is bound to the Bot before
+  starting a conversation that needs its credentials. A configured credential still needs a successful access check
+  against the intended resource. See [the settings design](docs/design/2026-11-29-agent-settings.md).
 - **Agents as files.** An Agent you own can be exported as one `.vxagent` file and imported on another machine (see
   *Move an Agent between machines*). VoxLoom bots only.
 - **Launch at login**, off by default, a switch in Settings (see *Launch at login*). **About** (tray menu) shows the app,

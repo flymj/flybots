@@ -17,6 +17,7 @@ import { DreamCard } from "./components/DreamCard.tsx"
 import { useDream } from "./hooks/use-dream.ts"
 import { usePersonalMemory } from "./hooks/use-personal-memory.ts"
 import { ChangesView } from "./components/ChangesView.tsx"
+import { VoxAgentSettings } from "./components/VoxAgentSettings.tsx"
 import { ConversationHeader, ConversationSidebar, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
@@ -255,6 +256,10 @@ export function App() {
   }
   const newAgent = useNewAgent({ dataDir: status?.dataDir ?? null, navigation: navigationIntent, onCreated: (created, id, _attached, intent) => openCreatedAgent(created, id, intent) })
   const agent = selectedAgent(state)
+  const [settingsTarget, setSettingsTarget] = useState<string | null>(null)
+  const ownedSettingsTarget = bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a"
+    ? JSON.stringify([botId, agent.ref]) : null
+  useEffect(() => { setSettingsTarget(null) }, [ownedSettingsTarget, state.view])
   // ---- the Agent's model in the conversation header: the owner's own VoxLoom Agents, on a server that lists models
   useEffect(() => {
     setRemoteBusy(false)
@@ -273,10 +278,18 @@ export function App() {
     const note = effortNote(reasoning)
     return {
       options: reasoning === undefined ? effortOptionsWithoutLevels(agent.thinkingEffort) : effortOptions(reasoning, agent.thinkingEffort),
-      value: effortValue(agent.thinkingEffort), busy: agentEffort.busy, error: agentEffort.error, ...(note === undefined ? {} : { note }),
+      value: effortValue(agent.thinkingEffort), busy: agentEffort.busy || agentModel.busy, error: agentEffort.error, ...(note === undefined ? {} : { note }),
       onPick: (value) => { void agentEffort.pick(agent.ref, value) },
     }
   })()
+  const headerModel = showsModel(bot, agent) && agentModel.choices !== null ? {
+    options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model),
+    busy: agentModel.busy || agentEffort.busy, error: agentModel.error, onPick: (value: string) => { void agentModel.pick(agent.ref, value) },
+  } : undefined
+  const settingsModelNote = headerModel === undefined
+    ? agentModel.loading ? "Loading the engine’s model catalog…" : "Model changes are unavailable. Check Settings → Engine and the Models page."
+    : headerEffort === undefined ? "This engine did not report the Agent’s thinking effort. Check Settings → Engine."
+    : undefined
   const conversationId = state.selectedConversation
   // ---- what the selected Agent would like to remember from its groups (the Dream report), docked above its composer
   const dream = useDream({ botId, agent: agent !== null && agent.owned ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null, enabled: bot?.kind === "voxloom" && bot.capabilities?.groupMemory === true && state.groups.selected === null, conversationId })
@@ -710,15 +723,22 @@ export function App() {
         {state.view === "network" && <NetworkPage status={state.status} bots={state.bots} readBots={readBots} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
-          ? <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
-            onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
-            onModelEnabled={reloadAfterModel} />
+          ? <>
+            {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
+            <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
+              onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
+              onModelEnabled={reloadAfterModel} />
+          </>
           : conversationId === null
-            ? <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
+            ? <>
+              {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
+              <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
+            </>
           : <div className="conversation-layout">
             <div className="conversation-chat">
               <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; await readAgents(botId, false, true) }) }}
-                model={showsModel(bot, agent) && agentModel.choices !== null ? { options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model), busy: agentModel.busy, error: agentModel.error, onPick: (value) => { void agentModel.pick(agent.ref, value) } } : undefined}
+                model={headerModel}
+                onOpenSettings={ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 effort={headerEffort}
                 memory={personalMemoryEnabled ? personalMemory : undefined}
                 sidebarOpen={sidebarOpen}
@@ -773,6 +793,16 @@ export function App() {
             )}
           </div>)}
       </main>
+      {state.view === "chat" && ownedSettingsTarget !== null && settingsTarget === ownedSettingsTarget && agent !== null && botId !== null &&
+        <Modal key={ownedSettingsTarget} title={`${agent.name} settings`} busy={false} onClose={() => setSettingsTarget(null)}>
+          <VoxAgentSettings agent={agent} botId={botId} model={headerModel} effort={headerEffort}
+            modelNote={settingsModelNote} canAttach={bot?.capabilities?.changes === true} canListLibrary={bot?.capabilities?.librarySkills === true}
+            onRefreshAgents={refreshAgents}
+            onQuickFill={gate.enabled && conversationId !== null && !showingWelcome ? (prompt) => { setSettingsTarget(null); setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) } : undefined}
+            oauthServers={mcpOAuthSupported ? oauthServerIds.map(serverId => ({ serverId, entry: mcpOAuth.entries[serverId] })) : []}
+            onAuthorizeOAuth={serverId => { void mcpOAuth.authorize(serverId) }} />
+          <div className="agent-settings-actions"><button type="button" onClick={() => setSettingsTarget(null)}>Close settings</button></div>
+        </Modal>}
       <BundleDialogs bundles={bundles} />
       <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>

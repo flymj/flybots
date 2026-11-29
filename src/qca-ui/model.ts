@@ -4,6 +4,8 @@
 // URL or a header bag. Credentials and transport belong to the platform
 // adapters behind `QcaGateway`, never to this model.
 
+import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
+
 /** The two official QCA regions. Adapters map them to the pinned origins. */
 export type QcaRegion = "global" | "cn"
 
@@ -35,6 +37,8 @@ export type QcaSession = {
   updatedAt: number
   preview: string
   outcome: QcaOutcome
+  /** Explicit Forward config.model from this Session. */
+  modelOverride?: AgentSessionModelOverride
 }
 
 /** One execution step's tool call. `blocked` means a client integration is required; nothing is fabricated. */
@@ -107,7 +111,7 @@ export type QcaCatalogView = {
   fetchedAt: number
 }
 
-/** Lightweight Bot creation: one Template with model `auto` and an A2A card. `submission` is the idempotency key. */
+/** Creates a Template and its A2A card. The model defaults to Auto. */
 export type QcaBotCreate = {
   region: QcaRegion
   name: string
@@ -115,6 +119,7 @@ export type QcaBotCreate = {
   identityId: string
   environmentId: string
   submission: string
+  startingModel?: AgentSessionModelOverride
 }
 
 /** One page of event history. An empty page has no `lastEventId`; the caller then tails the stream. */

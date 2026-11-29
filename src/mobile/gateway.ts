@@ -4,6 +4,7 @@
 // and no method here accepts a token, an origin, a URL or a header bag.
 // Until the native plugin is installed, calls reject with the platform's real
 // "not implemented" error, which the workspace shows as a real failure state.
+import { QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MODEL_ID } from "../shared/agent-settings.ts"
 import type { PluginListenerHandle } from "@capacitor/core"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
@@ -51,9 +52,23 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
       const after = own(input, "after")
       return call(FlybotsQca.history({ sessionId: input.sessionId, ...(after !== undefined ? { after } : {}) }))
     },
+    sessionModels: async botId => (await call(FlybotsQca.sessionModels({ botId }))).models,
     createSession: input => {
       const title = own(input, "title")
-      return call(FlybotsQca.createSession({ botId: input.botId, ...(title !== undefined ? { title } : {}), submission: input.submission }))
+      const override = own(input, "modelOverride")
+      const typedOverride = typeof override === "object" && override !== null ? override : undefined
+      const model = typedOverride && own(typedOverride, "model")
+      const effort = typedOverride && own(typedOverride, "effort")
+      if ((override !== undefined && (typeof model !== "string" || !QCA_SETTINGS_MODEL_ID.test(model)))
+        || (effort !== undefined && (typeof effort !== "string" || !QCA_SETTINGS_EFFORT_ID.test(effort)))) {
+        return Promise.reject(new Error("Choose a valid Qoder model and supported reasoning effort."))
+      }
+      return call(FlybotsQca.createSession({
+        botId: input.botId, submission: input.submission,
+        ...(title === undefined ? {} : { title }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+      }))
     },
     send: input => call(FlybotsQca.send(input)),
     confirm: input => call(FlybotsQca.confirm(input)),

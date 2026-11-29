@@ -44,7 +44,7 @@ export interface HeaderRemoteA2aProps {
   onRemove(): void
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
@@ -103,6 +103,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
+      {onOpenSettings !== undefined && <button type="button" className="header-cap-toggle" onClick={onOpenSettings}>Agent settings</button>}
       {onToggleSidebar !== undefined && sidebarOpen === false && (
         <button type="button" className="header-cap-toggle header-sidebar-toggle" aria-expanded={false} onClick={onToggleSidebar}>
           Details

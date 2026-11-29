@@ -62,6 +62,42 @@ enum QcaIds {
     static func isIdentityId(_ value: String) -> Bool { matches(value, "^[A-Za-z0-9_-]{1,128}$") }
 }
 
+struct QcaSessionModel {
+    let id: String
+    let effort: String?
+
+    static let efforts = ["none", "low", "medium", "high", "xhigh", "max"]
+
+    var jsObject: [String: String] {
+        var value = ["model": id]
+        if let effort { value["effort"] = effort }
+        return value
+    }
+
+    static func reported(_ value: Any?, idKey: String) -> QcaSessionModel? {
+        if idKey == "id", let id = value as? String, isModelId(id) {
+            return QcaSessionModel(id: id, effort: nil)
+        }
+        guard let spec = value as? [String: Any], let id = spec[idKey] as? String, isModelId(id) else { return nil }
+        let effort = (spec["effort"] as? String).flatMap { efforts.contains($0) ? $0 : nil }
+        return QcaSessionModel(id: id, effort: effort)
+    }
+
+    static func isModelId(_ value: String) -> Bool {
+        QcaIds.matches(value, "^[A-Za-z0-9_.-]{1,128}\\z")
+    }
+}
+
+private struct QcaAvailableModel {
+    let id: String
+    let name: String
+    let efforts: [String]
+
+    var jsObject: [String: Any] {
+        ["id": id, "name": name, "efforts": efforts.map { ["id": $0, "name": $0 == "xhigh" ? "Extra high" : $0.capitalized] }]
+    }
+}
+
 /// encodeURIComponent-equivalent: the exact unreserved set the desktop gateway
 /// leaves alone, so a cursor or resource id travels identically on both platforms.
 private let queryComponentAllowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
@@ -271,15 +307,16 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
         guard let url = URL(string: region.origin + "/api/v1/forward" + path) else {
             throw invalid("The Qoder request could not be formed. Reload and try again.")
         }
+        let encodedBody = try body.map { try JSONSerialization.data(withJSONObject: $0, options: .sortedKeys) }
         var attempt = 0
         while true {
             var request = URLRequest(url: url)
             request.httpMethod = method ?? (submission != nil ? "POST" : "GET")
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             if let submission { request.setValue("flybots-" + submission, forHTTPHeaderField: "Idempotency-Key") }
-            if let body {
+            if let encodedBody {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                request.httpBody = encodedBody
             }
             let data: Data
             let response: URLResponse
@@ -424,6 +461,7 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
     func createTemplate(_ region: QcaRegion, name: String, purpose: String, environmentId: String, submission: String) async throws -> (id: String, name: String, description: String) {
         let created = try await request(region, "/templates", body: [
             "name": name, "environment_id": environmentId, "model": "auto",
+            "system": "This agent was created in Flybots and runs in Qoder Cloud Agents. When a task needs an external account, identify the service, the cloud environment, and the access required. On Flybots desktop, direct the user to the Bot's settings and Connections. Keep passwords, tokens, cookies, and credential files out of chat. A link printed by a cloud command may be hidden in run details. Describe an authorization button or a pending login only when the current client or tool reports it. After sign-in, verify the requested operation in the same cloud environment before claiming access.",
             "a2a": ["enabled": true, "description": purpose, "skills": [["id": "primary", "name": name, "description": purpose]]],
         ], submission: submission)
         guard let id = created["id"] as? String, QcaIds.isTemplateId(id) else {
@@ -471,9 +509,40 @@ final class QcaTransport: NSObject, URLSessionTaskDelegate {
         return row
     }
 
-    func createSession(_ region: QcaRegion, identityId: String, templateId: String, title: String?, submission: String) async throws -> [String: Any] {
+    fileprivate func sessionModels(_ region: QcaRegion) async throws -> [QcaAvailableModel] {
+        let page = try await request(region, "/models")
+        guard let rows = page["data"] as? [[String: Any]] else {
+            throw invalid("Qoder returned an unreadable model catalog. Reload to try again.")
+        }
+        var seen = Set<String>()
+        return rows.compactMap { row in
+            guard (row["is_enabled"] as? Bool) != false,
+                  let id = row["id"] as? String, QcaSessionModel.isModelId(id),
+                  seen.insert(id).inserted else { return nil }
+            let name = (row["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let advertised = (row["efforts"] as? [String]) ?? []
+            let efforts = QcaSessionModel.efforts.filter { advertised.contains($0) || ($0 == "none" && (row["support_disable_reasoning"] as? Bool) == true) }
+            return QcaAvailableModel(id: id, name: name.flatMap { $0.isEmpty ? nil : String($0.prefix(128)) } ?? id, efforts: efforts)
+        }
+    }
+
+    func createSession(_ region: QcaRegion, identityId: String, templateId: String, title: String?, submission: String, modelOverride: QcaSessionModel? = nil) async throws -> [String: Any] {
         var body: [String: Any] = ["identity_id": identityId, "template_id": templateId]
         if let title, !title.isEmpty { body["title"] = title }
+        if let modelOverride {
+            let models = try await sessionModels(region)
+            guard let model = models.first(where: { $0.id == modelOverride.id }) else {
+                throw invalid("That model is no longer available. Reload the model list and choose another.")
+            }
+            var config = ["id": model.id]
+            if let effort = modelOverride.effort {
+                guard model.efforts.contains(effort) else {
+                    throw invalid("That reasoning effort is unavailable for this model. Choose another effort.")
+                }
+                config["effort"] = effort
+            }
+            body["config"] = ["model": config]
+        }
         let row = try await request(region, "/sessions", body: body, submission: submission)
         guard let id = row["id"] as? String, QcaIds.isSessionId(id) else {
             throw invalid("Qoder returned an unreadable session id. Reload the list before retrying.")
@@ -599,6 +668,7 @@ struct CachedSession {
     var preview: String
     var outcome: String
     var cursor: String?
+    var modelOverride: QcaSessionModel? = nil
 }
 
 private let accents = ["#e8590c", "#1971c2", "#2f9e44", "#9c36b5", "#e03131", "#0c8599", "#f08c00", "#6741d9"]
@@ -828,13 +898,20 @@ final class QcaService {
     // MARK: sessions
 
     private func sessionRow(_ id: String, _ cached: CachedSession) -> [String: Any] {
-        ["id": id, "botId": cached.botId, "title": cached.title, "status": cached.status,
-         "updatedAt": cached.updatedAt, "preview": cached.preview, "outcome": cached.outcome]
+        var row: [String: Any] = [
+            "id": id, "botId": cached.botId, "title": cached.title, "status": cached.status,
+            "updatedAt": cached.updatedAt, "preview": cached.preview, "outcome": cached.outcome,
+        ]
+        if let modelOverride = cached.modelOverride { row["modelOverride"] = modelOverride.jsObject }
+        return row
     }
 
     private func summarize(_ row: [String: Any], botId: String) -> CachedSession {
         let id = (row["id"] as? String) ?? ""
-        let prior = sessions[id]
+        let held = sessions[id]
+        let prior = held?.botId == botId ? held : nil
+        let config = row["config"] as? [String: Any]
+        let modelOverride = QcaSessionModel.reported(config?["model"], idKey: "id") ?? prior?.modelOverride
         let status = (row["status"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? prior?.status ?? "idle"
         var updatedAt = prior?.updatedAt ?? 0
         if let text = row["updated_at"] as? String {
@@ -853,7 +930,8 @@ final class QcaService {
             updatedAt: updatedAt,
             preview: prior?.preview ?? "",
             outcome: outcomeForStatus(status, prior: prior?.outcome),
-            cursor: prior?.cursor
+            cursor: prior?.cursor,
+            modelOverride: modelOverride
         )
     }
 
@@ -905,10 +983,16 @@ final class QcaService {
         return out
     }
 
-    func createSession(botId: String, title: String?, submission: String) async throws -> [String: Any] {
+    func sessionModels(botId: String) async throws -> [String: Any] {
+        let bot = try bot(botId)
+        let models = try await call(bot.region) { try await self.transport.sessionModels(bot.region) }
+        return ["models": models.map { $0.jsObject }]
+    }
+
+    func createSession(botId: String, title: String?, submission: String, modelOverride: QcaSessionModel? = nil) async throws -> [String: Any] {
         let bot = try bot(botId)
         let row = try await call(bot.region) {
-            try await self.transport.createSession(bot.region, identityId: bot.identityId, templateId: bot.templateId, title: title, submission: submission)
+            try await self.transport.createSession(bot.region, identityId: bot.identityId, templateId: bot.templateId, title: title, submission: submission, modelOverride: modelOverride)
         }
         guard let id = row["id"] as? String else {
             throw invalid("Qoder returned an unreadable session id. Reload the list before retrying.")
@@ -929,10 +1013,11 @@ final class QcaService {
             await refreshOnConflict(sessionId, region: region, error: error)
             throw error
         }
-        var next = cached
+        let held = sessions[sessionId]
+        var next = held?.botId == cached.botId ? held ?? cached : cached
         next.status = "running"
         next.outcome = "running"
-        next.updatedAt = max(cached.updatedAt, Date().timeIntervalSince1970 * 1000)
+        next.updatedAt = max(next.updatedAt, Date().timeIntervalSince1970 * 1000)
         sessions[sessionId] = next
         persist()
         return sessionRow(sessionId, next)
@@ -948,7 +1033,8 @@ final class QcaService {
             await refreshOnConflict(sessionId, region: region, error: error)
             throw error
         }
-        return sessionRow(sessionId, cached)
+        let held = sessions[sessionId]
+        return sessionRow(sessionId, held?.botId == cached.botId ? held ?? cached : cached)
     }
 
     func cancel(_ sessionId: String, submission: String) async throws -> [String: Any] {
@@ -1200,7 +1286,8 @@ final class QcaService {
                     updatedAt: (row["updatedAt"] as? Double) ?? 0,
                     preview: (row["preview"] as? String) ?? "",
                     outcome: outcome,
-                    cursor: cursor
+                    cursor: cursor,
+                    modelOverride: QcaSessionModel.reported(row["modelOverride"], idKey: "model")
                 )
             }
         }
@@ -1251,6 +1338,7 @@ final class QcaService {
             var row: [String: Any] = ["botId": session.botId, "title": session.title, "status": session.status,
                                       "updatedAt": session.updatedAt, "preview": session.preview, "outcome": session.outcome]
             if let cursor = session.cursor { row["cursor"] = cursor }
+            if let modelOverride = session.modelOverride { row["modelOverride"] = modelOverride.jsObject }
             sessionRows[id] = row
         }
         let payload: [String: Any] = ["version": 1, "bots": botRows, "sessions": sessionRows]

@@ -636,7 +636,7 @@ export interface OnboardingState { conversations: string[] }
  * the field labels). No chat content, no tool name, no arguments, no secret. `requestId` is minted by the main process.
  */
 export interface SecureRequestView {
-  requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat"
+  requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat" | "qca_connection"
   /** File fields whose content the main process holds (read from a file the user chose): the file's name and size only. */
   loaded?: Record<string, LoadedFileView>
 }

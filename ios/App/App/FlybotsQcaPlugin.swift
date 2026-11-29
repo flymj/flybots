@@ -26,6 +26,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "sessions", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "session", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "history", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "sessionModels", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "createSession", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "send", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "confirm", returnType: CAPPluginReturnPromise),
@@ -227,6 +228,15 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         run(call) { try await self.service.history(sessionId, after: after) }
     }
 
+    @objc func sessionModels(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let botId = call.getString("botId"), QcaIds.isBotId(botId) else {
+            call.reject("To load models, select a bot in the workspace.", "invalid_request")
+            return
+        }
+        run(call) { try await self.service.sessionModels(botId: botId) }
+    }
+
     @objc func createSession(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
         guard let botId = call.getString("botId"), QcaIds.isBotId(botId),
@@ -235,7 +245,15 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let title = call.getString("title")
-        run(call) { try await self.service.createSession(botId: botId, title: title, submission: submission) }
+        let model = call.getString("model")
+        let effort = call.getString("effort")
+        guard call.options["model"] == nil || model.map(QcaSessionModel.isModelId) == true,
+              call.options["effort"] == nil || (model != nil && effort.map({ QcaSessionModel.efforts.contains($0) }) == true) else {
+            call.reject("Choose a valid Qoder model and supported reasoning effort.", "invalid_request")
+            return
+        }
+        let modelOverride = model.map { QcaSessionModel(id: $0, effort: effort) }
+        run(call) { try await self.service.createSession(botId: botId, title: title, submission: submission, modelOverride: modelOverride) }
     }
 
     @objc func send(_ call: CAPPluginCall) {

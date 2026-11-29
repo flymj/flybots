@@ -218,6 +218,8 @@ html, body { margin: 0; height: 100%; }
 .chat-head .bot-tile { position: relative; }
 .chat-head-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .chat-head-name { font-weight: 700; font-size: 15px; letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-session-model { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; font-size: 11.5px; color: var(--qmuted); border-bottom: 1px solid var(--qline); }
+.chat-session-model span { min-width: 0; overflow-wrap: anywhere; }
 .chat-head-status { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--qmuted); }
 .chat-head-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .chat-banners { display: flex; flex-direction: column; gap: 6px; padding: 8px 16px 0; }
@@ -359,6 +361,12 @@ html, body { margin: 0; height: 100%; }
 }
 .qfield textarea { resize: vertical; min-height: 64px; }
 .qfield input:focus-visible, .qfield textarea:focus-visible, .qfield select:focus-visible { outline-offset: 0; border-color: var(--bot-accent); }
+.qenvironment-tools { display: grid; gap: 6px; margin: 0; padding: 8px 10px; border: 1px solid var(--qline); border-radius: 9px; }
+.qenvironment-tools legend, .qenvironment-tools p { color: var(--qmuted); font-size: 12px; }
+.qenvironment-tools label { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.qenvironment-tools input { accent-color: var(--bot-accent); }
+.qenvironment-tools p { margin: 0; }
+.qconversation-form { display: flex; flex-direction: column; gap: 12px; }
 .qdialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 .qdialog [role="alert"] { font-size: 12.5px; color: var(--qbad); overflow-wrap: anywhere; }
 

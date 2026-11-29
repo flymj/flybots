@@ -1,11 +1,17 @@
+import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import { isDeepStrictEqual } from "node:util"
 import { AgentApiError, openForwardSession, resumeForwardSession } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { QcaCatalog, QcaRegion, QcaSetup } from "../shared/ipc.ts"
+import type { QcaEnvironmentCreate, QcaEnvironmentView } from "../shared/qca-environment.ts"
+import { qcaEnvironmentBody } from "./qca-environment.ts"
+import { QCA_CLIENT_GUIDANCE } from "../shared/qca-client-guidance.ts"
 import { QCA_COLLABORATION_TOOLS } from "../shared/qca-collaboration-tools.ts"
 import { isQcaCard, qcaCardIdentity } from "../shared/agent-url.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { BotRecord } from "./settings.ts"
 import type { BotsService } from "./a2a-bots.ts"
+import { qcaConnectionApi } from "./qca-connections.ts"
+import { forwardAgentSettings } from "./qca-settings-api.ts"
 
 type Env = Readonly<Record<string, string | undefined>>
 const invalid = (message: string) => new AgentApiError("invalid_request", message, 0)
@@ -110,7 +116,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     const seconds = Number(response.headers.get("retry-after"))
     return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 30) * 1000 : 1000
   }
-  async function request(path: string, init?: { body?: unknown; submission: string }) {
+  async function request(path: string, init?: { body?: unknown; submission: string }, settings = false, retryBusy = true) {
     // A 503 (session materialization busy) is retried with the SAME body and the
     // SAME idempotency key — an uncertain retry never mints a new key.
     for (let attempt = 0; ; attempt++) {
@@ -122,18 +128,36 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
           ...(init?.body !== undefined && { "content-type": "application/json" }),
         },
         ...(init?.body !== undefined && { body: JSON.stringify(init.body) }),
-      }).catch(() => { throw new AgentApiError("unavailable", "Qoder did not respond. Check the network, then retry.", 0) })
-      if (response.ok) return object(await response.json().catch(() => undefined)) // a corrupt 2xx body is an unreadable response, never a raw parse crash
-      if (response.status === 503 && attempt < 2) { await sleep(retryAfterMs(response)); continue }
+      }).catch(() => { throw new AgentApiError("unavailable", settings && init
+        ? "Qoder did not confirm the change. Reload settings to check whether it was applied before trying again."
+        : "Qoder did not respond. Check the network, then retry.", 0) })
+      if (response.ok) {
+        const body: unknown = await response.json().catch(() => undefined)
+        if (settings && init && (!body || typeof body !== "object" || Array.isArray(body))) {
+          throw new AgentApiError("unavailable", "Qoder returned an unreadable confirmation. Reload settings to confirm whether the change was applied.", 0)
+        }
+        return object(body)
+      }
+      if (retryBusy && response.status === 503 && attempt < 2) { await sleep(retryAfterMs(response)); continue }
+      if (settings) {
+        const status = response.status
+        if (status === 401) throw new AgentApiError("qca_credential_required", "Qoder refused the token. Reconnect your Qoder account using the secure token window.", status)
+        if (status === 403) throw new AgentApiError("not_granted", "Qoder denied access to these settings. Check access in Qoder and reload.", status)
+        if (status === 404) throw new AgentApiError("not_found", "Qoder could not find this configuration or resource. Check it in Qoder and reload.", status)
+        if (status === 409 || status === 412) throw new AgentApiError("conflict", "Qoder reported a settings conflict. Reload the current settings before selecting your change again.", status)
+        throw new AgentApiError("unavailable", `Qoder returned HTTP ${status}. Review these settings in Qoder and reload before trying again.`, status)
+      }
       throw await failureOf(response)
     }
   }
-  async function list(resource: keyof QcaCatalog): Promise<QcaCatalog["templates"]> {
+  const settingsRequest = (path: string, init?: { body?: unknown; submission: string }) => request(path, init, true)
+  const settings = forwardAgentSettings(settingsRequest)
+  async function list(resource: keyof QcaCatalog, settingsRead = false): Promise<QcaCatalog["templates"]> {
     const rows: QcaCatalog["templates"] = []
     const cursors = new Set<string>()
     let cursor = ""
     for (;;) {
-      const page = await request("/" + resource + "?limit=100" + (cursor ? "&after_id=" + encodeURIComponent(cursor) : ""))
+      const page = await request("/" + resource + "?limit=100" + (cursor ? "&after_id=" + encodeURIComponent(cursor) : ""), undefined, settingsRead)
       if (!Array.isArray(page?.data)) throw invalid("Qoder returned an unreadable catalog. Reload to try again.")
       for (const row of page.data) {
         if (typeof row?.id !== "string" || typeof row.name !== "string" || row.enabled === false || row.archived_at || (resource === "templates" && row.a2a?.enabled !== true)) continue
@@ -147,7 +171,10 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
         })
       }
       if (!page.has_more) return rows
-      if (typeof page.last_id !== "string" || !page.last_id || cursors.has(page.last_id)) throw invalid("Qoder returned an incomplete catalog. Reload to try again.")
+      if (typeof page.last_id !== "string" || !page.last_id || cursors.has(page.last_id) ||
+        (settingsRead && (cursors.size >= 19 || page.last_id.length > 256))) {
+        throw invalid("Qoder returned an incomplete catalog. Reload to try again.")
+      }
       cursor = page.last_id
       cursors.add(cursor)
     }
@@ -156,6 +183,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     const [templates, identities, environments] = await Promise.all([list("templates"), list("identities"), list("environments")])
     return { templates, identities, environments }
   }
+  const connectionIdentities = () => list("identities", true)
   async function setup(input: QcaSetup, bots: Pick<BotsService, "keyStorageAvailable" | "connectQca">) {
     if (!bots.keyStorageAvailable()) throw invalid("Unlock the system keyring and try again so Flybots can save this connection.")
     const choices = await catalog()
@@ -167,7 +195,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     } else {
       if (!choices.environments.some(row => row.id === input.environment)) throw invalid("The Qoder environment is unavailable. Reload and choose an environment.")
       selected = await request("/templates", { submission: input.submission, body: {
-        name: input.name, environment_id: input.environment, model: "auto",
+        name: input.name, environment_id: input.environment, model: "auto", system: QCA_CLIENT_GUIDANCE,
         ...(input.managedQca ? { tools: QCA_COLLABORATION_TOOLS } : {}),
         a2a: {
           enabled: true,
@@ -218,15 +246,43 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     return value
   }
 
-  /** Creates a model-auto template with an A2A card, then reads it back: only a template Qoder confirms as A2A-enabled becomes a Bot. */
-  async function createTemplate(input: { name: string; purpose: string; environmentId: string; submission: string }): Promise<{ id: string; name: string; description: string }> {
+  async function createEnvironment(input: QcaEnvironmentCreate): Promise<QcaEnvironmentView> {
+    try {
+      const created = await request("/environments", { submission: input.submission, body: qcaEnvironmentBody(input) })
+      if (typeof created.id !== "string" || !/^env_[\w-]{1,128}$/u.test(created.id) || created.name !== input.name) {
+        throw invalid("Qoder returned an unexpected environment. Refresh the catalog to check for it before retrying.")
+      }
+      return { id: created.id, name: input.name }
+    } catch (error) {
+      if (!(error instanceof AgentApiError)) throw error
+      switch (error.status) {
+        case 400: throw invalid("Qoder refused the environment configuration. Review the name and package choices, then try again.")
+        case 403: throw new AgentApiError("not_granted", "Qoder denied environment creation. Ask your Qoder administrator for permission, or select an existing environment.", 403)
+        case 404: throw new AgentApiError("not_found", "Qoder could not find the environment resource. Check your Qoder region and account access, then refresh.", 404)
+        case 409: throw new AgentApiError("conflict", "Qoder could not confirm this environment creation. Refresh the catalog and check Qoder before retrying.", 409)
+        case 429: throw new AgentApiError("unavailable", "Qoder limited environment creation requests. Wait a moment and retry with the same choices.", 429)
+        case 503: throw new AgentApiError("qca_busy", "Qoder is busy. Refresh to look for the environment, then retry with the same choices.", 503)
+        default: throw error
+      }
+    }
+  }
+
+  /** Creates a template and reads back the A2A card and any explicit starting model. */
+  async function createTemplate(input: { name: string; purpose: string; environmentId: string; submission: string; startingModel?: AgentSessionModelOverride }): Promise<{ id: string; name: string; description: string }> {
+    const model = input.startingModel === undefined ? undefined : await settings.validateModelChoice(input.startingModel)
     const created = await request("/templates", { submission: input.submission, body: {
-      name: input.name, environment_id: input.environmentId, model: "auto",
+      name: input.name, environment_id: input.environmentId, model: model ?? "auto", system: QCA_CLIENT_GUIDANCE,
       a2a: { enabled: true, description: input.purpose, skills: [{ id: "primary", name: input.name, description: input.purpose }] },
-    } })
+    } }, model !== undefined)
     const id = created.id
     if (typeof id !== "string" || !TEMPLATE_ID.test(id)) throw invalid("Qoder did not return a template id. Reload the list before retrying.")
-    const readBack = await request("/templates/" + id)
+    const readBack = await request("/templates/" + id, undefined, model !== undefined)
+    if (model) {
+      const confirmed = typeof readBack.model === "string" ? { id: readBack.model } : readBack.model as { id?: unknown; effort?: unknown } | undefined
+      if (readBack.id !== id || confirmed?.id !== model.id || (model.effort !== undefined && confirmed.effort !== model.effort)) {
+        throw invalid("Qoder created the template but did not confirm its starting model. Check its configuration in Qoder and refresh the Bot list.")
+      }
+    }
     const a2a = readBack.a2a as { enabled?: unknown; description?: unknown } | undefined
     if (a2a?.enabled !== true) throw invalid("Qoder created the template but its A2A card is not enabled. Enable A2A for it in Qoder, then reload.")
     const advertised = a2a?.description
@@ -261,9 +317,11 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     return row
   }
 
-  async function createSession(input: { identityId: string; templateId: string; title?: string; submission: string }): Promise<Record<string, unknown>> {
+  async function createSession(input: { identityId: string; templateId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }): Promise<Record<string, unknown>> {
+    const model = input.modelOverride === undefined ? undefined : await settings.validateModelChoice(input.modelOverride)
     const row = await request("/sessions", { submission: input.submission, body: {
       identity_id: input.identityId, template_id: input.templateId,
+      ...(model === undefined ? {} : { config: { model } }),
       ...(input.title !== undefined && input.title !== "" ? { title: input.title } : {}),
     } })
     sessionId(row.id)
@@ -361,5 +419,5 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
   }
 
-  return { catalog, setup, openSession, resumeSession, createTemplate, listSessions, getSession, createSession, events, send, cancel, stream }
+  return { catalog, connectionIdentities, setup, openSession, resumeSession, createTemplate, createEnvironment, listSessions, getSession, createSession, events, send, cancel, stream, ...settings, ...qcaConnectionApi((path, init) => request(path, init, true, init === undefined)) }
 }

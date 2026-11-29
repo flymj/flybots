@@ -69,8 +69,14 @@ interface Open {
   choosing: boolean
   /** The content of `file` fields read by this process, by field name. Never leaves it except to `decideChange`. */
   files: Map<string, { name: string; content: string; bytes: number }>
-  qoder?: { validate(value: string): Promise<void>; store(value: string): void }
+  native?: NativeSecret
 }
+
+type NativeSecret =
+  | { purpose: "qoder_pat"; validate(value: string): Promise<void>; store(value: string): void }
+  | { purpose: "qca_connection"; submit(value: string, active: () => boolean): Promise<void> }
+
+const nativeCancelled = "Secure entry closed. Reload the connections in Flybots to check their current state."
 
 export const MESSAGES = {
   cancelled: "No key was entered. The Change is still waiting in Changes; open it there when you are ready.",
@@ -151,13 +157,23 @@ export class SecureInput {
       summary: `Connect your Qoder ${region === "cn" ? "China" : "Global"} account to Flybots`,
       items: [], fields: [{ name: "pat", label: "Qoder personal access token (PAT)", secret: true }],
       createdAt: now, expiresAt: now + 600_000, undoable: false, undoneAt: null, outcome: null,
-    }, "other", {}, { validate, store })
+    }, "other", {}, { purpose: "qoder_pat", validate, store })
   }
+  openQcaConnection(botId: string, name: string, vaultLabel: string, region: "global" | "cn", submit: (value: string, active: () => boolean) => Promise<void>): SecureOpenOutcome {
+    const now = this.#clock.now()
+    return this.open(botId, {
+      changeId: newRequestId(), origin: "app", tool: "add_vault_credential", tier: "confirm", state: "pending", digest: newRequestId(),
+      summary: `Save ${name} in ${vaultLabel} (Qoder ${region === "cn" ? "China" : "Global"})`,
+      items: [], fields: [{ name: "credential", label: "Credential value", secret: true }],
+      createdAt: now, expiresAt: now + 600_000, undoable: false, undoneAt: null, outcome: null,
+    }, "other", {}, { purpose: "qca_connection", submit })
+  }
+
   /** Resolves when the follow-up of the last applied request is done (tests; the app does not wait on it). */
   whenIdle(): Promise<void> { return this.#idle }
 
   /** Opens the window for a pending Change that has fields. `change` is the server's, fetched by the caller. */
-  open(botId: string, change: ChangeInfo, kind: SecureKind, reading: ItemReading = {}, qoder?: Open["qoder"]): SecureOpenOutcome {
+  open(botId: string, change: ChangeInfo, kind: SecureKind, reading: ItemReading = {}, native?: NativeSecret): SecureOpenOutcome {
     const open = this.#open
     if (open !== null && this.#clock.now() < open.expiresAt) {
       this.#deps.shell.show()
@@ -173,8 +189,8 @@ export class SecureInput {
     const expiresAt = change.expiresAt > 0 ? change.expiresAt : this.#clock.now() + 10 * 60_000
     const next: Open = {
       requestId, botId, changeId: change.changeId, digest: change.digest, kind, reading, fields,
-      ...(qoder && { qoder }),
-      view: { requestId, summary: view.summary, items: view.items, fields, expiresAt, ...(qoder && { purpose: "qoder_pat" }) }, expiresAt, timer: null, submitting: false, choosing: false, files: new Map(),
+      ...(native && { native }),
+      view: { requestId, summary: view.summary, items: view.items, fields, expiresAt, ...(native && { purpose: native.purpose }) }, expiresAt, timer: null, submitting: false, choosing: false, files: new Map(),
     }
     next.timer = this.#clock.setTimeout(() => { if (this.#open === next) this.#finish(next, "expired", MESSAGES.expired, { close: true }) }, Math.max(0, expiresAt - this.#clock.now()))
     this.#open = next
@@ -207,13 +223,21 @@ export class SecureInput {
     const merged: Record<string, string> = { ...values }
     for (const [name, file] of open.files) merged[name] = file.content
     open.submitting = true
-    if (open.qoder) {
+    if (open.native?.purpose === "qoder_pat") {
       try {
         const pat = values.pat!.trim()
-        await open.qoder.validate(pat)
+        await open.native.validate(pat)
         if (this.#open !== open || this.#clock.now() >= open.expiresAt) throw new AgentApiError("not_found", MESSAGES.noRequest, 404)
-        open.qoder.store(pat)
+        open.native.store(pat)
         this.#finish(open, "applied", "Qoder account connected.", { close: true })
+        return { status: "done" }
+      } catch (error) { throw clean(error, secretsOf(open, values)) }
+      finally { open.submitting = false }
+    }
+    if (open.native?.purpose === "qca_connection") {
+      try {
+        await open.native.submit(values.credential!, () => this.#open === open && this.#clock.now() < open.expiresAt)
+        if (this.#open === open) this.#finish(open, "applied", "Credential saved in the Qoder Vault. Access is unverified.", { close: true })
         return { status: "done" }
       } catch (error) { throw clean(error, secretsOf(open, values)) }
       finally { open.submitting = false }
@@ -250,7 +274,7 @@ export class SecureInput {
       if (requestId === this.#finishedId) { this.#finishedId = null; this.#deps.shell.close() }
       return
     }
-    this.#finish(open, "cancelled", MESSAGES.cancelled, { close: true })
+    this.#finish(open, "cancelled", open.native?.purpose === "qca_connection" ? nativeCancelled : MESSAGES.cancelled, { close: true })
   }
 
   /**
@@ -290,7 +314,7 @@ export class SecureInput {
   /** The window was closed by the user (or the system) without answering. */
   windowClosed(): void {
     const open = this.#open
-    if (open !== null) this.#finish(open, "cancelled", MESSAGES.cancelled, { close: false })
+    if (open !== null) this.#finish(open, "cancelled", open.native?.purpose === "qca_connection" ? nativeCancelled : MESSAGES.cancelled, { close: false })
   }
 
   async #failed(open: Open, error: unknown, values: Record<string, string>): Promise<SecureSubmitOutcome> {

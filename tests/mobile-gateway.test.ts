@@ -163,6 +163,18 @@ describe("the bridge is typed-only", () => {
     expect(payloadOf("createSession")).toEqual({ botId: "qca_bot", title: "Trip", submission: "sub-3" })
   })
 
+  test("session model options and override use only typed native fields", async () => {
+    const gateway = mobileGateway()
+    const models = [{ id: "ultimate", name: "Ultimate", efforts: [{ id: "high", name: "High" }] }]
+    handlers.set("sessionModels", async () => ({ models }))
+    expect(await gateway.sessionModels!("qca_bot")).toEqual(models)
+    expect(payloadOf("sessionModels")).toEqual({ botId: "qca_bot" })
+    await gateway.createSession({ botId: "qca_bot", submission: "sub-3", modelOverride: { model: "ultimate", effort: "high", ...smuggled } })
+    expect(payloadOf("createSession")).toEqual({ botId: "qca_bot", submission: "sub-3", model: "ultimate", effort: "high" })
+    await expect(gateway.createSession({ botId: "qca_bot", submission: "sub-4", modelOverride: { model: "https://invalid.example" } })).rejects.toThrow("valid Qoder model")
+    expect(payloadOf("createSession")).toEqual({ botId: "qca_bot", submission: "sub-3", model: "ultimate", effort: "high" })
+  })
+
   test("send forwards exactly sessionId, text and the idempotency submission", async () => {
     const gateway = mobileGateway()
     await gateway.send({ sessionId: "sess_a", text: "hi", submission: "sub-4", ...smuggled } as { sessionId: string; text: string; submission: string })
@@ -624,6 +636,15 @@ check(!QcaIds.isSessionId("sess_" + String(repeating: "a", count: 129)), "overlo
 check(QcaIds.isSessionId("sess_" + String(repeating: "a", count: 128)), "128-char suffix accepted")
 check(!QcaIds.isSessionId("sess_a\n"), "trailing newline rejected")
 check(!QcaIds.isSessionId("x sess_a"), "leading junk rejected")
+check(QcaSessionModel.isModelId("example-2.1"), "model catalog id accepted")
+check(!QcaSessionModel.isModelId("https://example.com"), "URL refused as a model id")
+check(!QcaSessionModel.isModelId("example\n"), "trailing newline refused in model id")
+
+let reportedModel = QcaSessionModel.reported(["id": "model-a", "effort": "high", "environment_variables": ["SECRET": "value"]], idKey: "id")
+check(reportedModel?.jsObject == ["model": "model-a", "effort": "high"], "only model and effort are projected")
+check(QcaSessionModel.reported("model-b", idKey: "id")?.jsObject == ["model": "model-b"], "string override accepted")
+check(QcaSessionModel.reported(["id": "model-c", "effort": "unsupported"], idKey: "id")?.jsObject == ["model": "model-c"], "unknown effort omitted")
+check(QcaSessionModel.reported(["id": "https://example.com"], idKey: "id") == nil, "invalid model omitted")
 
 // I2: the pure summary fold shared by history reads and the live path.
 let base = CachedSession(botId: "qca-bot", title: "T", status: "idle", updatedAt: 0, preview: "", outcome: "unknown", cursor: nil)
@@ -667,12 +688,13 @@ describe("the native Swift code behaves as specified", () => {
       const app = fileURLToPath(new URL("../ios/App/App/", import.meta.url))
       const sources = ["QcaClient.swift", "KeychainStore.swift"].map(file => join(app, file))
       // Full typecheck of the real sources; no binary is produced.
-      const typecheck = Bun.spawnSync(["swiftc", "-typecheck", ...sources], { stdout: "pipe", stderr: "pipe" })
+      const cache = ["-module-cache-path", join(dir, "modules")]
+      const typecheck = Bun.spawnSync(["swiftc", "-typecheck", ...cache, ...sources], { stdout: "pipe", stderr: "pipe" })
       expect(typecheck.exitCode, typecheck.stderr.toString()).toBe(0)
       // One module, one main.swift: the harness exercises the real declarations.
       const combined = sources.map(file => readFileSync(file, "utf8")).join("\n") + swiftHarness
       writeFileSync(join(dir, "main.swift"), combined)
-      const run = Bun.spawnSync(["swift", join(dir, "main.swift")], { stdout: "pipe", stderr: "pipe" })
+      const run = Bun.spawnSync(["swift", ...cache, join(dir, "main.swift")], { stdout: "pipe", stderr: "pipe" })
       expect(run.exitCode, run.stdout.toString() + run.stderr.toString()).toBe(0)
       expect(run.stdout.toString()).toContain("ALL OK")
       expect(run.stdout.toString()).not.toContain("FAIL")
