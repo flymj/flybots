@@ -1,5 +1,6 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
+import "./runtime-crypto.ts"
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
@@ -359,7 +360,12 @@ const core: Core = createCore({
   },
   // Only http(s) URLs reach here (validated in src/shared/ipc.ts); the system browser opens them, never this app.
   openExternal: (url) => shell.openExternal(url),
-  log: (message, error) => console.error(`[flybots] ${message}: ${error instanceof Error ? error.name : "error"}`),
+  log: (message, error) => {
+    // Only a bundle location is safe to log. IPC errors may contain user input or credentials.
+    const location = error instanceof ReferenceError ? error.stack?.split("\n").slice(1)
+      .map(line => line.match(/^\s+at .*[\\/]main\.cjs:(\d+):(\d+)\)?$/u)).find(match => match) : undefined
+    console.error(`[flybots] ${message}: ${error instanceof Error ? error.name : "error"}${location ? ` at main.cjs:${location[1]}:${location[2]}` : ""}`)
+  },
 })
 activeCore = core
 
