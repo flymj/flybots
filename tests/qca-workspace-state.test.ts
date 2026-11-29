@@ -81,7 +81,7 @@ describe("bot selection", () => {
 describe("new conversation", () => {
   test("a created session is selected and ready for its first message", () => {
     const fresh = session("sess_fresh", "qca-beta", 10_000, { outcome: "unknown", preview: "" })
-    const state = run(loaded(), { type: "newConversation", session: fresh })
+    const state = run(loaded(), { type: "createSessionStarted", botId: fresh.botId }, { type: "newConversation", session: fresh })
     expect(state.selectedSessionId).toBe("sess_fresh")
     expect(state.sessionsByBot["qca-beta"]?.rows.some(row => row.id === "sess_fresh")).toBe(true)
     const withHistory = run(state, { type: "history", sessionId: "sess_fresh", session: fresh, events: [] })
@@ -89,11 +89,104 @@ describe("new conversation", () => {
   })
   test("a sessions read that races the creation never drops the open conversation's row", () => {
     const fresh = session("sess_fresh", "qca-beta", 10_000, { outcome: "unknown", preview: "" })
-    let state = run(loaded(), { type: "newConversation", session: fresh })
+    let state = run(loaded(), { type: "createSessionStarted", botId: fresh.botId }, { type: "newConversation", session: fresh })
     state = run(state, { type: "sessions", botId: "qca-beta", rows: [session("sess_beta", "qca-beta", 9_000)] })
     expect(state.selectedSessionId).toBe("sess_fresh")
     expect(state.sessionsByBot["qca-beta"]?.rows.some(row => row.id === "sess_fresh")).toBe(true)
   })
+
+  test("a late creation updates its own bot and survives only the list read that overlapped it", () => {
+    const origin = "qca-beta"
+    const fresh = session("sess_fresh", origin, 10_000)
+    const beta = session("sess_beta", origin, 9_000)
+    let state = run(loaded(),
+      { type: "createSessionStarted", botId: origin },
+      { type: "selectBot", botId: "qca-alpha" },
+      { type: "sessions", botId: "qca-alpha", rows: [session("sess_alpha", "qca-alpha", 2_000)] },
+      { type: "newConversation", session: fresh },
+      { type: "sessions", botId: origin, rows: [beta], createdDuringRead: new Set([fresh.id]) })
+    expect(state.selectedBotId).toBe("qca-alpha")
+    expect(state.selectedSessionId).toBe("sess_alpha")
+    expect(state.sessionsByBot[origin]?.rows.map(row => row.id)).toContain(fresh.id)
+    state = run(state, { type: "sessions", botId: origin, rows: [beta] })
+    expect(state.sessionsByBot[origin]?.rows).toEqual([beta])
+  })
+
+  test("manual session selection on the same bot takes priority over a late creation", () => {
+    const origin = "qca-beta"
+    const manual = session("sess_manual", origin, 3_000)
+    const fresh = session("sess_fresh", origin, 10_000)
+    const state = run(loaded(),
+      { type: "sessions", botId: origin, rows: [manual] },
+      { type: "createSessionStarted", botId: origin },
+      { type: "selectSession", sessionId: manual.id },
+      { type: "newConversation", session: fresh })
+    expect(state.selectedSessionId).toBe(manual.id)
+    expect(state.sessionsByBot[origin]?.rows.map(row => row.id)).toContain(fresh.id)
+  })
+
+  test("re-entering a bot on phone opens its cached default if the list loaded after Back", () => {
+    const target = "qca-alpha"
+    const existing = session("sess_alpha", target, 5_000)
+    const state = run(loaded(), { type: "viewport", width: 500 },
+      { type: "selectBot", botId: target }, { type: "back" },
+      { type: "sessions", botId: target, rows: [existing] })
+    expect(state.selectedSessionId).toBeUndefined()
+    expect(state.phoneScreen).toBe("bots")
+    const returned = run(state, { type: "selectBot", botId: target })
+    expect(returned.selectedSessionId).toBe(existing.id)
+    expect(returned.phoneScreen).toBe("chat")
+  })
+
+  test("the phone stays at Bots when creation completes after Back", () => {
+    const origin = "qca-beta"
+    const state = run(loaded(), { type: "viewport", width: 500 },
+      { type: "createSessionStarted", botId: origin }, { type: "back" },
+      { type: "newConversation", session: session("sess_fresh", origin, 10_000) })
+    expect(state.phoneScreen).toBe("bots")
+    expect(state.selectedSessionId).toBe("sess_beta")
+  })
+
+  for (const succeeds of [true, false]) {
+    test(`returning to a bot defaults to its older conversation when the pending create ${succeeds ? "succeeds" : "fails"}`, () => {
+      const origin = "qca-beta"
+      const existing = session("sess_beta", origin, 9_000)
+      const fresh = session("sess_fresh", origin, 10_000)
+      const state = run(loaded(),
+        { type: "createSessionStarted", botId: origin },
+        { type: "selectBot", botId: "qca-alpha" },
+        { type: "selectBot", botId: origin },
+        { type: "sessions", botId: origin, rows: succeeds ? [existing, fresh] : [existing] },
+        succeeds ? { type: "newConversation", session: fresh } : { type: "createSessionError", botId: origin, message: "Timed out." })
+      expect(state.selectedSessionId).toBe(existing.id)
+      expect(state.sessionCreations[origin]).toEqual(succeeds ? undefined : { status: "failed", message: "Timed out." })
+      expect(state.sessionCreations["qca-alpha"]).toBeUndefined()
+    })
+  }
+
+  test("a late first conversation stays unselected until explicitly opened on phone", () => {
+    const origin = "qca-alpha"
+    const fresh = session("sess_fresh", origin, 5_000)
+    const state = run(loaded(),
+      { type: "viewport", width: 500 }, { type: "selectBot", botId: origin },
+      { type: "sessions", botId: origin, rows: [] },
+      { type: "createSessionStarted", botId: origin }, { type: "back" },
+      { type: "selectBot", botId: origin }, { type: "newConversation", session: fresh })
+    expect(state.selectedSessionId).toBeUndefined()
+    expect(state.sessionsByBot[origin]?.rows).toEqual([fresh])
+    expect(run(state, { type: "selectSession", sessionId: fresh.id }).selectedSessionId).toBe(fresh.id)
+  })
+
+  test("a region switch discards a pending creation even if the current region returns to the original region", () => {
+    const origin = "qca-beta"
+    const state = run(loaded(),
+      { type: "createSessionStarted", botId: origin },
+      { type: "region", region: "cn" }, { type: "region", region: "global" },
+      { type: "newConversation", session: session("sess_fresh", origin, 10_000) })
+    expect(state.sessionsByBot[origin]).toBeUndefined()
+    expect(state.selectedSessionId).toBeUndefined()
+  })
+
 })
 
 describe("drafts", () => {
@@ -404,6 +497,27 @@ describe("create bot lifecycle (I5)", () => {
     expect(state.newBot.open).toBe(true)
     expect(state.newBot.busy).toBe(true)
   })
+  test("a first-session failure belongs to the new bot and never reopens its dialog", () => {
+    const id = "qca-new"
+    const state = run(loaded(),
+      { type: "newBot", open: true }, { type: "newBotStarted" }, { type: "newBotOk", botId: id },
+      { type: "selectBot", botId: "qca-alpha" },
+      { type: "createSessionError", botId: id, message: "Timed out." })
+    expect(state.newBot).toEqual({ open: false, busy: false })
+    expect(state.selectedBotId).toBe("qca-alpha")
+    expect(state.sessionCreations["qca-alpha"]).toBeUndefined()
+    expect(state.sessionCreations[id]).toEqual({ status: "failed", message: "Timed out." })
+  })
+
+  test("an abandoned new bot no longer selects or starts its first conversation", () => {
+    const state = run(loaded(),
+      { type: "newBot", open: true }, { type: "newBotStarted" }, { type: "newBot", open: false },
+      { type: "newBotOk", botId: "qca-new" }, { type: "newBotAborted" })
+    expect(state.newBot).toEqual({ open: false, busy: false })
+    expect(state.selectedBotId).toBe("qca-beta")
+    expect(state.sessionCreations["qca-new"]).toBeUndefined()
+  })
+
   test("an aborted create settles busy without opening anything", () => {
     const state = run(loaded(), { type: "newBotStarted" }, { type: "newBotAborted" })
     expect(state.newBot).toEqual({ open: false, busy: false })

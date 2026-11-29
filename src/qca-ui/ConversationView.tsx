@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef } from "react"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
 import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
-import { canSend, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
+import { canSend, latestSessionOf, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
 
 const INPUT_PREVIEW_MAX = 2000
 
@@ -119,7 +119,9 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
 
   const refresh = () => { if (sessionId !== undefined) dispatch({ type: "refresh", sessionId }) }
   const newConversation = () => api.createSession(bot.id)
-  const creating = state.creatingSession === bot.id
+  const creation = state.sessionCreations[bot.id]
+  const creating = creation?.status === "pending"
+  const sessionError = creation?.status === "failed" ? creation.message : undefined
   const outcome = conversation?.outcome ?? entry?.session?.outcome
   // A brand-new conversation with no events has no state to be unclear about.
   const untouched = conversation !== undefined && conversation.messages.length === 0 && conversation.steps.length === 0
@@ -139,7 +141,7 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
         </span>
       </div>
       <div className="chat-head-actions">
-        <button type="button" className="qbtn" onClick={newConversation} disabled={creating}>{creating ? "Creating…" : "New conversation"}</button>
+        <button type="button" className="qbtn" onClick={newConversation} disabled={creating}>{creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}</button>
         {layout !== "desktop" && (
           <button type="button" className="icon-btn plain" aria-label="Bot details" title="Bot details" onClick={onToggleInspector}>ⓘ</button>
         )}
@@ -149,6 +151,7 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
 
   // A bot with no open conversation yet: its sessions are loading, empty or failed.
   if (sessionId === undefined || !entry) {
+    const latest = latestSessionOf(sessions?.rows ?? [])
     return (
       <section className="chat" aria-label={`Conversation with ${bot.name}`}>
         {header}
@@ -166,10 +169,15 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
               <BotTile bot={bot} size="large" />
               <h2>{bot.name}</h2>
               <p>No conversations yet. Start one and say hello.</p>
-              <button type="button" className="qbtn primary" onClick={newConversation} disabled={creating}>{creating ? "Creating…" : "New conversation"}</button>
+              <button type="button" className="qbtn primary" onClick={newConversation} disabled={creating}>{creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}</button>
             </>
           )}
-          {state.sessionError !== undefined && <div className="qnotice bad" role="alert"><div className="qnotice-body">{state.sessionError}</div></div>}
+          {latest !== undefined && (
+            <button type="button" className="qbtn primary" onClick={() => dispatch({ type: "selectSession", sessionId: latest.id })}>
+              Open latest conversation
+            </button>
+          )}
+          {sessionError !== undefined && <div className="qnotice bad" role="alert"><div className="qnotice-body">{sessionError}</div></div>}
         </div>
       </section>
     )
@@ -189,7 +197,7 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
   return (
     <section className="chat" aria-label={`Conversation with ${bot.name}`}>
       {header}
-      {(entry.stale || streamFailure !== undefined || state.sessionError !== undefined) && (
+      {(entry.stale || streamFailure !== undefined || sessionError !== undefined) && (
         <div className="chat-banners">
           {entry.stale && (
             <div className="qnotice warn" role="alert">
@@ -203,8 +211,8 @@ export function ConversationView({ api, bot, layout, streamFailure, onBack, onTo
               <button type="button" className="qbtn" onClick={refresh}>Refresh</button>
             </div>
           )}
-          {state.sessionError !== undefined && (
-            <div className="qnotice bad" role="alert"><div className="qnotice-body">{state.sessionError}</div></div>
+          {sessionError !== undefined && (
+            <div className="qnotice bad" role="alert"><div className="qnotice-body">{sessionError}</div></div>
           )}
         </div>
       )}

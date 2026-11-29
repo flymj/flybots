@@ -70,6 +70,12 @@ function installFixture(): void {
   const sinks = new Map<string, Set<(event: unknown) => void>>()
   const timers = new Map<string, Set<ReturnType<typeof setTimeout>>>()
   const log: string[] = []
+  const create = {
+    hold: false,
+    settle: undefined as ((error?: string) => void) | undefined,
+    submissions: [] as string[],
+  }
+  w.__qcaSmokeCreate = create
   let seq = 0
   const nid = (prefix: string): string => `${prefix}_smoke${++seq}`
   const emit = (sessionId: string, event: unknown): void => {
@@ -143,8 +149,15 @@ function installFixture(): void {
       const last = page[page.length - 1]
       return ok({ sessionId, events: page.map(event => ({ ...event })), ...(last !== undefined ? { lastEventId: last.id } : {}), hasMore: false })
     },
-    async createSession(input: { qcaBotId: string; title?: string }) {
+    async createSession(input: { qcaBotId: string; title?: string; submission: string }) {
       log.push(`createSession:${input.qcaBotId}`)
+      create.submissions.push(input.submission)
+      if (create.hold) {
+        create.hold = false
+        const refusal = await new Promise<string | undefined>(resolve => { create.settle = resolve })
+        create.settle = undefined
+        if (refusal !== undefined) return { ok: false, error: { code: "offline", message: refusal } }
+      }
       const row = { id: nid("sess"), botId: input.qcaBotId, title: input.title ?? "", status: "idle", updatedAt: Date.now(), preview: "", outcome: "unknown" }
       sessions[input.qcaBotId] = [row, ...(sessions[input.qcaBotId] ?? [])]
       events[row.id] = []
@@ -477,6 +490,50 @@ try {
   check("phone: a brand-new conversation reads No activity yet", (await page.locator(".chat-head-status").textContent())?.includes("No activity yet") === true)
   await noOverflow(page, "phone created bot")
   await page.screenshot({ path: join(shots, "phone-created.png") })
+
+  // ---- a delayed create must never change the conversation of another Bot ----
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const atlas = page.locator(".bot-row", { hasText: "Atlas" })
+  const scout = page.locator(".bot-row", { hasText: "Scout" })
+  const newConversation = page.locator(".chat-head-actions").getByRole("button", { name: "New conversation", exact: true })
+  const armCreate = () => page.evaluate(() => { (window as unknown as { __qcaSmokeCreate: { hold: boolean } }).__qcaSmokeCreate.hold = true })
+  const finishCreate = (error?: string) => page.evaluate(error => {
+    const fixture = (window as unknown as { __qcaSmokeCreate: { settle?: (error?: string) => void } }).__qcaSmokeCreate
+    if (fixture.settle === undefined) throw new Error("No held conversation creation.")
+    fixture.settle(error)
+  }, error)
+  const lastAttach = () => page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.findLast(line => line.startsWith("attach:")))
+  const scoutSession = await lastAttach()
+  await atlas.click()
+  await page.getByText("Summarize the launch plan").waitFor()
+  await armCreate()
+  await newConversation.click()
+  await scout.click()
+  await page.locator(".timeline-empty").waitFor()
+  await finishCreate()
+  await page.waitForFunction(() => !(window as unknown as { __qcaSmokeCreate: { settle?: unknown } }).__qcaSmokeCreate.settle)
+  await composer.fill("This is for Scout")
+  await page.getByLabel("Send", { exact: true }).click()
+  const actualSend = await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.findLast(line => line.startsWith("send:")))
+  check("create: a late success does not send Scout's draft to Atlas", scoutSession !== undefined && actualSend === scoutSession.replace("attach:", "send:"))
+  await atlas.click()
+  await page.locator(".inspector .session-row").nth(2).waitFor()
+
+  const refusal = "Atlas conversation creation timed out."
+  await armCreate()
+  await newConversation.click()
+  await scout.click()
+  await finishCreate(refusal)
+  await page.waitForFunction(() => !(window as unknown as { __qcaSmokeCreate: { settle?: unknown } }).__qcaSmokeCreate.settle)
+  await atlas.click()
+  await page.locator(".chat").getByText(refusal, { exact: true }).waitFor()
+  await scout.click()
+  check("create: a late refusal does not show in Scout", await page.getByText(refusal, { exact: true }).count() === 0)
+  await atlas.click()
+  await page.locator(".chat-head-actions").getByRole("button", { name: "Retry new conversation" }).click()
+  const submissions = await page.evaluate(() => (window as unknown as { __qcaSmokeCreate: { submissions: string[] } }).__qcaSmokeCreate.submissions.slice(-2))
+  check("create: retry in the originating bot reuses the submission key", submissions.length === 2 && submissions[0] === submissions[1])
+  await page.locator(".timeline-empty").waitFor()
 
   // ---- first frame: a fresh phone page never paints desktop -------------------
   const phonePage = await browser.newPage({ viewport: { width: 390, height: 844 } })

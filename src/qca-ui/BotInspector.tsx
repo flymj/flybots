@@ -14,7 +14,9 @@ export function BotInspector({ api, bot, layout, onClose }: {
   const { state, dispatch } = api
   const sessions = state.sessionsByBot[bot.id]
   const rows = [...(sessions?.rows ?? [])].sort((a, b) => b.updatedAt - a.updatedAt)
-  const creating = state.creatingSession === bot.id
+  const creation = state.sessionCreations[bot.id]
+  const creating = creation?.status === "pending"
+  const sessionError = creation?.status === "failed" ? creation.message : undefined
   return (
     <aside className="inspector" aria-label={`About ${bot.name}`}>
       <div className="inspector-head">
@@ -31,11 +33,11 @@ export function BotInspector({ api, bot, layout, onClose }: {
       <div className="inspector-section">
         <h3>Conversations</h3>
         <button type="button" className="qbtn" onClick={() => api.createSession(bot.id)} disabled={creating}>
-          {creating ? "Creating…" : "New conversation"}
+          {creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}
         </button>
       </div>
-      {state.sessionError !== undefined && (
-        <div className="inspector-note"><div className="qnotice bad" role="alert"><div className="qnotice-body">{state.sessionError}</div></div></div>
+      {sessionError !== undefined && (
+        <div className="inspector-note"><div className="qnotice bad" role="alert"><div className="qnotice-body">{sessionError}</div></div></div>
       )}
       {sessions?.load === "loading" && rows.length === 0 && (
         <div className="inspector-note" role="status"><span className="spinner" aria-hidden="true" /> Loading conversations…</div>

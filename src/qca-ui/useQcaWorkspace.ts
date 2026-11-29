@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useReducer, useRef } from "react"
 import type { QcaGateway, QcaUnsubscribe } from "./gateway.ts"
 import type {
-  QcaBot, QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
+  QcaBotRow, QcaCatalogView, QcaConversation, QcaCredentialState,
   QcaEvent, QcaNotificationState, QcaRegion, QcaSession,
 } from "./model.ts"
 import { applyEvent, applyEvents, initProjection, projectBots, projectSession } from "./projection.ts"
@@ -71,6 +71,8 @@ export type ConversationEntry = {
 
 export type SessionsEntry = { load: LoadState; error?: string | undefined; rows: QcaSession[] }
 
+type SessionCreation = { status: "pending"; navigation: number | undefined } | { status: "failed"; message: string }
+
 export type WorkspaceState = {
   width: number
   region: QcaRegion
@@ -89,9 +91,11 @@ export type WorkspaceState = {
   phoneScreen: "bots" | "chat"
   inspectorOpen: boolean
   accountOpen: boolean
-  newBot: { open: boolean; busy: boolean; error?: string | undefined }
-  creatingSession?: string | undefined
-  sessionError?: string | undefined
+  newBot: { open: boolean; busy: boolean; error?: string | undefined; navigation?: number | undefined }
+  sessionCreations: Record<string, SessionCreation | undefined>
+  navigation: number
+  /** A creation completed after this navigation chose to stay in a different conversation. */
+  skipDefaultSession?: string | undefined
 }
 
 export type WorkspaceAction =
@@ -106,11 +110,11 @@ export type WorkspaceAction =
   | { type: "notificationBusy"; busy: boolean }
   | { type: "search"; value: string }
   | { type: "selectBot"; botId: string }
-  | { type: "sessions"; botId: string; rows: QcaSession[] }
+  | { type: "sessions"; botId: string; rows: QcaSession[]; createdDuringRead?: ReadonlySet<string> }
   | { type: "sessionsError"; botId: string; message: string }
   | { type: "selectSession"; sessionId: string }
   | { type: "createSessionStarted"; botId: string }
-  | { type: "createSessionError"; message: string }
+  | { type: "createSessionError"; botId: string; message: string }
   | { type: "newConversation"; session: QcaSession }
   | { type: "back" }
   | { type: "inspector"; open: boolean }
@@ -118,7 +122,7 @@ export type WorkspaceAction =
   | { type: "newBot"; open: boolean }
   | { type: "newBotStarted" }
   | { type: "newBotError"; message: string }
-  | { type: "newBotOk" }
+  | { type: "newBotOk"; botId: string }
   | { type: "newBotAborted" }
   | { type: "history"; sessionId: string; session: QcaSession; events: QcaEvent[] }
   | { type: "historyError"; sessionId: string; message: string }
@@ -149,6 +153,8 @@ export const initialWorkspace: WorkspaceState = {
   inspectorOpen: false,
   accountOpen: false,
   newBot: { open: false, busy: false },
+  sessionCreations: {},
+  navigation: 0,
 }
 
 /**
@@ -210,6 +216,50 @@ function openSession(state: WorkspaceState, sessionId: string): WorkspaceState {
   return { ...next, selectedSessionId: sessionId, phoneScreen: "chat", inspectorOpen: false }
 }
 
+/** Only explicit navigation invalidates where a pending creation may open. */
+function navigate(state: WorkspaceState): WorkspaceState {
+  return { ...state, navigation: state.navigation + 1, skipDefaultSession: undefined }
+}
+
+function chooseBot(state: WorkspaceState, botId: string): WorkspaceState {
+  const next = navigate(state)
+  // Re-clicking the open bot returns to chat without resetting its conversation.
+  if (state.selectedBotId === botId) {
+    return selectDefaultSession({ ...next, phoneScreen: "chat", inspectorOpen: false }, botId)
+  }
+  const held = state.sessionsByBot[botId]
+  return {
+    ...next, selectedBotId: botId, selectedSessionId: undefined, phoneScreen: "chat", inspectorOpen: false,
+    sessionsByBot: { ...state.sessionsByBot, [botId]: { ...held, load: "loading", rows: held?.rows ?? [] } },
+  }
+}
+
+export function latestSessionOf(rows: readonly QcaSession[], omittedId?: string): QcaSession | undefined {
+  let latest: QcaSession | undefined
+  for (const row of rows) {
+    if (row.id !== omittedId && (latest === undefined || row.updatedAt > latest.updatedAt)) latest = row
+  }
+  return latest
+}
+
+function selectDefaultSession(state: WorkspaceState, botId: string): WorkspaceState {
+  if (state.selectedBotId !== botId || state.selectedSessionId !== undefined || state.phoneScreen !== "chat") return state
+  // A list may already see the newly created row before its create reply.
+  if (state.sessionCreations[botId]?.status === "pending") return state
+  const latest = latestSessionOf(state.sessionsByBot[botId]?.rows ?? [], state.skipDefaultSession)
+  return latest === undefined ? state : openSession(state, latest.id)
+}
+
+function startSessionCreation(state: WorkspaceState, botId: string, shouldOpen: boolean): WorkspaceState {
+  return {
+    ...state,
+    sessionCreations: {
+      ...state.sessionCreations,
+      [botId]: { status: "pending", navigation: shouldOpen ? state.navigation : undefined },
+    },
+  }
+}
+
 export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction): WorkspaceState {
   switch (action.type) {
     case "viewport":
@@ -217,9 +267,9 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case "region":
       if (state.region === action.region) return state
       return {
-        ...state, region: action.region, catalog: { load: "loading" }, search: "",
+        ...navigate(state), region: action.region, catalog: { load: "loading" }, search: "",
         selectedBotId: undefined, selectedSessionId: undefined, sessionsByBot: {}, conversations: {},
-        phoneScreen: "bots", inspectorOpen: false, creatingSession: undefined, sessionError: undefined,
+        phoneScreen: "bots", inspectorOpen: false, sessionCreations: {},
         newBot: { open: false, busy: false },
       }
     case "credential":
@@ -241,49 +291,47 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { ...state, notificationBusy: action.busy }
     case "search":
       return { ...state, search: action.value }
-    case "selectBot": {
-      // Re-clicking the open bot never resets a manually chosen conversation;
-      // on phone it only returns to the chat level.
-      if (state.selectedBotId === action.botId) return { ...state, phoneScreen: "chat", inspectorOpen: false }
-      const held = state.sessionsByBot[action.botId]
-      return {
-        ...state, selectedBotId: action.botId, selectedSessionId: undefined, phoneScreen: "chat", inspectorOpen: false,
-        sessionsByBot: { ...state.sessionsByBot, [action.botId]: { load: "loading", rows: held?.rows ?? [] } },
-      }
-    }
+    case "selectBot":
+      return chooseBot(state, action.botId)
     case "sessions": {
-      let rows = action.rows
-      // A read that raced a local creation must not drop the open conversation.
       const held = state.sessionsByBot[action.botId]
-      if (held && state.selectedSessionId !== undefined && !rows.some(row => row.id === state.selectedSessionId)) {
-        const open = held.rows.find(row => row.id === state.selectedSessionId)
-        if (open) rows = [...rows, open]
-      }
-      const next = { ...state, sessionsByBot: { ...state.sessionsByBot, [action.botId]: { load: "ready" as LoadState, rows } } }
-      if (state.selectedBotId !== action.botId || state.selectedSessionId !== undefined || rows.length === 0) return next
-      let latest = rows[0]!
-      for (const row of rows) if (row.updatedAt > latest.updatedAt) latest = row
-      return openSession(next, latest.id)
+      const listed = new Set(action.rows.map(row => row.id))
+      // This read may predate a local creation. Retain its receipt for this read
+      // only; a later list can authoritatively add or remove the row.
+      const retained = held?.rows.filter(row => !listed.has(row.id)
+        && (action.createdDuringRead?.has(row.id) || row.id === state.selectedSessionId)) ?? []
+      const rows = [...action.rows, ...retained]
+      return selectDefaultSession({ ...state, sessionsByBot: { ...state.sessionsByBot, [action.botId]: { load: "ready", rows } } }, action.botId)
     }
     case "sessionsError": {
       const held = state.sessionsByBot[action.botId]
-      return { ...state, sessionsByBot: { ...state.sessionsByBot, [action.botId]: { load: held?.rows.length ? "ready" : "error", error: action.message, rows: held?.rows ?? [] } } }
+      return { ...state, sessionsByBot: { ...state.sessionsByBot, [action.botId]: { ...held, load: held?.rows.length ? "ready" : "error", error: action.message, rows: held?.rows ?? [] } } }
     }
     case "selectSession":
-      return openSession(state, action.sessionId)
+      return openSession(navigate(state), action.sessionId)
     case "createSessionStarted":
-      return { ...state, creatingSession: action.botId, sessionError: undefined }
+      return startSessionCreation(state, action.botId, state.selectedBotId === action.botId && state.phoneScreen === "chat")
     case "createSessionError":
-      return { ...state, creatingSession: undefined, sessionError: action.message }
+      if (state.sessionCreations[action.botId]?.status !== "pending") return state
+      return selectDefaultSession({ ...state, sessionCreations: { ...state.sessionCreations, [action.botId]: { status: "failed", message: action.message } } }, action.botId)
     case "newConversation": {
-      const next = { ...state, sessionsByBot: upsertRow(state.sessionsByBot, action.session, true), creatingSession: undefined, sessionError: undefined }
+      const botId = action.session.botId
+      const creation = state.sessionCreations[botId]
+      if (creation?.status !== "pending") return state
+      const next = {
+        ...state,
+        sessionsByBot: upsertRow(state.sessionsByBot, action.session, true),
+        sessionCreations: { ...state.sessionCreations, [botId]: undefined },
+      }
+      if (state.selectedBotId !== botId) return next
+      if (creation.navigation !== state.navigation) return selectDefaultSession({ ...next, skipDefaultSession: action.session.id }, botId)
       return openSession(next, action.session.id)
     }
     case "back":
       if (state.inspectorOpen) return { ...state, inspectorOpen: false }
       if (state.accountOpen) return { ...state, accountOpen: false }
-      if (state.newBot.open) return { ...state, newBot: { open: false, busy: state.newBot.busy } }
-      return { ...state, phoneScreen: "bots" }
+      if (state.newBot.open) return { ...navigate(state), newBot: { ...state.newBot, open: false, error: undefined } }
+      return { ...navigate(state), phoneScreen: "bots" }
     case "inspector":
       return { ...state, inspectorOpen: action.open }
     case "account":
@@ -291,16 +339,23 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case "newBot":
       // Closing never cancels an in-flight create: busy survives so reopening
       // the dialog cannot start a second one.
-      return { ...state, newBot: action.open ? { open: true, busy: state.newBot.busy } : { open: false, busy: state.newBot.busy } }
+      return { ...navigate(state), newBot: { ...state.newBot, open: action.open, error: undefined } }
     case "newBotStarted":
-      return { ...state, newBot: { open: true, busy: true } }
+      return { ...state, newBot: { open: true, busy: true, navigation: state.navigation } }
     case "newBotError":
-      // A late failure never reopens a dialog the user closed or a region switch dismissed.
-      return { ...state, newBot: state.newBot.open ? { open: true, busy: false, error: action.message } : { open: false, busy: false } }
-    case "newBotOk":
-      return { ...state, newBot: { open: false, busy: false } }
+      return {
+        ...state, newBot: {
+          open: state.newBot.open, busy: false,
+          error: state.newBot.open && state.newBot.navigation === state.navigation ? action.message : undefined,
+        },
+      }
+    case "newBotOk": {
+      const next = { ...state, newBot: { open: false, busy: false } }
+      if (!state.newBot.open || state.newBot.navigation !== state.navigation) return state
+      return startSessionCreation(chooseBot(next, action.botId), action.botId, true)
+    }
     case "newBotAborted":
-      return { ...state, newBot: { open: false, busy: false } }
+      return { ...state, newBot: { open: state.newBot.open && state.newBot.navigation !== state.navigation, busy: false } }
     case "history": {
       const projection = applyEvents(initProjection(action.session), action.events)
       return patchEntry(state, action.sessionId, {
@@ -475,11 +530,19 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
     return submission
   }
 
+  const sessionReads = useRef(new Map<string, Set<string>>())
   const loadSessions = useCallback((botId: string) => {
     const generation = generationRef.current
+    const createdDuringRead = new Set<string>()
+    sessionReads.current.set(botId, createdDuringRead)
+    const finishLatest = () => {
+      if (sessionReads.current.get(botId) !== createdDuringRead) return false
+      sessionReads.current.delete(botId)
+      return current(generation)
+    }
     void gateway.sessions({ botId }).then(
-      rows => { if (current(generation)) dispatch({ type: "sessions", botId, rows }) },
-      error => { if (current(generation)) dispatch({ type: "sessionsError", botId, message: messageOf(error) }) },
+      rows => { if (finishLatest()) dispatch({ type: "sessions", botId, rows, createdDuringRead }) },
+      error => { if (finishLatest()) dispatch({ type: "sessionsError", botId, message: messageOf(error) }) },
     )
   }, [gateway, dispatch])
 
@@ -595,59 +658,60 @@ export function useQcaWorkspace(gateway: QcaGateway, initialWidth: number = init
     )
   }, [gateway, dispatch])
 
-  const createSession = useCallback((botId: string) => {
-    if (stateRef.current.creatingSession !== undefined) return
+  const startSession = useCallback((botId: string, firstForNewBot = false) => {
     const generation = generationRef.current
-    dispatch({ type: "createSessionStarted", botId })
-    const submission = submissionFor(`session:${botId}`, "new")
-    void gateway.createSession({ botId, submission }).then(
-      session => { keysRef.current.delete(`session:${botId}`); if (current(generation)) dispatch({ type: "newConversation", session }) },
-      error => { if (current(generation)) dispatch({ type: "createSessionError", message: messageOf(error) }) },
-    )
-  }, [gateway, dispatch])
-
-  // One create at a time, even across a close/reopen of the dialog: the busy
-  // flag in the reducer can be dismissed, this ref cannot.
-  const creatingBotRef = useRef(false)
-  const createBot = useCallback((input: { name: string; purpose: string; identityId: string; environmentId: string }) => {
-    if (creatingBotRef.current || stateRef.current.newBot.busy) return
-    creatingBotRef.current = true
-    const generation = generationRef.current
-    const region = stateRef.current.region
-    dispatch({ type: "newBotStarted" })
-    const submission = submissionFor(`bot:${region}`, `${input.name}\n${input.purpose}\n${input.identityId}\n${input.environmentId}`)
-    // The create may outlive the dialog or the region: once either is gone,
-    // nothing below may reopen the dialog or steer navigation.
-    const live = (): boolean => current(generation) && stateRef.current.region === region
-    let settled = false
+    if (stateRef.current.sessionCreations[botId]?.status === "pending") return
+    const key = JSON.stringify(["session", stateRef.current.region, botId])
+    const submission = submissionFor(key, "new")
+    dispatch(firstForNewBot ? { type: "newBotOk", botId } : { type: "createSessionStarted", botId })
     void (async () => {
       try {
-        const bot = await gateway.createBot({ region, ...input, submission })
-        keysRef.current.delete(`bot:${region}`)
-        if (!live()) return
-        // Open the first conversation only after the created Bot reads back.
-        const view = await gateway.catalog({ region })
-        if (!live()) return
-        dispatch({ type: "catalog", view })
-        if (!view.bots.some((held: QcaBot) => held.id === bot.id)) throw new Error("Qoder created the bot but has not listed it yet. Close this and refresh Bots.")
-        if (!stateRef.current.newBot.open) return
-        settled = true
-        dispatch({ type: "newBotOk" })
-        dispatch({ type: "selectBot", botId: bot.id })
-        // The selection effect loads the Bot's sessions; the created row is
-        // upserted by newConversation, so no second read can race it away.
-        const session = await gateway.createSession({ botId: bot.id, submission: newSubmission() })
-        if (!live() || stateRef.current.selectedBotId !== bot.id) return
+        const session = await gateway.createSession({ botId, submission })
+        if (!current(generation)) return
+        if (session.botId !== botId) throw new Error("Qoder returned a conversation for a different bot.")
+        keysRef.current.delete(key)
+        sessionReads.current.get(botId)?.add(session.id)
         dispatch({ type: "newConversation", session })
       } catch (error) {
-        settled = true
-        if (current(generation)) dispatch({ type: "newBotError", message: messageOf(error) })
-      } finally {
-        creatingBotRef.current = false
-        if (!settled) dispatch({ type: "newBotAborted" })
+        if (current(generation)) dispatch({ type: "createSessionError", botId, message: messageOf(error) })
       }
     })()
   }, [gateway, dispatch])
+
+  const createSession = useCallback((botId: string) => {
+    if (stateRef.current.selectedBotId === botId) startSession(botId)
+  }, [startSession])
+
+  const createBot = useCallback((input: { name: string; purpose: string; identityId: string; environmentId: string }) => {
+    const { region, newBot } = stateRef.current
+    if (!newBot.open || newBot.busy) return
+    const generation = generationRef.current
+    dispatch({ type: "newBotStarted" })
+    const key = `bot:${region}`
+    const submission = submissionFor(key, JSON.stringify(input))
+    void (async () => {
+      try {
+        const bot = await gateway.createBot({ region, ...input, submission })
+        if (!current(generation)) return
+        // Only open the new Bot after Qoder lists it.
+        const view = await gateway.catalog({ region })
+        if (!current(generation)) return
+        dispatch({ type: "catalog", view })
+        if (view.region !== region || !view.bots.some(held => held.id === bot.id)) {
+          throw new Error("Qoder created the bot but has not listed it yet. Refresh Bots and try again.")
+        }
+        keysRef.current.delete(key)
+        const latest = stateRef.current
+        if (!latest.newBot.open || latest.newBot.navigation !== latest.navigation) {
+          dispatch({ type: "newBotAborted" })
+          return
+        }
+        startSession(bot.id, true)
+      } catch (error) {
+        if (current(generation)) dispatch({ type: "newBotError", message: messageOf(error) })
+      }
+    })()
+  }, [gateway, dispatch, startSession])
 
   const connect = useCallback((region: QcaRegion) => {
     dispatch({ type: "credentialBusy", region, busy: true })
