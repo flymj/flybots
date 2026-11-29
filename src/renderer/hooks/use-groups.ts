@@ -1,13 +1,15 @@
 // The effects of group chat: reading the group lists (on start, on a hint, on focus, as a slow safety net), the live subscription of the
 // selected group, the read marker while it is looked at, and the calls the group view and the dialogs make. The state is in
 // state/groups.ts; which window may call what, and what is checked, is decided in the main process.
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import type { GroupFilesPatch, StagedView } from "../../shared/attachments.ts"
 import { GROUP_LIMITS, type GroupDetailView, type GroupRoutingView, type GroupStreamView } from "../../shared/groups.ts"
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import { engineReady, type AppStatus, type IpcError } from "../../shared/model.ts"
 import { agentPollMs } from "../state/account-refresh.ts"
 import { selectedGroupBot, type AppAction, type AppState } from "../state/app-state.ts"
+import { GroupDeletions } from "../state/group-deletions.ts"
+import { managementProblem } from "../state/group-members.ts"
 import { groupKey, groupReadsForHint, timelineHasEarlier } from "../state/groups.ts"
 
 const READ_DEBOUNCE_MS = 400
@@ -222,17 +224,18 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   /** Confirms or rejects an Agent's pin proposal; removes a pin. The answer is the group as it is now. */
   const decidePin = useCallback((pinId: string, decision: "confirm" | "reject") => change((b, g) => window.flybots.decideGroupPin(b, g, pinId, decision)), [change])
   const removePin = useCallback((pinId: string) => change((b, g) => window.flybots.removeGroupPin(b, g, pinId)), [change])
-  const deleteGroup = useCallback(async (): Promise<IpcError | null> => {
+  const [deletions] = useState(() => new GroupDeletions())
+  const deletion = useSyncExternalStore(deletions.subscribe, () => deletions.get(groupId))
+  const deleteGroup = useCallback(async (gid: string): Promise<void> => {
     const s = latest.current
     const bid = selectedGroupBot(s)
-    if (bid === null || s.groups.selected === null) return null
-    const gid = s.groups.selected
-    const result = await window.flybots.deleteGroup(bid, gid)
-    if (!result.ok) return result.error
+    if (bid === null || s.groups.selected !== gid) return
+    const detail = s.groups.details[groupKey(bid, gid)]
+    if (detail === undefined || managementProblem(detail) !== null) return
+    if (!await deletions.run(gid, () => window.flybots.deleteGroup(bid, gid))) return
     send({ type: "groups", action: { type: "forget", botId: bid, groupId: gid } })
     void readListRef.current()
-    return null
-  }, [send])
+  }, [deletions, send])
   /** Takes back a post that waits for the home. */
   const withdraw = useCallback(async (eventId: string): Promise<void> => {
     const s = latest.current
@@ -258,7 +261,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const moveGroup = useCallback((to: string) => place((gid) => window.flybots.moveGroup(gid, to))(), [place])
   const takeOverGroup = useCallback((to: string) => place((gid) => window.flybots.takeOverGroup(gid, to))(), [place])
 
-  return { onHint, readList, setFiles, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup, decidePin, removePin }
+  return { onHint, readList, setFiles, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup, deletion, decidePin, removePin }
 }
 
 export type GroupsApi = ReturnType<typeof useGroups>

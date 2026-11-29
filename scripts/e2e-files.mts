@@ -12,8 +12,10 @@ import { deflateSync } from "node:zlib"
 import { join, resolve } from "node:path"
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core"
 
+import { openLocalAgents } from "./e2e-local.mts"
+
 const root = resolve(import.meta.dirname, "..")
-if (process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
+if (process.platform === "linux" && process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
   const result = spawnSync("xvfb-run", ["-a", process.execPath, ...process.argv.slice(1)], { stdio: "inherit", env: { ...process.env, FLYBOTS_E2E_XVFB: "1" } })
   if (result.error !== undefined) { console.error("no display and xvfb-run is not available; set DISPLAY"); process.exit(2) }
   process.exit(result.status ?? 1)
@@ -68,10 +70,7 @@ async function main(): Promise<void> {
     env: { ...process.env, FLYBOTS_USER_DATA: userData, FLYBOTS_E2E: "1", HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: "", FLYBOTS_VOXLOOM_BIN: wrapper, FLYBOTS_VOXLOOM_DATA_DIR: join(dir, "data") } as Record<string, string>,
   })
   try {
-    await app.firstWindow({ timeout: 30_000 })
-    let page: Page | undefined
-    await until("the chat window", () => { page = app.windows().find((w) => w.url().endsWith("index.html")); return page !== undefined })
-    const win = page!
+    const win = await openLocalAgents(app)
     const size = async (width: number, height: number): Promise<void> => { await app.evaluate(({ BrowserWindow }, [w, h]) => { const [window] = BrowserWindow.getAllWindows().filter((x) => x.webContents.getURL().endsWith("index.html")); window!.setContentSize(w!, h!) }, [width, height]) }
     await size(1100, 760)
 

@@ -217,6 +217,16 @@ describe("the groups slice and the one selection", () => {
     expect(state.groups.list.rows.map((row) => row.groupId)).toEqual(["G0000000000000000000000002"])
   })
 
+  test("forgetting a deleted group preserves the room now selected", () => {
+    const other = "G0000000000000000000000002"
+    const state = run(base,
+      { type: "select_group", botId: "voxloom", groupId: G },
+      { type: "select_group", botId: "voxloom", groupId: other },
+      { type: "groups", action: { type: "forget", botId: "voxloom", groupId: G } })
+    expect(state.groups.selected).toBe(other)
+    expect(state.groups.list.rows.map((row) => row.groupId)).toEqual([other])
+  })
+
   test("which reads a hint asks for", () => {
     expect(groupReadsForHint({ botId: "voxloom", kind: "groups", groupId: G })).toEqual({ list: true, groupId: G })
     expect(groupReadsForHint({ botId: "voxloom", kind: "groups" })).toEqual({ list: true })

@@ -40,7 +40,7 @@ interface Props {
   bots?: readonly BotView[]
   /** The bot the group was last read through (a hint: the main process routes by group id; waiting turns are decided through the engine that runs the Agent). */
   botId?: string | null
-  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin" | "setFiles">>
+  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "deletion" | "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin" | "setFiles">>
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
@@ -139,7 +139,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
           memory={{ state: groupMemory.state, setPolicy: (policy) => groupMemory.change({ policy }), setAgent: (agent, patch) => groupMemory.change({ agent, ...patch }), forget: groupMemory.forget }}
           people={{ supported: peopleSupported, onInvite: () => setShowInvite(true), onLeft: () => undefined }}
           {...(api.setFiles === undefined ? {} : { onFiles: async (patch) => (await api.setFiles!(patch))?.message ?? null })}
-          onDelete={async () => { const error = await api.deleteGroup(); if (error === null) setShowMembers(false); return error?.message ?? null }} />
+          deletion={api.deletion} onDelete={() => { void api.deleteGroup(detail.groupId) }} />
       )}
       {place !== undefined && place.away && (
         <p className="note warn group-home-banner" role="status">

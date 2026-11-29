@@ -16,11 +16,12 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core"
+import { openLocalAgents } from "./e2e-local.mts"
 import { startFakeA2a } from "./e2e-fake-a2a.mts"
 import { bridgeProblems, describeBridge } from "./e2e-bridge.mts"
 
 const root = resolve(import.meta.dirname, "..")
-if (process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
+if (process.platform === "linux" && process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
   const result = spawnSync("xvfb-run", ["-a", process.execPath, ...process.argv.slice(1)], { stdio: "inherit", env: { ...process.env, FLYBOTS_E2E_XVFB: "1" } })
   if (result.error !== undefined) { console.error("no display and xvfb-run is not available; set DISPLAY"); process.exit(2) }
   process.exit(result.status ?? 1)
@@ -41,9 +42,13 @@ async function launch(env: Record<string, string>): Promise<{ app: ElectronAppli
     args: [root, "--no-sandbox"],
     env: { ...process.env, ...env, FLYBOTS_USER_DATA: join(dir, "ud"), FLYBOTS_E2E: "1", HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: "" } as Record<string, string>,
   })
-  await app.firstWindow({ timeout: 30_000 })
-  const page = await pageWith(app, "index.html")
-  return { app, page, userData: join(dir, "ud") }
+  try {
+    const page = await openLocalAgents(app)
+    return { app, page, userData: join(dir, "ud") }
+  } catch (error) {
+    await app.close()
+    throw error
+  }
 }
 
 /** The window whose page URL ends with `file` (the chat window is index.html, quick ask is quick.html). Hidden windows count. */
@@ -110,6 +115,50 @@ async function caseNotInstalled(): Promise<void> {
   } finally { await app.close() }
 }
 
+async function checkGroupDeleteConfirmation(page: Page): Promise<void> {
+  const names = ["Delete confirmation A", "Delete confirmation B"] as const
+  await page.evaluate(async (names) => {
+    const flybots = (window as unknown as { flybots: import("../src/shared/ipc.ts").FlybotsApi }).flybots
+    const agents = await flybots.agents("voxloom")
+    if (!agents.ok) throw new Error(agents.error.message)
+    const assistant = agents.value.find((agent) => agent.name === "Assistant")
+    if (assistant === undefined) throw new Error("Assistant is missing from the group fixture.")
+    const { ownerAccountId, agentId } = assistant
+    for (const name of names) {
+      const made = await flybots.createGroup("voxloom", { name, agents: [{ ownerAccountId, agentId }] })
+      if (!made.ok) throw new Error(made.error.message)
+    }
+    window.dispatchEvent(new Event("focus"))
+  }, names)
+  const groupA = page.locator(".group-row").filter({ hasText: names[0] })
+  const groupB = page.locator(".group-row").filter({ hasText: names[1] })
+  const members = page.getByRole("complementary", { name: "Members" })
+  const confirmation = page.getByRole("alertdialog", { name: "Delete group" })
+  const openMembers = () => page.locator(".group-members-toggle").click({ timeout: 15_000 })
+  const armDelete = () => members.getByRole("button", { name: "Delete group…", exact: true }).click({ timeout: 15_000 })
+
+  // Load B's detail first so the switch tests two fully loaded rooms.
+  await groupB.click({ timeout: 20_000 })
+  await openMembers()
+  await members.getByRole("button", { name: "Close members" }).click()
+  await groupA.click({ timeout: 20_000 })
+  await openMembers()
+  await armDelete()
+  check((await confirmation.innerText()).includes(names[0]), "the delete confirmation names the room where it was opened")
+  await groupB.click({ timeout: 15_000 })
+  await page.locator(".group-header .title").filter({ hasText: names[1] }).waitFor({ timeout: 15_000 })
+  check((await confirmation.count()) === 0, "switching rooms discards the previous room's delete confirmation")
+  await openMembers()
+  check(await members.locator(".group-rename input").inputValue() === names[1], "the other room opens its own members settings")
+  check((await confirmation.count()) === 0, "deleting the other room requires a fresh confirmation")
+  await groupA.click({ timeout: 15_000 })
+  await openMembers()
+  await armDelete()
+  await confirmation.getByRole("button", { name: "Delete group", exact: true }).click({ timeout: 15_000 })
+  await groupA.waitFor({ state: "detached", timeout: 15_000 })
+  check(await groupB.isVisible(), "confirming deletion in the original room removes that room only")
+}
+
 async function caseReal(): Promise<void> {
   const dir = tmp()
   const wrapper = join(dir, "voxloom")
@@ -144,6 +193,8 @@ async function caseReal(): Promise<void> {
     check((await page.locator("footer .command").innerText()).includes("provisions add-provider"), "no model: the status line shows the add-provider fix")
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 30_000 })
     check(true, "the default Agent is listed")
+    await checkGroupDeleteConfirmation(page)
+    await page.click(".agents button.agent:has-text('Assistant')")
     // The status line is about the engine only (the selected Agent is the conversation's header, not a trailing "· Agent: ..."), and nothing is waiting for the reader yet.
     const statusLine = await page.locator("footer.status").innerText()
     check(!statusLine.includes("· Agent:") && !/Agent: /u.test(statusLine), `the status line names the engine, not a trailing "· Agent: …" (${statusLine.replace(/\s+/gu, " ").slice(0, 120)})`)

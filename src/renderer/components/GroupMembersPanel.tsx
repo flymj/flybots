@@ -1,3 +1,4 @@
+import type { GroupDeletion } from "../state/group-deletions.ts"
 import { useState } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
@@ -36,7 +37,8 @@ interface Props {
   onWaitSeconds(seconds: number): Promise<string | null>
   onAdd(agent: AgentTarget): Promise<string | null>
   onRemove(agent: AgentTarget): Promise<string | null>
-  onDelete(): Promise<string | null>
+  deletion?: GroupDeletion | undefined
+  onDelete(): void
   /** The Memory section (group memory): absent where the caller has none. */
   memory?: MemoryActions
   /** The Files section (phase G4): an admin changes the limits; absent where the caller has none. */
@@ -52,10 +54,12 @@ export function PresenceDot({ state }: { state: GroupPresenceState }) {
   return <span className={`presence presence-${state}`} role="img" aria-label={GROUP_PRESENCE_WORDS[state]} title={GROUP_PRESENCE_WORDS[state]}>●</span>
 }
 
-export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, memory, onFiles, people, onClose }: Props) {
+export function GroupMembersPanel({ detail, agents, qca = null, local = true, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, deletion, memory, onFiles, people, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [changing, setBusy] = useState(false)
+  const deleting = deletion?.status === "pending"
+  const busy = changing || deleting
   const [confirming, setConfirming] = useState(false)
   const nameOf = agentNamer(detail)
   const members = detail.members
@@ -193,11 +197,12 @@ export function GroupMembersPanel({ detail, agents, qca = null, local = true, ma
       {onFiles !== undefined && <GroupFilesSection detail={detail} admin={detail.members.some((member) => member.kind === "you" && member.role === "admin")} blocked={blocked} onChange={onFiles} />}
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       <div className="group-delete">
-        {!confirming ? <button className="danger-quiet" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>Delete group…</button> : (
+        {deletion?.status === "failed" && <p className="note warn" role="alert">Could not delete this group. {engineWords(deletion.reason)} Try deleting it again when the group is available.</p>}
+        {deleting ? <p className="muted" role="status">Deleting this group…</p> : !confirming ? <button className="danger-quiet" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>Delete group…</button> : (
           <div role="alertdialog" aria-label="Delete group" className="note warn">
             <p>{deleteWarning(detail.name)}</p>
             <div className="choices">
-              <button className="danger" disabled={busy} onClick={() => void run(onDelete)}>Delete group</button>
+              <button className="danger" disabled={busy || blocked !== null} onClick={onDelete}>Delete group</button>
               <button disabled={busy} onClick={() => setConfirming(false)}>Keep it</button>
             </div>
           </div>

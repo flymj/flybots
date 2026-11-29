@@ -243,6 +243,20 @@ describe("members panel", () => {
     expect(html).not.toContain("Keep it")
   })
 
+  test("reopening Members shows a pending deletion or lets the user retry its refusal", () => {
+    const panel = (deletion: Parameters<typeof GroupMembersPanel>[0]["deletion"]) => renderToStaticMarkup(createElement(GroupMembersPanel, {
+      detail: detail(), agents: [], iconOf, deletion, onRename: async () => null, onRouting: async () => null,
+      onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: noop, onClose: noop,
+    }))
+    const pending = panel({ status: "pending" })
+    expect(pending).toContain('role="status">Deleting this group…')
+    expect(pending).not.toContain("Delete group…")
+    const failed = panel({ status: "failed", reason: "The home is away." })
+    expect(failed).toContain('role="alert">Could not delete this group. The home is away.')
+    expect(failed).toContain("Delete group…")
+    expect(failed).not.toContain("alertdialog")
+  })
+
   test("at the engine's member limit it says so instead of offering Add", () => {
     const html = draw(detail({ memberCount: 32 }))
     expect(html).toContain("the most members VoxLoom allows")
