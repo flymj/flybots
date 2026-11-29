@@ -64,5 +64,5 @@ export function machinesNote(input: MachineNoteInput): string | null {
 - 你住在：${here}。
 - 其他机器：${list}。
 ${tools}
-- 其他机器上主人自己的 Agent 已在你的协作名单里（agent_call 的 list / find），名字后面带「@机器名」（主人的电脑是「@desktop」）。需要它们做事就用 agent_call 委托，不要自己远程登录去做。`
+- 其他机器上主人自己的 Agent 同步后可用 agent_call.list / find 查找，名字后面带「@机器名」（主人的电脑是「@desktop」）。需要对端的 MCP 时，用 describe 查看名片，再用 agent_call.call 把具体任务交给挂载该服务的 Agent，由它在自己的机器执行并返回结果。找不到对方时请主人检查 Network 中的 SSH 协作状态。`
 }

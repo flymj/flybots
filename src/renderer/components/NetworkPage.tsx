@@ -300,7 +300,7 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
         <label>Server<input type="text" value={serverHost} placeholder="devbox or me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setServerHost(event.target.value)} /></label>
         {serverMessage !== null && <p className={`note ${serverMessage.tone === "warn" ? "warn" : ""}`} role={serverMessage.tone === "warn" ? "alert" : "status"}>{serverMessage.text}</p>}
         <div className="choices"><button type="submit" className="primary" disabled={busy || serverHost.trim() === ""}>Add server…</button></div>
-        <p className="muted">You confirm the server in a system dialog. Each server keeps its own Agents and its own models.</p>
+        <p className="muted">After confirmation, Flybots syncs Agent Cards in both directions over SSH. Ask an Agent to delegate a task to its peer to use MCP services on the other machine.</p>
       </form>
 
       {remoteServers.length > 0 && <PeerConnections bots={bots} />}

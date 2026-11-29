@@ -239,7 +239,11 @@ export class ServersService {
       this.#deps.onChange()
     }).catch(() => {
       if (entry.collaborationProblem !== undefined) return
-      entry.collaborationProblem = "Agent Cards could not sync. Use matching VoxLoom versions and reconnect the server."
+      entry.collaborationProblem = this.#deps.collaboration?.local.view.state === "attached"
+        ? "Flybots is attached to another local engine. Start the Flybots-managed engine to connect its Agents over SSH."
+        : !this.#deps.sidecar.env.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN
+          ? "The local SSH collaboration identity is missing. Check OpenSSL and restart Flybots."
+          : "Some Agent Cards could not sync. Check both engines’ sign-in and VoxLoom versions, then reconnect the server."
       this.#deps.collaboration?.onError?.(entry.record.name)
       this.#deps.onChange()
     }).finally(() => this.#syncs.delete(entry))
@@ -250,8 +254,10 @@ export class ServersService {
     const { collaboration, registry, store, sidecar } = this.#deps
     const localOrigin = sidecar.env.VOXLOOM_PERSONAL_SSH_A2A_ORIGIN
     const remotePort = entry.record.collaborationPort
-    if (collaboration === undefined || localOrigin === undefined || remotePort === undefined ||
-        collaboration.local.view.state !== "running" || entry.sidecar.view.state !== "running" || !entry.sidecar.collaborationReady) return
+    if (collaboration === undefined || remotePort === undefined || entry.sidecar.view.state !== "running") return
+    if (localOrigin === undefined) throw new Error("Missing local SSH collaboration identity.")
+    if (collaboration.local.view.state === "attached") throw new Error("Attached engine has no Flybots-managed SSH listener.")
+    if (collaboration.local.view.state !== "running" || !entry.sidecar.collaborationReady) return
     const remoteOrigin = `https://127.0.0.1:${remotePort}`
     const sync = (sourceId: string, targetId: string, origin: string, sourceKeys: KeyHolder, targetKeys: KeyHolder, machine: string) =>
       registry.call(sourceId, source => registry.call(targetId, async target => {
@@ -271,7 +277,7 @@ export class ServersService {
             entry.cardsRevision++
             this.#deps.onChange()
           },
-          importCard: (name, invite) => collaboration.transfer.importSshCard(targetId, name, invite),
+          importCard: (name, invite, receipt) => collaboration.transfer.importSshCard(targetId, name, invite, receipt),
           removeCard: async ref => { await collaboration.transfer.removeA2aAgent(targetId, ref) },
         })
       }))

@@ -1,4 +1,6 @@
 import type { AgentBackend, AgentInfo, A2aInvite } from "../../vendor/voxloom-agent-client/src/types.ts"
+import { createHash, randomUUID } from "node:crypto"
+import { MCP_SERVER_ID } from "../shared/ipc.ts"
 import { A2A_PIN } from "./a2a-connection.ts"
 
 export interface SshAgentCard {
@@ -6,6 +8,7 @@ export interface SshAgentCard {
   tokenId: string
   expiresAt: number
   origin: string
+  profileDigest?: string
   revision: number
   /** The name the replica was imported under (the Agent's name and its machine); absent on cards from before names carried the machine. */
   name?: string
@@ -55,40 +58,52 @@ export async function syncSshAgentCards(input: {
   sourceOwner?: string
   targetOwner?: string
   save(ref: string, card: SshAgentCard | undefined): void
-  importCard(name: string, invite: A2aInvite): Promise<string>
+  importCard(name: string, invite: A2aInvite, receipt?: SshPeerReceipt): Promise<string>
   removeCard(ref: string): Promise<void>
   /** The machine the source Agents live on, as the user named it: it becomes part of each replica's name. */
   machine?: string
   clear?: boolean
 }): Promise<void> {
   const { source, target, origin, cards, save, importCard, removeCard } = input
-  if (source.createA2aInvite === undefined) throw new Error("Upgrade both VoxLoom engines to enable SSH Agent collaboration.")
+  const createInvite = source.createA2aInvite?.bind(source)
+  if (createInvite === undefined) throw new Error("Upgrade both VoxLoom engines to enable SSH Agent collaboration.")
   const [sourceRows, targetRows] = await Promise.all([input.clear ? [] : source.agents(), target.agents()])
   const eligible = sourceRows.filter(row => row.kind === "local" && row.enabled && (input.sourceOwner === undefined ? row.access === "owner" : row.ownerAccountId === input.sourceOwner))
   const targetRefs = new Set(targetRows.filter(row => row.kind === "a2a" && (input.targetOwner === undefined ? row.access === "owner" : row.ownerAccountId === input.targetOwner)).map(row => row.ref))
-  for (const [ref, card] of Object.entries(cards)) {
-    if (eligible.some(row => row.ref === ref)) continue
+  const failures: unknown[] = []
+  async function retire(ref: string, card: SshAgentCard) {
     if (targetRefs.has(card.ref)) await removeCard(card.ref)
     await source.revokeA2aInvite?.(card.tokenId)
     save(ref, undefined)
   }
-  for (const row of eligible) {
+  for (const [ref, card] of Object.entries(cards)) {
+    if (eligible.some(row => row.ref === ref)) continue
+    try { await retire(ref, card) } catch (error) { failures.push(error) }
+  }
+  const publish = async (row: AgentInfo) => {
     const previous = cards[row.ref]
     const exists = previous !== undefined && targetRefs.has(previous.ref)
     const name = replicaName(row.name, input.machine)
-    if (exists && previous.origin === origin && previous.revision === row.revision && previous.name === name && previous.expiresAt > Date.now() + 3_600_000) continue
-    const invite = await source.createA2aInvite({ ownerAccountId: row.ownerAccountId, agentId: row.agentId }, row.revision, { ssh: true })
+    const services = (row.mcpServers ?? []).filter(id => MCP_SERVER_ID.test(id))
+    const description = [services.length ? `MCP: ${services.join(", ")}.` : "", row.publicProfile?.description].filter(Boolean).join(" ")
+    const profileDigest = createHash("sha256").update(description).digest("hex")
+    if (previous?.profileDigest === profileDigest && exists && previous.origin === origin && previous.revision === row.revision && previous.name === name && previous.expiresAt > Date.now() + 3_600_000) return
+    const invite = await createInvite({ ownerAccountId: row.ownerAccountId, agentId: row.agentId }, row.revision, { ssh: true })
     let ref: string
     try {
       const expected = `${origin}/a2a/agents/${encodeURIComponent(row.agentId)}`
       if (invite.address !== expected || !A2A_PIN.test(invite.certPin ?? "") || !invite.tokenId) throw new Error("VoxLoom returned an unexpected SSH Agent Card address or identity.")
-      ref = await importCard(name, invite)
+      ref = await importCard(name, invite, input.targetOwner === undefined ? undefined : { owner: input.targetOwner, port: Number(new URL(origin).port), marker: randomUUID(), description })
     } catch (error) {
       if (invite.tokenId) await source.revokeA2aInvite?.(invite.tokenId).catch(() => undefined)
       throw error
     }
-    save(row.ref, { ref, tokenId: invite.tokenId!, expiresAt: invite.expiresAt, origin, revision: row.revision, name })
+    save(row.ref, { ref, tokenId: invite.tokenId!, expiresAt: invite.expiresAt, origin, revision: row.revision, name, profileDigest })
     if (exists && previous.ref !== ref) await removeCard(previous.ref)
     if (previous !== undefined) await source.revokeA2aInvite?.(previous.tokenId)
   }
+  for (const row of eligible) {
+    try { await publish(row) } catch (error) { failures.push(error) }
+  }
+  if (failures.length) throw new AggregateError(failures, "Some SSH Agent Cards could not sync.")
 }

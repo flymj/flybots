@@ -50,3 +50,39 @@ test("each directory imports its peer's enabled owned Agents once and removes st
   await sync(local, remote)
   expect(remote.rows.some(row => row.kind === "a2a")).toBe(false)
 })
+
+test("one failed invite does not block MCP discovery or repeat successful imports on retry", async () => {
+  const origin = "https://127.0.0.1:47824"
+  const base = { kind: "local", enabled: true, ownerAccountId: "dev", revision: 1 } as AgentInfo
+  const builder = { ...base, agentId: "builder", ref: "dev/builder", name: "Builder", mcpServers: ["knowloom"] }
+  const blocked = { ...base, agentId: "offline", ref: "dev/offline", name: "Offline" }
+  const cards: Record<string, SshAgentCard> = {}
+  const targetRows: AgentInfo[] = []
+  const descriptions: string[] = []
+  const sync = () => syncSshAgentCards({
+    origin, cards, sourceOwner: "dev", targetOwner: "desktop", machine: "devbox",
+    source: {
+      agents: async () => [blocked, builder],
+      createA2aInvite: async ({ agentId }) => {
+        if (agentId === "offline") throw new Error("invite unavailable")
+        return { address: origin + "/a2a/agents/" + agentId, key: "k", tokenId: "invite", expiresAt: Date.now() + 86_400_000, certPin: "a".repeat(64) }
+      },
+    },
+    target: { agents: async () => targetRows },
+    importCard: async (name, _invite, receipt) => {
+      descriptions.push(receipt!.description!)
+      const ref = "desktop/card" + descriptions.length
+      targetRows.push({ ...base, name, ref, ownerAccountId: "desktop", kind: "a2a" })
+      return ref
+    },
+    removeCard: async ref => { targetRows.splice(targetRows.findIndex(row => row.ref === ref), 1) },
+    save: (ref, card) => { if (card) cards[ref] = card; else delete cards[ref] },
+  })
+  await expect(sync()).rejects.toThrow()
+  await expect(sync()).rejects.toThrow()
+  expect(descriptions).toEqual(["MCP: knowloom."])
+  builder.mcpServers = ["docs"]
+  await expect(sync()).rejects.toThrow()
+  expect(descriptions).toEqual(["MCP: knowloom.", "MCP: docs."])
+  expect(targetRows.map(row => row.name)).toEqual(["Builder @devbox"])
+})

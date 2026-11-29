@@ -262,7 +262,7 @@ export function parseSettings(text: string | null): Settings {
     for (const [key, card] of Object.entries(record.sshAgentCards)) {
       if (isRecord(card) && typeof card.ref === "string" && typeof card.origin === "string" && typeof card.tokenId === "string" &&
           typeof card.expiresAt === "number" && typeof card.revision === "number") {
-        sshAgentCards[key] = { ref: card.ref, origin: card.origin, tokenId: card.tokenId, expiresAt: card.expiresAt, revision: card.revision, ...(typeof card.name === "string" && card.name.length <= 120 ? { name: card.name } : {}) }
+        sshAgentCards[key] = { ref: card.ref, origin: card.origin, tokenId: card.tokenId, expiresAt: card.expiresAt, revision: card.revision, ...(typeof card.profileDigest === "string" && /^[a-f0-9]{64}$/u.test(card.profileDigest) ? { profileDigest: card.profileDigest } : {}), ...(typeof card.name === "string" && card.name.length <= 120 ? { name: card.name } : {}) }
       }
     }
   }
