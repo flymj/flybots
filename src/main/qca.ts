@@ -163,7 +163,12 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     body.set("type", "custom")
     for (const file of files) body.append("files", new Blob([new Uint8Array(file.bytes)]), file.path)
     const query = new URLSearchParams({ identity_id: target.identityId })
-    const receipt = await settingsRequest("/skills?" + query, { body, submission })
+    const receipt = await settingsRequest("/skills?" + query, { body, submission }).catch(error => {
+      if (error instanceof AgentApiError && error.status === 403) {
+        throw new AgentApiError("not_granted", "Qoder denied uploads to this Identity. Ask the Identity administrator to import the Skill and configure its mapping.", 403)
+      }
+      throw error
+    })
     if (receipt.identity_id !== target.identityId || receipt.source !== "custom"
       || typeof receipt.id !== "string" || !QCA_SETTINGS_SKILL_ID.test(receipt.id)
       || typeof receipt.latest_version !== "string" || !QCA_SETTINGS_SKILL_VERSION.test(receipt.latest_version)) {

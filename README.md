@@ -61,7 +61,7 @@ attach to a VoxLoom that already runs on the data directory.
 - **Vivarium marketplace.** In desktop *Agent settings → Skills*, search by skill name, package, or task. Results show the
   marketplace version, the selected target’s installed version, and whether the skill is enabled for the Agent. Use
   *Refresh marketplace* to look for new versions. VoxLoom installs a package on the selected engine and binds its skills to
-  the selected Agent. Updating keeps existing Agent bindings. QCA supports opt-in standalone import and can enable a mapped native version for the selected Bot. See [marketplace configuration](docs/vivarium-marketplace.md).
+  the selected Agent. Updating keeps existing Agent bindings. QCA supports eligible standalone imports and can enable a mapped native version for the selected Bot. See [marketplace configuration](docs/vivarium-marketplace.md).
 - **Agents as files.** An Agent you own can be exported as one `.vxagent` file and imported on another machine (see
   *Move an Agent between machines*). VoxLoom bots only.
 - **Launch at login**, off by default, a switch in Settings (see *Launch at login*). **About** (tray menu) shows the app,

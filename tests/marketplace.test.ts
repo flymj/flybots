@@ -146,7 +146,7 @@ test("two remote VoxLoom targets keep separate installations, with refreshed rev
 test("standalone QCA import stages exact files, saves the scoped mapping, and retries only a failed binding", async () => {
   const { source, cache, publish, revision } = fixture()
   const native = { id: "skill_uploaded", version: "6" }
-  const env = { FLYBOTS_VIVARIUM_SOURCE: source, FLYBOTS_VIVARIUM_QCA_IMPORT: "1" }
+  const env = { FLYBOTS_VIVARIUM_SOURCE: source }
   let imports = 0
   let binding = false
   const qca = {
@@ -182,7 +182,9 @@ test("standalone QCA import stages exact files, saves the scoped mapping, and re
   expect((await lookup(qcaB)).entries[0]?.installed).toBe(false)
   expect(imports).toBe(1)
 
-  const reopened = new VivariumMarketplace(cache, { FLYBOTS_VIVARIUM_SOURCE: source }, registry, qca)
+  const reopened = new VivariumMarketplace(cache, { ...env, FLYBOTS_VIVARIUM_QCA_IMPORT: "0" }, registry, qca)
+  expect((await reopened.search({ target: qcaB, query: "PPT" })).entries[0]?.action).toBeUndefined()
+  await expect(reopened.apply({ ...request, target: qcaB, importIntoQca: true })).rejects.toMatchObject({ code: "unsupported" })
   expect((await reopened.search({ target: qcaA, query: "PPT" })).entries[0]?.installedVersion).toBe(native.version)
   binding = true
   await expect(reopened.apply(request)).resolves.toMatchObject({ message: expect.stringContaining("confirmed") })

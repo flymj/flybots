@@ -14,9 +14,9 @@ exposes the same revision. The VoxLoom version must advertise the `marketplaceSk
 
 ## Qoder Cloud Agents
 
-Set `FLYBOTS_VIVARIUM_QCA_IMPORT=1` before starting the desktop app to enable standalone-skill imports.
 **Import to Qoder and enable** appears when the selected Bot is active and its Qoder credential can list skills for the Bot’s
 Identity. The upload uses the same credential and exact Identity. Qoder enforces upload permission on the request.
+Set `FLYBOTS_VIVARIUM_QCA_IMPORT=0` before starting Flybots to hide and disable imports for managed deployments.
 Flybots imports the initial release as a custom Skill in that Identity’s library and selects the exact native
 version for this Bot. Other Bots keep their existing bindings.
 

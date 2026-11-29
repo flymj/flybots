@@ -63,7 +63,7 @@ export class VivariumMarketplace {
   constructor(readonly cacheDir: string, env: Readonly<Record<string, string | undefined>>, readonly registry: BackendRegistry, readonly qca: Settings) {
     this.#source = env.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE
     this.#mappings = qcaMarketplaceMappings(env.FLYBOTS_VIVARIUM_QCA_MAPPINGS)
-    this.#allowQcaImport = env.FLYBOTS_VIVARIUM_QCA_IMPORT === "1" && qca.createMarketplaceSkill !== undefined
+    this.#allowQcaImport = env.FLYBOTS_VIVARIUM_QCA_IMPORT !== "0" && qca.createMarketplaceSkill !== undefined
   }
 
   async #load(refresh = false): Promise<Snapshot> {

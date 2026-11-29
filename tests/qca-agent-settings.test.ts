@@ -31,7 +31,7 @@ function merge(current: Record<string, unknown>, patch: Record<string, unknown>)
   return next
 }
 
-function setup(options: { stored?: Record<string, unknown>; status?: number; absent?: boolean; timeout?: boolean; ignoreWrite?: boolean; denyIdentitySkills?: boolean } = {}) {
+function setup(options: { stored?: Record<string, unknown>; status?: number; absent?: boolean; timeout?: boolean; ignoreWrite?: boolean; denyIdentitySkills?: boolean; denyUpload?: boolean } = {}) {
   const requests: Array<{ url: URL; init: RequestInit | undefined; body: unknown }> = []
   let stored = options.stored ?? raw
   let imported = false
@@ -74,6 +74,7 @@ function setup(options: { stored?: Record<string, unknown>; status?: number; abs
       const wire = new Request(url.href, init)
       expect(wire.headers.get("content-type")).toMatch(/^multipart\/form-data; boundary=/u)
       expect(await wire.text()).toContain('filename="demo/SKILL.md"')
+      if (options.denyUpload) return new Response(null, { status: 403 })
       imported = true
       return Response.json({ id: "skill_uploaded", identity_id: "idn_alice", source: "custom", latest_version: "7" }, { status: 201 })
     }
@@ -163,6 +164,11 @@ test("QCA uploads multipart only to the authorized Identity and reads back the n
   const denied = setup({ denyIdentitySkills: true })
   await expect(denied.api.createMarketplaceSkill(target, files, "stable-submission")).rejects.toMatchObject({ status: 403 })
   expect(denied.writes()).toHaveLength(0)
+  const readOnly = setup({ denyUpload: true })
+  await expect(readOnly.api.createMarketplaceSkill(target, files, "stable-submission")).rejects.toMatchObject({
+    code: "not_granted", message: expect.stringContaining("denied uploads to this Identity"),
+  })
+  expect(readOnly.writes()).toHaveLength(1)
 })
 
 test("MCP and WebFetch edits preserve definitions, credentials and unrelated tools", async () => {
