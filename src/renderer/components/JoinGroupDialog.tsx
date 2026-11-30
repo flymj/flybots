@@ -8,7 +8,7 @@ import { Modal } from "./BundleDialogs.tsx"
 const MB = 1024 * 1024
 const sizeWords = (bytes: number): string => (bytes >= 1024 * MB ? `${Math.round(bytes / (1024 * MB))} GB` : `${Math.max(1, Math.round(bytes / MB))} MB`)
 const RETENTION: Record<string, string> = { forever: "kept as long as the group exists", "90d": "kept for 90 days", "30d": "kept for 30 days" }
-const ROUTING_WORDS: Record<string, string> = { mention_only: "an Agent answers only when it is @mentioned", facilitator: "one Agent answers messages with no @mention", single: "the one Agent answers every message", all: "every Agent answers" }
+const ROUTING_WORDS: Record<string, string> = { mention_only: "an Agent answers only when it is @mentioned", open: "free conversation: every Agent decides by itself whether to answer a message with no @mention", facilitator: "one Agent answers messages with no @mention", single: "the one Agent answers every message", all: "every Agent answers" }
 
 export interface JoinChoice { botId: string; agents: AgentTarget[]; justMe: boolean }
 const keyOf = (agent: AgentTarget): string => `${agent.ownerAccountId}/${agent.agentId}`

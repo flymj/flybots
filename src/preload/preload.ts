@@ -3,12 +3,41 @@
 // `ipcRenderer` through this bridge with arbitrary values.
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { isTheme, themeAttribute, themeFromArguments, type Theme } from "../shared/theme.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
 import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
 
 import type { AppStatus, OpenTarget, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
 import type { QcaEvent } from "../qca-ui/model.ts"
+
+// The colour theme, before the page paints: the main process names it in this window's arguments (`additionalArguments`,
+// so the secure-input window needs no channel for it) and later changes arrive as `EVENT_THEME_CHANGED`. Only `data-theme`
+// on <html> is touched; nothing about the theme is exposed to the page.
+// This project's node tsconfig has no DOM lib, so the few page objects used here are typed by hand.
+interface PageRoot { setAttribute(name: string, value: string): void; removeAttribute(name: string): void }
+interface PageDocument { documentElement: PageRoot | null }
+interface PageWatcher { observe(target: PageDocument, options: { childList: boolean }): void; disconnect(): void }
+const page = globalThis as unknown as { document: PageDocument; MutationObserver: new (callback: () => void) => PageWatcher }
+function applyTheme(root: PageRoot, theme: Theme): void {
+  const value = themeAttribute(theme)
+  if (value === null) root.removeAttribute("data-theme"); else root.setAttribute("data-theme", value)
+}
+let currentTheme: Theme = themeFromArguments(process.argv)
+function showTheme(): void {
+  try {
+    const root = page.document.documentElement
+    if (root !== null) { applyTheme(root, currentTheme); return }
+    // At the start of the document there is no <html> yet: wait for it (before any paint) instead of for the page's load.
+    const watcher = new page.MutationObserver(() => {
+      const found = page.document.documentElement
+      if (found !== null) { watcher.disconnect(); applyTheme(found, currentTheme) }
+    })
+    watcher.observe(page.document, { childList: true })
+  } catch { /* the page keeps the system palette */ }
+}
+showTheme()
+ipcRenderer.on(EVENT_THEME_CHANGED, (_event: IpcRendererEvent, theme: unknown) => { if (isTheme(theme)) { currentTheme = theme; showTheme() } })
 
 const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> =>
   ipcRenderer.invoke(channel, payload).catch(() => ({ ok: false, error: { code: "unavailable", message: "The app's main process did not answer." } }))
@@ -132,6 +161,7 @@ const api: FlybotsApi = {
   moveGroup: (groupId, to) => call(CHANNELS.groupsMove, { groupId, to }),
   takeOverGroup: (groupId, to) => call(CHANNELS.groupsTakeover, { groupId, to }),
   withdrawGroupPost: (botId, groupId, eventId) => call(CHANNELS.groupsWithdraw, { botId, groupId, eventId }),
+  stopGroup: (botId, groupId) => call(CHANNELS.groupsStop, { botId, groupId }),
   inviteToGroup: (botId, groupId, input) => call(CHANNELS.groupsInvite, { botId, groupId, ...input }),
   copyGroupInvite: (handle) => call(CHANNELS.groupsInviteCopy, { handle }),
   discardGroupInvite: (handle) => call(CHANNELS.groupsInviteDiscard, { handle }),

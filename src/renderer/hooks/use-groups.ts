@@ -3,7 +3,7 @@
 // state/groups.ts; which window may call what, and what is checked, is decided in the main process.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import type { GroupFilesPatch, StagedView } from "../../shared/attachments.ts"
-import { GROUP_LIMITS, type GroupDetailView, type GroupRoutingView, type GroupStreamView } from "../../shared/groups.ts"
+import { GROUP_LIMITS, type GroupDetailView, type GroupRoutingView, type GroupStopView, type GroupStreamView } from "../../shared/groups.ts"
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import { engineReady, type AppStatus, type IpcError } from "../../shared/model.ts"
 import { agentPollMs } from "../state/account-refresh.ts"
@@ -242,6 +242,13 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     send({ type: "groups", action: { type: "forget", botId: bid, groupId: gid } })
     void readListRef.current()
   }, [deletions, send])
+  /** Stop: ends what is running in the open group (any member may). The log then shows who stopped it; what Stop answered is returned for the words about a stop handed to an away home. */
+  const stop = useCallback(async (): Promise<Outcome<GroupStopView>> => {
+    const s = latest.current
+    const bid = selectedGroupBot(s)
+    if (bid === null || s.groups.selected === null) return { ok: false, error: { code: "not_found", message: "No group is open." } }
+    return await window.flybots.stopGroup(bid, s.groups.selected)
+  }, [])
   /** Takes back a post that waits for the home. */
   const withdraw = useCallback(async (eventId: string): Promise<void> => {
     const s = latest.current
@@ -267,7 +274,7 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
   const moveGroup = useCallback((to: string) => place((gid) => window.flybots.moveGroup(gid, to))(), [place])
   const takeOverGroup = useCallback((to: string) => place((gid) => window.flybots.takeOverGroup(gid, to))(), [place])
 
-  return { onHint, readList, setFiles, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup, deletion, decidePin, removePin }
+  return { onHint, readList, stop, setFiles, withdraw, moveGroup, takeOverGroup, post, retry, dismiss, loadEarlier, create, rename, setRouting, setWaitSeconds, addAgent, removeAgent, deleteGroup, deletion, decidePin, removePin }
 }
 
 export type GroupsApi = ReturnType<typeof useGroups>

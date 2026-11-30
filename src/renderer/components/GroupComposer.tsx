@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { GROUP_LIMITS } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import { applyMention, mentionCandidates, mentionQuery, mentionsIn, pickerStep, type AgentMember } from "../state/mentions.ts"
+import { EVERYONE_ROW, applyEveryone, applyMention, mentionOptions, mentionQuery, mentionsIn, pickerStep, type AgentMember, type MentionOption } from "../state/mentions.ts"
 import { shouldSend } from "../state/composer.ts"
 import type { StagedView } from "../../shared/attachments.ts"
 import type { Staging } from "../hooks/use-staging.ts"
@@ -18,19 +18,30 @@ interface Props {
   reason: string | null
   groupName: string
   onSend(text: string, mentions: AgentTarget[], files: StagedView[]): Promise<boolean>
+  /** The words that address every Agent here (`@all`): empty where the engine has no such thing, so nothing offers it and typing it is plain text. */
+  everyone?: readonly string[]
+  /** The group is in free conversation: Agents may answer by themselves (said in the placeholder). */
+  freeConversation?: boolean
   /** Files waiting to be sent. Absent: this group takes none (an engine without group files; `attachReason` says why). */
   staging?: Staging
   attachReason?: string | null
 }
 
 /** The mention list: one option per matching Agent, the highlighted one marked. Pure markup (the keyboard is in the composer). */
-export function MentionList({ candidates, index, onPick, iconOf }: { candidates: readonly AgentMember[]; index: number; onPick(member: AgentMember): void; iconOf(agent: AgentTarget): ReturnType<typeof builtinAgentIcon> }) {
+export function MentionList({ candidates, index, onPick, iconOf }: { candidates: readonly (MentionOption | AgentMember)[]; index: number; onPick(option: MentionOption): void; iconOf(agent: AgentTarget): ReturnType<typeof builtinAgentIcon> }) {
+  // A bare Agent is a plain row (the list of Agents the picker offered before `@all` existed).
+  const options = candidates.map((candidate): MentionOption => ("member" in candidate || candidate.kind === "all" ? candidate : { kind: "agent", member: candidate }) as MentionOption)
   return (
     <ul id="mention-list" className="mention-list" role="listbox" aria-label="Agents to mention">
-      {candidates.map((member, i) => (
-        <li key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} role="option" aria-selected={i === index} className={i === index ? "active" : ""}
-          onMouseDown={(event) => { event.preventDefault(); onPick(member) }}>
-          <AgentAvatar icon={iconOf(member.agent)} /><span>{member.handle}</span>
+      {options.map((option, i) => option.kind === "all" ? (
+        <li key="everyone" role="option" aria-selected={i === index} className={`mention-everyone${i === index ? " active" : ""}`} data-everyone={option.word}
+          onMouseDown={(event) => { event.preventDefault(); onPick(option) }}>
+          <span className="group-glyph" aria-hidden="true">@</span><span><strong>{option.word}</strong>: {EVERYONE_ROW}</span>
+        </li>
+      ) : (
+        <li key={`${option.member.agent.ownerAccountId}/${option.member.agent.agentId}`} role="option" aria-selected={i === index} className={i === index ? "active" : ""}
+          onMouseDown={(event) => { event.preventDefault(); onPick(option) }}>
+          <AgentAvatar icon={iconOf(option.member.agent)} /><span>{option.member.handle}</span>
         </li>
       ))}
     </ul>
@@ -42,7 +53,7 @@ export function MentionList({ candidates, index, onPick, iconOf }: { candidates:
  * Escape closes). Nothing is taken while an input method composes: the built-in one swallows its own keys before this sees them, and a
  * system one reports `isComposing` (or keyCode 229).
  */
-export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, groupName, onSend, staging, attachReason = null }: Props) {
+export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, groupName, onSend, staging, attachReason = null, everyone = [], freeConversation = false }: Props) {
   const [text, setText] = useState("")
   const [caret, setCaret] = useState(0)
   const [index, setIndex] = useState(0)
@@ -54,7 +65,7 @@ export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, gr
   const wantCaret = useRef<number | null>(null)
 
   const query = composing.current ? null : mentionQuery(text, caret)
-  const candidates = query === null || query.start === dismissedAt ? [] : mentionCandidates(members, query.query)
+  const candidates = query === null || query.start === dismissedAt ? [] : mentionOptions(members, query.query, everyone)
   const open = enabled && candidates.length > 0
   const active = Math.min(index, Math.max(0, candidates.length - 1))
   const iconFor = (agent: AgentTarget) => builtinAgentIcon(iconOf?.(agent), iconSeedOf(agent))
@@ -66,9 +77,9 @@ export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, gr
   })
 
   const follow = (element: HTMLTextAreaElement): void => { setCaret(element.selectionStart); setIndex(0) }
-  const accept = (member: AgentMember): void => {
+  const accept = (option: MentionOption): void => {
     if (query === null) return
-    const applied = applyMention(text, caret, query.start, member)
+    const applied = option.kind === "all" ? applyEveryone(text, caret, query.start, option.word) : applyMention(text, caret, query.start, option.member)
     setText(applied.text); setCaret(applied.caret); setIndex(0); setDismissedAt(null)
     wantCaret.current = applied.caret
     area.current?.focus()
@@ -101,7 +112,7 @@ export function GroupComposer({ members, iconSeedOf, iconOf, enabled, reason, gr
         </button>}
         <textarea ref={area} rows={2} value={text} disabled={!enabled} aria-label="Message" maxLength={GROUP_LIMITS.message}
           aria-autocomplete="list" aria-expanded={open} aria-controls={open ? "mention-list" : undefined}
-          placeholder={members.length === 0 ? `Message ${groupName}` : `Message ${groupName} — @ to mention an Agent`}
+          placeholder={members.length === 0 ? `Message ${groupName}` : `Message ${groupName} — @ to mention an Agent${everyone.length > 0 ? ", @all for everyone" : ""}${freeConversation ? ". Agents may answer by themselves" : ""}`}
           onChange={(event) => { setText(event.target.value); setDismissedAt(null); follow(event.target) }}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           onPaste={(event) => {

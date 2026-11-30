@@ -10,6 +10,7 @@ import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/networ
 import type { A2aInterfaceOption, A2aSharingSettings, ProxySettings, SettingsView } from "../shared/model.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { DesktopHooks } from "./desktop.ts"
+import { DEFAULT_THEME, type Theme } from "../shared/theme.ts"
 import { effectiveShortcut, type SettingsStore } from "./settings.ts"
 
 export interface SettingsServiceDeps {
@@ -21,6 +22,8 @@ export interface SettingsServiceDeps {
   onProxyChanged?: (proxy: ProxySettings | undefined) => void
   /** "Appear offline in groups" was changed: every engine is told now. */
   onAppearOfflineChanged?: (value: boolean) => void
+  /** The colour theme was changed (and stored): the windows are told now. */
+  onThemeChanged?: (theme: Theme) => void
 }
 
 export class SettingsService {
@@ -31,6 +34,7 @@ export class SettingsService {
   readonly #listA2aInterfaces: () => A2aInterfaceOption[]
   readonly #onProxyChanged: ((proxy: ProxySettings | undefined) => void) | undefined
   readonly #onAppearOfflineChanged: ((value: boolean) => void) | undefined
+  readonly #onThemeChanged: ((theme: Theme) => void) | undefined
 
   constructor(deps: SettingsServiceDeps) {
     this.#store = deps.store
@@ -40,6 +44,7 @@ export class SettingsService {
     this.#listA2aInterfaces = deps.listA2aInterfaces ?? (() => [])
     this.#onProxyChanged = deps.onProxyChanged
     this.#onAppearOfflineChanged = deps.onAppearOfflineChanged
+    this.#onThemeChanged = deps.onThemeChanged
   }
 
   view(): SettingsView {
@@ -56,6 +61,7 @@ export class SettingsService {
       proxy: settings.proxy ?? { mode: "system" },
       stripImageMetadata: settings.stripImageMetadata !== false,
       appearOffline: settings.appearOffline === true,
+      theme: settings.theme ?? DEFAULT_THEME,
       a2aSharing: {
         enabled: a2a?.enabled ?? this.#defaultA2aSharingEnabled,
         host: a2a?.host ?? null,
@@ -128,9 +134,11 @@ export class SettingsService {
       if (nextA2a !== undefined) raw.a2aSharing = nextA2a
       if (patch.stripImageMetadata !== undefined) raw.stripImageMetadata = patch.stripImageMetadata
       if (patch.appearOffline !== undefined) { if (patch.appearOffline) raw.appearOffline = true; else delete raw.appearOffline }
+      if (patch.theme !== undefined) { if (patch.theme === DEFAULT_THEME) delete raw.theme; else raw.theme = patch.theme }
     })
     if (nextProxy !== undefined) this.#onProxyChanged?.(saved.proxy)
     if (patch.appearOffline !== undefined) this.#onAppearOfflineChanged?.(patch.appearOffline)
+    if (patch.theme !== undefined) this.#onThemeChanged?.(saved.theme ?? DEFAULT_THEME)
     return this.view()
   }
 }

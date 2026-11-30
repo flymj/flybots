@@ -16,8 +16,8 @@ import type { GroupDetailView, GroupHistoryView, GroupPostView, GroupReadView, G
 import { CHANNELS, EVENT_GROUP, type AccountHint } from "../src/shared/ipc.ts"
 import type { ModelAddOutcome, NewAgentOutcome, Result, SecureRequestView } from "../src/shared/model.ts"
 import { cleanup, tempDir, waitFor } from "./helpers.ts"
-import { startFakeModel } from "./fake-model.ts"
-import { extractVoxloomForTest, voxloomProblem, voxloomUnderTest } from "./voxloom-source.ts"
+import { SLOW_SENTINEL, startFakeModel } from "./fake-model.ts"
+import { extractVoxloomForTest, hasOpenRouting, voxloomProblem, voxloomUnderTest } from "./voxloom-source.ts"
 
 afterAll(cleanup)
 
@@ -217,6 +217,105 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       await core.stop()
     }
   }, 240_000)
+
+  // Skipped (not failed) against a VoxLoom that predates free conversation: until the engine change is committed, run with FLYBOTS_VOXLOOM_WORKING_TREE=1.
+  test.skipIf(!hasOpenRouting(options))("free conversation, @all and Stop (SDK 1.4.25): @all gives every Agent a turn with no expansion in the mentions; switching a group to free conversation, a message with no mention is heard one Agent at a time, and Stop ends it", async () => {
+    const model = startFakeModel({ selfName: "Alpha" })
+    const source = extractVoxloomForTest(options)
+    const dir = tempDir()
+    const bin = join(dir, "voxloom")
+    writeFileSync(bin, `#!/bin/sh\nexec ${process.execPath} ${source} "$@"\n`)
+    chmodSync(bin, 0o755)
+    const env = { ...process.env, HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: undefined, FLYBOTS_VOXLOOM_BIN: undefined, FLYBOTS_VOXLOOM_DATA_DIR: undefined }
+    const desktop: DesktopHooks = { ...noDesktop, showSecureInput: () => undefined, closeSecureInput: () => undefined, secureEnded: () => undefined }
+    const core = createCore({ sidecar: { binSetting: bin, dataDir: join(dir, "d"), env, readyTimeoutMs: 60_000 }, appVersion: "test", openExternal: () => undefined, desktop })
+    const received: GroupStreamView[] = []
+    const sink = { send: (channel: string, message: unknown) => { if (channel === EVENT_GROUP) received.push(message as GroupStreamView); return true } }
+    const main = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: sink as never, surface: "main" })
+    const secure = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: { send: () => true }, surface: "secure" })
+    const eventsOf = (gid: string) => received.flatMap((m) => (m.type === "event" && m.groupId === gid ? [m.event] : []))
+    try {
+      await core.start()
+      await waitFor(() => core.keys.login === "ok", 60_000, `login (sidecar ${JSON.stringify(core.sidecar.view)})`)
+      const added = ok<ModelAddOutcome>(await main(CHANNELS.modelsAdd, { botId: "voxloom", values: { providerId: "scripted", label: "Scripted", baseUrl: model.url, models: ["fake-1"] } }))
+      expect(added.status).toBe("awaiting_key")
+      const view = ok<SecureRequestView>(await secure(CHANNELS.secureRequest))
+      expect(ok<{ status: string }>(await secure(CHANNELS.secureSubmit, { requestId: view.requestId, values: { apiKey: KEY } }))).toEqual({ status: "done" })
+      await core.secure.whenIdle()
+      await waitFor(() => core.sidecar.view.ready?.model === "ready", 60_000, "the model to be ready")
+      const agents = []
+      for (const [i, name] of ["Alpha", "Beta", "Gamma"].entries()) {
+        const made = ok<NewAgentOutcome>(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: `6a0b0000-0000-4000-8000-0000000002${i}1`, name, skills: [] }))
+        if (made.status !== "done") throw new Error(`Agent ${name} was not created: ${made.status}`)
+        agents.push({ ownerAccountId: made.agent.ownerAccountId, agentId: made.agent.agentId })
+      }
+      const [A, B, C] = agents as [typeof agents[0], typeof agents[0], typeof agents[0]]
+
+      // The capability reaches the page's gates as booleans, on the bot and on the group.
+      expect(ok<Array<{ capabilities: { groupOpenRouting?: boolean } }>>(await main(CHANNELS.botsList, {}))[0]!.capabilities.groupOpenRouting).toBe(true)
+
+      // ---- @all: every Agent is asked, in every policy; the expansion is not in the message's mentions.
+      const crew = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, { botId: "voxloom", name: "Crew", agents: [A, B, C] }))
+      expect(crew).toMatchObject({ openRouting: true, floor: "quiet", routing: { policy: "mention_only" } })
+      ok(await main(CHANNELS.groupsOpen, { botId: "voxloom", groupId: crew.groupId }))
+      await waitFor(() => received.some((m) => m.type === "state" && m.state === "live"), 20_000, "the opened group")
+      const hello = ok<GroupPostView>(await main(CHANNELS.groupsPost, { botId: "voxloom", groupId: crew.groupId, eventId: "fb-integration-0301", text: "@all please say hi", mentions: [] }))
+      expect(hello.event).toMatchObject({ type: "message.posted", mentions: [] })
+      await waitFor(() => eventsOf(crew.groupId).filter((e) => e.type === "turn.ended").length === 3, 120_000, `the three turns to end (events: ${eventsOf(crew.groupId).map((e) => e.type).join(", ")})`)
+      const grants = eventsOf(crew.groupId).flatMap((e) => (e.type === "turn.granted" ? [e] : []))
+      expect(grants.map((g) => g.reason)).toEqual(["mention", "mention", "mention"])
+      expect(grants.map((g) => g.agent.agentId).sort()).toEqual([A, B, C].map((x) => x.agentId).sort())
+      expect(eventsOf(crew.groupId).flatMap((e) => (e.type === "turn.ended" ? [e.outcome] : []))).toEqual(["replied", "replied", "replied"])
+
+      // ---- free conversation: a group with no message yet starts nothing when it is switched on.
+      const free = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, { botId: "voxloom", name: "Salon", agents: [A, B, C] }))
+      ok(await main(CHANNELS.groupsOpen, { botId: "voxloom", groupId: free.groupId }))
+      await waitFor(() => received.some((m) => m.type === "state" && m.state === "live" && m.groupId === free.groupId), 20_000, "the second group")
+      const on = ok<GroupDetailView>(await main(CHANNELS.groupsUpdate, { botId: "voxloom", groupId: free.groupId, routing: { policy: "open" } }))
+      expect(on).toMatchObject({ routing: { policy: "open" }, openRouting: true })
+      await waitFor(() => eventsOf(free.groupId).some((e) => e.type === "settings.changed" && e.routing?.policy === "open"), 20_000, "the settings change")
+      expect(eventsOf(free.groupId).some((e) => e.type === "turn.granted")).toBe(false)
+      // "No limits" is a change of the same routing; nothing starts either.
+      expect(ok<GroupDetailView>(await main(CHANNELS.groupsUpdate, { botId: "voxloom", groupId: free.groupId, routing: { policy: "open", unbounded: true } })).routing).toEqual({ policy: "open", unbounded: true })
+      expect(ok<GroupDetailView>(await main(CHANNELS.groupsUpdate, { botId: "voxloom", groupId: free.groupId, routing: { policy: "open" } })).routing).toEqual({ policy: "open" })
+
+      // A message with no mention: heard by every Agent, one at a time.
+      const message = ok<GroupPostView>(await main(CHANNELS.groupsPost, { botId: "voxloom", groupId: free.groupId, eventId: "fb-integration-0302", text: `${SLOW_SENTINEL} what should we call the new tool?`, mentions: [] }))
+      expect(message.event).toMatchObject({ mentions: [] })
+      await waitFor(() => eventsOf(free.groupId).filter((e) => e.type === "turn.granted").length >= 2, 120_000, `a second grant (events: ${eventsOf(free.groupId).map((e) => e.type).join(", ")})`)
+      // One at a time: whatever the order, never two open grants at once, and every open grant is a free-conversation grant.
+      const open = new Set<number>()
+      let widest = 0
+      for (const event of eventsOf(free.groupId)) {
+        if (event.type === "turn.granted") { open.add(event.seq); widest = Math.max(widest, open.size) }
+        if (event.type === "turn.ended" && event.grantSeq !== null) open.delete(event.grantSeq)
+      }
+      expect(widest).toBe(1)
+      expect(eventsOf(free.groupId).flatMap((e) => (e.type === "turn.granted" ? [e.reason] : [])).every((reason) => reason === "routing.open")).toBe(true)
+      expect(eventsOf(free.groupId).find((e) => e.type === "turn.granted")).toMatchObject({ triggerSeq: message.event.seq })
+      // The group says it is running, and then Stop ends it.
+      expect(ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: free.groupId })).floor).toBe("running")
+      const stop = ok<{ stopped: boolean; floor: string; pending: boolean }>(await main(CHANNELS.groupsStop, { botId: "voxloom", groupId: free.groupId }))
+      expect(stop).toMatchObject({ stopped: true, pending: false })
+      await waitFor(() => eventsOf(free.groupId).some((e) => e.type === "floor.stopped"), 30_000, "floor.stopped")
+      let detail = ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: free.groupId }))
+      for (let i = 0; i < 300 && detail.floor !== "quiet"; i++) { await new Promise((resolve) => setTimeout(resolve, 100)); detail = ok<GroupDetailView>(await main(CHANNELS.groupsGet, { botId: "voxloom", groupId: free.groupId })) }
+      expect(detail).toMatchObject({ floor: "quiet", routing: { policy: "open" } })
+      const log = eventsOf(free.groupId)
+      const stoppedAt = log.find((e) => e.type === "floor.stopped")!
+      expect(stoppedAt).toMatchObject({ author: { kind: "you" } })
+      // Nothing is granted after the stop (the routing stays: the next message starts again), and the turn it cancelled says why.
+      await new Promise((resolve) => setTimeout(resolve, 3_000))
+      expect(eventsOf(free.groupId).filter((e) => e.type === "turn.granted" && e.seq > stoppedAt.seq)).toEqual([])
+      expect(eventsOf(free.groupId).filter((e) => e.type === "turn.ended" && e.seq > stoppedAt.seq).every((e) => e.type === "turn.ended" && e.outcome === "cancelled" && e.reason === "stopped")).toBe(true)
+      // A quiet room: Stop is idempotent and writes nothing.
+      expect(ok<{ stopped: boolean; floor: string }>(await main(CHANNELS.groupsStop, { botId: "voxloom", groupId: free.groupId }))).toMatchObject({ stopped: false, floor: "quiet" })
+      expect(JSON.stringify(received)).not.toMatch(/"accountId"|token|127\.0\.0\.1|"sig"/u)
+    } finally {
+      model.stop()
+      await core.stop()
+    }
+  }, 300_000)
 
   test("a Qoder Cloud Agent registered with the engine (the desktop's side played by the test) joins a group as a qca member and answers through the outbound bridge", async () => {
     const source = extractVoxloomForTest(options)

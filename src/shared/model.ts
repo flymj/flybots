@@ -2,6 +2,7 @@
 // projects SDK objects into these (src/main/project.ts), so nothing the renderer must not hold (an origin it could
 // call, a key, an executor entry point, unknown server fields) can reach it by accident.
 import type { LoggedRunEvent } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { Theme } from "./theme.ts"
 
 export type { LoggedRunEvent }
 
@@ -140,6 +141,8 @@ export interface BotCapabilities {
   groupFiles?: boolean
   /** Groups with other people (SDK 1.4.22): invitations, people, presence, the owner's controls and drafts. */
   groupInvitations?: boolean
+  /** Free conversation (routing `open`, with `unbounded`), `@all` and Stop in groups (SDK 1.4.25, `supportsGroupOpenRouting`). */
+  groupOpenRouting?: boolean
   /** The server takes pictures in an ordinary conversation's run (`supportsRunImages`). */
   runImages?: boolean
   /** The server supports binary file uploads (`POST /uploads`, `fileRefs`) for runs up to 25 MiB (`supportsRunUploads`). */
@@ -233,6 +236,8 @@ export interface SettingsView {
   stripImageMetadata: boolean
   /** "Appear offline in groups" (group chat G5): the people of a group see this person as offline whatever the app does. */
   appearOffline: boolean
+  /** The colour theme (default `system`). */
+  theme: Theme
 }
 
 /** `supported: false` carries the reason (running from source, no launcher, an unsupported session). */

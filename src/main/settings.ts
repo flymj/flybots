@@ -7,6 +7,7 @@ import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
+import { isTheme, type Theme } from "../shared/theme.ts"
 import { parseRemoteHost } from "../shared/remote-host.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/network-settings.ts"
 import type { A2aSharingSettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
@@ -87,6 +88,8 @@ export interface Settings {
   stripImageMetadata?: boolean
   /** "Appear offline in groups": every engine is told to show this person as offline to the groups they are in. Absent: off. */
   appearOffline?: boolean
+  /** The colour theme. Absent or unknown: `system`. */
+  theme?: Theme
   /** The names (never the pictures) of the images sent with a run, by run id: the engine does not return them, so history can say "[image: name]". Safe to lose. */
   runImageNames: Record<string, string[]>
 }
@@ -293,6 +296,7 @@ export function parseSettings(text: string | null): Settings {
   if (a2aSharing !== undefined) out.a2aSharing = a2aSharing
   if (typeof record.stripImageMetadata === "boolean") out.stripImageMetadata = record.stripImageMetadata
   if (typeof record.appearOffline === "boolean") out.appearOffline = record.appearOffline
+  if (isTheme(record.theme)) out.theme = record.theme
   if (typeof record.personId === "string" && PERSON_ID.test(record.personId)) out.personId = record.personId
   return out
 }

@@ -19,7 +19,7 @@ For a room that lives on one SSH server, select that server's Agent and a manage
 
 A missing group-link capability, unreachable group home, or expired Qoder registration has a reason in the picker or on submission. Reconnect both machines or update VoxLoom and reopen the picker. When an error says the room was created, open its existing entry in Groups. **Members** shows who joined and lets an administrator add missing members or save the intended routing. One remote member can answer every message.
 
-The app uses the published Agent SDK 1.4.24 in this checkout. The engines must advertise `groups` and `groupLinks` for cross-machine rooms. A Qoder member also needs the desktop engine's managed outbound support. The authority for allowed member sources is `GroupsService.memberSources` in `src/main/groups.ts`. `GroupLinks.prepareMembers` verifies the owner proof and `src/renderer/state/group-members.ts` explains eligibility in New group and Members. Run `bun test tests/group-links.test.ts tests/groups-g2.test.tsx tests/groups-ui.test.tsx` for placement, admission and recovery. `bun test tests/integration-groups-links.test.ts` uses two local VoxLoom processes and a scripted model to exercise group-link transport and the SSH-home Agent → desktop Qoder target → Agent exchange. It requires the sibling VoxLoom checkout and loopback listeners. Real SSH hosts and a live Qoder Forward account are separate acceptance scenarios.
+The app uses the published Agent SDK 1.4.25 in this checkout. The engines must advertise `groups` and `groupLinks` for cross-machine rooms. A Qoder member also needs the desktop engine's managed outbound support. The authority for allowed member sources is `GroupsService.memberSources` in `src/main/groups.ts`. `GroupLinks.prepareMembers` verifies the owner proof and `src/renderer/state/group-members.ts` explains eligibility in New group and Members. Run `bun test tests/group-links.test.ts tests/groups-g2.test.tsx tests/groups-ui.test.tsx` for placement, admission and recovery. `bun test tests/integration-groups-links.test.ts` uses two local VoxLoom processes and a scripted model to exercise group-link transport and the SSH-home Agent → desktop Qoder target → Agent exchange. It requires the sibling VoxLoom checkout and loopback listeners. Real SSH hosts and a live Qoder Forward account are separate acceptance scenarios.
 
 ## What exists today (surveyed 2026-11-25, VoxLoom `093cb0e0`)
 
@@ -153,8 +153,38 @@ Reused from the Chat coordinator, run by the home:
 - A message goes to the Agents it mentions. Agents mentioned in an Agent's reply get the next turns (relay), within the
   existing caps (12 runs per chain, 3 per Agent). The cap is a group setting bounded by those maxima.
 - **Unaddressed messages** follow the group's `routing`: `mention_only` (default with two or more Agents),
-  `facilitator` (one named Agent answers and may pass the turn), `single` (a group with one Agent: it always answers).
-  There is no "everyone answers".
+  `facilitator` (one named Agent answers and may pass the turn), `single` (a group with one Agent: it always answers) or
+  `open`, below. A new group is never `open` unless the person asks.
+- **Free conversation** (`routing: { policy: "open" }`, SDK 1.4.25, capability `groupOpenRouting`). Every Agent hears a
+  message that mentions nobody and decides, in character, whether to say something; staying silent is normal
+  (`turn.ended { silent }`, not drawn). Turns are granted one at a time (`turn.granted` reason `routing.open`); the next
+  grant is written in the same batch as the end of the previous turn, so a live conversation always has an open grant. An
+  Agent that cannot take the turn (offline, muted, out of daily budget, or the caps used up) is skipped without a line.
+  Switching a group TO `open` starts the discussion at once from the newest message (every Agent but its author hears it,
+  even if it answered before); switching away ends it, and a turn already running may still finish. A person's message that
+  mentions nobody redirects it; one that addresses Agents (an @mention or `@all`) ends it: the addressed Agents answer and
+  the room is quiet. Only an admin changes the routing.
+- **Cost.** Each Agent run is a model run on its owner's account. In a bounded free conversation the caps above apply
+  (silent turns count as runs). **No limits** (`unbounded: true`, only with `open`) lifts the chain caps for open turns and
+  for relays inside the open chain (mentions and `@all` keep them): it ends only when the Agents have nothing more to say,
+  a person posts, an owner's own control stops an Agent (mute, daily budget, `ask_me`, appearing offline), a person presses
+  Stop or the home goes away. The default daily budget is 100 runs per Agent and group when other people are in it; the
+  owner can change it.
+- **`@all`** (`@all`, `@everyone`, `@所有人`, `@全体成员`, ASCII in any case) in a PERSON's message gives every member Agent
+  a turn (reason `mention`, under the normal caps) in every policy. The expansion is not in the message's `mentions`; the
+  grants show who was asked. A member whose handle is one of the words keeps it (the word then means only that member). An
+  Agent's `@all` does nothing.
+- **Stop** (`POST /groups/:id/stop`; any person who is a member). It logs `floor.stopped`; every chain begun before it grants
+  nothing further, and open turns (running, or waiting for their owner) are cancelled (`turn.ended` `cancelled`, reason
+  `stopped`). It does not change the routing: the next message starts a conversation again. On the home a quiet room writes
+  nothing; through a copy it is always handed to the home (`pending`).
+- **In the app.** The group view carries the switch above the composer: "Free conversation" and, enabled only while it is
+  checked, "No limits", with short help that says what it costs and what ends it. Checking saves `open`; unchecking saves
+  `mention_only` (`single` for a group of exactly one Agent, the engine's own default). The same choice is in Members and
+  in New group. While anything runs the group view shows who has the floor and a Stop button; running or quiet is the set
+  of open grants folded from the event stream, never polled. The mention picker offers "all: every Agent in this group" when
+  the engine has the capability; `@all` is plain text without it. The page sees only booleans: whether the group's engine
+  (its home, and a copy it is read through) offers all this.
 - `turn.granted` is an event, so every replica shows "Builder is thinking…" from the same fact, and an Agent's engine
   acts on a grant exactly once (`chainId`, `agent`, `upToSeq` is its idempotency key).
 

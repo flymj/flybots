@@ -829,7 +829,7 @@ export function App() {
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
         choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
-        hosts={hostMachines}
+        hosts={hostMachines} openRouting={state.bots.find((bot) => bot.id === newGroup.botId)?.capabilities?.groupOpenRouting === true}
         onHost={(id) => { setNewGroup((current) => (current === null ? current : { ...current, botId: id, picked: [], facilitator: null })); void readAgents(id) }}
         onClose={() => setNewGroup(null)}
         onCreate={() => {

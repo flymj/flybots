@@ -1,5 +1,5 @@
 import { engineWords } from "../../shared/engine-words.ts"
-import { LIVES_ON_LINE, ROUTING_LABELS, type GroupMachineView } from "../../shared/groups.ts"
+import { FREE_CONVERSATION, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, NO_OPEN_ROUTING, ROUTING_LABELS, type GroupMachineView } from "../../shared/groups.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { IpcError } from "../../shared/model.ts"
 import { canCreate, createPayload, facilitatorOf, nameProblem, NAME_MAX, ownerRowText, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
@@ -15,18 +15,20 @@ interface Props {
   /** The machines a group can live on; the choice is shown when there is more than one. */
   hosts: GroupMachineView[]
   onHost(botId: string): void
+  /** The machine the group will live on offers free conversation (SDK 1.4.25). Absent: it does not, and the option says so. */
+  openRouting?: boolean
   onCreate(): void
   onClose(): void
 }
 
 /** New group: a name, at least one of YOUR Agents on that engine, and who answers an unaddressed message. Agents that cannot be added are shown with the reason. */
-export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hosts, onHost, onCreate, onClose }: Props) {
+export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hosts, onHost, openRouting = false, onCreate, onClose }: Props) {
   const working = dialog.phase === "creating"
   const problem = nameProblem(dialog.name)
   const usable = (choices ?? []).filter((choice) => choice.target !== null && choice.disabled === null)
   const picked = (choices ?? []).filter((choice) => dialog.picked.includes(choice.key))
   const unavailable = dialog.picked.filter(key => !usable.some(choice => choice.key === key))
-  const ready = canCreate(dialog) && createPayload(dialog, choices ?? []) !== null
+  const ready = canCreate(dialog) && createPayload(dialog, choices ?? []) !== null && !(dialog.routing === "open" && !openRouting)
   return (
     <Modal title="New group" busy={working} onClose={onClose}>
       <label className="field">
@@ -66,12 +68,13 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
       {picked.length >= 2 && (
         <fieldset className="choice-group" disabled={working}>
           <legend className="card-title">Who answers a message with no @mention</legend>
-          {(["mention_only", "facilitator"] as const).map((policy) => (
+          {(["mention_only", "facilitator", "open"] as const).map((policy) => (
             <label key={policy} className="choice">
-              <input type="radio" name="routing" checked={dialog.routing === policy} onChange={() => dispatch({ type: "routing", value: policy })} />
-              <span><strong>{ROUTING_LABELS[policy].label}</strong><span className="muted"> — {ROUTING_LABELS[policy].sentence}</span></span>
+              <input type="radio" name="routing" checked={dialog.routing === policy} disabled={policy === "open" && !openRouting} onChange={() => dispatch({ type: "routing", value: policy })} />
+              <span><strong>{ROUTING_LABELS[policy].label}</strong><span className="muted"> — {ROUTING_LABELS[policy].sentence}</span>{policy === "open" && !openRouting && <span className="muted"> {engineWords(NO_OPEN_ROUTING)}</span>}</span>
             </label>
           ))}
+          {dialog.routing === "open" && <NoLimitsChoice dialog={dialog} dispatch={dispatch} />}
           {dialog.routing === "facilitator" && (
             <label className="field">
               <span>Answers unaddressed messages</span>
@@ -83,7 +86,16 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
         </fieldset>
       )}
       {unavailable.length > 0 && <p className="note warn" role="alert">A selected Agent is no longer available. <button type="button" className="quiet" disabled={working} onClick={() => { for (const key of unavailable) dispatch({ type: "toggle", key, on: false }) }}>Remove unavailable selections</button></p>}
-      {picked.length === 1 && <p className="muted">With one Agent, every message goes to it. Add more Agents later in Members.</p>}
+      {picked.length === 1 && (
+        <fieldset className="choice-group group-one-agent" disabled={working}>
+          <label className="choice">
+            <input type="checkbox" checked={dialog.routing === "open"} disabled={!openRouting} onChange={(event) => dispatch({ type: "routing", value: event.target.checked ? "open" : "mention_only" })} />
+            <span><strong>{FREE_CONVERSATION}</strong><span className="muted"> — {ROUTING_LABELS.open.sentence}</span>{!openRouting && <span className="muted"> {engineWords(NO_OPEN_ROUTING)}</span>}</span>
+          </label>
+          {dialog.routing === "open" && <NoLimitsChoice dialog={dialog} dispatch={dispatch} />}
+        </fieldset>
+      )}
+      {picked.length === 1 && <p className="muted">{dialog.routing === "open" ? "With one Agent in free conversation, it decides by itself whether to answer a message with no @mention. Add more Agents later in Members." : "With one Agent, every message goes to it. Add more Agents later in Members."}</p>}
       <p className="muted">If an Agent needs your approval or has a question, it waits for you in the group.</p>
       {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
       {working && <p role="status">Creating the group…</p>}
@@ -92,5 +104,15 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
         <button disabled={working} onClick={onClose}>Cancel</button>
       </div>
     </Modal>
+  )
+}
+
+/** The "No limits" box of the free conversation option, with what it means. */
+function NoLimitsChoice({ dialog, dispatch }: { dialog: NewGroupDialog; dispatch(action: NewGroupAction): void }) {
+  return (
+    <label className="choice group-no-limits">
+      <input type="checkbox" checked={dialog.noLimits} onChange={(event) => dispatch({ type: "no_limits", on: event.target.checked })} />
+      <span><strong>{NO_LIMITS}</strong><span className="muted"> — {NO_LIMITS_HELP}</span></span>
+    </label>
   )
 }

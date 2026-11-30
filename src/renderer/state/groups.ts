@@ -28,10 +28,12 @@ export type Notice =
   | { type: "left"; member: GroupMemberRefView; reason: "left" | "owner_follows_agent" }
   | { type: "removed"; member: GroupMemberRefView }
   | { type: "settings"; name?: string; routing?: GroupRoutingView; reason?: "agent_added" | "facilitator_removed" }
+  /** A person pressed Stop (`floor.stopped`). */
+  | { type: "stopped"; author: GroupAuthorView }
 
 export type TimelineItem =
   | { kind: "message"; seq: number; at: number; eventId: string; /** Posted before you joined: the engine sent it without its content. */ redacted?: true; author: GroupAuthorView; text: string; mentions: AgentTarget[]; replyTo?: string; attachments?: GroupAttachmentView[] }
-  | { kind: "outcome"; seq: number; at: number; agent: AgentTarget; outcome: Exclude<GroupTurnOutcome, "replied">; reason?: string; detail?: string }
+  | { kind: "outcome"; seq: number; at: number; agent: AgentTarget; /** The grant it ends: `silent` for a `routing.open` grant is not drawn (`outcomeShown`). */ grantSeq: number | null; outcome: Exclude<GroupTurnOutcome, "replied">; reason?: string; detail?: string }
   /** The logged `turn.waiting`: the turn is parked for its owner. Stays in the log as the line "<Agent> is waiting for you". */
   | { kind: "waiting"; seq: number; at: number; agent: AgentTarget; grantSeq: number; waitKind: GroupWaitKind }
   | { kind: "notice"; seq: number; at: number; notice: Notice }
@@ -64,6 +66,10 @@ export interface GroupTimeline {
   removedInMessage: Record<number, true>
   /** Grants whose turn ended: a late seed or live frame must not bring one back. */
   ended: Record<number, true>
+  /** The grants of a free conversation (`routing.open`): an Agent that passes ends its turn `silent`, which is normal and is not drawn. */
+  openGrants: Record<number, true>
+  /** The seq of the newest `floor.stopped` seen: a turn granted before it is being cancelled ("stopping"); one granted after is a new conversation. */
+  stopSeq: number | null
   live: LiveText[]
   pending: PendingPost[]
   stream: "idle" | GroupStreamState
@@ -73,7 +79,7 @@ export interface GroupTimeline {
   loaded: boolean
 }
 
-export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], waits: [], pinFates: {}, removedFiles: {}, removedInMessage: {}, ended: {}, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
+export const emptyTimeline: GroupTimeline = { items: [], seen: {}, applied: 0, lowest: null, turns: [], waits: [], pinFates: {}, removedFiles: {}, removedInMessage: {}, ended: {}, openGrants: {}, stopSeq: null, live: [], pending: [], stream: "idle", closed: null, streamMessage: null, loaded: false }
 
 /** The limit of the text of one reply being streamed; the logged message replaces it. */
 const LIVE_TEXT_MAX = 64_000
@@ -107,12 +113,13 @@ function itemOf(event: GroupEventView): TimelineItem | null {
   switch (event.type) {
     case "message.posted": return { kind: "message", ...base, eventId: event.eventId, ...(event.redacted === true ? { redacted: true as const } : {}), author: event.author, text: event.text, mentions: event.mentions, ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }), ...(event.attachments === undefined ? {} : { attachments: event.attachments }) }
     case "turn.waiting": return { kind: "waiting", ...base, agent: event.agent, grantSeq: event.grantSeq, waitKind: event.kind }
-    case "turn.ended": return event.outcome === "replied" ? null : { kind: "outcome", ...base, agent: event.agent, outcome: event.outcome, ...(event.reason === undefined ? {} : { reason: event.reason }), ...(event.detail === undefined ? {} : { detail: event.detail }) }
+    case "turn.ended": return event.outcome === "replied" ? null : { kind: "outcome", ...base, agent: event.agent, grantSeq: event.grantSeq, outcome: event.outcome, ...(event.reason === undefined ? {} : { reason: event.reason }), ...(event.detail === undefined ? {} : { detail: event.detail }) }
     case "group.created": return { kind: "notice", ...base, notice: { type: "created", name: event.name } }
     case "member.joined": return { kind: "notice", ...base, notice: { type: "joined", member: event.member, name: event.name } }
     case "member.left": return { kind: "notice", ...base, notice: { type: "left", member: event.member, reason: event.reason } }
     case "member.removed": return { kind: "notice", ...base, notice: { type: "removed", member: event.member } }
     case "settings.changed": return event.name === undefined && event.routing === undefined && event.reason === undefined ? null : { kind: "notice", ...base, notice: { type: "settings", ...(event.name === undefined ? {} : { name: event.name }), ...(event.routing === undefined ? {} : { routing: event.routing }), ...(event.reason === undefined ? {} : { reason: event.reason }) } }
+    case "floor.stopped": return { kind: "notice", ...base, notice: { type: "stopped", author: event.author } }
     case "pin.proposed": return { kind: "pin", ...base, pinId: event.pinId, text: event.text, proposer: event.proposer, sources: event.sources }
     case "pin.added": case "pin.rejected": case "pin.removed": case "turn.granted": case "group.deleted": case "file.removed": case "people.changed": case "other": return null
   }
@@ -138,6 +145,9 @@ function fold(tl: GroupTimeline, event: GroupEventView, history: boolean): Group
     if (known === undefined || known.seq < event.seq) next = { ...next, pinFates: { ...next.pinFates, [event.pinId]: { state: event.type === "pin.added" ? "added" : event.type === "pin.rejected" ? "rejected" : "removed", seq: event.seq, at: event.at, by: event.by } } }
   }
   if (event.type === "file.removed") next = event.handle !== undefined ? { ...next, removedFiles: { ...next.removedFiles, [event.handle]: true } } : { ...next, removedInMessage: { ...next.removedInMessage, [event.messageSeq]: true } }
+  // What the grants and the stop say is needed to read the log in any order (an older page, a replay): it is kept whatever path an event came by.
+  if (event.type === "turn.granted" && event.reason === "routing.open") next = { ...next, openGrants: { ...next.openGrants, [event.seq]: true } }
+  if (event.type === "floor.stopped" && (next.stopSeq === null || event.seq > next.stopSeq)) next = { ...next, stopSeq: event.seq }
   if (history) return next
   switch (event.type) {
     case "message.posted":
@@ -226,6 +236,13 @@ export function activityOf(tl: GroupTimeline): TurnActivity[] {
   return out.filter((entry) => !tl.waits.some((wait) => wait.grantSeq === entry.grantSeq))
 }
 
+/**
+ * Whether a turn's end is drawn. An Agent that passes in a free conversation ends its turn `silent`, which is normal: nothing is said for it
+ * (a mention's silent turn still says "had nothing to add"). Decided when drawn, so an older page that brings the grant later is honoured too.
+ */
+export const outcomeShown = (tl: GroupTimeline, item: Extract<TimelineItem, { kind: "outcome" }>): boolean =>
+  !(item.outcome === "silent" && item.grantSeq !== null && tl.openGrants[item.grantSeq] === true)
+
 /** A Notice in words. `nameOf` resolves an Agent (the member list; a former member is "An Agent"). */
 export function noticeText(notice: Notice, nameOf: (agent: AgentTarget) => string): string {
   const who = (member: GroupMemberRefView): string => (member.kind === "agent" ? nameOf(member.agent) : member.kind === "you" ? "You" : "Someone")
@@ -234,9 +251,11 @@ export function noticeText(notice: Notice, nameOf: (agent: AgentTarget) => strin
     case "joined": return notice.member.kind === "you" ? "You are in this group." : `${notice.name} joined.`
     case "left": return notice.reason === "owner_follows_agent" ? "You were removed from the list of members: none of your Agents is in the group any more." : `${who(notice.member)} left.`
     case "removed": return `${who(notice.member)} was removed.`
+    case "stopped": return `${who(notice.author.kind === "agent" ? { kind: "agent", agent: notice.author.agent } : notice.author.kind === "you" ? { kind: "you" } : { kind: "person" })} stopped the conversation.`
     case "settings": {
       if (notice.name !== undefined) return `The group was renamed to “${notice.name}”.`
       if (notice.reason === "facilitator_removed") return "The Agent that answered unaddressed messages was removed: now only @mentions are answered."
+      if (notice.routing?.policy === "open") return `Free conversation is on${notice.routing.unbounded === true ? ", with no limits" : ""}: every Agent hears each message with no @mention and decides by itself whether to speak.`
       if (notice.reason === "agent_added") return "An Agent was added; unaddressed messages need an @mention now."
       return notice.routing === undefined ? "Settings changed." : `Unaddressed messages: ${routingWords(notice.routing, nameOf)}.`
     }
@@ -247,6 +266,7 @@ export function routingWords(routing: GroupRoutingView, nameOf: (agent: AgentTar
   switch (routing.policy) {
     case "single": return "the one Agent answers every message"
     case "mention_only": return "only @mentioned Agents answer"
+    case "open": return routing.unbounded === true ? "free conversation with no limits: every Agent may answer by itself" : "free conversation: every Agent may answer by itself"
     case "facilitator": return routing.facilitator === undefined ? "one Agent answers" : `${nameOf(routing.facilitator)} answers`
   }
 }
@@ -291,7 +311,7 @@ export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsS
     case "detail": {
       const key = groupKey(action.botId, action.detail.groupId)
       const { [key]: _gone, ...detailErrors } = state.detailErrors
-      const { members: _members, activeTurns: _turns, chain: _chain, waiting: _waiting, waitSeconds: _wait, queued: _queued, memory: _memory, ...summary } = action.detail
+      const { members: _members, activeTurns: _turns, openRouting: _open, floor: _floor, chain: _chain, waiting: _waiting, waitSeconds: _wait, queued: _queued, memory: _memory, ...summary } = action.detail
       // The group's own list of turns waiting for the owner is the truth: a window that missed `turn.waiting` (or the end of a wait) learns it here.
       // So is the list of posts the engine holds for the home.
       const known = state.timelines[key]

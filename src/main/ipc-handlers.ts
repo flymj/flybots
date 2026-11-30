@@ -999,6 +999,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.groupsMove]: handler(CHANNELS.groupsMove, ({ groupId, to }) => groups().move(groupId, to)),
     [CHANNELS.groupsTakeover]: handler(CHANNELS.groupsTakeover, ({ groupId, to }) => groups().takeover(groupId, to)),
     [CHANNELS.groupsWithdraw]: handler(CHANNELS.groupsWithdraw, ({ botId, groupId, eventId }) => groups().withdraw(botId, groupId, eventId)),
+    // Stop: any member ends what runs in the group; routed like a post (main/groups.ts `stop`).
+    [CHANNELS.groupsStop]: handler(CHANNELS.groupsStop, ({ botId, groupId }) => groups().stopConversation(botId, groupId)),
     // Groups with other people (phase G5). The invitation code stays in the people service: the page names a handle, main copies.
     [CHANNELS.groupsInvite]: handler(CHANNELS.groupsInvite, ({ botId, groupId, ...input }) => people().invite(botId, groupId, input)),
     [CHANNELS.groupsInviteCopy]: handler(CHANNELS.groupsInviteCopy, ({ handle }) => people().copyInvite(handle)),

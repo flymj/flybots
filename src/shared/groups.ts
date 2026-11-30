@@ -11,6 +11,10 @@ import type { AgentTarget } from "./ipc.ts"
 import type { GroupMemoryHeadView, PinConfirmerView } from "./group-memory.ts"
 import type { ApprovalView } from "./model.ts"
 import type { GroupAttachmentView, GroupFilesView } from "./attachments.ts"
+import { GROUP_EVERYONE_TOKENS } from "../../vendor/voxloom-agent-client/src/constants.ts"
+
+/** The words that address every Agent when a person writes `@` before them (`@all`; SDK 1.4.25). The engine reads them from the text; they are never put into a message's `mentions`. */
+export { GROUP_EVERYONE_TOKENS }
 
 /** The engine's own limits (VoxLoom `GROUP_LIMITS`), plus the app's bounds on what it forwards. */
 export const GROUP_LIMITS = {
@@ -38,9 +42,25 @@ export const GROUP_ID = /^[A-Za-z0-9_-]{26}$/u
 /** An event id the page chooses for a post (idempotency key). */
 export const GROUP_EVENT_ID = /^[A-Za-z0-9._-]{8,64}$/u
 
-export type GroupRoutingPolicy = "mention_only" | "facilitator" | "single"
-export const GROUP_ROUTING_POLICIES: readonly GroupRoutingPolicy[] = ["mention_only", "facilitator", "single"]
-export interface GroupRoutingView { policy: GroupRoutingPolicy; /** Exactly with `facilitator`: the member Agent that answers unaddressed messages. */ facilitator?: AgentTarget }
+/** `open` (free conversation, SDK 1.4.25, capability `groupOpenRouting`): every Agent hears each unaddressed message, one at a time, and decides by itself whether to speak. */
+export type GroupRoutingPolicy = "mention_only" | "facilitator" | "single" | "open"
+export const GROUP_ROUTING_POLICIES: readonly GroupRoutingPolicy[] = ["mention_only", "facilitator", "single", "open"]
+export interface GroupRoutingView {
+  policy: GroupRoutingPolicy
+  /** Exactly with `facilitator`: the member Agent that answers unaddressed messages. */
+  facilitator?: AgentTarget
+  /** Only with `open` ("No limits"): the caps on a chain of runs do not apply. Absent: false. */
+  unbounded?: true
+}
+
+/** Whether the group is in free conversation, and with no limits. */
+export const isFreeConversation = (routing: GroupRoutingView): boolean => routing.policy === "open"
+export const isUnbounded = (routing: GroupRoutingView): boolean => routing.policy === "open" && routing.unbounded === true
+
+/** `running`: a turn of the group is open (granted, not ended; one waiting for its owner included). `quiet`: none. */
+export type GroupFloor = "running" | "quiet"
+/** What Stop answers. `pending`: the stop was handed to the group's home through a copy (it takes effect when the home has it); `stopped` false: nothing was running on the home. */
+export interface GroupStopView { stopped: boolean; floor: GroupFloor; pending: boolean }
 
 export type GroupAuthorView = { kind: "you" } | { kind: "agent"; agent: AgentTarget } | { kind: "person" } | { kind: "system" }
 
@@ -126,6 +146,10 @@ export interface GroupDetailView extends GroupSummaryView {
   /** Posts waiting for the home, oldest first (always empty while reading through the home). */
   queued: GroupQueuedPostView[]
   chain: { maxRuns: number; maxRunsPerAgent: number }
+  /** The engine the group lives on (its home, or the copy this app reads through while the home is away) offers free conversation, `@all` and Stop. A boolean only: no engine id, origin or version. */
+  openRouting: boolean
+  /** Whether a turn of the group is open, as the engine says (the page keeps it in step from the event stream: `floorOf`). */
+  floor: GroupFloor
   /** Seconds a turn that needs its owner waits before it ends (an engine without the setting: the default). */
   waitSeconds: number
   members: GroupMemberView[]
@@ -159,7 +183,7 @@ export interface GroupWaitingView {
 
 export type GroupTurnOutcome = "replied" | "silent" | "failed" | "unavailable" | "cancelled"
 export const GROUP_TURN_OUTCOMES: readonly GroupTurnOutcome[] = ["replied", "silent", "failed", "unavailable", "cancelled"]
-export type GroupGrantReason = "mention" | "relay" | "routing.single" | "routing.facilitator"
+export type GroupGrantReason = "mention" | "relay" | "routing.single" | "routing.facilitator" | "routing.open"
 
 /** A logged event. `seq` is the group's total order (1, 2, 3 ... without holes); `other` is an event type this app does not draw (it still has its place in the order). */
 export type GroupEventView = { seq: number; at: number; eventId: string } & (
@@ -181,6 +205,8 @@ export type GroupEventView = { seq: number; at: number; eventId: string } & (
   | { type: "pin.added"; pinId: string; text: string; by: PinConfirmerView }
   | { type: "pin.rejected"; pinId: string; by: PinConfirmerView }
   | { type: "pin.removed"; pinId: string; by: PinConfirmerView }
+  /** A person pressed Stop (SDK 1.4.25): every chain begun before this event grants nothing further and the open turns end (`turn.ended`, `cancelled`, reason `stopped`). */
+  | { type: "floor.stopped"; author: GroupAuthorView }
   | { type: "turn.ended"; agent: AgentTarget; outcome: GroupTurnOutcome; grantSeq: number | null; triggerSeq: number; reason?: string; /** The reason in words for a person (a Qoder Cloud Agent's turn), one bounded line. */ detail?: string; messageSeq?: number }
   | { type: "other" }
 )
@@ -243,6 +269,11 @@ export const NO_LONGER_WAITING = "This Agent is not waiting for you any more: th
 export const NOT_WAITING_APPROVAL = "This turn is not waiting for an approval."
 export const NOT_WAITING_QUESTION = "This turn is not waiting for an answer."
 export const NOT_MEMBER_TEXT = "That Agent is not in this group."
+/** An engine without free conversation, `@all` and Stop. The hint is put in the words of the engine in use (shared/engine-words.ts) before it is shown. */
+export const NO_OPEN_ROUTING = "This VoxLoom has no free conversation, @all or Stop for groups yet. Update VoxLoom (voxloom update), then reopen this page."
+/** The same, said of the machine the group lives on (the group view's switch). */
+export const noOpenRoutingText = (machine: string | null): string => `VoxLoom on ${machine ?? "the machine this group lives on"} has no free conversation, @all or Stop for groups yet. Update VoxLoom (voxloom update), then reopen this page.`
+export const NOT_ADMIN_FLOW = "Only an admin of this group can change this."
 
 // ---------------------------------------------------------------- machines and links (phase G2)
 
@@ -291,7 +322,8 @@ export function turnOutcomeText(name: string, outcome: GroupTurnOutcome, reason?
   switch (outcome) {
     case "replied": return null
     case "silent": return `${name} had nothing to add.`
-    case "cancelled": return reason === "draft_rejected" ? `${name}'s owner did not send the drafted reply.` : reason === "removed" ? `${name} was removed from the group, so its turn ended.` : `${name}'s turn was cancelled.`
+    // Stop (SDK 1.4.25): the group says "<who> stopped the conversation" once; each turn it ended says nothing more.
+    case "cancelled": return reason === "stopped" ? null : reason === "draft_rejected" ? `${name}'s owner did not send the drafted reply.` : reason === "removed" ? `${name} was removed from the group, so its turn ended.` : `${name}'s turn was cancelled.`
     case "failed":
     case "unavailable": return `${name} ${reasonText(outcome, reason)}`
   }
@@ -345,8 +377,17 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
   }
 }
 
+export const FREE_CONVERSATION = "Free conversation"
+export const NO_LIMITS = "No limits"
+/** The short help of the "Free conversation" switch: what it does and what it costs, truthfully. */
+export const FREE_CONVERSATION_HELP = "Every message with no @mention lets each Agent decide, one at a time, whether to speak; each decision is a model run on its owner's account. Turning it on asks every Agent about the newest message at once."
+/** The help of "No limits", and what ends such a conversation. */
+export const NO_LIMITS_HELP = "No limits removes the caps on runs per conversation, so it goes on until the Agents have nothing more to say, you press Stop, or you address them with @ (for example @all)."
+export const ONE_AGENT_FLOW_NOTE = "With one Agent, turning free conversation off goes back to that Agent answering every message."
+
 /** The routing policy in words, for the New group dialog and the members panel. */
 export const ROUTING_LABELS: Record<Exclude<GroupRoutingPolicy, "single">, { label: string; sentence: string }> = {
+  open: { label: FREE_CONVERSATION, sentence: "Every message with no @mention lets each Agent decide, one at a time, whether to speak. Each decision is a model run on its owner's account." },
   mention_only: { label: "Only when mentioned", sentence: "Agents answer only when you @mention them (or another Agent does)." },
   facilitator: { label: "One Agent answers unaddressed messages", sentence: "A message without an @mention goes to the Agent you pick; it can pass the turn on." },
 }
@@ -354,7 +395,7 @@ export const ROUTING_LABELS: Record<Exclude<GroupRoutingPolicy, "single">, { lab
 // ---------------------------------------------------------------- the event channel's shape check (preload)
 
 const BOT_ID = /^[A-Za-z0-9._:@-]{1,128}$/u
-const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "file.removed", "turn.granted", "turn.waiting", "pin.proposed", "pin.added", "pin.rejected", "pin.removed", "turn.ended", "people.changed", "other"]
+const EVENT_TYPES: readonly string[] = ["group.created", "group.deleted", "settings.changed", "member.joined", "member.left", "member.removed", "message.posted", "file.removed", "turn.granted", "turn.waiting", "pin.proposed", "pin.added", "pin.rejected", "pin.removed", "turn.ended", "floor.stopped", "people.changed", "other"]
 const object = (value: unknown): Record<string, unknown> | null => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null)
 
 /**

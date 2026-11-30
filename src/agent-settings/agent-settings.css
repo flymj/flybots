@@ -5,7 +5,7 @@
 .agent-settings-section { display: grid; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line, var(--qline)); }
 .agent-settings-section h4 { font-size: 13px; }
 .agent-settings p, .agent-settings-items li > span { color: var(--muted, var(--qmuted)); }
-.agent-settings p.agent-settings-error { color: var(--danger, var(--qbad, #b34242)); }
+.agent-settings p.agent-settings-error { color: var(--danger, var(--bad, var(--qbad, #b34242))); }
 .agent-settings-items { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
 .agent-settings-items li { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--line, var(--qline)); border-radius: 8px; }
 .agent-settings-actions { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -1,7 +1,7 @@
 // The `@` mention picker of a group's composer, as pure functions: where a mention is being typed, which Agents match, what accepting one
 // does to the text, and which Agents a finished text addresses. An Agent is mentioned by its exact handle (the engine's rule: `@` + the
 // handle, followed by a delimiter), and handles may contain spaces ("Code Reviewer"), so the query is everything typed after the `@`.
-import type { GroupDetailView, GroupMemberView } from "../../shared/groups.ts"
+import { GROUP_EVERYONE_TOKENS, type GroupDetailView, type GroupMemberView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 
 export type AgentMember = Extract<GroupMemberView, { kind: "agent" }>
@@ -38,6 +38,35 @@ export function mentionCandidates(members: readonly AgentMember[], query: string
   }
   return [...starts, ...contains].slice(0, MENTION_LIMIT)
 }
+
+// ---------------------------------------------------------------- `@all` (SDK 1.4.25, capability `groupOpenRouting`)
+
+/** What the picker lists: the "everyone" row (first), or one Agent. */
+export type MentionOption = { kind: "all"; word: string } | { kind: "agent"; member: AgentMember }
+/** The text of the "everyone" row, shown after the word. */
+export const EVERYONE_ROW = "every Agent in this group"
+
+/**
+ * The words that address every Agent in THIS group: the engine's list minus any a member's handle already is (case-insensitively, as the engine
+ * compares): there the word means only that member. Empty when the engine cannot do it, so typing `@all` stays plain text and nothing offers it.
+ */
+export function everyoneWords(detail: Pick<GroupDetailView, "members" | "openRouting"> | undefined): string[] {
+  if (detail === undefined || detail.openRouting !== true) return []
+  const taken = new Set(detail.members.map((member) => member.handle.toLocaleLowerCase()))
+  return GROUP_EVERYONE_TOKENS.filter((word) => !taken.has(word.toLocaleLowerCase()))
+}
+
+/** The picker's rows for a query: "all" first when the query is a prefix of one of the words that address everyone (`everyone`), then the Agents. */
+export function mentionOptions(members: readonly AgentMember[], query: string, everyone: readonly string[]): MentionOption[] {
+  const needle = query.toLocaleLowerCase()
+  // The word offered (and inserted) is one that really addresses everyone here: normally "all"; another when a member's handle took it.
+  const word = everyone.find((candidate) => candidate.toLocaleLowerCase().startsWith(needle))
+  const all: MentionOption[] = word === undefined ? [] : [{ kind: "all", word }]
+  return [...all, ...mentionCandidates(members, query).map((member): MentionOption => ({ kind: "agent", member }))].slice(0, MENTION_LIMIT + all.length)
+}
+
+/** Accepting the "everyone" row inserts `@all ` (or the other word, see `mentionOptions`). */
+export const applyEveryone = (text: string, caret: number, start: number, word = "all"): { text: string; caret: number } => applyMention(text, caret, start, { handle: word })
 
 /** Accepting a candidate: the typed `@query` becomes `@handle ` and the caret goes after the space. */
 export function applyMention(text: string, caret: number, start: number, member: Pick<AgentMember, "handle">): { text: string; caret: number } {

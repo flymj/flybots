@@ -1,12 +1,25 @@
 :root {
   color-scheme: light dark;
   --bg: #fafaf8; --panel: #f1f0ec; --text: #1f2328; --muted: #6b7280; --line: #dedcd6;
-  --accent: #2f6f5e; --accent-text: #ffffff; --user: #e6e4dd; --agent: #ffffff; --warn: #8a5a00; --bad: #b3261e; --ok: #2f7d4f; --busy: #3b6fb6;
+  --accent: #2f6f5e; --accent-text: #ffffff; --bad-text: #ffffff; --user: #e6e4dd; --agent: #ffffff; --warn: #8a5a00; --bad: #b3261e; --ok: #2f7d4f; --busy: #3b6fb6;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "PingFang SC", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #17181a; --panel: #1e2023; --text: #e6e6e3; --muted: #9a9fa6; --line: #2e3136; --accent: #5fb39b; --accent-text: #0f1a16; --user: #2a2d31; --agent: #1e2023; --warn: #e0b050; --bad: #f2877f; --ok: #6fcf97; --busy: #7aa7e8; }
+  :root { --bad-text: #1f0f0e; --bg: #17181a; --panel: #1e2023; --text: #e6e6e3; --muted: #9a9fa6; --line: #2e3136; --accent: #5fb39b; --accent-text: #0f1a16; --user: #2a2d31; --agent: #1e2023; --warn: #e0b050; --bad: #f2877f; --ok: #6fcf97; --busy: #7aa7e8; }
+}
+/* Named themes (Settings > Appearance). The preload sets data-theme on <html> and the main process sets nativeTheme to dark, so these
+   win over the dark media block above by specificity (:root[data-theme] beats :root) wherever they sit. Official palettes: draculatheme.com, nordtheme.com.
+   --muted is lighter than each palette's "comment" colour (4.5:1 for text on --bg, --panel and --user); Dracula's comment colour (#6272a4) is too dim for text and is left to borders (qca.css --qline-strong). */
+:root[data-theme="dracula"] {
+  --bg: #282a36; --panel: #21222c; --text: #f8f8f2; --muted: #b0b6d0; --line: #44475a;
+  --accent: #bd93f9; --accent-text: #282a36; --user: #44475a; --agent: #21222c;
+  --warn: #ffb86c; --bad: #ff6e6e; --bad-text: #282a36; --ok: #50fa7b; --busy: #8be9fd;
+}
+:root[data-theme="nord"] {
+  --bg: #2e3440; --panel: #3b4252; --text: #eceff4; --muted: #b4bdd0; --line: #4c566a;
+  --accent: #88c0d0; --accent-text: #2e3440; --user: #434c5e; --agent: #3b4252;
+  --warn: #ebcb8b; --bad: #eb9ca3; --bad-text: #2e3440; --ok: #a3be8c; --busy: #88c0d0;
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -203,7 +216,7 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 /* bots, views, pages */
 input[type="text"], input[type="password"], select { font: inherit; color: inherit; background: var(--agent); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 100%; }
 input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
+button.danger { background: var(--bad); color: var(--bad-text); border-color: var(--bad); }
 .chip { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; margin-left: 4px; font-weight: 400; }
 .bots, .bot-list { list-style: none; margin: 0; padding: 0; }
 .row.bot { font-weight: 600; }
@@ -582,6 +595,22 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .mention-list li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mention-list li > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .mention-list li.active, .mention-list li:hover { background: var(--user); }
+/* free conversation, "No limits" and Stop: the switch and the running line sit just above the composer */
+.group-flow, .group-floor { flex: none; width: 100%; max-width: 868px; margin: 0 auto; padding: 6px 24px 0; }
+.group-flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+.group-flow-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.group-flow-check:has(input:disabled) { cursor: default; color: var(--muted); }
+.group-flow-help { margin: 2px 0 0; font-size: 12px; }
+.group-flow .note { margin: 4px 0 0; }
+.group-no-limits { margin-left: 22px; }
+.group-floor-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.group-floor[data-floor="stopping"] .group-floor-row { border-color: var(--warn); }
+.group-floor-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--busy); flex: none; }
+.group-floor-words { color: var(--text); overflow-wrap: anywhere; }
+.group-floor-hint { font-size: 12px; margin-left: auto; }
+.group-floor button.group-stop { padding: 3px 12px; }
+.group-floor .note { margin: 4px 0 0; }
+.mention-list li.mention-everyone { white-space: normal; }
 .group-members { position: absolute; top: 46px; right: 12px; z-index: 6; width: min(380px, calc(100% - 24px)); max-height: calc(100% - 58px); overflow-y: auto; margin: 0; padding: 12px 14px; box-shadow: 0 8px 30px rgba(0, 0, 0, .25); }
 .group-members-head { display: flex; align-items: center; justify-content: space-between; }
 .group-members h2 { margin: 0; font-size: 16px; }
@@ -704,3 +733,20 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
   content: ""; position: absolute; top: 3px; left: 8px; width: 2px; height: 2px;
   border-radius: 50%; background: currentColor; box-shadow: 6px 0 currentColor;
 }
+
+/* Appearance (Settings): a small preview of each theme. The swatch colours are fixed per theme and do not follow the active one. */
+.theme-choices { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.theme-choice { display: inline-flex; align-items: center; gap: 8px; }
+.theme-swatch { position: relative; display: inline-block; flex: none; width: 46px; height: 28px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--sw-bg); }
+.theme-swatch > i { position: absolute; display: block; }
+.theme-swatch .sw-panel { left: 0; top: 0; bottom: 0; width: 14px; background: var(--sw-panel); }
+.theme-swatch .sw-text { left: 19px; top: 7px; width: 20px; height: 3px; border-radius: 2px; background: var(--sw-text); }
+.theme-swatch .sw-accent { left: 19px; top: 15px; width: 12px; height: 5px; border-radius: 2px; background: var(--sw-accent); }
+.theme-swatch-light { --sw-bg: #fafaf8; --sw-panel: #f1f0ec; --sw-text: #1f2328; --sw-accent: #2f6f5e; }
+.theme-swatch-dark { --sw-bg: #17181a; --sw-panel: #1e2023; --sw-text: #e6e6e3; --sw-accent: #5fb39b; }
+.theme-swatch-dracula { --sw-bg: #282a36; --sw-panel: #21222c; --sw-text: #f8f8f2; --sw-accent: #bd93f9; }
+.theme-swatch-nord { --sw-bg: #2e3440; --sw-panel: #3b4252; --sw-text: #eceff4; --sw-accent: #88c0d0; }
+.theme-swatch-system { background: linear-gradient(115deg, #fafaf8 50%, #17181a 50%); }
+.theme-swatch-system .sw-panel { background: transparent; }
+.theme-swatch-system .sw-text { background: #1f2328; }
+.theme-swatch-system .sw-accent { background: #5fb39b; left: 25px; top: 15px; }

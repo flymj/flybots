@@ -1,7 +1,7 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import "./runtime-crypto.ts"
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -9,7 +9,7 @@ import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/i
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 
 import { BLOB_SCHEME } from "../shared/attachments.ts"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
 import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
 import type { ProxySettings } from "../shared/model.ts"
@@ -34,6 +34,7 @@ import type { RunSink } from "./runs.ts"
 import type { GroupStreamView } from "../shared/groups.ts"
 import type { RunStreamMessage } from "../shared/model.ts"
 import { denyNavigation, secureWebPreferences } from "./secure-window.ts"
+import { DEFAULT_THEME, nativeThemeSource, themeArgument, themeBackground, type Theme, type ThemeSurface } from "../shared/theme.ts"
 import { effectiveShortcut, fileSettingsIo, readSettings, resolveDataDir } from "./settings.ts"
 import { ShortcutManager } from "./shortcut.ts"
 import { closeDecision, trayMenuModel, trayTooltip, type TrayAction } from "./tray-model.ts"
@@ -58,6 +59,25 @@ let quitting = false
 
 const settingsFile = paths.settingsFile(userData)
 const settings = readSettings(settingsFile)
+
+// ---------------------------------------------------------------- colour theme
+// `nativeTheme.themeSource` makes every `prefers-color-scheme` rule, scrollbar and form control follow the choice; the named
+// themes (dracula, nord) also put `data-theme` on <html>, which the preload does (src/preload/preload.ts).
+let currentTheme: Theme = settings.theme ?? DEFAULT_THEME
+nativeTheme.themeSource = nativeThemeSource(currentTheme)
+const surfaces = new WeakMap<BrowserWindow, ThemeSurface>()
+const backgroundFor = (surface: ThemeSurface): string => themeBackground(currentTheme, nativeTheme.shouldUseDarkColors, surface)
+function paintWindows(): void {
+  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.setBackgroundColor(backgroundFor(surfaces.get(win) ?? "app"))
+}
+function themeChanged(theme: Theme): void {
+  currentTheme = theme
+  nativeTheme.themeSource = nativeThemeSource(theme)
+  paintWindows()
+  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send(EVENT_THEME_CHANGED, theme)
+}
+// The system's own light/dark flip changes the background a `system` window starts on.
+nativeTheme.on("updated", paintWindows)
 const dataDir = resolveDataDir(settings, process.env)
 let a2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
 let sshA2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
@@ -354,6 +374,7 @@ const core: Core = createCore({
   defaultA2aSharingEnabled: app.isPackaged,
   listA2aInterfaces: listA2aHostCandidates,
   onProxyChanged: syncProxyIntoSidecarEnv,
+  onThemeChanged: themeChanged,
   restartSidecar: async () => {
     await prepareRuntimeEnv()
     await activeCore?.sidecar.restart()
@@ -375,9 +396,13 @@ function sinkFor(contents: WebContents): RunSink & GroupSink {
 }
 const sinks = new WeakMap<WebContents, RunSink & GroupSink>()
 
-function createWindow(options: Electron.BrowserWindowConstructorOptions, page: string): BrowserWindow {
-  const win = new BrowserWindow({ ...options, show: false, webPreferences: secureWebPreferences(paths.preload) })
+function createWindow(options: Electron.BrowserWindowConstructorOptions, page: string, surface: ThemeSurface = "app"): BrowserWindow {
+  // The theme reaches the page before first paint: the background colour here, `data-theme` from the preload (from its arguments).
+  const win = new BrowserWindow({ ...options, show: false, backgroundColor: backgroundFor(surface), webPreferences: secureWebPreferences(paths.preload, [themeArgument(currentTheme)]) })
+  surfaces.set(win, surface)
   const contents = win.webContents
+  // A page loaded later in the same window (the chat window switching pages) starts with the arguments it was created with: tell it the current theme.
+  contents.on("dom-ready", () => { if (!contents.isDestroyed()) contents.send(EVENT_THEME_CHANGED, currentTheme) })
   const sink = sinkFor(contents)
   sinks.set(contents, sink)
   denyNavigation(contents, openExternal)
@@ -403,7 +428,7 @@ const pageFile = (page: AppPage): string => (page === "qca" ? paths.qcaIndex : p
 function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWindow {
   const page = options.page ?? "qca"
   mainPage = page
-  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, pageFile(page))
+  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, pageFile(page), page === "qca" ? "qca" : "app")
   win.on("enter-full-screen", () => win.webContents.send(EVENT_FULLSCREEN_CHANGED, true))
   win.on("leave-full-screen", () => win.webContents.send(EVENT_FULLSCREEN_CHANGED, false))
   win.once("ready-to-show", () => { if (options.show) win.show() })
@@ -429,7 +454,7 @@ function showPage(page: AppPage): void {
   hideQuick()
   if (mainWindow === null || mainWindow.isDestroyed()) { mainWindow = createMainWindow({ show: true, page }); return }
   const win = mainWindow
-  if (mainPage !== page) { mainPage = page; void win.loadFile(pageFile(page)) }
+  if (mainPage !== page) { mainPage = page; surfaces.set(win, page === "qca" ? "qca" : "app"); paintWindows(); void win.loadFile(pageFile(page)) }
   if (win.isMinimized()) win.restore()
   win.show()
   win.focus()
@@ -447,7 +472,7 @@ function openInFlybots(target: OpenTarget): void {
     win.show()
     win.focus()
     // A quick-ask or tray target is a VoxLoom conversation: it lives on the local page, never the QCA workspace.
-    if (mainPage !== "local") { mainPage = "local"; void win.loadFile(pageFile("local")) }
+    if (mainPage !== "local") { mainPage = "local"; surfaces.set(win, "app"); paintWindows(); void win.loadFile(pageFile("local")) }
   }
   const send = (): void => { if (!win.isDestroyed()) win.webContents.send(EVENT_OPEN_CONVERSATION, target) }
   if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send); else send()

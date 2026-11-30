@@ -307,6 +307,8 @@ export class FakeGroupsBackend extends FakeBackend {
   dreamDecisions: DreamDecisionInput[] = []
   shared: Array<{ agentId: string; candidateId: string; shareable: string | null }> = []
   forgotten: Array<{ agentId: string; groupId: string; alsoPromoted: boolean }> = []
+  /** What `stopGroup` was asked, in order. */
+  stops: string[] = []
   #n = 0
   #wakers = new Set<() => void>()
   #live: GroupStreamMessage[] = []
@@ -315,7 +317,7 @@ export class FakeGroupsBackend extends FakeBackend {
 
   constructor() {
     super()
-    this.metaValue = { ...this.metaValue, capabilities: { ...this.metaValue.capabilities, groups: true, accountEvents: true, groupMemory: true } }
+    this.metaValue = { ...this.metaValue, capabilities: { ...this.metaValue.capabilities, groups: true, accountEvents: true, groupMemory: true, groupOpenRouting: true } }
     this.addAgent("a1", "Builder")
     this.addAgent("a2", "Reviewer")
   }
@@ -350,6 +352,7 @@ export class FakeGroupsBackend extends FakeBackend {
       pins: this.pins.get(group.id) ?? [], pinProposals: this.pinProposals.get(group.id) ?? [], creator: { kind: "human", accountId: OWNER },
       waiting: (this.waits.get(group.id) ?? []).filter((wait) => !ended.has(wait.grantSeq)),
       members: group.members, activeTurns: granted.filter((g) => !ended.has(g.seq)).map((g) => ({ agent: (g.body as { agent: AgentRef }).agent, grantSeq: g.seq, chainId: "c", triggerSeq: 1 })),
+      floor: granted.some((g) => !ended.has(g.seq)) ? "running" : "quiet",
     }
   }
   #group(id: string): FakeGroup {
@@ -424,8 +427,22 @@ export class FakeGroupsBackend extends FakeBackend {
     const agents = group.members.flatMap((m) => (m.ref.kind === "agent" ? [{ member: m, ref: m.ref }] : []))
     const mentioned = agents.filter(({ member, ref }) => input.text.includes(`@${member.handle}`) || (input.mentions ?? []).some((x) => x.agentId === ref.agentId))
     const event = this.#append(group, { kind: "human", accountId: OWNER }, "message.posted", { text: input.text, mentions: mentioned.map(({ ref }) => ({ ownerAccountId: ref.ownerAccountId, agentId: ref.agentId })), ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }) }, input.eventId)
-    for (const { ref } of mentioned) this.#append(group, { kind: "system" }, "turn.granted", { agent: { ownerAccountId: ref.ownerAccountId, agentId: ref.agentId }, upToSeq: event.seq, chainId: "chain-1", triggerSeq: event.seq, reason: "mention" })
+    // `@all` (SDK 1.4.25): the engine reads the token from the text; every Agent gets a turn (reason `mention`), and the expansion is not in `mentions`.
+    const everyone = /(^|[\s])@(all|everyone|所有人|全体成员)(?=$|[\s.,!?])/iu.test(input.text) && !agents.some(({ member }) => ["all", "everyone"].includes(member.handle.toLowerCase()))
+    for (const { ref } of everyone ? agents : mentioned) this.#append(group, { kind: "system" }, "turn.granted", { agent: { ownerAccountId: ref.ownerAccountId, agentId: ref.agentId }, upToSeq: event.seq, chainId: "chain-1", triggerSeq: event.seq, reason: "mention" })
+    // A free conversation: an unaddressed message gives the first Agent the floor (the next grants follow each end, which a test scripts with `endTurn`).
+    if (!everyone && mentioned.length === 0 && group.routing.policy === "open" && agents[0] !== undefined) this.#append(group, { kind: "system" }, "turn.granted", { agent: { ownerAccountId: agents[0].ref.ownerAccountId, agentId: agents[0].ref.agentId }, upToSeq: event.seq, chainId: "chain-open", triggerSeq: event.seq, reason: "routing.open" })
     return { event, replayed: false }
+  }
+  /** Stop (SDK 1.4.25): logs `floor.stopped` and cancels every open turn, as the engine does; a quiet room writes nothing. */
+  async stopGroup(id: string): Promise<{ stopped: boolean; seq: number | null; floor: "running" | "quiet"; pending?: true }> {
+    this.calls.push("stopGroup"); this.fail("stopGroup"); this.stops.push(id)
+    const group = this.#group(id)
+    const open = this.#view(group).activeTurns
+    if (open.length === 0) return { stopped: false, seq: null, floor: "quiet" }
+    const stopped = this.#append(group, { kind: "human", accountId: OWNER }, "floor.stopped", { upToSeq: group.events.length })
+    for (const turn of open) this.#append(group, { kind: "system" }, "turn.ended", { agent: turn.agent, grantSeq: turn.grantSeq, triggerSeq: turn.triggerSeq, outcome: "cancelled", reason: "stopped" })
+    return { stopped: true, seq: stopped.seq, floor: "quiet" }
   }
   async readGroup(id: string, seq: number): Promise<{ readSeq: number; unread: number }> {
     this.calls.push("readGroup"); this.fail("readGroup")

@@ -72,25 +72,28 @@ export function agentChoices(agents: readonly AgentView[], bots: readonly BotVie
   return rows
 }
 
-export type PickableRouting = "mention_only" | "facilitator"
+export type PickableRouting = "mention_only" | "facilitator" | "open"
 
 export interface NewGroupDialog {
   botId: string
   name: string
   picked: string[]
   routing: PickableRouting
+  /** "No limits" (with free conversation): the caps on runs per conversation do not apply. */
+  noLimits: boolean
   /** The picked Agent that answers unaddressed messages (facilitator routing); null: the first picked. */
   facilitator: string | null
   phase: "form" | "creating"
   problem: string | null
 }
 
-export const newGroupDialog = (botId: string): NewGroupDialog => ({ botId, name: "", picked: [], routing: "mention_only", facilitator: null, phase: "form", problem: null })
+export const newGroupDialog = (botId: string): NewGroupDialog => ({ botId, name: "", picked: [], routing: "mention_only", noLimits: false, facilitator: null, phase: "form", problem: null })
 
 export type NewGroupAction =
   | { type: "name"; value: string }
   | { type: "toggle"; key: string; on: boolean }
   | { type: "routing"; value: PickableRouting }
+  | { type: "no_limits"; on: boolean }
   | { type: "facilitator"; key: string }
   | { type: "creating" }
   | { type: "failed"; message: string }
@@ -103,6 +106,7 @@ export function newGroupReducer(state: NewGroupDialog, action: NewGroupAction): 
       return { ...state, picked, facilitator: state.facilitator !== null && picked.includes(state.facilitator) ? state.facilitator : null, problem: null }
     }
     case "routing": return { ...state, routing: action.value, problem: null }
+    case "no_limits": return { ...state, noLimits: action.on, problem: null }
     case "facilitator": return { ...state, facilitator: action.key, problem: null }
     case "creating": return { ...state, phase: "creating", problem: null }
     case "failed": return { ...state, phase: "form", problem: action.message }
@@ -126,6 +130,8 @@ export function createPayload(state: NewGroupDialog, choices: readonly AgentChoi
   const agents = state.picked.flatMap((key) => { const row = byKey.get(key); return row?.disabled === null && row.target !== null ? [row.target] : [] })
   if (agents.length === 0 || agents.length !== state.picked.length) return null
   const name = state.name.trim()
+  // Free conversation is chosen on purpose, with one Agent too; otherwise one Agent needs no routing (the engine answers every message with it).
+  if (state.routing === "open") return { name, agents, routing: state.noLimits ? { policy: "open", unbounded: true } : { policy: "open" } }
   if (agents.length === 1) return { name, agents }
   if (state.routing === "mention_only") return { name, agents, routing: { policy: "mention_only" } }
   const facilitator = byKey.get(facilitatorOf(state) ?? "")?.target

@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react"
 import type { AppStatus, BotView, Result, SettingsView, StandingApprovalView, StandingListOutcome } from "../../shared/model.ts"
+import { THEME_LABELS } from "../../shared/theme.ts"
+import { AppearanceSection } from "./AppearanceSection.tsx"
 import { describeHostEnvironment } from "../state/host-env-view.ts"
 import { shortcutNote } from "../state/status-text.ts"
 import { dataDirWarning, describeEngine } from "../state/engine-view.ts"
@@ -85,6 +87,7 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
               <button type="submit" className="primary" disabled={busy}>Save</button>
             </div>
           </form>
+          <AppearanceSection theme={view.theme} busy={busy} onChoose={(theme) => { void save({ theme }, theme === "system" ? "Flybots now follows your system's light or dark setting." : `Flybots now uses the ${THEME_LABELS[theme]} theme.`) }} />
           <section className="card form" aria-label="Launch at login">
             <p className="card-title">Launch at login</p>
             <label className="toggle">

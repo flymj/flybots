@@ -82,3 +82,14 @@ export function extractCommittedVoxloom(): string {
   if (existsSync(aerie)) symlinkSync(aerie, join(parent, "aerie"))
   return join(dir, "src", "main.ts")
 }
+
+/**
+ * Whether the VoxLoom a test asked for has free conversation, `@all` and Stop (SDK 1.4.25, `groupOpenRouting`): the working tree when it is
+ * requested, else the vendored commit (which must contain `EVERYONE_TOKENS` in src/chat/mentions.ts). A VoxLoom without it is skipped, never failed.
+ */
+export function hasOpenRouting(options: { allowWorkingTree?: boolean } = {}): boolean {
+  try {
+    if (options.allowWorkingTree === true && workingTreeRequested()) return readFileSync(join(sibling, "src", "chat", "mentions.ts"), "utf8").includes("EVERYONE_TOKENS")
+    return execFileSync("git", ["-C", sibling, "show", `${vendoredCommit()}:src/chat/mentions.ts`], { encoding: "utf8" }).includes("EVERYONE_TOKENS")
+  } catch { return false }
+}

@@ -4,7 +4,7 @@ import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts
 import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
-import { GROUP_LIMITS, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
+import { GROUP_LIMITS, type GroupFloor, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
 
@@ -496,6 +496,7 @@ function routingView(raw: unknown): GroupRoutingView {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
   const policy = (GROUP_ROUTING_POLICIES as readonly unknown[]).includes(r.policy) ? r.policy as GroupRoutingView["policy"] : "mention_only"
   const facilitator = policy === "facilitator" ? agentTarget(r.facilitator) : null
+  if (policy === "open") return r.unbounded === true ? { policy, unbounded: true } : { policy }
   return facilitator === null ? { policy } : { policy, facilitator }
 }
 
@@ -556,10 +557,12 @@ export function toGroupDetailView(raw: GroupView, own: Own, at: GroupRead): Grou
     typeof post?.eventId === "string" && GROUP_EVENT_ID.test(post.eventId) ? [{ eventId: post.eventId, text: body(post.text, GROUP_LIMITS.message), at: seqOf(post.at) }] : [])
   const closedReason = raw.home?.state === "refused" ? raw.home.reason : undefined
   const people: GroupPeopleHead = { multiPerson: raw.multiPerson === true, myRole: raw.myRole === "admin" ? "admin" : raw.myRole === "member" ? "member" : null, closed: closedReason === "left" || closedReason === "removed" || closedReason === "group_deleted" ? closedReason : raw.myRole === null && raw.multiPerson === true ? "removed" : null }
-  return { ...summary, people, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own), files: toGroupFilesView(raw) }
+  // `floor` is the engine's word; an engine that predates it has none, and the open turns say the same thing.
+  const floor: GroupFloor = raw.floor === "running" || raw.floor === "quiet" ? raw.floor : activeTurns.length > 0 ? "running" : "quiet"
+  return { ...summary, people, openRouting: false, floor, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own), files: toGroupFilesView(raw) }
 }
 
-const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator"]
+const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator", "routing.open"]
 
 /** An event id as the engine writes it: the ones it makes itself (a turn's grant is named after the message and the Agent) are longer and use more characters than the ids a client may choose for a post. */
 const LOGGED_EVENT_ID = /^[^\s\u0000-\u001f\u007f]{1,200}$/u
@@ -619,6 +622,7 @@ export function toGroupEventView(raw: GroupEvent, own: Own): GroupEventView | nu
       const pin = toPinEvent(raw.type, b, own)
       return pin === null ? { ...base, type: "other" } : { ...base, ...pin }
     }
+    case "floor.stopped": return { ...base, type: "floor.stopped", author: authorView(raw.author, own) }
     case "turn.ended": {
       const agent = agentTarget(b.agent)
       if (agent === null) return { ...base, type: "other" }

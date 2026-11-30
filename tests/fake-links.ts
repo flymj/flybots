@@ -43,6 +43,10 @@ export class LinkEngine extends FakeBackend {
   readonly log: string[] = []
   groupsCapability = true
   linksCapability = true
+  /** `capabilities.groupOpenRouting` (SDK 1.4.25). */
+  openRoutingCapability = true
+  /** What `stopGroup` was asked on this engine. */
+  stops: string[] = []
 
   constructor(readonly world: LinkWorld, readonly botId: string, accountId: string, link?: { origin: string; certPin?: string }) {
     super()
@@ -55,7 +59,7 @@ export class LinkEngine extends FakeBackend {
   override async meta(): Promise<Meta> {
     this.calls.push("meta"); this.fail("meta")
     return { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } },
-      capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false, groups: this.groupsCapability, accountEvents: true, ...(this.linksCapability ? { groupLinks: true } : {}) },
+      capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false, groups: this.groupsCapability, accountEvents: true, ...(this.openRoutingCapability ? { groupOpenRouting: true } : {}), ...(this.linksCapability ? { groupLinks: true } : {}) },
       ...(this.linksCapability ? { engine: { id: this.engineId, publicKey: `pk-${this.botId}`, fingerprint: "ab:cd", ...(this.link === undefined ? {} : { link: this.link }) } } : {}) } as Meta
   }
   addAgent(agentId: string, name: string): AgentRef { this.agentNames.set(agentId, name); return { ownerAccountId: this.accountId, agentId } }
@@ -128,7 +132,8 @@ export class LinkEngine extends FakeBackend {
     if (!this.#isHome(group)) throw new AgentApiError("placement_elsewhere", "This engine holds a copy of the group; the engine that sequences it takes this change.", 409, "not_home")
     if (patch.name !== undefined) group.name = patch.name
     if (patch.routing !== undefined) group.routing = patch.routing
-    this.#append(group, { kind: "human", accountId: this.accountId }, "settings.changed", { ...(patch.name === undefined ? {} : { name: patch.name }) })
+    this.log.push(`update:${JSON.stringify(patch.routing ?? null)}`)
+    this.#append(group, { kind: "human", accountId: this.accountId }, "settings.changed", { ...(patch.name === undefined ? {} : { name: patch.name }), ...(patch.routing === undefined ? {} : { routing: patch.routing }) })
     return this.#view(group)
   }
   async deleteGroup(id: string): Promise<void> { this.calls.push("deleteGroup"); const group = this.#g(id); if (!this.#isHome(group)) throw new AgentApiError("placement_elsewhere", "not home", 409, "not_home"); this.world.groups.delete(id) }
@@ -177,6 +182,13 @@ export class LinkEngine extends FakeBackend {
     const posts = this.outbox.get(id) ?? []
     if (!posts.some((post) => post.eventId === eventId)) throw new AgentApiError("not_found", "no such pending post", 404)
     this.outbox.set(id, posts.filter((post) => post.eventId !== eventId))
+  }
+  /** Stop: the home answers for itself; a copy always hands it to the home (`pending`). */
+  async stopGroup(id: string): Promise<{ stopped: boolean; seq: number | null; floor: "running" | "quiet"; pending?: true }> {
+    this.calls.push("stopGroup"); this.log.push("stop"); this.fail("stopGroup"); this.stops.push(id)
+    const group = this.#g(id)
+    if (this.#isHome(group)) return { stopped: false, seq: null, floor: "quiet" }
+    return { stopped: true, seq: null, floor: "running", pending: true }
   }
   async readGroup(id: string, seq: number): Promise<{ readSeq: number; unread: number }> { this.calls.push("readGroup"); void this.#g(id); return { readSeq: seq, unread: 0 } }
 

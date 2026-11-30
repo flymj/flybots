@@ -4,7 +4,9 @@ import { LOCAL_ENGINE_ID, livesOnText, sameAgent, type GroupAuthorView, type Gro
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView, IpcError } from "../../shared/model.ts"
 import { composerGate, emptyTimeline, routingWords, agentNamer, streamNote, type GroupTimeline as Timeline } from "../state/groups.ts"
-import { agentMembers } from "../state/mentions.ts"
+import { agentMembers, everyoneWords } from "../state/mentions.ts"
+import { GroupFlowControl, GroupFloorBar } from "./GroupFloor.tsx"
+import { canStop, floorOf, stopWords } from "../state/group-flow.ts"
 import type { GroupsApi } from "../hooks/use-groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupComposer } from "./GroupComposer.tsx"
@@ -40,7 +42,7 @@ interface Props {
   bots?: readonly BotView[]
   /** The bot the group was last read through (a hint: the main process routes by group id; waiting turns are decided through the engine that runs the Agent). */
   botId?: string | null
-  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "deletion" | "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin" | "setFiles">>
+  api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "stop" | "deletion" | "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin" | "setFiles">>
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
@@ -66,6 +68,9 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const note = streamNote(timeline)
   const gate = composerGate(timeline, detail)
   const nameOf = agentNamer(detail)
+  // `@all` is offered only where the engine has it (and in the words no member's handle took).
+  const everyone = everyoneWords(detail)
+  const freeConversation = detail?.routing.policy === "open"
   const qca = useQcaGroupTargets(showMembers)
   const links = useGroupLinks(showMembers)
   const place = view?.place
@@ -156,13 +161,20 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
       )}
       {detailError !== null && detail === undefined && <p className="note warn" role="alert">{detailError.message}</p>}
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
-      <GroupTimeline timeline={tl} detail={detail} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
+      <GroupTimeline timeline={tl} detail={detail} everyone={everyone.length > 0} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
       {fileNote !== null && <p className={`note ${fileNote.tone === "warn" ? "warn" : ""} group-note file-note`} role={fileNote.tone === "warn" ? "alert" : "status"}>{fileNote.text} <button type="button" className="quiet" onClick={() => setFileNote(null)}>Dismiss</button></p>}
       {closed !== null && <p className="note warn group-closed-banner" role="status" data-closed={closed}>{LINK_CLOSED_WORDS[closed]} Earlier messages stay readable; nothing new arrives and you cannot post.</p>}
+      {detail !== undefined && closed === null && <GroupFlowControl detail={detail} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} />}
+      <GroupFloorBar floor={floorOf(timeline)} nameOf={nameOf} canStop={api.stop !== undefined && canStop(detail, timeline)} everyone={everyone.length > 0}
+        onStop={async () => {
+          const result = await api.stop?.()
+          if (result === undefined) return { error: "Stop is not available here.", note: null }
+          return result.ok ? { error: null, note: stopWords(result.value, { name: place?.homeName ?? null, away: place?.away === true }) } : { error: result.error.message, note: null }
+        }} />
       <GroupDraftDock rows={drafts.rows} onDecide={(agent, grantSeq, decision) => { void drafts.decide(agent, grantSeq, decision) }} />
       <GroupWaitingDock rows={waiting.rows} nameOf={nameOf} onDecide={waiting.decide} onReply={(wait, message) => { void waiting.reply(wait, message) }} />
       {pinActions !== undefined && memory !== undefined && <PinDock proposals={memory.proposals} nameOf={nameOf} actions={pinActions} />}
-      <GroupComposer key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null && closed === null} reason={closed !== null ? LINK_CLOSED_WORDS[closed] : gate.reason}
+      <GroupComposer everyone={everyone} freeConversation={freeConversation} key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null && closed === null} reason={closed !== null ? LINK_CLOSED_WORDS[closed] : gate.reason}
         iconOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.icon} iconSeedOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.ref ?? `${agent.ownerAccountId}/${agent.agentId}`}
         onSend={(text, mentions, files) => api.post(text, mentions, files)} {...(filesSupported && gate.enabled ? { staging } : {})} attachReason={filesSupported || detail === undefined ? null : engineWords(NO_GROUP_FILES)} />
       {showInvite && detail !== undefined && <InviteDialog botId={detail.botId} groupId={detail.groupId} onClose={() => setShowInvite(false)} />}

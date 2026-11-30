@@ -16,6 +16,9 @@ export const PIN_SENTINEL = "PIN-PLEASE"
 /** What the scripted model notes and proposes (tests/integration-group-memory.test.ts asserts these come back through the app). */
 export const SCRIPTED_NOTE = "Team convention: builds use bun, not npm"
 export const SCRIPTED_PIN = "The release window is Wednesday afternoon"
+/** A group whose transcript carries this word makes the scripted model take a moment per call, so a free conversation is still running when a test presses Stop. */
+export const SLOW_SENTINEL = "SLOW-PLEASE"
+const SLOW_MS = 1_500
 
 const text = (content: unknown): string => (typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (typeof part === "object" && part !== null && "text" in part ? String((part as { text: unknown }).text) : "")).join("\n") : "")
 
@@ -131,6 +134,7 @@ export function startFakeModel(options: { selfName: string; log?: string }): Fak
       if (options.log !== undefined) appendFileSync(options.log, `${body}\n----\n`)
       const request = JSON.parse(body) as Request
       state.requests += 1
+      if (body.includes(SLOW_SENTINEL) && body.includes("a member of the group chat")) await Bun.sleep(SLOW_MS)
       const handed = delivery(request)
       const plain = request.tools === undefined || request.tools.length === 0
       const joinedAll = plain ? JSON.stringify(request.messages) : ""

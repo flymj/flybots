@@ -11,7 +11,7 @@
 // A bot that is not a VoxLoom, or whose engine does not offer `groups`, answers `unsupported` with this app's own sentence.
 import { AgentApiError, type AgentBackend, type AgentInfo, type GroupAttachmentInput, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { NO_GROUP_MEMORY, PIN_NOT_FOUND, PIN_TOOL_WORDS } from "../shared/group-memory.ts"
-import { GROUP_LIMITS, LEGACY_GROUP_TEXT, LOCAL_ENGINE_ID, QCA_REASONS, type QcaGroupTargetView, NO_GROUPS, NO_LONGER_WAITING, OTHER_COMPUTER, notConnectedText, type GroupPlaceView, type GroupPresenceState, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
+import { GROUP_LIMITS, LEGACY_GROUP_TEXT, LOCAL_ENGINE_ID, QCA_REASONS, type QcaGroupTargetView, NO_GROUPS, NO_LONGER_WAITING, NO_OPEN_ROUTING, type GroupStopView, OTHER_COMPUTER, notConnectedText, type GroupPlaceView, type GroupPresenceState, NOT_WAITING_APPROVAL, NOT_WAITING_QUESTION, type GroupWaitKind, type GroupWaitingView, NOT_MEMBER_TEXT, NOT_OWNER_TEXT, NOT_VOXLOOM_GROUPS, sameAgent, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamState, type GroupStreamView, type GroupSummaryView } from "../shared/groups.ts"
 import { EVENT_GROUP, type AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
@@ -238,6 +238,7 @@ export class GroupsService {
     // The creator is the human admin. Validate the remote choices before creating even a temporary empty room.
     const join = remote.length === 0 ? null : await this.#links.prepareMembers(botId, remote)
     const routing = input.routing ?? (input.agents.length === 1 ? { policy: "single" as const } : { policy: "mention_only" as const })
+    await this.#needOpenRouting(botId, routing)
     let view = await this.#call(botId, (backend) => {
       // With only remote members there is no home-owned Agent in createGroup for the engine to check.
       // Recheck inside the call so a credential refresh also validates the original home.
@@ -252,7 +253,7 @@ export class GroupsService {
       try { view = await join(view.groupId) } catch (error) {
         throw new AgentApiError(error instanceof AgentApiError ? error.code : "unavailable", `${existing} ${error instanceof Error ? error.message : ""} Open the existing group and add any missing Agents in Members.`, 0)
       }
-      if (view.routing.policy !== routing.policy || (routing.facilitator !== undefined && (view.routing.facilitator === undefined || !sameAgent(view.routing.facilitator, routing.facilitator)))) {
+      if (view.routing.policy !== routing.policy || (view.routing.unbounded === true) !== (routing.unbounded === true) || (routing.facilitator !== undefined && (view.routing.facilitator === undefined || !sameAgent(view.routing.facilitator, routing.facilitator)))) {
         try { view = await this.#call(botId, (backend) => backend.updateGroup(view.groupId, { routing })) } catch (error) {
           throw new AgentApiError(error instanceof AgentApiError ? error.code : "unavailable", `${existing} Its Agents joined, but the routing could not be saved. ${error instanceof Error ? error.message : ""} Open Members to set who answers.`, 0)
         }
@@ -263,6 +264,7 @@ export class GroupsService {
 
   async update(botId: string, groupId: string, patch: { name?: string; routing?: GroupRoutingView; waitSeconds?: number; files?: GroupFilesPatch }): Promise<GroupDetailView> {
     const home = await this.#homeBot(groupId, botId)
+    if (patch.routing !== undefined) await this.#needOpenRouting(home, patch.routing)
     return await this.#detail(home, await this.#call(home, (backend) => backend.updateGroup(groupId, {
       ...(patch.name === undefined ? {} : { name: patch.name.trim() }), ...(patch.routing === undefined ? {} : { routing: patch.routing }),
       ...(patch.waitSeconds === undefined && patch.files === undefined ? {} : { settings: { ...(patch.waitSeconds === undefined ? {} : { waiting: { ownerTimeoutSeconds: patch.waitSeconds } }), ...(patch.files === undefined ? {} : { files: patch.files }) } }),
@@ -352,6 +354,36 @@ export class GroupsService {
     if (projected === null) throw new AgentApiError("internal_error", "The engine answered with a message this app cannot read.", 0)
     const shown = localizeEvent(this.#handles, owner, { botId: bot, groupId }, queued ? withSeq(projected, 0) : projected)
     return { event: shown, replayed: result.replayed === true, queued }
+  }
+
+  /**
+   * Stop (SDK 1.4.25): any member ends what is running in the group. Routed like a post: through the home when it is connected, else through
+   * a copy, which hands it to the home (`pending`). An engine without the capability is refused in the app's own words, not with a 404.
+   */
+  async stopConversation(botId: string, groupId: string): Promise<GroupStopView> {
+    const bot = await this.#readBot(groupId, botId)
+    const result = await this.#call(bot, async (backend) => {
+      if (!(await this.#o.registry.features(bot)).groupOpenRouting || backend.stopGroup === undefined) throw new AgentApiError("unsupported", NO_OPEN_ROUTING, 0)
+      return await backend.stopGroup(groupId)
+    })
+    return { stopped: result.stopped === true, floor: result.floor === "running" ? "running" : "quiet", pending: result.pending === true }
+  }
+
+  /** Free conversation is only asked of an engine that offers it: an older one would refuse with a bare `invalid_request`. */
+  async #needOpenRouting(bot: string, routing: GroupRoutingView): Promise<void> {
+    if (routing.policy === "open" && !(await this.#o.registry.features(bot, { fresh: true })).groupOpenRouting) throw new AgentApiError("unsupported", NO_OPEN_ROUTING, 0)
+  }
+
+  /**
+   * Whether free conversation, `@all` and Stop are offered for a group: the engine it is read through offers them and, when that is a copy,
+   * so does the home (the home is what routes and acts on them; a home this app does not run is not asked: the copy's answer stands).
+   */
+  async #openRouting(bot: string, place: GroupPlaceView): Promise<boolean> {
+    try {
+      if (!(await this.#o.registry.features(bot)).groupOpenRouting) return false
+      if (place.viaHome || place.homeBotId === null || place.homeBotId === bot || !this.#links.ready(place.homeBotId)) return true
+      return (await this.#o.registry.features(place.homeBotId)).groupOpenRouting
+    } catch { return false }
   }
 
   /** Takes back a post that is still waiting for the home (it is in the outbox of the copy it was posted on). */
@@ -651,7 +683,7 @@ export class GroupsService {
       const owner = this.#links.botOfAccount(member.agent.ownerAccountId)
       return { ...member, machine: owner === undefined ? OTHER_COMPUTER : this.#links.nameOf(owner), presence: this.#presenceOf(view, bot, owner) }
     })
-    return { ...detail, members, waiting: waiting.slice(0, GROUP_LIMITS.members) }
+    return { ...detail, members, waiting: waiting.slice(0, GROUP_LIMITS.members), openRouting: await this.#openRouting(bot, place) }
   }
 
   /**

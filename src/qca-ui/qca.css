@@ -55,6 +55,20 @@ html, body { margin: 0; height: 100%; }
     color-scheme: dark;
   }
 }
+/* Named themes (see src/renderer/styles.css). Only the desktop windows set data-theme; mobile keeps the light/dark media blocks above.
+   :root[data-theme] .qca (0,3,0) beats the media block's .qca (0,1,0). --bot-accent is only the default: a Bot's own accent is set inline and wins. */
+:root[data-theme="dracula"] .qca {
+  --qbg: #282a36; --qsurface: #21222c; --qpanel: #2f3140; --qink: #f8f8f2; --qmuted: #b0b6d0;
+  --qline: #44475a; --qline-strong: #6272a4; --quser: #bd93f9; --quser-text: #282a36;
+  --qok: #50fa7b; --qwarn: #ffb86c; --qwarn-dot: #ffb86c; --qbad: #ff6e6e; --qbusy: #8be9fd; --qscrim: rgba(25, 26, 33, .6);
+  --bot-accent: #bd93f9; --bot-accent-ink: #282a36; color-scheme: dark;
+}
+:root[data-theme="nord"] .qca {
+  --qbg: #2e3440; --qsurface: #3b4252; --qpanel: #353c4a; --qink: #eceff4; --qmuted: #b4bdd0;
+  --qline: #4c566a; --qline-strong: #616e88; --quser: #88c0d0; --quser-text: #2e3440;
+  --qok: #a3be8c; --qwarn: #ebcb8b; --qwarn-dot: #ebcb8b; --qbad: #eb9ca3; --qbusy: #88c0d0; --qscrim: rgba(29, 33, 40, .6);
+  --bot-accent: #88c0d0; --bot-accent-ink: #2e3440; color-scheme: dark;
+}
 .qca *, .qca *::before, .qca *::after { box-sizing: border-box; }
 .qca [hidden] { display: none !important; }
 .qca button { font: inherit; color: inherit; cursor: pointer; }

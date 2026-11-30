@@ -38,6 +38,7 @@ import { join } from "node:path"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
 import type { AccountHint } from "../shared/ipc.ts"
 import type { A2aInterfaceOption, AppStatus, ProxySettings, WatchTriggeredNotice } from "../shared/model.ts"
+import type { Theme } from "../shared/theme.ts"
 
 export interface CoreOptions {
   sidecar: SidecarConfig
@@ -74,6 +75,8 @@ export interface CoreOptions {
   defaultA2aSharingEnabled?: boolean
   listA2aInterfaces?: () => A2aInterfaceOption[]
   onProxyChanged?: (proxy: ProxySettings | undefined) => void
+  /** The colour theme was changed in Settings (the windows and `nativeTheme` follow). */
+  onThemeChanged?: (theme: Theme) => void
   restartSidecar?: () => Promise<void>
   /** Injection points of the A2A bots (tests): the backend factory and `fetch`. */
   a2a?: Pick<A2aBotDeps, "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
@@ -173,6 +176,7 @@ export function createCore(options: CoreOptions): Core {
     ...(options.listA2aInterfaces === undefined ? {} : { listA2aInterfaces: options.listA2aInterfaces }),
     ...(options.onProxyChanged === undefined ? {} : { onProxyChanged: options.onProxyChanged }),
     onAppearOfflineChanged: (value) => { void presence.setAppearOffline(value) },
+    ...(options.onThemeChanged === undefined ? {} : { onThemeChanged: options.onThemeChanged }),
   })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   const clipboard = options.clipboard ?? { readText: async () => "" }

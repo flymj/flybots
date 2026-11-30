@@ -2,15 +2,17 @@ import type { GroupDeletion } from "../state/group-deletions.ts"
 import { useState } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
-import { agentKey, sameAgent, GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, livesOnText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { agentKey, sameAgent, GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, isUnbounded, livesOnText, noOpenRoutingText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView } from "../../shared/model.ts"
 import { addableAcross, addableRows, atMemberLimit, deleteWarning, managementProblem, moveTargets, qcaAddableRows, youExplanation, type AddableRow } from "../state/group-members.ts"
 import { agentNamer, routingWords } from "../state/groups.ts"
+import type { RoutingChoice } from "../state/group-flow.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupMemorySection, type MemoryActions } from "./GroupMemorySection.tsx"
 import { GroupFilesSection } from "./GroupFilesSection.tsx"
 import { GroupPeopleSection } from "./GroupPeopleSection.tsx"
+import { GroupFlowControl } from "./GroupFloor.tsx"
 import { NO_PEOPLE_ENGINE } from "../../shared/group-people.ts"
 import type { GroupFilesPatch } from "../../shared/attachments.ts"
 
@@ -70,7 +72,8 @@ export function GroupMembersPanel({ detail, agents, qca = null, machines = null,
   const qcaRows = qcaAddableRows(qca ?? [], detail, machines ?? [])
   const limit = atMemberLimit(detail)
   const routing = detail.routing
-  const [policy, setPolicy] = useState<"mention_only" | "facilitator">(routing.policy === "facilitator" ? "facilitator" : "mention_only")
+  const [policy, setPolicy] = useState<RoutingChoice>(routing.policy === "facilitator" ? "facilitator" : routing.policy === "open" ? "open" : "mention_only")
+  const [noLimits, setNoLimits] = useState(isUnbounded(routing))
   const [facilitator, setFacilitator] = useState<string>(routing.facilitator === undefined ? "" : agentKey(routing.facilitator))
   const run = async (action: () => Promise<string | null>): Promise<void> => {
     setBusy(true); setError(null)
@@ -78,7 +81,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, machines = null,
   }
   const agentMembers = members.flatMap((member) => (member.kind === "agent" ? [member] : []))
   const chosen = agentMembers.find((member) => agentKey(member.agent) === facilitator) ?? agentMembers[0]
-  const routingChanged = agentCount >= 2 && (policy !== (routing.policy === "facilitator" ? "facilitator" : "mention_only") || (policy === "facilitator" && (chosen === undefined || routing.facilitator === undefined || !sameAgent(chosen.agent, routing.facilitator))))
+  const routingChanged = agentCount >= 2 && (policy !== (routing.policy === "facilitator" ? "facilitator" : routing.policy === "open" ? "open" : "mention_only") || (policy === "open" && noLimits !== isUnbounded(routing)) || (policy === "facilitator" && (chosen === undefined || routing.facilitator === undefined || !sameAgent(chosen.agent, routing.facilitator))))
   return (
     <aside className="group-members card" aria-label="Members" onKeyDown={(event) => { if (event.key === "Escape") onClose() }}>
       <div className="group-members-head">
@@ -171,22 +174,29 @@ export function GroupMembersPanel({ detail, agents, qca = null, machines = null,
           <p className="muted">{agentCount === 0 ? "With no Agent, nobody answers." : routing.policy === "single" ? "The one Agent answers every message." : `Now: ${routingWords(routing, nameOf)}.`}</p>
           {agentCount === 1 && routing.policy === "mention_only" && members.some(member => member.kind === "you" && member.role === "admin") &&
             <button type="button" disabled={busy || blocked !== null} onClick={() => void run(() => onRouting({ policy: "single" }))}>Let {agentMembers[0]!.name} answer every message</button>}
+          {agentCount === 1 && <GroupFlowControl detail={detail} onRouting={onRouting} />}
         </>
       ) : (
         <fieldset className="choice-group" disabled={busy || blocked !== null}>
-          {(["mention_only", "facilitator"] as const).map((value) => (
+          {(["mention_only", "facilitator", "open"] as const).map((value) => (
             <label key={value} className="choice">
-              <input type="radio" name="members-routing" checked={policy === value} onChange={() => setPolicy(value)} />
-              <span><strong>{ROUTING_LABELS[value].label}</strong><span className="muted"> — {ROUTING_LABELS[value].sentence}</span></span>
+              <input type="radio" name="members-routing" checked={policy === value} disabled={value === "open" && !detail.openRouting} onChange={() => setPolicy(value)} />
+              <span><strong>{ROUTING_LABELS[value].label}</strong><span className="muted"> — {ROUTING_LABELS[value].sentence}</span>{value === "open" && !detail.openRouting && <span className="muted"> {engineWords(noOpenRoutingText(detail.place.homeName))}</span>}</span>
             </label>
           ))}
+          {policy === "open" && (
+            <label className="choice group-no-limits">
+              <input type="checkbox" checked={noLimits} onChange={(event) => setNoLimits(event.target.checked)} />
+              <span><strong>{NO_LIMITS}</strong><span className="muted"> — {NO_LIMITS_HELP}</span></span>
+            </label>
+          )}
           {policy === "facilitator" && (
             <select aria-label="Agent that answers" value={chosen === undefined ? "" : agentKey(chosen.agent)} onChange={(event) => setFacilitator(event.target.value)}>
               {agentMembers.map((member) => <option key={agentKey(member.agent)} value={agentKey(member.agent)}>{member.name}</option>)}
             </select>
           )}
           <p className="muted">Now: {routingWords(routing, nameOf)}.</p>
-          <button disabled={!routingChanged || (policy === "facilitator" && chosen === undefined)} onClick={() => void run(() => onRouting(policy === "facilitator" && chosen !== undefined ? { policy, facilitator: chosen.agent } : { policy: "mention_only" }))}>Save routing</button>
+          <button disabled={!routingChanged || (policy === "facilitator" && chosen === undefined)} onClick={() => void run(() => onRouting(policy === "facilitator" && chosen !== undefined ? { policy, facilitator: chosen.agent } : policy === "open" ? (noLimits ? { policy: "open", unbounded: true } : { policy: "open" }) : { policy: "mention_only" }))}>Save routing</button>
         </fieldset>
       )}
       <h3 className="card-title">When an Agent needs you</h3>

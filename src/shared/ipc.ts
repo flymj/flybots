@@ -16,10 +16,11 @@ import { isAgentIcon } from "./agent-icons.ts"
 import type { AgentExchangeView, PeerConnectionsView, ProxySettings } from "./model.ts"
 import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSetting, type DreamDecisionInput, GROUP_MEMORY_POLICIES, PROMOTE_SETTINGS, ON_LEAVE_SETTINGS, type DreamDecisionView, type DreamReportView, type ForgetView, type GroupMemoryOverview } from "./group-memory.ts"
 import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, type PersonalMemoryListView, type PersonalMemoryMutationView, type PersonalMemoryScopeChoice, type PersonalMemoryUse } from "./personal-memory.ts"
-import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
+import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStopView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
+import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
@@ -227,6 +228,8 @@ export const CHANNELS = {
   groupsMove: "flybots:groups.move",
   groupsTakeover: "flybots:groups.takeover",
   groupsWithdraw: "flybots:groups.withdraw",
+  /** Stop: any member ends what is running in a group (SDK 1.4.25, `groupOpenRouting`). */
+  groupsStop: "flybots:groups.stop",
   /** Groups with other people (phase G5): invitations (the code stays in the main process: a handle and a fingerprint cross, and main copies it), joining, people and roles, leaving, one's own Agents, the owner's controls, drafts. */
   groupsInvite: "flybots:groups.invite",
   groupsInviteCopy: "flybots:groups.invite.copy",
@@ -334,6 +337,11 @@ export const EVENT_ACCOUNT_CHANGED = "flybots:app.accountChanged"
 export const EVENT_GROUP = "flybots:groups.event"
 /** Main to the chat window: how far one staged file's upload is (`UploadProgressView`: a handle and two numbers). */
 export const EVENT_ATTACH_PROGRESS = "flybots:attach.progress"
+/**
+ * Main to every window: the colour theme (a `Theme` name from shared/theme.ts, nothing else). The preload sets `data-theme` on `<html>`
+ * itself, so the page needs no call for it. The secure-input window is included: it is sent this one-way event and gains no channel it can call.
+ */
+export const EVENT_THEME_CHANGED = "flybots:app.themeChanged"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -345,6 +353,7 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_ACCOUNT_CHANGED]: ["main"],
   [EVENT_GROUP]: ["main"],
   [EVENT_ATTACH_PROGRESS]: ["main"],
+  [EVENT_THEME_CHANGED]: ["main", "quick", "secure", "qca"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -407,6 +416,7 @@ export interface SettingsPatch {
   a2aSharing?: A2aSharingPatch
   stripImageMetadata?: boolean
   appearOffline?: boolean
+  theme?: Theme
 }
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
@@ -570,6 +580,8 @@ export interface Payloads {
   [CHANNELS.groupsTakeover]: { groupId: string; to: string }
   /** Takes back a post that is waiting for the home (answered with the group as it is now). */
   [CHANNELS.groupsWithdraw]: { botId: string; groupId: string; eventId: string }
+  /** Ends whatever is running in the group and stops any free conversation, free for all or `@all` chain (the routing stays). Any member may; it is routed like a post (the home, or a copy that passes it on). */
+  [CHANNELS.groupsStop]: { botId: string; groupId: string }
   [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number }
   [CHANNELS.groupsInviteCopy]: { handle: string }
   [CHANNELS.groupsInviteDiscard]: { handle: string }
@@ -775,6 +787,7 @@ export interface Responses {
   [CHANNELS.groupsMove]: GroupDetailView
   [CHANNELS.groupsTakeover]: GroupDetailView
   [CHANNELS.groupsWithdraw]: GroupDetailView
+  [CHANNELS.groupsStop]: GroupStopView
   [CHANNELS.groupsInvite]: InviteOutcome
   [CHANNELS.groupsInviteCopy]: null
   [CHANNELS.groupsInviteDiscard]: null
@@ -903,7 +916,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsMembersAdd]: MAIN, [CHANNELS.groupsMembersRemove]: MAIN, [CHANNELS.groupsPost]: MAIN, [CHANNELS.groupsHistory]: MAIN, [CHANNELS.groupsRead]: MAIN,
   [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
   [CHANNELS.groupsQcaTargets]: MAIN, [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
-  [CHANNELS.groupsLinks]: MAIN, [CHANNELS.groupsMove]: MAIN, [CHANNELS.groupsTakeover]: MAIN, [CHANNELS.groupsWithdraw]: MAIN,
+  [CHANNELS.groupsLinks]: MAIN, [CHANNELS.groupsMove]: MAIN, [CHANNELS.groupsTakeover]: MAIN, [CHANNELS.groupsWithdraw]: MAIN, [CHANNELS.groupsStop]: MAIN,
   // Groups with other people: the chat window's. The invitation code never reaches any page; quick ask has none of this.
   [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
   [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
@@ -1226,11 +1239,16 @@ function groupName(value: unknown): string {
   return name
 }
 function groupRouting(raw: unknown): GroupRoutingView {
-  const r = record(raw, "routing", ["policy", "facilitator"])
+  const r = record(raw, "routing", ["policy", "facilitator", "unbounded"])
   if (typeof r.policy !== "string" || !(GROUP_ROUTING_POLICIES as readonly string[]).includes(r.policy)) throw new IpcValidationError(`routing.policy must be ${GROUP_ROUTING_POLICIES.join(", ")}`)
   const policy = r.policy as GroupRoutingView["policy"]
   if (policy === "facilitator") return { policy, facilitator: agentRefOf(r.facilitator, "routing.facilitator") }
   if (r.facilitator !== undefined) throw new IpcValidationError("routing.facilitator belongs to the facilitator policy only")
+  if (r.unbounded !== undefined) {
+    if (typeof r.unbounded !== "boolean") throw new IpcValidationError("routing.unbounded must be true or false")
+    if (r.unbounded && policy !== "open") throw new IpcValidationError("routing.unbounded belongs to the open policy only")
+    if (r.unbounded) return { policy, unbounded: true }
+  }
   return { policy }
 }
 /** A message: 1 to 16,000 characters, well formed, no control characters other than tab and line breaks (the engine's own rule). */
@@ -1388,7 +1406,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.settingsGet]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
-    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "stripImageMetadata", "appearOffline"])
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "stripImageMetadata", "appearOffline", "theme"])
     const out: SettingsPatch = {}
     if (r.shortcut !== undefined) {
       const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
@@ -1400,6 +1418,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (r.launchAtLogin !== undefined) { if (typeof r.launchAtLogin !== "boolean") throw new IpcValidationError("launchAtLogin must be true or false"); out.launchAtLogin = r.launchAtLogin }
     if (r.stripImageMetadata !== undefined) { if (typeof r.stripImageMetadata !== "boolean") throw new IpcValidationError("stripImageMetadata must be true or false"); out.stripImageMetadata = r.stripImageMetadata }
     if (r.appearOffline !== undefined) { if (typeof r.appearOffline !== "boolean") throw new IpcValidationError("appearOffline must be true or false"); out.appearOffline = r.appearOffline }
+    if (r.theme !== undefined) { if (!isTheme(r.theme)) throw new IpcValidationError(`theme must be one of ${THEMES.join(", ")}`); out.theme = r.theme }
     if (r.proxy !== undefined) {
       const checked = checkProxySettings(r.proxy)
       if (!checked.ok) throw new IpcValidationError(checked.message)
@@ -1860,6 +1879,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.groupsLinks]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.links takes no payload"); return undefined },
   [CHANNELS.groupsMove]: (raw) => { const r = record(raw, "groups.move", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
   [CHANNELS.groupsTakeover]: (raw) => { const r = record(raw, "groups.takeover", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
+  [CHANNELS.groupsStop]: (raw) => { const r = record(raw, "groups.stop", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
   [CHANNELS.groupsWithdraw]: (raw) => { const r = record(raw, "groups.withdraw", ["botId", "groupId", "eventId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID) } },
   [CHANNELS.groupsInvite]: (raw) => {
     const r = record(raw, "groups.invite", ["botId", "groupId", "note", "expiresInDays"])
@@ -2277,6 +2297,8 @@ export interface FlybotsApi {
   moveGroup(groupId: string, to: string): Promise<Result<GroupDetailView>>
   takeOverGroup(groupId: string, to: string): Promise<Result<GroupDetailView>>
   withdrawGroupPost(botId: string, groupId: string, eventId: string): Promise<Result<GroupDetailView>>
+  /** Stop: ends what is running in the group (any member may). `pending`: handed to the group's home through a copy. */
+  stopGroup(botId: string, groupId: string): Promise<Result<GroupStopView>>
   inviteToGroup(botId: string, groupId: string, input: { note?: string; expiresInDays?: number }): Promise<Result<InviteOutcome>>
   copyGroupInvite(handle: string): Promise<Result<null>>
   discardGroupInvite(handle: string): Promise<Result<null>>

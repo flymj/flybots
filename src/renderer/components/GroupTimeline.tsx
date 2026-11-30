@@ -4,7 +4,7 @@ import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
 import { sameAgent, turnDetailText, turnOutcomeText, waitingForText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import { activityOf, agentNamer, noticeText, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
+import { activityOf, agentNamer, noticeText, outcomeShown, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { PinProposalRow, PinTrace, type PinActions } from "./GroupPins.tsx"
 import { Markdown } from "./Markdown.tsx"
@@ -21,6 +21,8 @@ interface Props {
   actions: TimelineActions
   /** The machine the group lives on: what a queued post is waiting for. */
   homeName?: string | null
+  /** `@all` can be written here (the engine has it): the empty-group hint says so. */
+  everyone?: boolean
   /** Pin proposals in the timeline (group memory): absent for an engine without it. */
   pins?: PinActions
   /** What can be done with the files of a message (phase G4). Absent: attachments are listed but nothing can be done with them. */
@@ -59,7 +61,7 @@ function PendingBubble({ post, actions, homeName, progress }: { post: PendingPos
  * line for a turn that ended without a message and for who joined or left, "X is thinking…" while a turn is granted, and the text of a
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
-export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files }: Props) {
+export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files, everyone = false }: Props) {
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
@@ -80,6 +82,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
         {timeline.items.map((item, index) => {
           if (item.kind === "notice") return <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf)}</p>
           if (item.kind === "outcome") {
+            if (!outcomeShown(timeline, item)) return null
             const text = turnOutcomeText(nameOf(item.agent), item.outcome, item.reason)
             const detail = turnDetailText(item.detail)
             return text === null ? null : <p key={item.seq} className={`group-outcome ${item.outcome}`} role="status" data-outcome={item.outcome}>{engineWords(text)}{detail !== null && <> <q className="group-detail">{detail}</q></>}</p>
@@ -121,7 +124,9 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
           </div>
         ))}
         {empty && activity.length === 0 && (
-          <p className="empty group-empty">No messages yet. Write below; start a line with @ to ask one of the Agents, which answers only when it is mentioned{detail?.routing.policy === "mention_only" ? "" : " (or as the group's routing says)"}.</p>
+          detail?.routing.policy === "open"
+            ? <p className="empty group-empty">No messages yet. This is a free conversation: write below and the Agents may answer by themselves; start a line with @ to ask one of them{everyone ? ", or @all to ask every Agent" : ""}.</p>
+            : <p className="empty group-empty">No messages yet. Write below; start a line with @ to ask one of the Agents, which answers only when it is mentioned{detail?.routing.policy === "mention_only" ? "" : " (or as the group's routing says)"}{everyone ? ". Write @all to ask every Agent" : ""}.</p>
         )}
         <div ref={end} />
       </div>

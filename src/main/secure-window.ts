@@ -2,9 +2,10 @@
 // The chat window and the quick-ask window are built from exactly these, so the quick-ask window cannot be less strict.
 import type { WebContents, WebPreferences } from "electron"
 
-export function secureWebPreferences(preload: string): WebPreferences {
+export function secureWebPreferences(preload: string, additionalArguments: string[] = []): WebPreferences {
   return {
     preload,
+    ...(additionalArguments.length === 0 ? {} : { additionalArguments }), // read by the preload only (the colour theme); the page never sees them
     contextIsolation: true, // the page cannot reach the preload's or Electron's objects
     nodeIntegration: false, // the page has no `require`
     sandbox: true, // the renderer process runs in the Chromium sandbox
