@@ -92,12 +92,16 @@ model, the IPC surface or how credentials are held.
 
 ## Dual remote submit
 
-| remote | URL | default branch |
-|---|---|---|
-| `origin` | `https://origin.cursor.com/flymj/flybots.git` | `main` |
-| `alibaba` | `git@gitlab.alibaba-inc.com:luoti.mj/flybots.git` | synced by the owner |
+When publishing to the mainline, push the same commit to both remotes with
+explicit refspecs. Use the URLs below if local remote names differ.
 
-Push with an explicit refspec (`git push origin HEAD:main`). Never force-push.
+```bash
+git push https://origin.cursor.com/flymj/flybots.git HEAD:refs/heads/main
+git push git@gitlab.alibaba-inc.com:luoti.mj/flybots.git HEAD:refs/heads/master
+```
+
+Verify that both destination refs point to the published commit with
+`git ls-remote`. Report any failed push and never force-push.
 
 ## Validation
 
