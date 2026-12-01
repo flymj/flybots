@@ -138,7 +138,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
           onRemove={(pinId) => { void pinning(pinId, api.removePin === undefined ? undefined : () => api.removePin!(pinId), true) }} onClose={() => setShowPins(false)} />
       )}
       {showMembers && detail !== undefined && (
-        <GroupMembersPanel detail={detail} agents={agents} qca={qca} machines={links?.machines.filter((machine) => machine.state === "ready") ?? null} agentsOf={(id) => agentsByBot?.[id]?.agents} readBotId={detail.botId} iconOf={iconOf}
+        <GroupMembersPanel detail={detail} agents={agents} bots={bots ?? []} qca={qca} machines={links?.machines.filter((machine) => machine.state === "ready") ?? null} agentsOf={(id) => agentsByBot?.[id]?.agents} readBotId={detail.botId} iconOf={iconOf}
           onMove={async (to) => (await api.moveGroup?.(to))?.message ?? null} onTakeOver={async (to) => (await api.takeOverGroup?.(to))?.message ?? null} onClose={() => setShowMembers(false)}
           onRename={async (value) => (await api.rename(value))?.message ?? null} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} onWaitSeconds={async (seconds) => (await api.setWaitSeconds(seconds))?.message ?? null}
           onAdd={async (agent, kind) => {

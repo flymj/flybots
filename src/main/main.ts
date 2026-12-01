@@ -37,7 +37,8 @@ import { denyNavigation, secureWebPreferences } from "./secure-window.ts"
 import { DEFAULT_THEME, nativeThemeSource, themeArgument, themeBackground, type Theme, type ThemeSurface } from "../shared/theme.ts"
 import { effectiveShortcut, fileSettingsIo, readSettings, resolveDataDir } from "./settings.ts"
 import { ShortcutManager } from "./shortcut.ts"
-import { closeDecision, trayMenuModel, trayTooltip, type TrayAction } from "./tray-model.ts"
+import { closeDecision, trayMenuModel, trayTooltip, unreadHint, type TrayAction } from "./tray-model.ts"
+import { withUnreadDot } from "./unread-dot.ts"
 
 // A test or a second profile can point the app at its own user-data directory.
 if (process.env.FLYBOTS_USER_DATA !== undefined && process.env.FLYBOTS_USER_DATA !== "") app.setPath("userData", process.env.FLYBOTS_USER_DATA)
@@ -335,6 +336,7 @@ const desktop: DesktopHooks = {
   },
   launchAtLogin: () => autostart.state(),
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
+  setUnreadCount: (count) => applyUnread(count),
   get a2aSharing() {
     if (a2aIdentity === null) return undefined
     return {
@@ -436,7 +438,11 @@ function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWi
     const decision = closeDecision({ trayAvailable: tray !== null, quitting })
     if (decision === "hide") { event.preventDefault(); win.hide() } else if (decision === "quit") app.quit()
   })
-  win.on("closed", () => { if (mainWindow === win) mainWindow = null })
+  // The person is looking at the app: stop asking for attention (a hint, so a desktop that cannot flash is not an error).
+  win.on("focus", () => { if (process.platform !== "darwin") attempt(() => win.flashFrame(false)) })
+  win.on("closed", () => {
+    if (mainWindow === win) { mainWindow = null; clearUnread() }
+  })
   return win
 }
 
@@ -581,13 +587,77 @@ function showAbout(): void {
 function refreshTray(): void {
   if (tray === null || tray.isDestroyed()) return
   const status = core.status()
-  const template: MenuItemConstructorOptions[] = trayMenuModel(status).map((item) => {
+  const template: MenuItemConstructorOptions[] = trayMenuModel(status, unreadCount).map((item) => {
     if (item.kind === "separator") return { type: "separator" }
     if (item.kind === "info") return { label: item.label, enabled: false }
     return { label: item.label, enabled: item.enabled, click: () => trayAction(item.action) }
   })
   tray.setContextMenu(Menu.buildFromTemplate(template))
-  tray.setToolTip(trayTooltip(status))
+  tray.setToolTip(trayTooltip(status, unreadCount))
+}
+
+// ---------------------------------------------------------------- unread hint
+// The chat page reports one number (ipc `unread.report`); main never counts. Everything here is a hint on the app icon, so a
+// desktop that cannot show it simply shows nothing (`attempt`), and nothing else in this file swallows an error.
+
+/** The count last reported by the chat page (kept while the page reloads or is gone, until the next report). */
+let unreadCount = 0
+/** The label last applied, for the e2e hook. */
+let unreadLabel = ""
+let trayImages: { plain: Electron.NativeImage; dotted: Electron.NativeImage | null } | null = null
+
+function attempt(fn: () => void): void {
+  try { fn() } catch { /* this desktop cannot show the hint: no badge */ }
+}
+
+/** The icon with a dot painted into every representation, from the bitmap of the plain one (Electron bitmaps are BGRA). */
+function dottedImage(plain: Electron.NativeImage, scaleFactors: number[]): Electron.NativeImage | null {
+  try {
+    let dotted: Electron.NativeImage | null = null
+    for (const scaleFactor of scaleFactors) {
+      const size = plain.getSize(scaleFactor)
+      const bitmap = withUnreadDot(plain.toBitmap({ scaleFactor }), size.width, size.height, { order: "bgra" })
+      if (dotted === null) dotted = nativeImage.createFromBitmap(Buffer.from(bitmap), { width: size.width, height: size.height, scaleFactor })
+      else dotted.addRepresentation({ scaleFactor, width: size.width, height: size.height, buffer: Buffer.from(bitmap) })
+    }
+    return dotted
+  } catch { return null }
+}
+
+function applyUnread(count: number): void {
+  const win = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null
+  const hint = unreadHint(count, process.platform, unreadCount, { focused: win?.isFocused() === true, visible: win?.isVisible() === true })
+  unreadCount = count
+  unreadLabel = hint.label
+  if (process.platform === "darwin") {
+    attempt(() => app.dock?.setBadge(hint.dockBadge))
+    attempt(() => { app.setBadgeCount(hint.badgeCount) })
+  } else if (process.platform === "linux") {
+    attempt(() => { app.setBadgeCount(hint.badgeCount) })
+  } else if (process.platform === "win32" && win !== null) {
+    attempt(() => {
+      if (!hint.overlay) { win.setOverlayIcon(null, ""); return }
+      const dot = nativeImage.createFromBitmap(Buffer.from(withUnreadDot(new Uint8Array(16 * 16 * 4), 16, 16, { order: "bgra", radius: 5 })), { width: 16, height: 16 })
+      win.setOverlayIcon(dot, hint.text)
+    })
+  }
+  if (tray !== null && !tray.isDestroyed() && trayImages !== null) {
+    const next = hint.trayDot && trayImages.dotted !== null ? trayImages.dotted : trayImages.plain
+    attempt(() => { tray?.setImage(next) })
+    if (process.platform === "darwin") attempt(() => tray?.setTitle(hint.trayTitle))
+  }
+  refreshTray()
+  if (hint.attention && win !== null) {
+    if (process.platform === "darwin") attempt(() => { app.dock?.bounce("informational") })
+    else attempt(() => win.flashFrame(true))
+  }
+}
+
+/** The window is gone: nothing unread to point at. */
+function clearUnread(): void {
+  const win = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : null
+  applyUnread(0)
+  if (win !== null && process.platform === "win32") attempt(() => win.setOverlayIcon(null, ""))
 }
 
 /** A tray, or null where the session cannot show one (the app then behaves as before: closing the window quits). */
@@ -598,6 +668,8 @@ function createTray(): Tray | null {
     if (image.isEmpty()) return null
     image.addRepresentation({ scaleFactor: 2, buffer: readFileSync(icons.large) })
     if (icons.template) image.setTemplateImage(true)
+    // A template image (macOS) cannot carry a colour: there the count is the tray title instead of a dotted icon.
+    trayImages = { plain: image, dotted: icons.template ? null : dottedImage(image, [1, 2]) }
     const created = new Tray(image)
     created.on("click", () => showMain())
     return created
@@ -671,7 +743,7 @@ if (singleInstance) {
     if (process.env.FLYBOTS_E2E === "1") {
       // Test hooks for the headless end-to-end run (`bun run e2e`): the same code the shortcut and the tray menu call.
       ;(globalThis as { __flybots?: unknown }).__flybots = {
-        toggleQuick, showMain, trayAction, secureOpen: () => secureWindow !== null && !secureWindow.isDestroyed(), secureBounds: () => secureWindow?.getBounds() ?? null, hasTray: () => tray !== null, quickVisible: quickIsVisible,
+        toggleQuick, showMain, trayAction, secureOpen: () => secureWindow !== null && !secureWindow.isDestroyed(), secureBounds: () => secureWindow?.getBounds() ?? null, hasTray: () => tray !== null, unreadLabel: () => unreadLabel, quickVisible: quickIsVisible,
         quickBounds: () => quickWindow?.getBounds() ?? null, shortcut: () => shortcuts.status, mainVisible: () => mainWindow?.isVisible() === true,
         keyStorage: () => secureStorage.isEncryptionAvailable(), sidecarBinary: () => core.sidecar.binary, sidecarView: () => core.sidecar.view, about: () => aboutContent(), launchAtLogin: () => autostart.state(), appPath: () => app.getAppPath(),
       }
@@ -689,6 +761,7 @@ if (singleInstance) {
     if (quitting) return
     event.preventDefault()
     quitting = true
+    clearUnread()
     shortcuts.dispose()
     core.attachments.cleanupTemp()
     imageCodec.dispose()

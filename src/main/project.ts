@@ -1,7 +1,7 @@
 import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, GROUP_MEMBER_AGENT_KINDS, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, type GroupFloor, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
@@ -523,7 +523,8 @@ function memberView(raw: unknown, own: Own): GroupMemberView | null {
   const role = r.role === "admin" ? "admin" : "member"
   const name = line(r.displayName, GROUP_LIMITS.handle, "Member")
   const handle = line(r.handle, GROUP_LIMITS.handle, name)
-  if (ref.kind === "agent") return { kind: "agent", agent: ref.agent, name, handle, role, ...(r.agentKind === "qca" ? { agentKind: "qca" as const } : {}) }
+  const agentKind = (GROUP_MEMBER_AGENT_KINDS as readonly unknown[]).includes(r.agentKind) ? (r.agentKind as "qca" | "a2a") : undefined
+  if (ref.kind === "agent") return { kind: "agent", agent: ref.agent, name, handle, role, ...(agentKind === undefined ? {} : { agentKind }) }
   if (ref.kind === "person") return { kind: "person", name, handle, role }
   const via = (Array.isArray(r.via) ? r.via : []).slice(0, GROUP_LIMITS.agentsPerRequest).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
   return { kind: "you", name, handle, role, via, own: r.own === true }
@@ -559,7 +560,7 @@ export function toGroupDetailView(raw: GroupView, own: Own, at: GroupRead): Grou
   const people: GroupPeopleHead = { multiPerson: raw.multiPerson === true, myRole: raw.myRole === "admin" ? "admin" : raw.myRole === "member" ? "member" : null, closed: closedReason === "left" || closedReason === "removed" || closedReason === "group_deleted" ? closedReason : raw.myRole === null && raw.multiPerson === true ? "removed" : null }
   // `floor` is the engine's word; an engine that predates it has none, and the open turns say the same thing.
   const floor: GroupFloor = raw.floor === "running" || raw.floor === "quiet" ? raw.floor : activeTurns.length > 0 ? "running" : "quiet"
-  return { ...summary, people, openRouting: false, floor, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own), files: toGroupFilesView(raw) }
+  return { ...summary, people, openRouting: false, a2aMembers: false, floor, chain: { maxRuns: seqOf(chain?.maxRuns) || 12, maxRunsPerAgent: seqOf(chain?.maxRunsPerAgent) || 3 }, waitSeconds, members, activeTurns, waiting, queued, memory: toGroupMemoryHead(raw, own), files: toGroupFilesView(raw) }
 }
 
 const GRANT_REASONS: readonly unknown[] = ["mention", "relay", "routing.single", "routing.facilitator", "routing.open"]

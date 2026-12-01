@@ -45,6 +45,7 @@ const call = <T>(channel: InvokeChannel, payload?: unknown): Promise<Result<T>> 
 const api: FlybotsApi = {
   status: () => call(CHANNELS.appStatus),
   appPage: (page) => call(CHANNELS.appPage, { page }),
+  reportUnread: (count) => call(CHANNELS.unreadReport, { count }),
   fullscreenStatus: () => call(CHANNELS.fullscreenStatus),
   exitFullscreen: () => call(CHANNELS.fullscreenExit),
   onFullscreenChanged(listener) {

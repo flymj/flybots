@@ -103,7 +103,7 @@ export interface GroupSummaryView {
 
 export type GroupMemberView =
   | { kind: "you"; name: string; handle: string; role: "admin" | "member"; /** The Agents of yours that keep you in the group (owner follows Agent). */ via: AgentTarget[]; own: boolean }
-  | { kind: "agent"; agent: AgentTarget; name: string; handle: string; role: "admin" | "member"; /** A Qoder Cloud Agent (runs in Qoder's cloud, called through its owner's Flybots). Absent: a local Agent. */ agentKind?: "qca"
+  | { kind: "agent"; agent: AgentTarget; name: string; handle: string; role: "admin" | "member"; /** `qca`: a Qoder Cloud Agent (runs in Qoder's cloud, called through its owner's Flybots). `a2a`: an external Agent its owner imported over A2A (answered by its provider). Absent: a local Agent. */ agentKind?: "qca" | "a2a"
     /** The machine the Agent runs on (its owner's engine), when it is one this app runs; "another computer" otherwise. */ machine?: string
     /** Whether the engine the Agent runs on is connected to the group, as far as this app can tell. Absent: not asked (a list). */ presence?: GroupPresenceState
     /** Only in a group with other people: whether the Agent is one of yours, and its owner's name (so "waiting for <owner>" can be said of another person's Agent). */
@@ -148,6 +148,8 @@ export interface GroupDetailView extends GroupSummaryView {
   chain: { maxRuns: number; maxRunsPerAgent: number }
   /** The engine the group lives on (its home, or the copy this app reads through while the home is away) offers free conversation, `@all` and Stop. A boolean only: no engine id, origin or version. */
   openRouting: boolean
+  /** The home of the group (and the engine it is read through) takes an imported A2A Agent as a member. A boolean only. */
+  a2aMembers: boolean
   /** Whether a turn of the group is open, as the engine says (the page keeps it in step from the event stream: `floorOf`). */
   floor: GroupFloor
   /** Seconds a turn that needs its owner waits before it ends (an engine without the setting: the default). */
@@ -249,6 +251,36 @@ export const NOT_VOXLOOM_GROUPS = "Group chat is only available with a VoxLoom e
 export const NOT_OWNER_TEXT = "Only its owner can add this Agent"
 /** The bot id of this computer's own VoxLoom (main/backends.ts `LOCAL_VOXLOOM_ID`): the only engine the Qoder connections are registered with. */
 export const LOCAL_ENGINE_ID = "voxloom"
+/** The disclosure shown wherever an imported A2A Agent is offered for a group, and next to it in the room. */
+export const A2A_LINE = "Answered by its provider: on each of its turns the group's recent messages, including other people's, are sent there."
+/** What a person who has no other way to put a standalone A2A bot (one that exists only in Flybots) in a group is told. */
+export const A2A_BOT_HINT = "Import this Agent into VoxLoom (Import Agent… next to Agents) to add it to a group."
+/** The row of an SSH server's Agent that this computer holds as an A2A card: the real Agent is picked on its own machine. */
+export const a2aReplicaReason = (machine: string): string => `This is your Agent on ${machine}: pick it under ${machine} instead.`
+/** An imported A2A Agent cannot be added because a VoxLoom is too old: names the machine and what to do. */
+export const a2aEngineTooOld = (machine: string, role: "owner" | "home"): string =>
+  role === "owner"
+    ? `VoxLoom on ${machine} is too old to put an imported A2A Agent in a group. Update VoxLoom there (voxloom update), then reopen this page.`
+    : `VoxLoom on ${machine}, where this group lives, is too old to take an imported A2A Agent. Update VoxLoom there (voxloom update), then reopen this page.`
+/** An imported A2A Agent has no card address to call. */
+export const A2A_NO_CARD = "This imported Agent has no card address to call. Import it again."
+/** An engine without imported A2A members refused the Agent (`a2a_unsupported`): which machine is not said, so both are named in kind. */
+export const A2A_UNSUPPORTED = "A VoxLoom involved (the one that holds this Agent, or the one this group lives on) does not take imported A2A Agents in groups yet. Update VoxLoom on those machines (voxloom update), then try again."
+/** An engine older than SDK 1.4.26 does not know the kind: it answers `not_owner`, `invalid_attestation` or `invalid_body` to an Agent of kind `a2a`. */
+export const A2A_OLD_ENGINE = "A VoxLoom involved (the one that holds this Agent, or the one this group lives on) is too old to take an imported A2A Agent. Update VoxLoom on those machines (voxloom update), then try again."
+/**
+ * The refusal of an add or create that involved an imported A2A Agent, in words; null for any other code (the engine's own message then stands).
+ * The old-engine answers are only read as such when an `a2a` Agent was part of the request: the caller says so.
+ */
+export function a2aRefusalText(code: string | undefined, toolCode: string | undefined, involvedA2a: boolean): string | null {
+  const word = toolCode ?? code
+  if (word === "a2a_unsupported") return A2A_UNSUPPORTED
+  if (word === "a2a_card_missing") return A2A_NO_CARD
+  if (involvedA2a && (word === "not_owner" || word === "invalid_attestation" || word === "invalid_body")) return A2A_OLD_ENGINE
+  return null
+}
+/** What an Agent that keeps no group memory shows in place of the memory controls. */
+export const A2A_NO_MEMORY = "External Agent: it keeps no group memory here."
 export const QCA_LINE = "Runs in Qoder's cloud on your Qoder account"
 /** The one-line reason a Qoder Agent cannot be added, by what is missing (see main/qca-group.ts). */
 export const QCA_REASONS = {
@@ -370,6 +402,18 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "qca_needs_input": return "asked a question instead of answering. A group cannot answer it for the turn: open its own conversation, or ask again with the details."
     case "qca_start_failed": return "could not be started: the message did not reach Qoder through Flybots. Mention it again."
     case "qca_unknown_outcome": return "may have received the message, but it is not known: it was not sent again. Open its own conversation to see whether it answered."
+    // An Agent its owner imported over A2A (SDK 1.4.26): answered by its provider, called by its owner's VoxLoom with the owner's own key.
+    case "a2a_gone": return "could not be called: the import was deleted or disabled, or has no card address. Its owner can remove it from the group, or import it again."
+    case "a2a_unavailable": return "could not be called: this VoxLoom cannot reach A2A Agents right now (the A2A feature is off or not ready). Try again later."
+    case "a2a_key_missing": return "could not be called: its key is not on its owner's VoxLoom. Its owner can import the Agent again with a valid key."
+    case "a2a_auth_refused": return "did not answer: its provider refused the key. Its owner can import the Agent again with a valid key."
+    case "a2a_unreachable": return "could not be reached: its provider did not answer, or its card is gone, unreadable or moved. Its owner can check the Agent, or import it again."
+    case "a2a_certificate": return "was not called: its provider's certificate does not match the one pinned when it was imported, or is expired or missing. Its owner can check the Agent, then import it again."
+    case "a2a_needs_input": return "asked a question instead of answering. Answer it in the group and mention the Agent again."
+    case "a2a_rejected": return "was refused by its provider: it did not accept the message. Mention it again, or ask something different."
+    case "a2a_cancelled_by_provider": return "was cancelled by its provider before it answered. Mention it again."
+    case "a2a_failed": return "was reached, but its provider reported a failure and gave no answer. Its owner can check the Agent; then mention it again."
+    case "a2a_unknown_outcome": return "may have received the message, but it is not known: VoxLoom restarted while it was being sent, and did not send it again. Mention it again if it does not answer."
     default:
       // The engine passes on the reason of the run itself (`executor_run_failed`, `executor_disconnected`, ...): VoxLoom's executor, not the group, failed.
       if (reason !== undefined && reason.startsWith("executor_")) return "could not finish: VoxLoom's executor stopped the run. Ask again in a moment."

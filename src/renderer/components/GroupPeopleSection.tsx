@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react"
 import { engineWords } from "../../shared/engine-words.ts"
 import type { AgentControlsState, AgentControlsView, GroupPersonView, PersonPresenceState, PersonRole } from "../../shared/group-people.ts"
 import { LINK_CLOSED_WORDS } from "../../shared/group-people.ts"
-import type { GroupDetailView } from "../../shared/groups.ts"
+import { A2A_LINE, type GroupDetailView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
+import { A2aChip } from "./A2aChip.tsx"
 
 export const PERSON_PRESENCE_WORDS: Record<PersonPresenceState, string> = { online: "online", away: "away", offline: "offline", unknown: "not reported" }
 export function OwnerDot({ state }: { state: PersonPresenceState }) {
@@ -100,7 +101,7 @@ export function PeopleList({ people, myRole, busy, blocked, onRole, onRemovePers
             {person.agents.map((agent) => (
               <li key={agent.agent.agentId} className="agent-of-person">
                 <div className="member-row">
-                  <span className="member-name">{agent.name}{agent.qca && <> <span className="chip qoder-chip">Qoder</span></>}{agent.qca && agent.presence !== undefined && <span className="muted"> — {PERSON_PRESENCE_WORDS[agent.presence]}{agent.ownerReachable === false ? `; ${person.name}'s computer is not connected` : ""}</span>}</span>
+                  <span className="member-name">{agent.name}{agent.qca && <> <span className="chip qoder-chip">Qoder</span></>}{agent.a2a === true && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}{agent.qca && agent.presence !== undefined && <span className="muted"> — {PERSON_PRESENCE_WORDS[agent.presence]}{agent.ownerReachable === false ? `; ${person.name}'s computer is not connected` : ""}</span>}</span>
                   {person.you && <button type="button" className="quiet" disabled={busy} aria-label={`Take ${agent.name} out of the group`} onClick={() => onRemoveMine(agent.agent)}>Remove</button>}
                 </div>
                 {person.you && controlsOf?.(agent.agent, agent.name)}

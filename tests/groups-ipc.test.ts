@@ -181,8 +181,12 @@ describe("group handlers over a fake engine", () => {
     await waitFor(() => received.some((m) => m.type === "event" && m.event.type === "turn.ended"), 3_000, "the turn end")
     value(await call(CHANNELS.groupsClose, { botId: "voxloom", groupId: G }))
     expect(groups.open).toEqual([])
-    const imp = backend.addAgent("imp", "Imported", { kind: "a2a" })
-    const refused = await call(CHANNELS.groupsMembersAdd, { botId: "voxloom", groupId: G, agents: [{ ownerAccountId: imp.ownerAccountId, agentId: "imp" }] }) as { ok: false; error: { code: string; message: string } }
+    // An Agent the signed-in account imported joins (SDK 1.4.26); one that belongs to someone else is refused before the engine is asked.
+    backend.addAgent("imp", "Imported", { kind: "a2a" })
+    const added = await call(CHANNELS.groupsMembersAdd, { botId: "voxloom", groupId: G, agents: [{ ownerAccountId: OWNER, agentId: "imp" }] }) as { ok: boolean; value?: { members: Array<{ kind: string; agentKind?: string }> } }
+    expect(added.ok).toBe(true)
+    expect(added.value?.members.some((member) => member.kind === "agent" && member.agentKind === "a2a")).toBe(true)
+    const refused = await call(CHANNELS.groupsMembersAdd, { botId: "voxloom", groupId: G, agents: [{ ownerAccountId: "someone-else", agentId: "imp" }] }) as { ok: false; error: { code: string; message: string } }
     expect(refused).toMatchObject({ ok: false, error: { code: "not_granted" } })
   })
 })

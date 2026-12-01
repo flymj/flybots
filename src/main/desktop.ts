@@ -13,6 +13,8 @@ export interface DesktopHooks {
   showMain(): void
   /** Shows the main window on one of its two pages (the QCA workspace or the local VoxLoom app) and brings it forward. */
   showPage(page: AppPage): void
+  /** The chat window's count of things with new activity (already clamped), shown as a hint on the app icon. */
+  setUnreadCount(count: number): void
   fullscreenStatus(): boolean
   exitFullscreen(): void
   /** Shows the main window on this conversation. */
@@ -54,6 +56,7 @@ export const noDesktop: DesktopHooks = {
   resizeQuick: () => undefined,
   showMain: () => undefined,
   showPage: () => undefined,
+  setUnreadCount: () => undefined,
   fullscreenStatus: () => false,
   exitFullscreen: () => undefined,
   openInFlybots: () => undefined,

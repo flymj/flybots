@@ -143,6 +143,8 @@ export interface BotCapabilities {
   groupInvitations?: boolean
   /** Free conversation (routing `open`, with `unbounded`), `@all` and Stop in groups (SDK 1.4.25, `supportsGroupOpenRouting`). */
   groupOpenRouting?: boolean
+  /** The server takes an Agent its owner imported over A2A as a group member (SDK 1.4.26, `supportsGroupA2aMembers`). */
+  groupA2aMembers?: boolean
   /** The server takes pictures in an ordinary conversation's run (`supportsRunImages`). */
   runImages?: boolean
   /** The server supports binary file uploads (`POST /uploads`, `fileRefs`) for runs up to 25 MiB (`supportsRunUploads`). */

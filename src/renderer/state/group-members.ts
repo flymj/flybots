@@ -1,7 +1,7 @@
 // The members panel as pure functions: who is in the group and why, which of your Agents can still be added, and the delete confirmation.
-import { LOCAL_ENGINE_ID, LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, NOT_OWNER_TEXT, OTHER_COMPUTER, QCA_LINE, QCA_REASONS, THIS_COMPUTER, notConnectedText, sameAgent, type GroupDetailView, type GroupMachineView, type GroupMemberView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { A2A_NO_CARD, LOCAL_ENGINE_ID, LEGACY_GROUP_TEXT, a2aEngineTooOld, NO_HOST_ADDRESS, NOT_OWNER_TEXT, OTHER_COMPUTER, QCA_LINE, QCA_REASONS, THIS_COMPUTER, notConnectedText, sameAgent, type GroupDetailView, type GroupMachineView, type GroupMemberView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import type { AgentView } from "../../shared/model.ts"
+import type { AgentView, BotView } from "../../shared/model.ts"
 import { agentNamer } from "./groups.ts"
 
 /** Why the owner is in the group, in words: "You — added because you own Builder", or "You — group owner" when they are there in their own right. */
@@ -15,14 +15,43 @@ export function youExplanation(detail: GroupDetailView): string {
   return you.own ? `You — group owner, and you own ${list}` : `You — added because you own ${list}`
 }
 
+/** A machine's VoxLoom as far as A2A members go: its name for the person, and whether it takes an Agent imported over A2A (SDK 1.4.26, `groupA2aMembers`). */
+export interface A2aEnd { name: string; supported: boolean }
+
+/** The machine a bot is, in the person's words ("This computer" for the local engine, else the server's name). */
+export const machineNameOf = (bot: BotView): string => (bot.server === undefined ? THIS_COMPUTER : bot.name)
+
+/** The ends of one pick: the machine that holds the Agent and the machine the group lives on. */
+export interface JoinEnds { owner: A2aEnd; home: A2aEnd }
+
+/**
+ * Why one of your Agents cannot be put in a group, in words; null when it can. Someone else's Agent is refused whatever its kind. An Agent you
+ * imported over A2A may join (SDK 1.4.26) when the VoxLoom that holds it and the one the group lives on both take it: else the words say which
+ * machine to update. Without `ends` an imported Agent is not offered (nothing is known about the engines).
+ */
+export function joinProblem(agent: AgentView, ends?: JoinEnds): string | null {
+  if (!agent.owned) return NOT_OWNER_TEXT
+  if (!agent.enabled) return "Disabled"
+  if (agent.kind !== "a2a") return !agent.callable ? (agent.callableReason ?? "Not available") : null
+  if (!agent.callable) return agent.callableReason === undefined || agent.callableReason === "agent_disabled" ? A2A_NO_CARD : agent.callableReason
+  if (ends === undefined || !ends.owner.supported) return a2aEngineTooOld(ends?.owner.name ?? "the machine that holds it", "owner")
+  return ends.home.supported ? null : a2aEngineTooOld(ends.home.name, "home")
+}
+
 export interface AddableRow { agent: AgentView; target: AgentTarget; disabled: string | null }
 
-/** Your Agents that are not in the group yet: addable ones first; an imported or someone else's Agent is listed disabled, with the engine's reason. */
-export function addableRows(agents: readonly AgentView[], detail: GroupDetailView): AddableRow[] {
+/**
+ * Your Agents that are not in the group yet: addable ones first; someone else's Agent, or an imported A2A one that an engine cannot take yet, is
+ * listed disabled with the reason. `owner` is the machine that holds these Agents (the group's home when omitted).
+ */
+export function addableRows(agents: readonly AgentView[], detail: GroupDetailView, owner?: A2aEnd): AddableRow[] {
+  const home: A2aEnd = { name: detail.place.homeName ?? "the machine this group lives on", supported: detail.a2aMembers }
+  // Without a named owner the Agents come from the engine this group is read through: `a2aMembers` already covers it (and the home).
+  const ends: JoinEnds = { owner: owner ?? { name: home.name, supported: true }, home }
   const members = detail.members.flatMap((member) => (member.kind === "agent" ? [member.agent] : []))
   const rows = agents
     .filter((agent) => !members.some((member) => sameAgent(member, agent)))
-    .map((agent): AddableRow => ({ agent, target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : null }))
+    .map((agent): AddableRow => ({ agent, target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, disabled: joinProblem(agent, ends) }))
   return [...rows.filter((row) => row.disabled === null), ...rows.filter((row) => row.disabled !== null)]
 }
 
@@ -79,11 +108,12 @@ export interface MachineAddRow extends AddableRow { machine: string; botId: stri
  * another machine need the group links: the row says why one cannot be added (a group made before groups spanned machines, a host that cannot
  * be reached by others, a machine that is not linked, two servers that do not reach each other).
  */
-export function addableAcross(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], detail: GroupDetailView): MachineAddRow[] {
+export function addableAcross(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], detail: GroupDetailView, bots: readonly BotView[] = []): MachineAddRow[] {
   const rows: MachineAddRow[] = []
   for (const machine of machines) {
     const why = placementProblem(machine.botId, detail.place.homeBotId, machines, detail.place.legacy)
-    for (const row of addableRows(agentsOf(machine.botId) ?? [], detail)) rows.push({ ...row, machine: machine.name, botId: machine.botId, disabled: row.disabled ?? why })
+    const owner: A2aEnd = { name: machine.name, supported: bots.find((bot) => bot.id === machine.botId)?.capabilities?.groupA2aMembers === true }
+    for (const row of addableRows(agentsOf(machine.botId) ?? [], detail, owner)) rows.push({ ...row, machine: machine.name, botId: machine.botId, disabled: row.disabled ?? why })
   }
   return [...rows.filter((row) => row.disabled === null), ...rows.filter((row) => row.disabled !== null)]
 }

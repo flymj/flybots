@@ -30,8 +30,8 @@ export const INVITATION_REFUSALS: Readonly<Record<string, string>> = {
   home_key_mismatch: "The computer that answered is not the one the invitation names. Nothing was joined. Ask for a new invitation.",
   already_member: "You are already in this group.",
   same_engine: "This group lives on this same VoxLoom: you are already part of it. Join from another account or computer.",
-  not_owner: "That Agent is not yours: only Agents you own can join. An Agent imported from someone else's A2A address belongs to its provider.",
-  not_granted: "That Agent cannot join: only your own local Agents can.",
+  not_owner: "That Agent is not yours: only Agents you own or imported yourself can join. Someone else's Agent cannot be added by a person who merely can call it.",
+  not_granted: "That Agent cannot join: only your own Agents, and Agents you imported yourself over A2A, can.",
   choose_agents: "Choose at least one of your Agents, or choose “Just me”.",
   invalid_consent: "The VoxLoom that holds the group did not accept this computer's consent. Nothing was joined. Try again, or ask for a new invitation.",
   member_limit: "This group is full: it has the most people it can hold.",
@@ -53,8 +53,8 @@ export type InviteOutcome =
   | { status: "no_public_origin"; reason: string }
 export interface InvitationsView { supported: boolean; reason: string | null; invitations: InvitationView[] }
 
-export interface PreviewPerson { name: string; handle: string; role: "admin" | "member"; fingerprint: string | null; agents: Array<{ name: string; handle: string; kind: "local" | "qca" }> }
-export interface JoinEngineChoice { botId: string; name: string; local: boolean; ready: boolean; myAgents: Array<{ agent: AgentTarget; name: string }> }
+export interface PreviewPerson { name: string; handle: string; role: "admin" | "member"; fingerprint: string | null; agents: Array<{ name: string; handle: string; kind: "local" | "qca" | "a2a" }> }
+export interface JoinEngineChoice { botId: string; name: string; local: boolean; ready: boolean; myAgents: Array<{ agent: AgentTarget; name: string; /** An Agent you imported over A2A: answered by its provider. */ a2a?: boolean }> }
 export interface JoinPreviewView {
   handle: string
   /** The machine that will hold the copy of the group, and that previewed the code. */
@@ -84,7 +84,7 @@ export interface GroupPersonView {
   role: PersonRole
   you: boolean
   presence: PersonPresenceState
-  agents: Array<{ agent: AgentTarget; name: string; presence?: PersonPresenceState; ownerReachable?: boolean; qca: boolean }>
+  agents: Array<{ agent: AgentTarget; name: string; presence?: PersonPresenceState; ownerReachable?: boolean; qca: boolean; /** An imported A2A Agent (answered by its provider). */ a2a?: boolean }>
 }
 
 export type ReplyMode = "automatic" | "ask_me"

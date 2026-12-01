@@ -11,6 +11,7 @@ import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
 import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
+import { sshReplicasOn } from "./ssh-replicas.ts"
 import { Attachments, type AttachmentFiles, type ImageCodec } from "./attachments.ts"
 import { BlobCache, BlobHandles } from "./blob-handles.ts"
 import { GroupMemoryService } from "./group-memory.ts"
@@ -247,6 +248,7 @@ export function createCore(options: CoreOptions): Core {
   const handles = new BlobHandles()
   const groups = new GroupsService({
     registry, engines, ownAccount, links, handles, qcaTargets,
+    sshReplicas: (botId) => sshReplicasOn(store.read(), botId, ownAccount(botId)),
     ...(options.log === undefined ? {} : { log: options.log }), ...options.groups,
   })
   presence = new PresenceService({
@@ -278,7 +280,7 @@ export function createCore(options: CoreOptions): Core {
   })
   const personalMemory = new PersonalMemoryService({ registry })
   const groupPeople = new GroupPeople({
-    registry, groups, links, clipboard, localBotId: LOCAL_VOXLOOM_ID,
+    registry, groups, links, clipboard, localBotId: LOCAL_VOXLOOM_ID, sshReplicas: (botId) => sshReplicasOn(store.read(), botId, ownAccount(botId)),
     confirm: { ...(desktop.confirmRemovePerson === undefined ? {} : { removePerson: (input: { person: string; group: string; note: string }) => desktop.confirmRemovePerson!(input) }), ...(desktop.confirmLeaveGroup === undefined ? {} : { leaveGroup: (input: { group: string }) => desktop.confirmLeaveGroup!(input) }) },
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })

@@ -2,12 +2,13 @@ import type { GroupDeletion } from "../state/group-deletions.ts"
 import { useState } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
-import { agentKey, sameAgent, GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, isUnbounded, livesOnText, noOpenRoutingText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { A2A_LINE, agentKey, sameAgent, GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, isUnbounded, livesOnText, noOpenRoutingText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import type { AgentView } from "../../shared/model.ts"
+import type { AgentView, BotView } from "../../shared/model.ts"
 import { addableAcross, addableRows, atMemberLimit, deleteWarning, managementProblem, moveTargets, qcaAddableRows, youExplanation, type AddableRow } from "../state/group-members.ts"
 import { agentNamer, routingWords } from "../state/groups.ts"
 import type { RoutingChoice } from "../state/group-flow.ts"
+import { A2aChip } from "./A2aChip.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { GroupMemorySection, type MemoryActions } from "./GroupMemorySection.tsx"
 import { GroupFilesSection } from "./GroupFilesSection.tsx"
@@ -20,6 +21,8 @@ interface Props {
   detail: GroupDetailView
   /** The engine's Agents (yours first): what can be added. */
   agents: readonly AgentView[]
+  /** The bots (machines' VoxLoom capabilities): whether the machine that holds an imported A2A Agent takes it into a group. */
+  bots?: readonly BotView[]
   /** The Qoder Cloud Agents of this Flybots (null while being read). */
   qca?: readonly QcaGroupTargetView[] | null
   /** The machines of this person and how each is linked (null while being read): YOUR Agents on every one of them can be added, and the group can move between them. */
@@ -55,7 +58,7 @@ export function PresenceDot({ state }: { state: GroupPresenceState }) {
   return <span className={`presence presence-${state}`} role="img" aria-label={GROUP_PRESENCE_WORDS[state]} title={GROUP_PRESENCE_WORDS[state]}>●</span>
 }
 
-export function GroupMembersPanel({ detail, agents, qca = null, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, deletion, memory, onFiles, people, onClose }: Props) {
+export function GroupMembersPanel({ detail, agents, bots = [], qca = null, machines = null, agentsOf, readBotId = null, onMove, onTakeOver, iconOf, onRename, onRouting, onWaitSeconds, onAdd, onRemove, onDelete, deletion, memory, onFiles, people, onClose }: Props) {
   const [name, setName] = useState(detail.name)
   const [error, setError] = useState<string | null>(null)
   const [changing, setBusy] = useState(false)
@@ -66,7 +69,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, machines = null,
   const members = detail.members
   const agentCount = members.filter((member) => member.kind === "agent").length
   const spans = machines !== null && machines.length > 1
-  const rows: Array<AddableRow & { machine?: string }> = machines !== null && agentsOf !== undefined ? addableAcross(agentsOf, machines, detail) : addableRows(agents, detail)
+  const rows: Array<AddableRow & { machine?: string }> = machines !== null && agentsOf !== undefined ? addableAcross(agentsOf, machines, detail, bots) : addableRows(agents, detail)
   const blocked = managementProblem(detail)
   const [takeoverAsk, setTakeoverAsk] = useState(false)
   const qcaRows = qcaAddableRows(qca ?? [], detail, machines ?? [])
@@ -110,7 +113,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, machines = null,
         {members.map((member, index) => member.kind === "agent" ? (
           <li key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} className="member-row">
             <AgentAvatar icon={iconOf(member.agent)} />
-            <span className="member-name">{member.presence !== undefined && spans && <><PresenceDot state={member.presence} />{" "}</>}{member.name}{member.machine !== undefined && spans && <> <span className="chip group-machine">{member.machine}</span></>}{member.agentKind === "qca" ? <> <span className="chip qoder-chip">Qoder</span><span className="muted"> — {QCA_LINE}</span></> : <span className="muted"> — your Agent</span>}</span>
+            <span className="member-name">{member.presence !== undefined && spans && <><PresenceDot state={member.presence} />{" "}</>}{member.name}{member.machine !== undefined && spans && <> <span className="chip group-machine">{member.machine}</span></>}{member.agentKind === "qca" ? <> <span className="chip qoder-chip">Qoder</span><span className="muted"> — {QCA_LINE}</span></> : member.agentKind === "a2a" ? <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></> : <span className="muted"> — your Agent</span>}</span>
             <button className="quiet" disabled={busy || blocked !== null} aria-label={`Remove ${member.name}`} onClick={() => void run(() => onRemove(member.agent))}>Remove</button>
           </li>
         ) : (
@@ -127,7 +130,7 @@ export function GroupMembersPanel({ detail, agents, qca = null, machines = null,
         {rows.map((row) => (
           <li key={`${row.agent.ref}`} className="member-row">
             <AgentAvatar icon={iconOf(row.target)} />
-            <span className="member-name">{row.agent.name}{row.machine !== undefined && spans && <> <span className="chip group-machine">{row.machine}</span></>}{row.disabled !== null && <span className="muted"> — {row.disabled}</span>}</span>
+            <span className="member-name">{row.agent.name}{row.machine !== undefined && spans && <> <span className="chip group-machine">{row.machine}</span></>}{row.agent.kind === "a2a" && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}{row.disabled !== null && <span className="muted"> — {row.disabled}</span>}</span>
             <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`Add ${row.agent.name}`} onClick={() => void run(() => onAdd(row.target))}>Add</button>
           </li>
         ))}

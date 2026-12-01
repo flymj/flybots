@@ -45,14 +45,31 @@ const nameOf = (agent: { agentId: string }): string => (agent.agentId === "a1" ?
 const stopAll = async () => ({ error: null, note: null })
 
 describe("the switch in the group view", () => {
-  const view = (d: GroupDetailView) => renderToStaticMarkup(createElement(GroupFlowControl, { detail: d, onRouting: async () => null }))
+  const view = (d: GroupDetailView, helpOpen = false) => renderToStaticMarkup(createElement(GroupFlowControl, { detail: d, onRouting: async () => null, helpOpen }))
+  const esc = (text: string) => text.replaceAll("'", "&#x27;")
 
-  test("two checkboxes, 'Free conversation' and 'No limits', with the cost help beneath; No limits is disabled while the first is unchecked", () => {
+  test("one thin row: two checkboxes and a '?' button; the help paragraph is not there until '?' is pressed, but is each box's title", () => {
+    const html = view(detail())
+    expect(html).not.toContain('class="group-flow-help"')
+    expect(html).toMatch(/<button[^>]*class="group-flow-more"[^>]*aria-label="About free conversation"[^>]*aria-expanded="false"/u)
+    // The help is each box's tooltip: the first the cost of free conversation, the second what No limits removes.
+    expect(html).toContain(`title="${esc(FREE_CONVERSATION_HELP)}"`)
+    expect(html).toContain(`title="${esc(NO_LIMITS_HELP)}"`)
+    expect(html).not.toContain("group-flow-reason")
+    expect(html).toContain('role="group" aria-label="Free conversation"')
+  })
+
+  test("pressing '?' shows the help (aria-expanded true), anchored to the row", () => {
+    const html = view(detail(), true)
+    expect(html).toMatch(/aria-expanded="true"/u)
+    expect(html).toContain(`class="group-flow-help"`)
+    expect(html).toContain(esc(FREE_CONVERSATION_HELP))
+  })
+
+  test("two checkboxes, 'Free conversation' and 'No limits'; No limits is disabled while the first is unchecked", () => {
     const html = view(detail())
     expect(html).toContain("Free conversation")
     expect(html).toContain("No limits")
-    expect(html).toContain(FREE_CONVERSATION_HELP.replace("'", "&#x27;"))
-    expect(html).not.toContain("No limits removes the caps")
     const boxes = [...html.matchAll(/<input type="checkbox"([^>]*)\/>/gu)].map((m) => m[1]!)
     expect(boxes).toHaveLength(2)
     expect(boxes[0]).not.toContain("disabled")
@@ -61,7 +78,7 @@ describe("the switch in the group view", () => {
   })
 
   test("checked and enabled when the group is a free conversation; No limits is checked when the routing says unbounded, and its help is shown", () => {
-    const html = view(detail({ routing: { policy: "open", unbounded: true } }))
+    const html = view(detail({ routing: { policy: "open", unbounded: true } }), true)
     const boxes = [...html.matchAll(/<input type="checkbox"([^>]*)\/>/gu)].map((m) => m[1]!)
     expect(boxes[0]).toContain('checked=""')
     expect(boxes[1]).toContain('checked=""')
@@ -89,11 +106,15 @@ describe("the switch in the group view", () => {
   test("a member who is not an admin sees it read-only with the reason", () => {
     const html = view(detail({ people: { multiPerson: true, myRole: "member", closed: null } }, [{ ...members[0]!, role: "member" } as GroupMemberView, ...members.slice(1)]))
     expect(html).toContain("Only an admin of this group can change this.")
+    // One muted line at the end of the row (full text in its title), and the reason is also each disabled box's title instead of the help.
+    expect(html).toContain('class="group-flow-reason" role="status" title="Only an admin of this group can change this."')
+    expect(html.match(/<label class="group-flow-check" title="Only an admin of this group can change this\.">/gu)).toHaveLength(2)
+    expect(html).not.toContain('class="group-flow-help"')
     expect([...html.matchAll(/<input type="checkbox"([^>]*)\/>/gu)].every((m) => m[1]!.includes("disabled"))).toBe(true)
   })
 
   test("a group of one Agent says what unchecking does", () => {
-    const html = view(detail({ routing: { policy: "open" } }, [members[0]!, members[1]!]))
+    const html = view(detail({ routing: { policy: "open" } }, [members[0]!, members[1]!]), true)
     expect(html).toContain("turning free conversation off goes back to that Agent answering every message")
   })
 

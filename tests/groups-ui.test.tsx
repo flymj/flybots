@@ -87,7 +87,7 @@ describe("New group dialog", () => {
     const html = view(dialog())
     expect(html).toContain("New group")
     expect(html).toContain("Builder")
-    expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*\/><[^>]*><span>[^]*?Imported<\/strong><span class="muted"> — Only its owner can add this Agent/u)
+    expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*\/><[^>]*><span>[^]*?Imported<\/strong>(?: <span class="chip a2a-chip"[^]*?<\/span><span class="muted group-a2a-line">[^]*?<\/span>)?<span class="muted"> — Only its owner can add this Agent/u)
     expect(html).toContain("Only its owner can add this Agent")
     expect(html).not.toContain("Not supported in groups yet")
     expect(html).toContain("Disabled")

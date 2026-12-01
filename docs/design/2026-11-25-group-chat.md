@@ -15,11 +15,11 @@ Scope: Flybots (this repository) and VoxLoom (`../voxloom`: Chat API, Agent API,
 
 From **Local agents → Groups → New group**, choose **This computer** under **Lives on** for a conversation between Agents on two different SSH servers. Pick the two Agents by the machine labels next to their names. The desktop can host this room with just its human administrator. Keep Flybots and both server connections running for live replies. Mention an Agent to give it the turn. A reply that mentions the other Agent can start the next turn under the engine's chain limits. With two or more Agents, **Who answers a message with no @mention** also lets you select a facilitator.
 
-For a room that lives on one SSH server, select that server's Agent and a managed Qoder Cloud Agent marked **This computer**. An existing room offers the same choices in **Members**. Flybots must be running with a fresh desktop collaboration registration. The desktop engine signs for the cloud member. The group home still sequences the conversation, and the cloud Agent replies using the owner's Qoder account. A group turn requires the applicable native Qoder egress approval. A private Agent-call connection registered on a server grants no group membership.
+For a room that lives on one SSH server, select that server's Agent and a managed Qoder Cloud Agent marked **This computer**. An existing room offers the same choices in **Members**. Flybots must be running with a fresh desktop collaboration registration. The desktop engine signs for the cloud member. The group home still sequences the conversation, and the cloud Agent replies using the owner's Qoder account. A group turn requires the applicable native Qoder egress approval. A private Agent-call connection registered on a server grants no group membership. That is not the A2A import of the next sentence: an A2A Agent you imported into any of your VoxLoom engines can be picked too (marked **A2A**, with the sentence that its provider sees the room's recent messages), on the machine that holds the import; the replicas Flybots makes of an SSH server's Agents are not offered, because the real Agent is picked under its own machine.
 
 A missing group-link capability, unreachable group home, or expired Qoder registration has a reason in the picker or on submission. Reconnect both machines or update VoxLoom and reopen the picker. When an error says the room was created, open its existing entry in Groups. **Members** shows who joined and lets an administrator add missing members or save the intended routing. One remote member can answer every message.
 
-The app uses the published Agent SDK 1.4.25 in this checkout. The engines must advertise `groups` and `groupLinks` for cross-machine rooms. A Qoder member also needs the desktop engine's managed outbound support. The authority for allowed member sources is `GroupsService.memberSources` in `src/main/groups.ts`. `GroupLinks.prepareMembers` verifies the owner proof and `src/renderer/state/group-members.ts` explains eligibility in New group and Members. Run `bun test tests/group-links.test.ts tests/groups-g2.test.tsx tests/groups-ui.test.tsx` for placement, admission and recovery. `bun test tests/integration-groups-links.test.ts` uses two local VoxLoom processes and a scripted model to exercise group-link transport and the SSH-home Agent → desktop Qoder target → Agent exchange. It requires the sibling VoxLoom checkout and loopback listeners. Real SSH hosts and a live Qoder Forward account are separate acceptance scenarios.
+The app uses the Agent SDK 1.4.26 in this checkout (1.4.25 added free conversation; 1.4.26 added imported A2A members). The engines must advertise `groups` and `groupLinks` for cross-machine rooms. A Qoder member also needs the desktop engine's managed outbound support. The authority for allowed member sources is `GroupsService.memberSources` in `src/main/groups.ts`. `GroupLinks.prepareMembers` verifies the owner proof and `src/renderer/state/group-members.ts` explains eligibility in New group and Members. Run `bun test tests/group-links.test.ts tests/groups-g2.test.tsx tests/groups-ui.test.tsx` for placement, admission and recovery. `bun test tests/integration-groups-links.test.ts` uses two local VoxLoom processes and a scripted model to exercise group-link transport and the SSH-home Agent → desktop Qoder target → Agent exchange. It requires the sibling VoxLoom checkout and loopback listeners. Real SSH hosts and a live Qoder Forward account are separate acceptance scenarios.
 
 ## What exists today (surveyed 2026-11-25, VoxLoom `093cb0e0`)
 
@@ -85,18 +85,22 @@ their own right stays. The UI shows "added because they own Builder", never a si
 | Another person's Agent | `member.invited`; that owner's Flybots shows one card (who invites, the group's name, members, memory and retention policy, "your Agent will run on your model when mentioned"); `Accept` → `member.joined`, `Decline` → `member.declined`. Invitations expire after 7 days |
 | A human with no Agent | Same invitation, addressed to the account |
 | A QCA Agent (a Qoder Cloud Agent the member connected) | **Owned by the member who connected it**: it is theirs to add, like a local Agent, and joins at once in their own groups (by invitation of its owner in someone else's). It runs in Qoder's cloud: when mentioned, the owner's engine calls it with `contextId = groupId` and the recent transcript as context. Its replies are paid from its owner's Qoder account |
-| An A2A Agent someone imported (`kind: "a2a"`, or an added A2A bot) | **Cannot be added by the importer.** An imported Agent belongs to whoever runs it; the importer holds a key to call it, not the right to put it in front of other people, lend its answers, or spend its owner's tokens. It joins a group only when its real owner is a member and adds it from their own engine, where it is that owner's local Agent |
+| An A2A Agent the member imported (`kind: "a2a"`, enabled, with a card; SDK 1.4.26, capability `groupA2aMembers`) | **The importer may add it**, like a local Agent, with a disclosure: on each of its turns the room's recent transcript (including other people's messages) is sent to its provider, its answers are written by the provider, and the call spends the importer's own key and quota. It is marked **A2A** in the picker, in Members and on its messages. Only the importer adds it: someone else's imported Agent is still refused (`not_owner`). A standalone A2A bot that exists only in Flybots is not an engine Agent and must be imported into VoxLoom first |
 
 Joining exposes an Agent to other people's text and spends its owner's tokens, so acceptance is never implied by an
 existing A2A key or by the ssh collaboration grant.
 
-**Only an owner shares.** One rule covers groups and every other way of sharing (publishing over A2A, exporting a
-bundle, the ssh card sync): an Agent can be shared only by its owner. A local Agent's owner is its `ownerAccountId`. A
-QCA Agent's owner is the member who connected it. An imported A2A Agent is never owned by its importer, so the importer
-can talk to it and let their own Agents delegate to it, and nothing more: it is not offered in *New group*, not
-published, not exported, not replicated to the importer's other machines as something to pass on. Flybots already hides
-*Share* and *Export* for `kind: "a2a"`; the engine must refuse the same on its side, so the rule does not depend on the
-app.
+**Sharing outside groups is owner-only; in a group the importer may add their import.** Publishing over A2A, exporting a
+bundle and the ssh card sync are still done only by an Agent's owner: a local Agent's owner is its `ownerAccountId`, a QCA
+Agent's owner is the member who connected it, and an imported A2A Agent is never owned by its importer, so nothing about it
+is published, exported or passed on (Flybots hides *Share* and *Export* for `kind: "a2a"`, and the engine refuses the same).
+Since 2026-12-01 a group is the one exception, by the product owner's decision: the importer may put their own import in a
+group, because the room is told plainly what that does (the disclosure above, shown in New group before Create, in Members
+and as an "A2A" chip on the member) and the call is made by the importer's own engine with the importer's own key. Nobody
+else gains access to the key, the address or the card: the engine holds them and no view carries them. Not supported for
+such a member: group memory (no notebook, no pins it proposes, no Dream), tools and approvals, files and images (named in
+words only), and a presence of its own (it is available only while its owner is present; an unreachable provider shows when
+it is mentioned).
 
 **Roles.** `admin` (the creator; can add and remove members, change settings, move the home), `member`. Any member can
 leave. An owner can always remove their own Agent. Removing a member revokes its link token; it keeps what it already
@@ -178,8 +182,12 @@ Reused from the Chat coordinator, run by the home:
   nothing further, and open turns (running, or waiting for their owner) are cancelled (`turn.ended` `cancelled`, reason
   `stopped`). It does not change the routing: the next message starts a conversation again. On the home a quiet room writes
   nothing; through a copy it is always handed to the home (`pending`).
-- **In the app.** The group view carries the switch above the composer: "Free conversation" and, enabled only while it is
-  checked, "No limits", with short help that says what it costs and what ends it. Checking saves `open`; unchecking saves
+- **In the app.** The group view carries the switch above the composer as one thin row: "Free conversation" and, enabled
+  only while it is checked, "No limits", a "Saving…" status and a "?" button. The help that says what it costs and what ends
+  it is the boxes' tooltip and a popover opened by "?" (Escape or a second press closes it); it opens once by itself the
+  first time the switch is turned on. A disabled switch gives its reason as the tooltip and one ellipsized line in the row;
+  a failed save stays a visible alert. A group can also be started from an Agent's own conversation ("New group…" in its
+  header, or "New group with this Agent…" in its rail menu): the New group dialog opens with that Agent picked. Checking saves `open`; unchecking saves
   `mention_only` (`single` for a group of exactly one Agent, the engine's own default). The same choice is in Members and
   in New group. While anything runs the group view shows who has the floor and a Stop button; running or quiet is the set
   of open grants folded from the event stream, never polled. The mention picker offers "all: every Agent in this group" when
@@ -233,8 +241,7 @@ Flybots says nothing about them, and the reverse.
 | QCA Agent | The member who connected it (the importer is the owner) | The managed Qoder connection's own status (the PAT is valid, the cloud Agent exists and is callable) | `online`, `offline` (with Qoder's reason), `unknown` |
 | Imported A2A Agent | Its provider's owner, never the importer | Its agent card is probed (authenticated, every 60 s while its conversation is open, with backoff) and the outcome of the last call is kept | `online`, `offline` (unreachable, or the key was refused: the reason is shown), `unknown` |
 
-In a group only the QCA row applies, because an imported A2A Agent is never a group member through its importer (section
-1). The A2A row is what the importer sees in their own rail and private conversation with that Agent. A QCA Agent is
+In a group an imported A2A Agent is a member through its importer (section 1, 2026-12-01): it has no presence of its own, it takes turns only while its importer is present (the same `owner_offline` gate as a local Agent), and an unreachable provider shows as a refusal when it is mentioned (`a2a_unreachable` and the other `a2a_*` reasons say what the owner can do). The A2A row above is what the importer also sees in their own rail and private conversation with that Agent. A QCA Agent is
 owned by a member but is not tied to that member's presence: its owner can be offline while it is online, in which case
 it cannot be reached through the room all the same (it is called by its owner's engine, which is down), and the room
 says exactly that: "online at Qoder; <owner>'s Flybots is offline".
@@ -373,7 +380,8 @@ effort, and the UI says so.
 | Home offline | Read-only replica; posts queue with a visible state; manual `home.moved`; automatic takeover in phase 4 |
 | An owner offline | The owner and their local Agents are offline together; a mention is refused at once with the reason (section 3, Presence) |
 | A QCA Agent offline | Its own state; a mention is refused at once with Qoder's reason; nobody else is affected |
-| Someone tries to add an Agent they imported over A2A | Refused in the dialog (it is not listed as addable) and by the home (`not_owner`): only an Agent's owner can add it |
+| Someone tries to add an Agent they imported over A2A | Allowed for the importer when the engine that holds it and the home both have `groupA2aMembers`; otherwise listed disabled with the machine to update, and refused by the engine (`a2a_unsupported`, or `not_owner` / `invalid_attestation` / `invalid_body` from an older engine). An import without a card is `a2a_card_missing`. Someone else's imported Agent stays `not_owner`. A replica of an SSH server's Agent is never offered ("pick it under that machine instead") |
+| An imported A2A member's provider fails | `turn.ended` with `a2a_gone`, `a2a_unavailable`, `a2a_key_missing`, `a2a_auth_refused`, `a2a_unreachable`, `a2a_certificate`, `a2a_needs_input`, `a2a_rejected`, `a2a_cancelled_by_provider`, `a2a_failed` or `a2a_unknown_outcome`: one sentence each in the timeline, saying what its owner can do (shared/groups.ts `reasonText`); an unknown code shows the engine's own `detail` |
 | Two Flybots of one person | Both subscribe to the same engines; read markers are per account, so they agree |
 | Clock skew | Order is `seq`; `at` is display only |
 | A member forges an author | Signature check fails; the event is dropped and the admin is told |
@@ -403,6 +411,8 @@ G3 status (2026-11-25): **engine done** (VoxLoom `0ca05fb0`, SDK 1.4.20: L1 grou
 G4 status (2026-11-25): **engine done** (VoxLoom `226bc2d9`, SDK 1.4.21: blobs, limits, `file.removed`, `group_share` behind the owner's approval, run images; `docs/group-files-client-wiring.md` there) and **Flybots done** (attach, paste and drop in groups and for pictures in an Agent's own conversation; hashing, thumbnails, metadata removal and a resumable upload in the main process; `flybots-blob` and its one CSP word; picture grids, a lightbox, file chips with Save as and Open (native confirmation), Remove file, the private flag, Members, Files, the share approval in words; see "Implementation notes (group chat G4: files and images)" in `2026-11-14-flybots-design.md` and the amendment in `AGENTS.md`). Not in G4: files other than pictures in an Agent's own conversation, text extraction of other file types for the page, editing a message's attachments, a disk cache of pictures.
 
 G5 status (2026-11-25): **engine done** (VoxLoom `e40e553d`, SDK 1.4.22, capability `groupInvitations`) and **Flybots mostly done** (presence heartbeat and "Appear offline in groups"; invitations made on the home with the code kept and copied by the main process; joining with a consent card; people grouped by person with roles, removal after a native confirmation, leaving, your own Agents; the owner's controls per Agent and held drafts with Approve / Reject; `link.closed` makes the copy read-only; pre-join history as one sentence; turn outcomes `owner_offline`, `muted`, `budget_used_up`, `draft_rejected` in words; other people's waits as "waiting for <owner>"; see "Implementation notes (group chat G5: other people)" in `2026-11-14-flybots-design.md`). Not yet in Flybots: the `pin_self_confirm` reason on the Confirm button, a badge on the group row for a held draft while the group is not open, and a "delete the local copy" action after the link closed (the engine offers none here: the copy stays readable).
+
+A2A members status (2026-12-01): **engine done** in the VoxLoom working tree (SDK 1.4.26, capability `groupA2aMembers`, `docs/group-a2a-members-client-wiring.md` there; not committed when this was written) and **Flybots done** (the capability reaches the page as booleans, per machine and per group `a2aMembers`; `memberSources` admits an enabled, callable import of the person's own account with `expectedKind: "a2a"` and refuses replicas and old engines in words; the attestation path, `addMyGroupAgents` and joining an invitation carry the kind; New group, Members, the join card, the timeline author line and the turn reasons show it). Not verifiable here: a live provider turn against a real A2A Agent.
 
 Each phase ships with tests at three levels, as the rest of the app does: reducers and projections (pure), the
 main-process services against fakes, and two real `voxloom up` instances linked on loopback (the pattern of VoxLoom's

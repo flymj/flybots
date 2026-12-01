@@ -1,9 +1,10 @@
 import { useState } from "react"
 import { engineWords } from "../../shared/engine-words.ts"
 import type { JoinEngineChoice, JoinPreviewView } from "../../shared/group-people.ts"
-import { ROUTING_LABELS } from "../../shared/groups.ts"
+import { A2A_LINE, ROUTING_LABELS } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { Modal } from "./BundleDialogs.tsx"
+import { A2aChip } from "./A2aChip.tsx"
 
 const MB = 1024 * 1024
 const sizeWords = (bytes: number): string => (bytes >= 1024 * MB ? `${Math.round(bytes / (1024 * MB))} GB` : `${Math.max(1, Math.round(bytes / MB))} MB`)
@@ -72,11 +73,11 @@ export function JoinConsentCard({ preview, choice, busy, error, onChoice, onAcce
         )}
         <fieldset className="choice-group" disabled={busy}>
           <legend className="card-title">Which of your Agents join</legend>
-          {(engine?.myAgents ?? []).length === 0 && <p className="muted">You have no local Agent on {engine?.name ?? "this computer"} that can join. You can join as yourself and add Agents later.</p>}
+          {(engine?.myAgents ?? []).length === 0 && <p className="muted">You have no Agent on {engine?.name ?? "this computer"} that can join. You can join as yourself and add Agents later.</p>}
           {(engine?.myAgents ?? []).map((item) => (
             <label key={keyOf(item.agent)} className="choice">
               <input type="checkbox" checked={choice.agents.some((agent) => keyOf(agent) === keyOf(item.agent))} onChange={(event) => toggle(item.agent, event.target.checked)} />
-              <span><strong>{item.name}</strong></span>
+              <span><strong>{item.name}</strong>{item.a2a === true && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}</span>
             </label>
           ))}
           <label className="choice">

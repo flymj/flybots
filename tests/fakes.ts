@@ -317,13 +317,13 @@ export class FakeGroupsBackend extends FakeBackend {
 
   constructor() {
     super()
-    this.metaValue = { ...this.metaValue, capabilities: { ...this.metaValue.capabilities, groups: true, accountEvents: true, groupMemory: true, groupOpenRouting: true } }
+    this.metaValue = { ...this.metaValue, capabilities: { ...this.metaValue.capabilities, groups: true, accountEvents: true, groupMemory: true, groupOpenRouting: true, groupA2aMembers: true } }
     this.addAgent("a1", "Builder")
     this.addAgent("a2", "Reviewer")
   }
 
   addAgent(agentId: string, name: string, extra: Partial<AgentInfo> = {}): AgentInfo {
-    const row = { ref: `${OWNER}/${agentId}`, ownerAccountId: OWNER, agentId, revision: 1, name, access: "owner", serviceProfile: "local", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true }, ...extra } as AgentInfo
+    const row = { ref: `${OWNER}/${agentId}`, ownerAccountId: OWNER, agentId, revision: 1, name, access: "owner", serviceProfile: "local", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true }, ...(extra.kind === "a2a" ? { a2aSummary: { host: "provider.example", auth: "bearer", pinned: true, allowPrivate: false, skills: [] } } : {}), ...extra } as AgentInfo
     this.agentRows.push(row)
     return row
   }
@@ -363,11 +363,17 @@ export class FakeGroupsBackend extends FakeBackend {
   #join(group: FakeGroup, agent: AgentRef): void {
     const info = this.agentRows.find((row) => row.agentId === agent.agentId && row.ownerAccountId === agent.ownerAccountId)
     if (info === undefined) throw new AgentApiError("not_found", "That Agent does not exist or is not available to you.", 404)
-    if (info.ownerAccountId !== OWNER || info.kind === "a2a") throw new AgentApiError("not_granted", "An imported A2A Agent belongs to its provider, not to the person who imported it, so it cannot be added to a group.", 403)
+    if (info.ownerAccountId !== OWNER) throw new AgentApiError("not_granted", "Only its owner can add this Agent.", 403, "not_owner")
+    // An imported A2A Agent (SDK 1.4.26): admitted for its importer when the engine has `groupA2aMembers`, with a card to call.
+    if (info.kind === "a2a") {
+      if (this.metaValue.capabilities.groupA2aMembers !== true) throw new AgentApiError("not_granted", "This engine cannot take an imported A2A Agent.", 403, "a2a_unsupported")
+      if (!info.enabled) throw new AgentApiError("not_granted", "Agent disabled.", 403, "agent_disabled")
+      if (info.callable.submitTask !== true) throw new AgentApiError("invalid_request", "The import has no card address to call.", 400, "a2a_card_missing")
+    }
     if (group.members.some((m) => m.ref.kind === "agent" && m.ref.agentId === agent.agentId)) throw new AgentApiError("invalid_request", "Already a member.", 409)
     const handle = info.name
     const humanKnown = group.members.some((m) => m.ref.kind === "human")
-    const member: GroupMember = { ref: { kind: "agent", ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, handle, displayName: info.name, role: "member", via: [], own: false, joinedSeq: group.events.length + 1 }
+    const member: GroupMember = { ref: { kind: "agent", ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, ...(info.kind === "a2a" ? { agentKind: "a2a" as const } : {}), handle, displayName: info.name, role: "member", via: [], own: false, joinedSeq: group.events.length + 1 }
     this.#append(group, { kind: "system" }, "member.joined", { member: member.ref, role: "member", handle, displayName: info.name, ownerOf: { kind: "human", accountId: OWNER }, own: false, ...(humanKnown ? {} : { ownerHandle: "You", ownerDisplayName: "You" }) })
     if (!humanKnown) group.members.unshift({ ref: { kind: "human", accountId: OWNER }, handle: "You", displayName: "You", role: "admin", via: [agent], own: false, joinedSeq: group.events.length })
     else group.members.find((m) => m.ref.kind === "human")!.via.push(agent)

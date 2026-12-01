@@ -1,5 +1,5 @@
 import { agentPollMs } from "../state/account-refresh.ts"
-import { Fragment, useEffect, useRef, useState, type PointerEvent } from "react"
+import { Fragment, useEffect, useId, useRef, useState, type PointerEvent } from "react"
 import { engineReady, type AgentView, type AppStatus, type BotView } from "../../shared/model.ts"
 import type { AppState } from "../state/app-state.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
@@ -7,6 +7,8 @@ import { isQoderApiHost } from "../../shared/agent-url.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { AgentActions } from "./AgentActions.tsx"
 import { newAgentAvailability } from "../state/new-agent.ts"
+import { startFromAgent } from "../state/new-group.ts"
+import { RailHeading, useRailFold } from "./RailHeading.tsx"
 
 interface Props {
   bots: BotView[]
@@ -26,6 +28,8 @@ interface Props {
   /** New Agent (VoxLoom only, gated by the server's capabilities): the small + on the bot's row. */
   onNewAgent(bot: BotView): void
   unreadByBot?: AppState["unreadByBot"]
+  /** "New group with this Agent…" in the Agent's actions menu (opens New group with it picked). */
+  onNewGroup?(bot: BotView, agent: AgentView): void
 }
 
 function LoadGroup({ id, read, everyMs }: { id: string; read: Props["onReadGroup"]; everyMs: number }) {
@@ -41,6 +45,11 @@ function LoadGroup({ id, read, everyMs }: { id: string; read: Props["onReadGroup
 
 const ORDER_KEY = "flybots.agent-rail-order"
 
+/** The "New group with this Agent…" entry of an Agent's menu; nothing for an Agent that is not a VoxLoom one. */
+function newGroupEntry(start: ReturnType<typeof startFromAgent>, onOpen: () => void) {
+  return start === null ? undefined : { disabled: start.availability.kind === "disabled" ? start.availability.reason : null, onOpen }
+}
+
 function readOrder(): string[] {
   try {
     const saved: unknown = JSON.parse(window.localStorage.getItem(ORDER_KEY) ?? "null")
@@ -48,7 +57,9 @@ function readOrder(): string[] {
   } catch { return [] }
 }
 
-export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot }: Props) {
+export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot, onNewGroup }: Props) {
+  const [collapsed, toggleFold] = useRailFold("agents")
+  const listId = useId()
   const [order, setOrder] = useState(readOrder)
   const [orderError, setOrderError] = useState(false)
   const [preview, setPreview] = useState<{ key: string; target: string } | null>(null)
@@ -122,26 +133,29 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
     setPreview(null)
   }
 
+  // What a folded list hides: any row with new activity (the dot each row would show).
+  const unreadOf = (bot: BotView, agent: AgentView | undefined) => agent !== undefined && unreadByBot?.[bot.id]?.includes(agent.ref) === true
+  const hiddenUnread = rows.some(({ bot, agent }) => unreadOf(bot, agent))
   const draggedIndex = rows.findIndex(row => row.key === preview?.key)
   return <section className="rail" aria-label="Agents">
-    <div className="rail-heading">
-      <span>Agents</span>
+    <RailHeading label="Agents" listId={listId} collapsed={collapsed} onToggle={toggleFold} count={rows.length}
+      hint={hiddenUnread && <span className="unread-dot" aria-label="New activity" />}>
       {host && <div>
         <button type="button" className="rail-import" onClick={() => onImport(host)}>Import Agent…</button>
         <button type="button" className="rail-add" aria-label="New Agent" disabled={availability.kind !== "enabled"}
           title={availability.kind === "disabled" ? availability.reason : "New Agent"} onClick={() => onNewAgent(host)}>+</button>
       </div>}
-    </div>
-    <ul className="agents" onPointerDown={startDrag} onPointerMove={updateDrag} onPointerUp={finishDrag}
+    </RailHeading>
+    <ul id={listId} className="agents" onPointerDown={startDrag} onPointerMove={updateDrag} onPointerUp={finishDrag}
       onPointerCancel={finishDrag} onLostPointerCapture={finishDrag} onClickCapture={event => {
         if (!suppressClick.current || event.detail === 0) return
         suppressClick.current = false
         event.preventDefault()
         event.stopPropagation()
       }}>
-      {rows.map(({ bot, agent, key }, index) => {
+      {(collapsed ? [] : rows).map(({ bot, agent, key }, index) => {
         const selected = bot.id === selectedBotId
-        const unreadDot = agent && unreadByBot?.[bot.id]?.includes(agent.ref) &&
+        const unreadDot = unreadOf(bot, agent) &&
           <span className="unread-dot" aria-label="New activity" />
         const standalone = bot.kind === "a2a"
         const name = standalone ? bot.name : agent?.name ?? bot.name
@@ -170,7 +184,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               {unreadDot}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button>}
-          <AgentActions name={name}
+          <AgentActions name={name} newGroup={onNewGroup === undefined || agent === undefined ? undefined : newGroupEntry(startFromAgent(bots, bot, agent), () => onNewGroup(bot, agent))}
             onMoveUp={index > 0 ? () => move(key, rows[index - 1]!.key) : undefined}
             onMoveDown={index < rows.length - 1 ? () => move(key, rows[index + 1]!.key) : undefined}
             onExport={canManage && bot.capabilities?.bundles ? () => onExport(agent) : undefined}
@@ -189,7 +203,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
           {(bot.problem || group?.error) && <li className="note warn">{bot.kind === "a2a" ? group?.error?.message ?? bot.problem : bot.problem ?? group?.error?.message}
             {group?.error && <button type="button" className="quiet" onClick={() => { void onReadGroup(bot.id, true) }}>Refresh Agents</button>}
           </li>}
-          {bot.kind !== "a2a" && group && !group.agents.length && !group.error && !bot.problem && <li className="note">
+          {!collapsed && bot.kind !== "a2a" && group && !group.agents.length && !group.error && !bot.problem && <li className="note">
             {bot.server ? <button onClick={() => onSelectBot(bot.id)}>{bot.name} · No agents yet</button> : "No agents yet."}
           </li>}
         </Fragment>

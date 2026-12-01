@@ -18,6 +18,8 @@ import { PersonalMemoryDrawer } from "./PersonalMemoryDrawer.tsx"
 export interface HeaderModelProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; onPick(value: string): void }
 /** The Agent's thinking effort, offered only when its model has levels (state/agent-effort.ts). Same shape as the model's. */
 export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; /** Why levels or "Off" are missing for this model. */ note?: string; onPick(value: string): void }
+/** "New group…" on top of this chat (state/new-group.ts#startFromAgent): `disabled` is the reason it cannot be used now, never a reason to hide it. */
+export interface HeaderNewGroupProps { agentName: string; disabled: string | null; onOpen(): void }
 /** Agent capabilities and routines with quick-fill actions for the composer. */
 export interface ConversationSidebarProps {
   agentName?: string | null | undefined
@@ -44,7 +46,7 @@ export interface HeaderRemoteA2aProps {
   onRemove(): void
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings }: { agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { newGroup?: HeaderNewGroupProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
@@ -103,6 +105,8 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
+      {newGroup !== undefined && <button type="button" className="header-cap-toggle" aria-label={`New group with ${newGroup.agentName}`} disabled={newGroup.disabled !== null}
+        title={newGroup.disabled === null ? `Start a group with ${newGroup.agentName} in it` : engineWords(newGroup.disabled)} onClick={newGroup.onOpen}>New group…</button>}
       {onOpenSettings !== undefined && <button type="button" className="header-cap-toggle" onClick={onOpenSettings}>Agent settings</button>}
       {onToggleSidebar !== undefined && sidebarOpen === false && (
         <button type="button" className="header-cap-toggle header-sidebar-toggle" aria-expanded={false} onClick={onToggleSidebar}>

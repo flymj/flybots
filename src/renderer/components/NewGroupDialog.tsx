@@ -1,8 +1,9 @@
 import { engineWords } from "../../shared/engine-words.ts"
-import { FREE_CONVERSATION, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, NO_OPEN_ROUTING, ROUTING_LABELS, type GroupMachineView } from "../../shared/groups.ts"
+import { A2A_LINE, FREE_CONVERSATION, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, NO_OPEN_ROUTING, ROUTING_LABELS, type GroupMachineView } from "../../shared/groups.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { IpcError } from "../../shared/model.ts"
-import { canCreate, createPayload, facilitatorOf, nameProblem, NAME_MAX, ownerRowText, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
+import { canCreate, createPayload, facilitatorOf, nameProblem, NAME_MAX, ownerRowText, pickedA2a, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
+import { A2aChip } from "./A2aChip.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
 
@@ -27,7 +28,8 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
   const problem = nameProblem(dialog.name)
   const usable = (choices ?? []).filter((choice) => choice.target !== null && choice.disabled === null)
   const picked = (choices ?? []).filter((choice) => dialog.picked.includes(choice.key))
-  const unavailable = dialog.picked.filter(key => !usable.some(choice => choice.key === key))
+  // A pre-picked Agent (started from its chat) is judged only once the choices are read; until then it is merely pending.
+  const unavailable = choices === null ? [] : dialog.picked.filter(key => !usable.some(choice => choice.key === key))
   const ready = canCreate(dialog) && createPayload(dialog, choices ?? []) !== null && !(dialog.routing === "open" && !openRouting)
   return (
     <Modal title="New group" busy={working} onClose={onClose}>
@@ -57,8 +59,9 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
             <input type="checkbox" checked={dialog.picked.includes(choice.key)} disabled={choice.disabled !== null || choice.target === null} onChange={(event) => dispatch({ type: "toggle", key: choice.key, on: event.target.checked })} />
             <AgentAvatar icon={builtinAgentIcon(choice.icon, choice.key)} />
             <span>
-              <strong>{choice.name}</strong>{choice.machine !== undefined && hosts.length > 1 && <> <span className="chip group-machine">{choice.machine}</span></>}{choice.qca !== undefined && <> <span className="chip qoder-chip">Qoder</span></>}
+              <strong>{choice.name}</strong>{choice.machine !== undefined && hosts.length > 1 && <> <span className="chip group-machine">{choice.machine}</span></>}{choice.qca !== undefined && <> <span className="chip qoder-chip">Qoder</span></>}{choice.a2a !== undefined && <> <A2aChip /></>}
               {choice.qca !== undefined && <span className="muted group-qca-line"> — {choice.qca.line}</span>}
+              {choice.a2a !== undefined && <span className="muted group-a2a-line"> — {choice.a2a.line}</span>}
               {choice.disabled !== null && <span className="muted"> — {engineWords(choice.disabled)}</span>}
             </span>
           </label>
@@ -97,6 +100,7 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
       )}
       {picked.length === 1 && <p className="muted">{dialog.routing === "open" ? "With one Agent in free conversation, it decides by itself whether to answer a message with no @mention. Add more Agents later in Members." : "With one Agent, every message goes to it. Add more Agents later in Members."}</p>}
       <p className="muted">If an Agent needs your approval or has a question, it waits for you in the group.</p>
+      {pickedA2a(dialog, choices ?? []) && <p className="note group-a2a-note" role="status"><A2aChip /> {A2A_LINE}</p>}
       {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
       {working && <p role="status">Creating the group…</p>}
       <div className="choices">

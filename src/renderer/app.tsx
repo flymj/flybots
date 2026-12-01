@@ -40,9 +40,10 @@ import { useAgentEffort } from "./hooks/use-agent-effort.ts"
 import { useBundles } from "./hooks/use-bundles.ts"
 import { useChanges } from "./hooks/use-changes.ts"
 import { useMcpOAuth } from "./hooks/use-mcp-oauth.ts"
-import { LOCAL_ENGINE_ID } from "../shared/groups.ts"
 import { useGroups } from "./hooks/use-groups.ts"
 import { useHeldDrafts } from "./hooks/use-held-drafts.ts"
+import { useUnreadReport } from "./hooks/use-unread-report.ts"
+import { unreadTotal } from "./state/unread-total.ts"
 import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./state/models-loading.ts"
 import { useQcaGroupTargets } from "./hooks/use-qca-group-targets.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
@@ -60,7 +61,7 @@ import { agentHosts } from "./state/new-agent.ts"
 import { AgentLists } from "./state/agent-lists.ts"
 import { ExitFullscreen } from "./components/DesktopWindow.tsx"
 import { appReducer, navigates, type AppAction, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, type View } from "./state/app-state.ts"
-import { agentChoices, createPayload, machinesFrom, newGroupDialog, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
+import { agentChoices, createPayload, defaultGroupHost, machinesFrom, newGroupDialog, startFromAgent, withHost, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
 import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
 import { agentThreadId } from "../shared/agent-thread.ts"
@@ -118,6 +119,7 @@ export function App() {
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
   const heldDrafts = useHeldDrafts(state.groups.list.rows.map((row) => `${row.groupId}:${row.headSeq}`).join(","), state.bots.some((bot) => bot.capabilities?.groupInvitations === true))
   const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
+  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: state.groups.selected, held: heldDrafts }))
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [joining, setJoining] = useState(false)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
@@ -127,8 +129,14 @@ export function App() {
   const newGroupChoices = (dialog: NewGroupDialog): AgentChoice[] => {
     return [
       ...agentChoices(state.railGroups[dialog.botId]?.agents ?? [], state.bots, dialog.botId, qcaTargets ?? [], hostMachines),
-      ...remoteAgentChoices((id) => state.railGroups[id]?.agents, hostMachines, dialog.botId),
+      ...remoteAgentChoices((id) => state.railGroups[id]?.agents, hostMachines, dialog.botId, state.bots),
     ]
+  }
+  /** Opens New group on `host` (this computer by default); every connected machine's Agents are read so they can be picked. `picked`: Agent keys chosen beforehand. */
+  const openNewGroup = (host: BotView | undefined, picked: readonly string[] = []) => {
+    if (host === undefined) return
+    setNewGroup(newGroupDialog(host.id, picked))
+    for (const candidate of state.bots) if (candidate.kind === "voxloom" && candidate.capabilities?.groups === true) void readAgents(candidate.id)
   }
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
 
@@ -261,6 +269,13 @@ export function App() {
   const ownedSettingsTarget = bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a"
     ? JSON.stringify([botId, agent.ref]) : null
   useEffect(() => { setSettingsTarget(null) }, [ownedSettingsTarget, state.view])
+  // "New group…" in the Agent's own header: a group on top of this chat, with this Agent already picked.
+  const headerNewGroupStart = startFromAgent(state.bots, bot, agent)
+  const headerNewGroup = headerNewGroupStart === null || agent === null ? undefined : {
+    agentName: agent.name,
+    disabled: headerNewGroupStart.availability.kind === "disabled" ? headerNewGroupStart.availability.reason : null,
+    onOpen: () => openNewGroup(headerNewGroupStart.host ?? undefined, [agent.ref]),
+  }
   // ---- the Agent's model in the conversation header: the owner's own VoxLoom Agents, on a server that lists models
   useEffect(() => {
     setRemoteBusy(false)
@@ -680,6 +695,7 @@ export function App() {
             dispatch({ type: "select_bot", id: host.id })
             setImportTarget({ host, navigation: navigation.current })
           }}
+          onNewGroup={(owner, target) => openNewGroup(startFromAgent(state.bots, owner, target)?.host ?? undefined, [target.ref])}
           onNewAgent={host => { dispatch({ type: "select_bot", id: host.id }); newAgent.open(host.id, false, host.capabilities?.changeFields === true) }}
           sharing={sharing} onPublish={(target) => {
             if (sharingInProgress.current) return
@@ -693,14 +709,7 @@ export function App() {
         <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={state.groups.selected}
           onSelect={(id, groupId) => { dispatch({ type: "select_group", botId: id, groupId }) }}
           onJoin={() => setJoining(true)}
-          onNew={() => {
-            // The group lives on this computer by default; every connected machine's Agents are read so they can be picked.
-            const capable = state.bots.filter((candidate) => candidate.kind === "voxloom" && candidate.capabilities?.groups === true)
-            const host = capable.find((candidate) => candidate.id === LOCAL_ENGINE_ID) ?? capable[0]
-            if (host === undefined) return
-            setNewGroup(newGroupDialog(host.id))
-            for (const candidate of capable) void readAgents(candidate.id)
-          }} />
+          onNew={() => openNewGroup(defaultGroupHost(state.bots))} />
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation">⋯{pendingCount(state.changes, now) > 0 && <span className="badge">{pendingCount(state.changes, now)}</span>}</summary>
@@ -728,19 +737,19 @@ export function App() {
         {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
-            {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
+            {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
             <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
               onConnectTOne={firstRun.discoverModels && openAddModel !== undefined && botId !== null ? () => addModel.openTOne(botId, "status") : undefined}
               onModelEnabled={reloadAfterModel} />
           </>
           : conversationId === null
             ? <>
-              {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
+              {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
               <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
             </>
           : <div className="conversation-layout">
             <div className="conversation-chat">
-              <ConversationHeader publicProfile={agent?.publicProfile} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; await readAgents(botId, false, true) }) }}
+              <ConversationHeader publicProfile={agent?.publicProfile} newGroup={headerNewGroup} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; await readAgents(botId, false, true) }) }}
                 model={headerModel}
                 onOpenSettings={ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 effort={headerEffort}
@@ -830,7 +839,7 @@ export function App() {
         choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
         hosts={hostMachines} openRouting={state.bots.find((bot) => bot.id === newGroup.botId)?.capabilities?.groupOpenRouting === true}
-        onHost={(id) => { setNewGroup((current) => (current === null ? current : { ...current, botId: id, picked: [], facilitator: null })); void readAgents(id) }}
+        onHost={(id) => { setNewGroup((current) => (current === null ? current : withHost(current, id))); void readAgents(id) }}
         onClose={() => setNewGroup(null)}
         onCreate={() => {
           const choices = newGroupChoices(newGroup)

@@ -45,6 +45,10 @@ export class LinkEngine extends FakeBackend {
   linksCapability = true
   /** `capabilities.groupOpenRouting` (SDK 1.4.25). */
   openRoutingCapability = true
+  /** `capabilities.groupA2aMembers` (SDK 1.4.26). */
+  a2aMembersCapability = true
+  /** Agents (by id) that are imports over A2A, not local Agents: `agents()` lists them as `kind: "a2a"`. */
+  readonly a2a = new Set<string>()
   /** What `stopGroup` was asked on this engine. */
   stops: string[] = []
 
@@ -59,11 +63,11 @@ export class LinkEngine extends FakeBackend {
   override async meta(): Promise<Meta> {
     this.calls.push("meta"); this.fail("meta")
     return { backend: "agent-api", product: "voxloom", version: "1", api: { agent: { major: 1, revision: 4 } },
-      capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false, groups: this.groupsCapability, accountEvents: true, ...(this.openRoutingCapability ? { groupOpenRouting: true } : {}), ...(this.linksCapability ? { groupLinks: true } : {}) },
+      capabilities: { conversations: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false, groups: this.groupsCapability, accountEvents: true, ...(this.openRoutingCapability ? { groupOpenRouting: true } : {}), ...(this.a2aMembersCapability ? { groupA2aMembers: true } : {}), ...(this.linksCapability ? { groupLinks: true } : {}) },
       ...(this.linksCapability ? { engine: { id: this.engineId, publicKey: `pk-${this.botId}`, fingerprint: "ab:cd", ...(this.link === undefined ? {} : { link: this.link }) } } : {}) } as Meta
   }
   addAgent(agentId: string, name: string): AgentRef { this.agentNames.set(agentId, name); return { ownerAccountId: this.accountId, agentId } }
-  override async agents(): Promise<AgentInfo[]> { return [...this.agentNames].filter(([agentId]) => !this.qca.has(agentId)).map(([agentId, name]) => ({ ref: `${this.accountId}/${agentId}`, ownerAccountId: this.accountId, agentId, revision: 1, name, access: "owner", serviceProfile: "local", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true } }) as AgentInfo) }
+  override async agents(): Promise<AgentInfo[]> { return [...this.agentNames].filter(([agentId]) => !this.qca.has(agentId)).map(([agentId, name]) => ({ ref: `${this.accountId}/${agentId}`, ownerAccountId: this.accountId, agentId, revision: 1, name, access: "owner", serviceProfile: this.a2a.has(agentId) ? "a2a" : "local", kind: this.a2a.has(agentId) ? "a2a" : "local", enabled: true, callable: { submitTask: true, getTask: true, update: true }, ...(this.a2a.has(agentId) ? { a2aSummary: { host: "provider.example", auth: "bearer", pinned: true, allowPrivate: false, skills: [] } } : {}) }) as AgentInfo) }
 
   #g(id: string): WorldGroup { const group = this.world.groups.get(id); if (group === undefined) throw new AgentApiError("not_found", "Group not found.", 404); return group }
   #holdsGroup(group: WorldGroup): boolean { return group.home === this.engineId || this.holds.has(group.id) }
@@ -120,10 +124,12 @@ export class LinkEngine extends FakeBackend {
     for (const agent of input.agents) this.#join(group, agent, undefined)
     return this.#view(group)
   }
-  #join(group: WorldGroup, agent: AgentRef, engineId: string | undefined, kind?: "local" | "qca"): void {
+  #join(group: WorldGroup, agent: AgentRef, engineId: string | undefined, kind?: "local" | "qca" | "a2a"): void {
+    if (kind === undefined && engineId === undefined && this.a2a.has(agent.agentId)) kind = "a2a"
+    if (kind === "a2a" && !this.a2aMembersCapability) throw new AgentApiError("not_granted", "This engine cannot take an imported A2A Agent.", 403, "a2a_unsupported")
     const name = this.world.engines.get(engineId === undefined ? this.botId : [...this.world.engines.values()].find((e) => e.engineId === engineId)!.botId)!.agentNames.get(agent.agentId) ?? agent.agentId
     const ref = { kind: "agent" as const, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, ...(engineId === undefined ? {} : { engineId }) }
-    group.members.push({ ref, ...(kind === "qca" ? { agentKind: kind } : {}), handle: name, displayName: name, role: "member", via: [], own: false, joinedSeq: group.events.length + 1 })
+    group.members.push({ ref, ...(kind === "qca" || kind === "a2a" ? { agentKind: kind } : {}), handle: name, displayName: name, role: "member", via: [], own: false, joinedSeq: group.events.length + 1 })
     this.#append(group, { kind: "system" }, "member.joined", { member: ref, role: "member", handle: name, displayName: name })
   }
   async updateGroup(id: string, patch: UpdateGroupInput): Promise<GroupView> {
@@ -196,7 +202,7 @@ export class LinkEngine extends FakeBackend {
   async attestGroupAgent(agent: AgentRef): Promise<AgentAttestation> {
     this.calls.push("attestGroupAgent"); this.log.push(`attest:${agent.agentId}`); this.fail("attestGroupAgent")
     if (!this.agentNames.has(agent.agentId) || agent.ownerAccountId !== this.accountId) throw new AgentApiError("not_owner", "not yours", 403)
-    return { body: { engineId: this.engineId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: this.agentNames.get(agent.agentId)!, kind: this.qca.has(agent.agentId) ? "qca" : "local", issuedAt: 1, expiresAt: 600_001 }, publicKey: `pk-${this.botId}`, signature: "s" }
+    return { body: { engineId: this.engineId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, name: this.agentNames.get(agent.agentId)!, kind: this.qca.has(agent.agentId) ? "qca" : this.a2a.has(agent.agentId) ? "a2a" : "local", issuedAt: 1, expiresAt: 600_001 }, publicKey: `pk-${this.botId}`, signature: "s" }
   }
   async addRemoteGroupAgents(id: string, remote: AgentAttestation[]): Promise<{ group: GroupView; links?: GroupLinkGrant[] }> {
     this.calls.push("addRemoteGroupAgents"); this.log.push("addRemote"); this.fail("addRemoteGroupAgents")
@@ -311,7 +317,7 @@ export interface Setup {
 }
 
 /** The local engine (bot `voxloom`, advertising a link) and `servers` more (`srv-1`...), wired into a registry, GroupLinks and GroupsService. */
-export function setup(options: { servers?: number; serverLinks?: boolean; qcaTargets?: () => QcaGroupTargetView[] } = {}): Setup {
+export function setup(options: { servers?: number; serverLinks?: boolean; qcaTargets?: () => QcaGroupTargetView[]; sshReplicas?: (botId: string) => ReadonlyMap<string, string> } = {}): Setup {
   const world = new LinkWorld()
   const local = new LinkEngine(world, "voxloom", "acct-local", { origin: "https://127.0.0.1:47823", certPin: "a".repeat(64) })
   const servers = Array.from({ length: options.servers ?? 1 }, (_, i) => new LinkEngine(world, `srv-${i + 1}`, `acct-s${i + 1}`, options.serverLinks === false ? undefined : { origin: `https://127.0.0.1:${47824 + i}`, certPin: String(i + 1).repeat(64) }))
@@ -333,6 +339,6 @@ export function setup(options: { servers?: number; serverLinks?: boolean; qcaTar
     confirmTakeover: async (input) => { confirmations.push(input); return confirm.answer },
     sleep: async () => undefined,
   })
-  const groups = new GroupsService({ ...(options.qcaTargets === undefined ? {} : { qcaTargets: options.qcaTargets }), registry, engines, ownAccount: (botId) => world.engines.get(botId)?.accountId ?? null, links, backoffMs: () => 5, historyTimeoutMs: 2_000 })
+  const groups = new GroupsService({ ...(options.qcaTargets === undefined ? {} : { qcaTargets: options.qcaTargets }), ...(options.sshReplicas === undefined ? {} : { sshReplicas: options.sshReplicas }), registry, engines, ownAccount: (botId) => world.engines.get(botId)?.accountId ?? null, links, backoffMs: () => 5, historyTimeoutMs: 2_000 })
   return { world, local, servers, registry, up, links, groups, personId, confirmations, confirm, removed, restart: (botId) => { epochs.set(botId, (epochs.get(botId) ?? 0) + 1) } }
 }

@@ -17,13 +17,14 @@ import { NO_HOST_ADDRESS, NO_LINK_SUPPORT, THIS_COMPUTER, type GroupLinksView, t
 import type { AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
+import { a2aRefused } from "./a2a-members.ts"
 import { PERSON_ID } from "./settings.ts"
 
 export interface RemoteMember {
   bot: string
   agent: AgentTarget
   /** The owner must attest the same kind of Agent as its directory or desktop group registration. */
-  expectedKind: "qca" | "local"
+  expectedKind: "qca" | "local" | "a2a"
 }
 
 export interface MachineInfo { botId: string; name: string; local: boolean }
@@ -274,7 +275,7 @@ export class GroupLinks {
       const source = sources.get(member.bot)!
       let proof: AgentAttestation
       try { proof = await this.#withBackend(member.bot, (backend) => backend.attestGroupAgent(member.agent)) } catch (error) {
-        throw new AgentApiError(codeOf(error) ?? "unavailable", `${this.nameOf(member.bot)} would not vouch for the Agent: ${reasonOf(error)}`, 0)
+        throw new AgentApiError(codeOf(error) ?? "unavailable", `${this.nameOf(member.bot)} would not vouch for the Agent: ${reasonOf(a2aRefused(error, member.expectedKind === "a2a"))}`, 0)
       }
       if (proof.body.engineId !== source.engineId || proof.publicKey !== source.publicKey ||
           proof.body.ownerAccountId !== source.accountId || proof.body.ownerAccountId !== member.agent.ownerAccountId ||
@@ -290,7 +291,7 @@ export class GroupLinks {
     // 2. the home adds them (the member joins at once; each engine without a token gets one, returned once).
     let added: { group: GroupView; links?: GroupLinkGrant[] }
     try { added = await this.#withBackend(home, (backend) => backend.addRemoteGroupAgents(groupId, attestations)) } catch (error) {
-      throw new AgentApiError(codeOf(error) ?? "unavailable", reasonOf(error), error instanceof AgentApiError ? error.status : 0)
+      throw new AgentApiError(codeOf(error) ?? "unavailable", reasonOf(a2aRefused(error, members.some((member) => member.expectedKind === "a2a"))), error instanceof AgentApiError ? error.status : 0)
     }
     // 3. each member engine is given its link.
     const problems: string[] = []

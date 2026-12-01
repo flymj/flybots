@@ -311,7 +311,7 @@ export function groupsReducer(state: GroupsState, action: GroupsAction): GroupsS
     case "detail": {
       const key = groupKey(action.botId, action.detail.groupId)
       const { [key]: _gone, ...detailErrors } = state.detailErrors
-      const { members: _members, activeTurns: _turns, openRouting: _open, floor: _floor, chain: _chain, waiting: _waiting, waitSeconds: _wait, queued: _queued, memory: _memory, ...summary } = action.detail
+      const { members: _members, activeTurns: _turns, openRouting: _open, a2aMembers: _a2a, floor: _floor, chain: _chain, waiting: _waiting, waitSeconds: _wait, queued: _queued, memory: _memory, ...summary } = action.detail
       // The group's own list of turns waiting for the owner is the truth: a window that missed `turn.waiting` (or the end of a wait) learns it here.
       // So is the list of posts the engine holds for the home.
       const known = state.timelines[key]

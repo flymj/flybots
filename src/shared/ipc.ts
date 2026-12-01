@@ -94,11 +94,15 @@ export const MODEL_ARGS_MAX = 12
 export const MODEL_TEXT_MAX = 2_000
 export const MODEL_LIST_MAX = 32
 
+/** The most the app icon is ever told about (a larger or negative report is clamped to 0..9999). */
+export const UNREAD_MAX = 9999
+
 // ---------------------------------------------------------------- channels
 
 export const CHANNELS = {
   appStatus: "flybots:app.status",
   appPage: "flybots:app.page",
+  unreadReport: "flybots:unread.report",
   fullscreenStatus: "flybots:window.fullscreenStatus",
   fullscreenExit: "flybots:window.fullscreenExit",
   botsList: "flybots:bots.list",
@@ -426,6 +430,8 @@ export interface Payloads {
   [CHANNELS.fullscreenExit]: undefined
   /** The main window's two pages: the QCA workspace (default) and the complete local VoxLoom app. The page names one; the main process loads the file. */
   [CHANNELS.appPage]: { page: AppPage }
+  /** How many things in the chat window have new activity (the one number the app icon shows). The page is the source; main never counts. */
+  [CHANNELS.unreadReport]: { count: number }
   [CHANNELS.botsList]: { botId?: string }
   [CHANNELS.agentsList]: { botId: string }
   [CHANNELS.conversationsList]: { botId: string }
@@ -662,6 +668,7 @@ export interface Responses {
   [CHANNELS.fullscreenStatus]: boolean
   [CHANNELS.fullscreenExit]: undefined
   [CHANNELS.appPage]: { page: AppPage }
+  [CHANNELS.unreadReport]: undefined
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
   [CHANNELS.conversationsList]: ConversationView[]
@@ -876,7 +883,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
-  [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
+  [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.fullscreenStatus]: WORKSPACE, [CHANNELS.fullscreenExit]: WORKSPACE,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   [CHANNELS.runsSteer]: MAIN,
@@ -1306,6 +1313,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "app.page", ["page"])
     if (r.page !== "qca" && r.page !== "local") throw new IpcValidationError("page must be qca or local")
     return { page: r.page }
+  },
+  [CHANNELS.unreadReport]: (raw) => {
+    const r = record(raw, "unread.report", ["count"])
+    if (typeof r.count !== "number" || !Number.isSafeInteger(r.count)) throw new IpcValidationError("count must be a whole number")
+    return { count: Math.min(UNREAD_MAX, Math.max(0, r.count)) }
   },
   [CHANNELS.botsList]: optionalBot("bots.list"),
   [CHANNELS.agentsList]: (raw) => ({ botId: opaque(record(raw, "agents.list", ["botId"]).botId, "botId") }),
@@ -2159,6 +2171,8 @@ export interface FlybotsApi {
   status(): Promise<Result<AppStatus>>
   /** Switches the main window between the QCA workspace ("qca") and the complete local VoxLoom app ("local"). The main process loads the page; the renderer never names a URL. */
   appPage(page: AppPage): Promise<Result<{ page: AppPage }>>
+  /** Tells the main process how many things have new activity, for the badge on the app icon. One whole number, nothing else. */
+  reportUnread(count: number): Promise<Result<undefined>>
   fullscreenStatus(): Promise<Result<boolean>>
   exitFullscreen(): Promise<Result<undefined>>
   onFullscreenChanged(listener: (fullscreen: boolean) => void): () => void

@@ -47,10 +47,22 @@ describe("groups service: calls and projection", () => {
     expect(backend.calls.slice(before).includes("createGroup")).toBe(false)
   })
 
-  test("the engine's refusal of an imported A2A Agent reaches the caller in the engine's words", async () => {
+  test("an imported A2A Agent of the owner is added, and projected with its kind; an engine without the capability is refused in words naming the machine", async () => {
     const { groups, backend } = setup()
     backend.addAgent("imp", "Imported", { kind: "a2a", serviceProfile: "a2a" })
-    await expect(groups.create("voxloom", { name: "x", agents: [{ ownerAccountId: OWNER, agentId: "imp" }] })).rejects.toMatchObject({ code: "not_granted", message: expect.stringContaining("imported A2A Agent") })
+    const created = await groups.create("voxloom", { name: "x", agents: [{ ownerAccountId: OWNER, agentId: "imp" }] })
+    expect(created.members.find((member) => member.kind === "agent")).toMatchObject({ name: "Imported", agentKind: "a2a" })
+    expect(created.a2aMembers).toBe(true)
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, groupA2aMembers: false } }
+    await expect(groups.addAgents("voxloom", created.groupId, [{ ownerAccountId: OWNER, agentId: "imp" }])).rejects.toMatchObject({ code: "unsupported", message: expect.stringContaining("too old") })
+  })
+
+  test("agentKind is projected only as a kind the SDK knows", () => {
+    const view = (agentKind: unknown) => toGroupDetailView({ groupId: groupIdOf(1), name: "g", members: [{ ref: { kind: "agent", ownerAccountId: OWNER, agentId: "a1" }, handle: "a", displayName: "A", role: "member", via: [], own: false, joinedSeq: 1, agentKind }], settings: {}, routing: { policy: "mention_only" } } as never, OWNER, AT)
+    expect(view("a2a")?.members[0]).toMatchObject({ agentKind: "a2a" })
+    expect(view("qca")?.members[0]).toMatchObject({ agentKind: "qca" })
+    expect(view("something-new")?.members[0]).not.toHaveProperty("agentKind")
+    expect(view(undefined)?.members[0]).not.toHaveProperty("agentKind")
   })
 
   test("a bot without the capability, and a bot that is not a VoxLoom, answer unsupported in the app's words", async () => {

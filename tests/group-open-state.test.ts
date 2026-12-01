@@ -20,7 +20,7 @@ const agentMember = (agent: typeof A1, name: string, handle = name): GroupMember
 const you: GroupMemberView = { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false }
 const detail = (partial: Partial<GroupDetailView> = {}, members: GroupMemberView[] = [you, agentMember(A1, "Builder"), agentMember(A2, "Reviewer")]): GroupDetailView => ({
   groupId: G, botId: "voxloom", place: here, name: "Crew", routing: { policy: "mention_only" }, memberCount: members.length, agentCount: members.filter((m) => m.kind === "agent").length, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 0, unread: 0,
-  chain: { maxRuns: 12, maxRunsPerAgent: 3 }, openRouting: true, floor: "quiet", waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], memory: NO_MEMORY_HEAD, files: NO_FILES_VIEW,
+  chain: { maxRuns: 12, maxRunsPerAgent: 3 }, openRouting: true, a2aMembers: false, floor: "quiet", waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], memory: NO_MEMORY_HEAD, files: NO_FILES_VIEW,
   people: { multiPerson: false, myRole: "admin", closed: null }, ...partial,
 })
 let n = 0

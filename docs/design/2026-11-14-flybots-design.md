@@ -124,6 +124,22 @@ Rules the code keeps:
 - **Tray and quit.** Close hides to the tray when one exists (the tooltip says so); without a tray, close quits.
   `before-quit` stops only a sidecar this app started.
 
+## Implementation notes (unread hint on the app icon)
+
+New chat activity shows on the app's icon. The page stays the source of the count: the chat window sums what its rails
+already draw (`state/unread-total.ts`: Agents with an unread dot, unread posts of groups that are not open, groups with a
+held draft) and `hooks/use-unread-report.ts` sends it when it changes and once on mount. The only thing crossing IPC is
+`flybots:unread.report` with `{ count }`, a safe integer clamped to 0..9999 in `shared/ipc.ts`, served to the chat window
+only; main never counts, and keeps the last value while the page reloads or the window is hidden to the tray. Main
+(`main.ts#applyUnread`, through `DesktopHooks.setUnreadCount`, model in `tray-model.ts#unreadHint`): macOS sets the dock
+badge (`"1"`..`"99"`, `"99+"`) and the tray title (the template icon cannot carry a colour); Linux sets `app.setBadgeCount`
+(Unity-style launchers) and the tray icon gets a red dot; Windows sets a red-dot taskbar overlay and the dotted tray icon.
+The dotted icon is painted in code from the existing tray bitmap (`unread-dot.ts`, BGRA as Electron bitmaps are), so there
+are no extra assets. The tray tooltip and the "Show Flybots" item say "N unread". When the count grows while the window is
+unfocused or hidden, the taskbar button flashes (Windows/Linux, until focus) or the dock bounces (macOS); no sound and no
+notification. Every platform call is a hint and degrades to "no badge" if the desktop refuses it. The badge is cleared on quit
+and when the window is destroyed.
+
 ## Implementation notes (F3)
 
 New main-process modules (Electron-free unless noted): `bundles.ts` (export/import service over injected dialogs and files; plan and
@@ -1010,3 +1026,13 @@ Engine: VoxLoom (SDK 1.4.25), capability `groupOpenRouting`; the contract is `..
 - **`@all`.** The renderer imports `GROUP_EVERYONE_TOKENS` from the vendored `constants.ts` through `shared/groups.ts` (the same way `shared/ipc.ts` imports the bundle constants). `everyoneWords(detail)` is the engine's list minus any word a member's handle already is (case-insensitive, every kind of member): empty without the capability. `mentionOptions` puts the first matching word first; `mentionsIn` never expands it, so the 16-mention limit and the `mentions` array are the engine's contract unchanged. Rendered messages do not style any mention, so `@all` is not styled either.
 - **Not done on purpose.** The members panel keeps one Save for the three-way choice (the group view's switch saves at once); a group of one Agent gets the same switch in Members instead of radios.
 - **Tests.** `tests/group-open-state.test.ts`, `tests/group-open-main.test.ts`, `tests/group-open-ui.test.tsx`; one case in `tests/integration-groups.test.ts` (three Agents: `@all`, then a free conversation heard one Agent at a time, then Stop) that runs against the sibling's working tree (`FLYBOTS_VOXLOOM_WORKING_TREE=1`) and is skipped against a VoxLoom without the feature. The scripted model slows a group's turns when the transcript carries `SLOW-PLEASE`, so a conversation is still running when Stop is pressed.
+
+## Implementation notes (A2A Agents in groups)
+
+SDK 1.4.26 (capability `groupA2aMembers`) lets a person add an Agent they imported over A2A to a group; the earlier rule that the importer "never owns" it no longer applies to groups (publishing, export and replication stay owner-only; see `2026-11-25-group-chat.md`). The invariants of `AGENTS.md` are unchanged: the page sees only the boolean `groupA2aMembers` on a bot's capabilities and `a2aMembers` on a group (the home, and the engine it is read through, take A2A members), never a card address, key or engine id.
+
+- **Admission** is `GroupsService.memberSources(hint, agents, home)`. An Agent of the person's own account whose catalog `kind` is `a2a` is admitted with `expectedKind: "a2a"` only when it is enabled, callable (the engine's `callable.submitTask`, true only with a card; `AgentInfo` carries no `a2aCardUrl`, only `a2aSummary`) and both the engine that holds it and the group's home advertise the capability (checked fresh); the refusal names the machine to update. `expectedKind` is carried by `RemoteMember`, checked against `AgentAttestation.body.kind` in `GroupLinks.prepareMembers`, and by `GroupPeople.addMyAgents` (the home is read with `routeHome`, falling back to the engine in use when another person's home is not one this app runs). Joining an invitation lists the person's imports in `myAgents` (flag `a2a`) when that machine's engine takes them.
+- **SSH replicas are not imports.** `ssh-agent-cards.ts` and `server-peer-pairs.ts` replicate an SSH server's Agents into the desktop engine as pinned A2A cards named "Builder @devbox". They are recognised by the stored card refs (`sshAgentCards`, `serverPeerCards`: `src/main/ssh-replicas.ts#sshReplicasOn`, also what the Agents list already hides from the page) and, as a fallback after a settings reset, by their shape (`looksLikeSshReplica`: pinned, bearer, `127.0.0.1:<port>`, no `allowPrivate`). `memberSources` refuses them with "This is your Agent on devbox: pick it under devbox instead." A managed Qoder Cloud Agent keeps its `qca` path; a standalone A2A bot that exists only in Flybots is listed disabled with "Import this Agent into VoxLoom (Import Agent… next to Agents) to add it to a group." (that button opens the dialog whose remote tab is the engine's A2A import, `CHANNELS.a2aImport*`).
+- **The page** decides in pure functions: `joinProblem` (`state/group-members.ts`) for New group, Members and "New group…" from a chat (`owned` is true for the importer's own import: the engine's `ownerAccountId` is the importing account; someone else's stays `NOT_OWNER_TEXT`). Rows carry `A2aChip` and the `A2A_LINE` disclosure (`shared/groups.ts`); New group repeats it once above Create when an A2A Agent is picked (a note, not a confirm).
+- **In the room** `GroupMemberView.agentKind` is `qca | a2a`, validated against the SDK's `GROUP_MEMBER_AGENT_KINDS`; the chip appears on the member (Members, the people section) and on its messages' author line. For such a member the memory section says "External Agent: it keeps no group memory here." instead of controls. The owner's controls (mute, budget, ask me) apply as for a local Agent.
+- **Words**: the `a2a_*` turn reasons (`reasonText`) and the refusals `a2a_unsupported`, `a2a_card_missing` and the old-engine answers (`a2aRefusalText`, `a2a-members.ts`) are sentences that say what the owner can do; an unknown reason still shows the engine's own `detail`.

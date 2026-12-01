@@ -1,9 +1,9 @@
 // The New group dialog as pure state: which Agents can be picked (and why one cannot), the routing choice, and what Create sends.
-import { GROUP_LIMITS, NOT_OWNER_TEXT, QCA_LINE, THIS_COMPUTER, type GroupLinksView, type GroupMachineView, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
+import { A2A_BOT_HINT, A2A_LINE, GROUP_LIMITS, LOCAL_ENGINE_ID, QCA_LINE, THIS_COMPUTER, type GroupLinksView, type GroupMachineView, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView } from "../../shared/model.ts"
 
-import { placementProblem, qcaMemberProblem } from "./group-members.ts"
+import { joinProblem, machineNameOf, placementProblem, qcaMemberProblem, type A2aEnd, type JoinEnds } from "./group-members.ts"
 
 export const NAME_MAX = GROUP_LIMITS.name
 
@@ -17,6 +17,8 @@ export interface AgentChoice {
   disabled: string | null
   /** A Qoder Cloud Agent: the row carries the "Qoder" chip and the line "Runs in Qoder's cloud on your Qoder account". */
   qca?: { line: string }
+  /** An Agent you imported over A2A: the row carries the "A2A" chip and the line that says its provider answers and sees the group's recent messages. */
+  a2a?: { line: string }
   /** The machine the Agent runs on, shown as a chip (phase G2: your Agents on every connected machine can be picked). */
   machine?: string
 }
@@ -28,20 +30,33 @@ export function machinesFrom(bots: readonly BotView[], links: GroupLinksView | n
     .map((bot): GroupMachineView => ({ botId: bot.id, name: bot.server === undefined ? THIS_COMPUTER : bot.name, local: bot.server === undefined, state: "ready", link: "pending", canHost: true }))
 }
 
+/** What the choices know of the engines: which take imported A2A Agents, and the machine the group lives on. */
+function joinEnds(bots: readonly BotView[], ownerBotId: string, ownerName: string | undefined, homeBotId: string, homeName: string | undefined): JoinEnds {
+  const end = (id: string, name: string | undefined): A2aEnd => {
+    const bot = bots.find((item) => item.id === id)
+    return { name: name ?? (bot === undefined ? "that machine" : machineNameOf(bot)), supported: bot?.capabilities?.groupA2aMembers === true }
+  }
+  return { owner: end(ownerBotId, ownerName), home: end(homeBotId, homeName) }
+}
+
+/** One A2A choice row carries the chip and the disclosure. */
+const a2aMark = (agent: AgentView): Pick<AgentChoice, "a2a"> => (agent.kind === "a2a" ? { a2a: { line: A2A_LINE } } : {})
+
 /**
  * YOUR Agents on the machines other than the one the group lives on: each can be picked when that machine is linked to the host and the host can
  * be reached; otherwise the row says why. Two servers do not reach one another (each is connected to this computer only).
  */
-export function remoteAgentChoices(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], hostId: string): AgentChoice[] {
+export function remoteAgentChoices(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], hostId: string, bots: readonly BotView[] = []): AgentChoice[] {
   const rows: AgentChoice[] = []
   for (const machine of machines) {
     if (machine.botId === hostId) continue
     const why = placementProblem(machine.botId, hostId, machines)
+    const ends = joinEnds(bots, machine.botId, machine.name, hostId, machines.find((item) => item.botId === hostId)?.name)
     for (const agent of agentsOf(machine.botId) ?? []) {
       rows.push({
         key: agent.ref, name: agent.name, ...(agent.icon === undefined ? {} : { icon: agent.icon }), machine: machine.name,
-        target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
-        disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : why,
+        target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, ...a2aMark(agent),
+        disabled: joinProblem(agent, ends) ?? why,
       })
     }
   }
@@ -51,16 +66,17 @@ export function remoteAgentChoices(agentsOf: (botId: string) => readonly AgentVi
 /** Choices supplied by the home engine, plus cloud Agents registered with this desktop. */
 export function agentChoices(agents: readonly AgentView[], bots: readonly BotView[], engineBotId: string, qca: readonly QcaGroupTargetView[] = [], machines: readonly GroupMachineView[] = []): AgentChoice[] {
   const machine = machines.find(item => item.botId === engineBotId)?.name
+  const ends = joinEnds(bots, engineBotId, machine, engineBotId, machine)
   const rows: AgentChoice[] = agents.map((agent) => ({
-    key: agent.ref, name: agent.name, ...(machine === undefined ? {} : { machine }), ...(agent.icon === undefined ? {} : { icon: agent.icon }), target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId },
-    disabled: agent.kind === "a2a" || !agent.owned ? NOT_OWNER_TEXT : !agent.enabled ? "Disabled" : !agent.callable ? (agent.callableReason ?? "Not available") : null,
+    key: agent.ref, name: agent.name, ...(machine === undefined ? {} : { machine }), ...(agent.icon === undefined ? {} : { icon: agent.icon }), target: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, ...a2aMark(agent),
+    disabled: joinProblem(agent, ends),
   }))
   for (const bot of bots) {
     if (bot.kind !== "a2a" || bot.id === engineBotId) continue
     const known = qca.find((target) => target.botId === bot.id)
     if (known === undefined) {
-      // An imported A2A bot: only its owner could add it, and the engine has no such Agent.
-      rows.push({ key: `bot:${bot.id}`, name: bot.name, target: null, disabled: NOT_OWNER_TEXT })
+      // A standalone A2A bot that exists only in Flybots: the engine does not hold it, so it cannot join until it is imported there.
+      rows.push({ key: `bot:${bot.id}`, name: bot.name, target: null, disabled: A2A_BOT_HINT })
       continue
     }
     const disabled = qcaMemberProblem(known, engineBotId, machines)
@@ -87,7 +103,8 @@ export interface NewGroupDialog {
   problem: string | null
 }
 
-export const newGroupDialog = (botId: string): NewGroupDialog => ({ botId, name: "", picked: [], routing: "mention_only", noLimits: false, facilitator: null, phase: "form", problem: null })
+/** `picked`: Agent keys chosen before the dialog opens (starting a group from an Agent's own chat); they are checked against the choices once those are read. */
+export const newGroupDialog = (botId: string, picked: readonly string[] = []): NewGroupDialog => ({ botId, name: "", picked: [...picked], routing: "mention_only", noLimits: false, facilitator: null, phase: "form", problem: null })
 
 export type NewGroupAction =
   | { type: "name"; value: string }
@@ -112,6 +129,9 @@ export function newGroupReducer(state: NewGroupDialog, action: NewGroupAction): 
     case "failed": return { ...state, phase: "form", problem: action.message }
   }
 }
+
+/** "Lives on" changed: the Agents belong to the other machine's list, so nothing stays picked (not even one picked before the dialog opened). */
+export const withHost = (state: NewGroupDialog, botId: string): NewGroupDialog => ({ ...state, botId, picked: [], facilitator: null, problem: null })
 
 export const nameProblem = (name: string): string | null => {
   const trimmed = name.trim()
@@ -161,4 +181,30 @@ export function groupsAvailable(bots: readonly BotView[]): GroupsAvailability {
   const voxlooms = bots.filter((bot) => bot.kind === "voxloom")
   if (voxlooms.some((bot) => bot.capabilities?.groups === true)) return { kind: "enabled" }
   return groupsAvailability(voxlooms[0] ?? null)
+}
+
+/** The engine a new group lives on by default: this computer when it can host groups, else the first that can; undefined when none can. */
+export function defaultGroupHost(bots: readonly BotView[]): BotView | undefined {
+  const capable = bots.filter((bot) => bot.kind === "voxloom" && bot.capabilities?.groups === true)
+  return capable.find((bot) => bot.id === LOCAL_ENGINE_ID) ?? capable[0]
+}
+
+/** Why an Agent cannot be put in a group, in words (the rule of `agentChoices`); null when it can. */
+export const agentJoinProblem = (agent: AgentView, ends?: JoinEnds): string | null => joinProblem(agent, ends)
+
+/** The A2A Agents among the picked choices: New group says once more what their provider sees. */
+export const pickedA2a = (state: NewGroupDialog, choices: readonly AgentChoice[]): boolean => state.picked.some((key) => choices.find((choice) => choice.key === key)?.a2a !== undefined)
+
+/**
+ * "New group…" from an Agent's own chat or its actions menu. `null` for anything that is not a VoxLoom Agent (no button). Otherwise the button is
+ * always there: `availability` says whether it works or why not (its title), and `host` is where the group lives: the Agent's own engine when it
+ * can host groups, else the default host (the same the rail's + uses).
+ */
+export function startFromAgent(bots: readonly BotView[], bot: BotView | null | undefined, agent: AgentView | null | undefined): { host: BotView | null; availability: GroupsAvailability } | null {
+  if (bot === null || bot === undefined || agent === null || agent === undefined || bot.kind !== "voxloom") return null
+  const host = bot.capabilities?.groups === true ? bot : defaultGroupHost(bots) ?? null
+  const groups = groupsAvailable(bots)
+  if (groups.kind === "disabled") return { host, availability: groups }
+  const problem = host === null ? agentJoinProblem(agent) : agentJoinProblem(agent, joinEnds(bots, bot.id, undefined, host.id, undefined))
+  return { host, availability: problem !== null || host === null ? { kind: "disabled", reason: problem ?? "No engine can host groups." } : { kind: "enabled" } }
 }

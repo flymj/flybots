@@ -2,7 +2,7 @@ import { useState } from "react"
 import { GROUP_MEMORY_POLICIES, ON_LEAVE_LABELS, ON_LEAVE_SETTINGS, POLICY_LABELS, PROMOTE_LABELS, PROMOTE_NOTES, PROMOTE_SETTINGS, type AgentGroupMemoryView, type ForgetView, type GroupMemoryPolicy, type OnLeaveSetting, type PromoteSetting } from "../../shared/group-memory.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { forgottenText, memoryProblem, type MemoryState } from "../state/group-memory.ts"
-import type { GroupDetailView } from "../../shared/groups.ts"
+import { A2A_NO_MEMORY, sameAgent, type GroupDetailView } from "../../shared/groups.ts"
 
 export interface MemoryActions {
   state: MemoryState
@@ -12,7 +12,7 @@ export interface MemoryActions {
   forget(agent: AgentTarget, alsoPromoted: boolean): Promise<{ error: string } | { result: ForgetView }>
 }
 
-function AgentMemory({ row, busy, blocked, actions, run }: { row: AgentGroupMemoryView; busy: boolean; blocked: string | null; actions: MemoryActions; run(action: () => Promise<string | null>): Promise<void> }) {
+function AgentMemory({ row, external, busy, blocked, actions, run }: { row: AgentGroupMemoryView; /** An imported A2A Agent: answered by its provider, it keeps no group memory here. */ external: boolean; busy: boolean; blocked: string | null; actions: MemoryActions; run(action: () => Promise<string | null>): Promise<void> }) {
   const [asking, setAsking] = useState(false)
   const [also, setAlso] = useState(false)
   const [done, setDone] = useState<string | null>(null)
@@ -28,8 +28,9 @@ function AgentMemory({ row, busy, blocked, actions, run }: { row: AgentGroupMemo
   return (
     <div className="memory-agent" data-agent={row.agent.agentId}>
       <p className="memory-agent-name"><strong>{row.name}</strong></p>
-      {row.error !== undefined && <p className="note warn" role="status">{row.error}</p>}
-      {row.supported && row.error === undefined && (
+      {external && <p className="muted group-a2a-memory" role="status">{A2A_NO_MEMORY}</p>}
+      {!external && row.error !== undefined && <p className="note warn" role="status">{row.error}</p>}
+      {!external && row.supported && row.error === undefined && (
         <>
           <label className="field">
             <span>What {row.name} learns here goes to its memory</span>
@@ -98,7 +99,7 @@ export function GroupMemorySection({ detail, memory, blocked }: { detail: GroupD
           {state.status === "loading" && state.overview === null && <p className="muted" role="status">Reading what your Agents keep…</p>}
           {state.status === "failed" && <p className="note warn" role="alert">{state.error}</p>}
           {state.overview !== null && state.overview.agents.length === 0 && <p className="muted">None of your Agents is in this group, so there is nothing of yours to set here.</p>}
-          {state.overview?.agents.map((row) => <AgentMemory key={`${row.agent.ownerAccountId}/${row.agent.agentId}`} row={row} busy={busy} blocked={null} actions={memory} run={run} />)}
+          {state.overview?.agents.map((row) => <AgentMemory key={`${row.agent.ownerAccountId}/${row.agent.agentId}`} row={row} external={detail.members.some((member) => member.kind === "agent" && member.agentKind === "a2a" && sameAgent(member.agent, row.agent))} busy={busy} blocked={null} actions={memory} run={run} />)}
           {state.status === "ready" && state.error !== null && <p className="note warn" role="alert">{state.error}</p>}
           {error !== null && <p className="note warn" role="alert">{error}</p>}
         </>

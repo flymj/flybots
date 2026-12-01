@@ -29,6 +29,7 @@ import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
 import { readConnection } from "./a2a-connection.ts"
 import { A2aTransferService } from "./a2a-transfer.ts"
 import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
+import { sshReplicasOn } from "./ssh-replicas.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
@@ -464,6 +465,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   return {
     [CHANNELS.appStatus]: handler(CHANNELS.appStatus, async () => buildStatus(deps)),
     [CHANNELS.appPage]: handler(CHANNELS.appPage, async ({ page }) => { desktop.showPage(page); return { page } }),
+    [CHANNELS.unreadReport]: handler(CHANNELS.unreadReport, async ({ count }) => { desktop.setUnreadCount(count); return undefined }),
     [CHANNELS.fullscreenStatus]: handler(CHANNELS.fullscreenStatus, async () => desktop.fullscreenStatus()),
     [CHANNELS.fullscreenExit]: handler(CHANNELS.fullscreenExit, async () => { desktop.exitFullscreen(); return undefined }),
     [CHANNELS.botsList]: handler(CHANNELS.botsList, ({ botId }) => registry.describeAll(botId)),
@@ -484,19 +486,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.
       const own = ownAccountOf(botId)
-      const replicas = new Set<string>()
-      const settings = deps.store.read()
-      for (const [key, card] of Object.entries(settings.sshAgentCards)) {
-        const [serverId, sourceId, , targetOwner] = key.split("|")
-        const targetId = sourceId === "voxloom" ? serverId : "voxloom"
-        if (targetId === botId && targetOwner === own) replicas.add(card.ref)
-      }
-      const server = settings.servers.find(row => row.id === botId)
-      if (server && own) {
-        for (const card of settings.serverPeerCards) {
-          if (card.targetHost === server.host && card.targetOwner === own && card.targetRef !== null) replicas.add(card.targetRef)
-        }
-      }
+      const replicas = sshReplicasOn(deps.store.read(), botId, own)
       return agents.filter(agent => agent.kind !== "a2a" || !replicas.has(agent.ref))
         .map(agent => decorateAgent(botId, toAgentView(agent, own)))
     }),

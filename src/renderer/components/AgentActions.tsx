@@ -1,7 +1,9 @@
 import { useId, useRef } from "react"
 
-export function AgentActions({ name, onShare, onExport, onMoveUp, onMoveDown }: {
+export function AgentActions({ name, newGroup, onShare, onExport, onMoveUp, onMoveDown }: {
   name: string
+  /** "New group with this Agent…": `disabled` is the reason it cannot be used (shown as its title); the entry is never hidden for it. */
+  newGroup?: { disabled: string | null; onOpen(): void } | undefined
   onShare?: (() => void) | undefined
   onExport?: (() => void) | undefined
   onMoveUp?: (() => void) | undefined
@@ -10,7 +12,7 @@ export function AgentActions({ name, onShare, onExport, onMoveUp, onMoveDown }: 
   const id = useId()
   const menu = useRef<HTMLDivElement>(null)
   const reorder = onMoveUp !== undefined || onMoveDown !== undefined
-  if (onShare === undefined && onExport === undefined && !reorder) return null
+  if (onShare === undefined && onExport === undefined && newGroup === undefined && !reorder) return null
 
   function act(action: () => void) {
     menu.current?.hidePopover()
@@ -24,6 +26,7 @@ export function AgentActions({ name, onShare, onExport, onMoveUp, onMoveDown }: 
       <div id={id} ref={menu} popover="auto" role="dialog" aria-label={`Actions for ${name}`} className="agent-actions">
         {onMoveUp !== undefined && <button type="button" onClick={() => act(onMoveUp)}>Move up</button>}
         {onMoveDown !== undefined && <button type="button" onClick={() => act(onMoveDown)}>Move down</button>}
+        {newGroup !== undefined && <button type="button" disabled={newGroup.disabled !== null} title={newGroup.disabled ?? undefined} onClick={() => act(newGroup.onOpen)}>New group with this Agent…</button>}
         {onShare !== undefined && <button type="button" onClick={() => act(onShare)}>Share over A2A…</button>}
         {onExport !== undefined && <button type="button" onClick={() => act(onExport)}>Export .vxagent…</button>}
       </div>

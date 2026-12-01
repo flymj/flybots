@@ -5,7 +5,7 @@
 // kept here and copied to the clipboard here, exactly like the A2A share string), engine ids, pins, tokens, the account ids of other
 // people (the page gets an opaque per-group handle, mapped back here) and the run behind a draft.
 import { createHash, randomBytes } from "node:crypto"
-import { AgentApiError, type AgentBackend, type GroupAgentControls, type GroupInvitationCard, type GroupView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type AgentInfo, type GroupAgentControls, type GroupInvitationCard, type GroupView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { DRAFT_TEXT_MAX, fingerprintOf, INVITATION_CODE, INVITATION_REFUSALS, INVITE_DAYS, INVITE_HANDLE, NO_PEOPLE_ENGINE, NO_PUBLIC_ORIGIN, PEOPLE_NEED_HOME, REMOVAL_NOTE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InvitationView, type InviteOutcome, type JoinEngineChoice, type JoinPreviewOutcome, type JoinPreviewView, type JoinResult, type PersonPresenceState, type PersonRole } from "../shared/group-people.ts"
 import { sameAgent } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
@@ -14,6 +14,8 @@ import type { ClipboardLike } from "./desktop.ts"
 import type { GroupLinks } from "./group-links.ts"
 import type { GroupsService } from "./groups.ts"
 import { body, isYou, line, seqOf } from "./project.ts"
+import { a2aRefused } from "./a2a-members.ts"
+import { looksLikeSshReplica } from "./ssh-replicas.ts"
 import { systemClock, type Clock } from "./sidecar.ts"
 
 const HANDLE_TTL_MS = 10 * 60_000
@@ -36,6 +38,8 @@ export interface GroupPeopleOptions {
   newHandle?: () => string
   /** The bot whose engine holds the copy by default (this computer's). */
   localBotId: string
+  /** The SSH replicas an engine holds (ref -> machine of the real Agent): never offered as A2A members. */
+  sshReplicas?(botId: string): ReadonlyMap<string, string>
 }
 
 interface HeldCode { code: string; botId: string; groupId: string | null; expiresAt: number; timer: unknown; engines: JoinEngineChoice[]; allowPrivate: boolean; kind: "invite" | "preview" }
@@ -170,10 +174,17 @@ export class GroupPeople {
 
   // ---------------------------------------------------------------- joining (the invitee, on their own engine)
 
-  async #myAgents(botId: string): Promise<Array<{ agent: AgentTarget; name: string }>> {
+  async #myAgents(botId: string): Promise<Array<{ agent: AgentTarget; name: string; a2a?: boolean }>> {
     const account = this.#o.links.ownAccounts()
     const rows = await this.#o.registry.call(botId, (backend) => backend.agents()).catch(() => [])
-    return rows.filter((row) => row.kind === "local" && row.enabled && account.includes(row.ownerAccountId) && row.a2aSummary === undefined && row.access !== "imported").slice(0, 100).map((row) => ({ agent: { ownerAccountId: row.ownerAccountId, agentId: row.agentId }, name: line(row.name, 80, "Agent") }))
+    // An Agent the person imported over A2A may join too (SDK 1.4.26) when this engine takes them; a replica of an SSH server's Agent never does.
+    let a2a = false
+    if (rows.some((row) => row.kind === "a2a")) { try { a2a = (await this.#o.registry.features(botId)).groupA2aMembers } catch { a2a = false } }
+    const replicas = this.#o.sshReplicas?.(botId)
+    const local = (row: AgentInfo): boolean => row.kind === "local" && row.a2aSummary === undefined && row.access !== "imported"
+    const imported = (row: AgentInfo): boolean => a2a && row.kind === "a2a" && row.callable?.submitTask === true && replicas?.has(row.ref) !== true && !looksLikeSshReplica(row)
+    return rows.filter((row) => row.enabled && account.includes(row.ownerAccountId) && (local(row) || imported(row))).slice(0, 100)
+      .map((row) => ({ agent: { ownerAccountId: row.ownerAccountId, agentId: row.agentId }, name: line(row.name, 80, "Agent"), ...(row.kind === "a2a" ? { a2a: true } : {}) }))
   }
 
   async #engineChoices(): Promise<JoinEngineChoice[]> {
@@ -216,7 +227,7 @@ export class GroupPeople {
       people: (Array.isArray(card.people) ? card.people : []).slice(0, 20).map((person) => ({
         name: line(person.displayName, 80, "Someone"), handle: line(person.handle, 80), role: person.role === "admin" ? "admin" as const : "member" as const,
         fingerprint: person.engineFingerprint === null || person.engineFingerprint === undefined ? null : fingerprintOf(person.engineFingerprint),
-        agents: (Array.isArray(person.agents) ? person.agents : []).slice(0, 20).map((agent) => ({ name: line(agent.name, 80, "Agent"), handle: line(agent.handle, 80), kind: agent.kind === "qca" ? "qca" as const : "local" as const })),
+        agents: (Array.isArray(person.agents) ? person.agents : []).slice(0, 20).map((agent) => ({ name: line(agent.name, 80, "Agent"), handle: line(agent.handle, 80), kind: agent.kind === "qca" ? "qca" as const : agent.kind === "a2a" ? "a2a" as const : "local" as const })),
       })),
       expiresAt: seqOf(card.expiresAt), note: typeof card.note === "string" ? line(card.note, 200) || null : null,
       standing: body(card.standing, 600), alreadyMember: card.alreadyMember === true,
@@ -231,7 +242,7 @@ export class GroupPeople {
     if (engine === undefined) throw new AgentApiError("invalid_request", "Choose one of the computers listed.", 0)
     if (input.agents.some((agent) => !engine.myAgents.some((mine) => sameAgent(mine.agent, agent)))) throw new AgentApiError("invalid_request", INVITATION_REFUSALS.not_owner!, 0, "not_owner")
     if (input.agents.length === 0 && !input.asHumanOnly) throw new AgentApiError("invalid_request", INVITATION_REFUSALS.choose_agents!, 0, "choose_agents")
-    const joined = await this.#call(input.botId, (backend) => backend.acceptGroupInvitation!({ code: held.code, agents: input.agents, ...(input.agents.length === 0 ? { asHumanOnly: true } : {}), ...(held.allowPrivate ? { allowPrivate: true } : {}) }))
+    const joined = await this.#call(input.botId, (backend) => backend.acceptGroupInvitation!({ code: held.code, agents: input.agents, ...(input.agents.length === 0 ? { asHumanOnly: true } : {}), ...(held.allowPrivate ? { allowPrivate: true } : {}) })).catch((error: unknown) => { throw a2aRefused(error, input.agents.some((agent) => engine.myAgents.some((mine) => mine.a2a === true && sameAgent(mine.agent, agent)))) })
     this.discard(handle)
     return { groupId: joined.groupId, botId: input.botId, history: joined.history === "all" ? "all" : "from_join" }
   }
@@ -277,7 +288,7 @@ export class GroupPeople {
       const owner = ensure(ref.ownerAccountId, "Someone", "member")
       const qca = member.agentKind === "qca"
       const unit = qca ? owners.find((item) => item.unit === "qca" && item.agent.ownerAccountId === ref.ownerAccountId && item.agent.agentId === ref.agentId) : undefined
-      owner.agents.push({ agent: { ownerAccountId: ref.ownerAccountId, agentId: ref.agentId }, name: line(member.displayName, 80, "Agent"), qca, ...(unit !== undefined && unit.unit === "qca" ? { presence: unit.state, ownerReachable: unit.ownerReachable } : {}) })
+      owner.agents.push({ agent: { ownerAccountId: ref.ownerAccountId, agentId: ref.agentId }, name: line(member.displayName, 80, "Agent"), qca, ...(member.agentKind === "a2a" ? { a2a: true } : {}), ...(unit !== undefined && unit.unit === "qca" ? { presence: unit.state, ownerReachable: unit.ownerReachable } : {}) })
     }
     return order.map((id) => people.get(id)!).slice(0, 40)
   }
@@ -316,12 +327,12 @@ export class GroupPeople {
   }
 
   async addMyAgents(botId: string, groupId: string, agents: AgentTarget[]): Promise<{ state: "added" | "pending"; people: GroupPersonView[] }> {
-    const sources = await this.#o.groups.memberSources(botId, agents)
+    const sources = await this.#o.groups.memberSources(botId, agents, await this.#o.groups.routeHome(groupId, botId).catch(() => botId)) // a home this app does not run: the engines check it
     const bot = sources[0]?.bot
     if (bot === undefined || sources.some(source => source.bot !== bot)) {
       throw new AgentApiError("invalid_request", "Choose Agents from one owner machine at a time.", 0)
     }
-    const result = await this.#call(bot, (backend) => backend.addMyGroupAgents!(groupId, agents))
+    const result = await this.#call(bot, (backend) => backend.addMyGroupAgents!(groupId, agents)).catch((error: unknown) => { throw a2aRefused(error, sources.some((source) => source.expectedKind === "a2a")) })
     return { state: result.state, people: this.#peopleOf(result.group) }
   }
 

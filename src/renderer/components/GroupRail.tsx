@@ -1,4 +1,5 @@
-import { useState } from "react"
+import { useId, useState } from "react"
+import { RailHeading, useRailFold } from "./RailHeading.tsx"
 import { engineWords } from "../../shared/engine-words.ts"
 import { NO_PEOPLE_ENGINE } from "../../shared/group-people.ts"
 import { THIS_COMPUTER } from "../../shared/groups.ts"
@@ -31,12 +32,19 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
   const [menu, setMenu] = useState(false)
   const joinable = bots.some((bot) => bot.capabilities?.groupInvitations === true)
   const empty = availability.kind === "enabled" && list.status === "ok" && list.rows.length === 0
+  const [collapsed, toggleFold] = useRailFold("groups")
+  const listId = useId()
+  // What a folded list hides: the unread of the rows that are not open, and whether any holds a drafted reply.
+  const hiddenUnread = list.rows.reduce((sum, row) => sum + (row.groupId === selectedGroupId ? 0 : unreadShown(row, selectedGroupId)), 0)
+  const hiddenDraft = list.rows.some((row) => row.groupId !== selectedGroupId && (held[row.groupId] ?? 0) > 0)
   return (
     <section className="rail rail-groups" aria-label="Groups">
-      <div className="rail-heading">
-        <span>Groups</span>
+      <RailHeading label="Groups" listId={listId} collapsed={collapsed} onToggle={toggleFold} count={list.rows.length} hint={<>
+        {hiddenDraft && <span className="badge group-draft-badge" title="A reply of your Agent is waiting for your approval">draft</span>}
+        {hiddenUnread > 0 && <span className="badge group-unread" aria-label={`${hiddenUnread} unread`}>{countLabel(hiddenUnread)}</span>}
+      </>}>
         <button type="button" className="rail-add" aria-label="New group" disabled={availability.kind !== "enabled"} title={availability.kind === "disabled" ? availability.reason : "New group"} aria-haspopup={onJoin === undefined ? undefined : "menu"} aria-expanded={onJoin === undefined ? undefined : menu} onClick={() => { if (onJoin === undefined) onNew(); else setMenu(!menu) }}>+</button>
-      </div>
+      </RailHeading>
       {menu && onJoin !== undefined && (
         <div className="rail-menu" role="menu" aria-label="Groups" onKeyDown={(event) => { if (event.key === "Escape") setMenu(false) }}>
           <button type="button" role="menuitem" onClick={() => { setMenu(false); onNew() }}>New group…</button>
@@ -45,8 +53,8 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
         </div>
       )}
       {availability.kind === "disabled" && <p className="note quiet" role="status">{availability.reason}</p>}
-      <ul className="agents group-list">
-        {list.rows.map((row) => {
+      <ul id={listId} className="agents group-list">
+        {(collapsed ? [] : list.rows).map((row) => {
           const selected = row.groupId === selectedGroupId
           const unread = selected ? 0 : unreadShown(row, selectedGroupId)
           const machine = row.place.homeName !== null && row.place.homeName !== THIS_COMPUTER ? row.place.homeName : null

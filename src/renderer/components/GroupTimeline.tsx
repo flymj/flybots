@@ -6,6 +6,7 @@ import { sameAgent, turnDetailText, turnOutcomeText, waitingForText, waitingText
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { activityOf, agentNamer, noticeText, outcomeShown, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { A2aChip } from "./A2aChip.tsx"
 import { PinProposalRow, PinTrace, type PinActions } from "./GroupPins.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { AttachmentList, StagedChips, type FileActions } from "./Attachments.tsx"
@@ -33,8 +34,8 @@ const NO_FILE_ACTIONS: FileActions = { view: () => undefined, save: () => undefi
 
 const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
 
-function Author({ name, at, qca = false }: { name: string; at: number; qca?: boolean }) {
-  return <span className="group-author">{name}{qca && <> <span className="chip qoder-chip" title="Runs in Qoder's cloud on your Qoder account">Qoder</span></>}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
+function Author({ name, at, qca = false, a2a = false }: { name: string; at: number; qca?: boolean; a2a?: boolean }) {
+  return <span className="group-author">{name}{qca && <> <span className="chip qoder-chip" title="Runs in Qoder's cloud on your Qoder account">Qoder</span></>}{a2a && <> <A2aChip /></>}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
 }
 
 function PendingBubble({ post, actions, homeName, progress }: { post: PendingPost; actions: TimelineActions; homeName: string | null; progress: ProgressMap }) {
@@ -70,6 +71,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
   // Follow the stream only while the reader is at the bottom.
   useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [timeline.items.length, timeline.pending.length, activity.length, timeline.live])
   const isQca = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "qca" && sameAgent(member.agent, agent))
+  const isA2a = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "a2a" && sameAgent(member.agent, agent))
   const author = (who: GroupAuthorView): { name: string; icon: BuiltinAgentIcon | null } => who.kind === "agent" ? { name: nameOf(who.agent), icon: iconOf(who.agent) } : { name: who.kind === "you" ? "You" : who.kind === "person" ? "Someone" : "Group", icon: null }
   // Another person's Agent: the wait is its owner's, said in words.
   const ownerOf = (agent: AgentTarget): string | undefined => { const member = (detail?.members ?? []).find((item) => item.kind === "agent" && sameAgent(item.agent, agent)); return member?.kind === "agent" && member.mine === false ? member.ownerName ?? "its owner" : undefined }
@@ -109,7 +111,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
           return (
             <div key={item.seq} className="agent-message group-msg" role="group" aria-label={who.name} data-seq={item.seq}>
               {who.icon !== null && <AgentAvatar icon={who.icon} />}
-              <div className="agent-message-content"><Author name={who.name} at={item.at} qca={item.author.kind === "agent" && isQca(item.author.agent)} />{item.text !== "" && <div className="bubble agent"><Markdown text={item.text} /></div>}{attachments}</div>
+              <div className="agent-message-content"><Author name={who.name} at={item.at} qca={item.author.kind === "agent" && isQca(item.author.agent)} a2a={item.author.kind === "agent" && isA2a(item.author.agent)} />{item.text !== "" && <div className="bubble agent"><Markdown text={item.text} /></div>}{attachments}</div>
             </div>
           )
         })}
@@ -118,7 +120,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
           <div key={`${entry.agent.agentId}/${entry.grantSeq}`} className="agent-message group-msg group-live" role="group" aria-label={nameOf(entry.agent)} data-live={entry.grantSeq}>
             <AgentAvatar icon={iconOf(entry.agent)} />
             <div className="agent-message-content">
-              <Author name={nameOf(entry.agent)} at={0} qca={isQca(entry.agent)} />
+              <Author name={nameOf(entry.agent)} at={0} qca={isQca(entry.agent)} a2a={isA2a(entry.agent)} />
               {entry.text === "" ? <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is thinking…</p> : <div className="bubble agent streaming"><Markdown text={entry.text} /></div>}
             </div>
           </div>

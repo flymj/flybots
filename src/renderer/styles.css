@@ -358,6 +358,12 @@ main.secure h1 { font-size: 1.1rem; margin: 0 0 8px; }
 /* ---- the + of the rail, Agent icons and the icon picker */
 .bot-line { display: flex; align-items: center; gap: 4px; }
 .bot-line .row.bot { flex: 1; min-width: 0; }
+.rail-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; margin-right: auto; }
+.rail-fold { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; font: inherit; color: inherit; }
+.rail-fold:hover { color: var(--accent); }
+.rail-chevron { width: 10px; color: var(--muted); font-size: 10px; }
+.rail-count { font-weight: 400; font-size: 12px; }
+.rail-title .unread-dot, .rail-title .badge { margin-left: 0; }
 .rail-add { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 16px; line-height: 1; color: var(--muted); }
 .rail-add:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 .agent-avatar { display: inline-grid; width: 23px; aspect-ratio: 1; flex: none; place-items: center; color: #18202c; background: var(--avatar-color); border-radius: 7px; }
@@ -586,7 +592,7 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .group-outcome.group-waiting.active { color: var(--warn); }
 .group-detail { display: block; margin: 2px auto 0; max-width: 60ch; font-style: italic; overflow-wrap: anywhere; }
 .group-wait-dock .group-wait-item + .group-wait-item { margin-top: 6px; }
-.qoder-chip { font-weight: 600; }
+.qoder-chip, .a2a-chip { font-weight: 600; }
 .group-wait-setting select { max-width: 14em; }
 .group-earlier { margin: 0; text-align: center; }
 .group-empty { margin: 48px 12px; }
@@ -597,10 +603,16 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .mention-list li.active, .mention-list li:hover { background: var(--user); }
 /* free conversation, "No limits" and Stop: the switch and the running line sit just above the composer */
 .group-flow, .group-floor { flex: none; width: 100%; max-width: 868px; margin: 0 auto; padding: 6px 24px 0; }
-.group-flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
-.group-flow-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.group-flow { position: relative; }
+.group-flow-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 4px 16px; min-width: 0; font-size: 12px; }
+.group-flow-check { display: inline-flex; align-items: center; flex: none; gap: 6px; font-size: 12px; cursor: pointer; }
 .group-flow-check:has(input:disabled) { cursor: default; color: var(--muted); }
-.group-flow-help { margin: 2px 0 0; font-size: 12px; }
+.group-flow-reason { flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.group-flow-more { flex: none; margin-left: auto; width: 20px; height: 20px; padding: 0; border-radius: 50%; font-size: 12px; line-height: 1; color: var(--muted); }
+.group-flow-reason + .group-flow-more { margin-left: 0; }
+.group-flow-more:hover, .group-flow-more[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
+/* the help is a popover over the timeline, anchored above the row: opening it does not move the composer */
+.group-flow-help { position: absolute; left: 24px; right: 24px; bottom: 100%; z-index: 7; margin: 0 0 2px; padding: 8px 12px; font-size: 12px; line-height: 1.45; color: var(--text); background: var(--agent); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
 .group-flow .note { margin: 4px 0 0; }
 .group-no-limits { margin-left: 22px; }
 .group-floor-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
