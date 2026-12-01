@@ -9,6 +9,7 @@
 import Foundation
 import UIKit
 import SwiftUI
+import AVFoundation
 import Capacitor
 
 @objc(FlybotsQcaPlugin)
@@ -39,11 +40,21 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "notificationState", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "registerNotifications", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "unregisterNotifications", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aBots", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aScan", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aPaste", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aRemove", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aRequest", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aStream", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aCancelStream", returnType: CAPPluginReturnPromise),
         ]
     }
 
     private let service = QcaService()
     private let attachmentPicker = QcaAttachmentPicker()
+    private let a2aStore = A2aStore()
+    private lazy var a2aImport = A2aImportService(store: a2aStore)
+    private lazy var a2aTransport = A2aTransport(store: a2aStore)
 
     func installImagePreviews(_ previews: QcaImagePreviews) { service.imagePreviews = previews }
 
@@ -55,6 +66,13 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             self.service.onEvent = { [weak self] sessionId, event in
                 self?.notifyListeners("qcaEvent", data: ["sessionId": sessionId, "event": event])
             }
+            // a2aFrame payloads arrive on the transport's delegate queue; the
+            // main queue preserves their order (chunk, chunk, ..., end|fail).
+            self.a2aTransport.onFrame = { [weak self] frame in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.notifyListeners("a2aFrame", data: frame) }
+                }
+            }
         }
     }
 
@@ -62,6 +80,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static let forbiddenKeys: Set<String> = [
         "pat", "token", "authorization", "origin", "url", "baseurl", "endpoint", "headers", "header", "cookie",
+        "key", "pin", "agenturl",
     ]
 
     /// Refuses any call smuggling credential/transport fields; rejects once when false.
@@ -408,5 +427,124 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func unregisterNotifications(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
         run(call) { await NotificationCoordinator.shared.unregister() }
+    }
+
+    // MARK: A2A agents (Task 2)
+    // The key and certificate pin are attached natively (A2aTransport); these
+    // calls carry typed references and request bodies only. SSE frames arrive
+    // on the "a2aFrame" channel, routed by streamId.
+
+    @objc func a2aBots(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) { ["bots": self.a2aStore.all().map { A2aStore.view($0) }] }
+    }
+
+    @objc func a2aScan(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        Task { @MainActor in
+            guard let presenter = self.bridge?.viewController else {
+                call.reject("The QR scanner needs the app's view controller. Reopen the workspace and retry.", "unavailable")
+                return
+            }
+            guard presenter.presentedViewController == nil else {
+                call.reject("Another sheet is already open. Close it, then scan again.", "unavailable")
+                return
+            }
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            let granted: Bool
+            if status == .authorized {
+                granted = true
+            } else if status == .notDetermined {
+                granted = await AVCaptureDevice.requestAccess(for: .video)
+            } else {
+                granted = false
+            }
+            guard granted else {
+                call.reject("Camera access is off. Enable it for Flybots in Settings, or use Paste connection instead.", "camera_denied")
+                return
+            }
+            let scanned: String? = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
+                let scanner = A2aScannerViewController()
+                scanner.onResult = { text in
+                    presenter.dismiss(animated: true) { continuation.resume(returning: text) }
+                }
+                scanner.modalPresentationStyle = .fullScreen
+                presenter.present(scanner, animated: true)
+                // UIKit refuses a presentation it cannot perform (and only logs
+                // a warning); never wait for a scanner that never appeared.
+                if scanner.presentingViewController == nil {
+                    continuation.resume(returning: nil)
+                }
+            }
+            guard let text = scanned else {
+                call.reject("The QR scan did not finish. Scan again, or use Paste connection.", "cancelled")
+                return
+            }
+            do {
+                call.resolve(try self.a2aImport.importConnection(text))
+            } catch let failure as QcaFailure {
+                call.reject(failure.message, failure.code)
+            } catch let failure as KeychainStore.KeychainFailure {
+                call.reject(failure.message, "unavailable")
+            } catch {
+                call.reject(error.localizedDescription, "unavailable")
+            }
+        }
+    }
+
+    @objc func a2aPaste(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) { try self.a2aImport.paste() }
+    }
+
+    @objc func a2aRemove(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let botId = call.getString("botId") else {
+            call.reject("Invalid A2A agent id.", "invalid_request")
+            return
+        }
+        run(call) {
+            try self.a2aImport.remove(botId)
+            self.a2aTransport.cancelStreams(botId: botId)
+            return [:]
+        }
+    }
+
+    @objc func a2aRequest(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let botId = call.getString("botId"), let path = call.getString("path"), let method = call.getString("method") else {
+            call.reject("An A2A request needs a bot id, a path and a method.", "invalid_request")
+            return
+        }
+        let body = call.getString("body")
+        let contentType = call.getString("contentType")
+        run(call) { try await self.a2aTransport.request(botId: botId, path: path, method: method, body: body, contentType: contentType) }
+    }
+
+    @objc func a2aStream(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let botId = call.getString("botId"), let path = call.getString("path"),
+              let method = call.getString("method"), let streamId = call.getString("streamId") else {
+            call.reject("An A2A stream needs a bot id, a path, a method and a stream id.", "invalid_request")
+            return
+        }
+        let body = call.getString("body")
+        let contentType = call.getString("contentType")
+        run(call) {
+            try self.a2aTransport.stream(botId: botId, path: path, method: method, body: body, contentType: contentType, streamId: streamId)
+            return [:]
+        }
+    }
+
+    @objc func a2aCancelStream(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let streamId = call.getString("streamId") else {
+            call.reject("Invalid A2A stream id.", "invalid_request")
+            return
+        }
+        run(call) {
+            self.a2aTransport.cancelStream(streamId)
+            return [:]
+        }
     }
 }

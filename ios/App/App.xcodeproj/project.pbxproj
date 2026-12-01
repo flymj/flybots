@@ -24,6 +24,8 @@
 		FB5B00000000000000000005 /* SecureTokenView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000005 /* SecureTokenView.swift */; };
 		FB5B00000000000000000006 /* NotificationCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A00000000000000000006 /* NotificationCoordinator.swift */; };
 		FB5B0000000000000000000A /* QcaAttachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000A /* QcaAttachment.swift */; };
+		FB5B0000000000000000000B /* A2aTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000B /* A2aTransport.swift */; };
+		FB5B0000000000000000000C /* A2aImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000C /* A2aImport.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -48,6 +50,8 @@
 		FB5A00000000000000000005 /* SecureTokenView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SecureTokenView.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000006 /* NotificationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationCoordinator.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000000A /* QcaAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QcaAttachment.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000000B /* A2aTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aTransport.swift; sourceTree = "<group>"; };
+		FB5A0000000000000000000C /* A2aImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aImport.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000007 /* AppDebug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppDebug.entitlements; sourceTree = "<group>"; };
 		FB5A00000000000000000008 /* AppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppRelease.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -102,6 +106,8 @@
 				FB5A00000000000000000005 /* SecureTokenView.swift */,
 				FB5A00000000000000000006 /* NotificationCoordinator.swift */,
 				FB5A0000000000000000000A /* QcaAttachment.swift */,
+				FB5A0000000000000000000B /* A2aTransport.swift */,
+				FB5A0000000000000000000C /* A2aImport.swift */,
 				FB5A00000000000000000007 /* AppDebug.entitlements */,
 				FB5A00000000000000000008 /* AppRelease.entitlements */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
@@ -250,6 +256,8 @@
 				FB5B00000000000000000005 /* SecureTokenView.swift in Sources */,
 				FB5B00000000000000000006 /* NotificationCoordinator.swift in Sources */,
 				FB5B0000000000000000000A /* QcaAttachment.swift in Sources */,
+				FB5B0000000000000000000B /* A2aTransport.swift in Sources */,
+				FB5B0000000000000000000C /* A2aImport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

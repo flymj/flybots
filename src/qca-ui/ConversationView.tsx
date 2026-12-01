@@ -3,7 +3,11 @@ import type { ReactNode } from "react"
 // execution steps, inline allow/deny approvals and a persistent composer.
 // Every visible state comes from the projection or a real load/action failure —
 // nothing here seeds a success. A running turn accepts a draft but never sends.
-import { useContext, useEffect, useMemo, useRef } from "react"
+// An imported A2A peer reuses the same timeline: committed bodies, a question
+// card for INPUT_REQUIRED (answered, never approved), and an actionable banner
+// when the connection itself is invalid or unreachable.
+import { useContext, useEffect, useMemo, useRef, useState } from "react"
+import type { A2aBot } from "./a2a-model.ts"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
 import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
 import { canSend, latestSessionOf, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
@@ -93,6 +97,33 @@ function ApprovalCard({ tool, busy, onDecide }: { tool: QcaTool; busy: boolean; 
   )
 }
 
+/** The A2A INPUT_REQUIRED card: the peer's question, answered in plain text. No Allow/Deny — A2A has no approvals. */
+function A2aQuestionCard({ question, busy, onAnswer }: { question: string; busy: boolean; onAnswer: (text: string) => void }) {
+  const [answer, setAnswer] = useState("")
+  const ready = answer.trim() !== "" && !busy
+  return (
+    <div className="approval" role="group" aria-label="Question from the agent">
+      <div className="approval-head">
+        <span className="qdot waiting" aria-hidden="true" />
+        <span className="approval-title">The agent asks</span>
+        <span className="approval-kind">A2A</span>
+      </div>
+      <pre>{question}</pre>
+      <p className="approval-note">Answer to let the agent continue.</p>
+      <div className="approval-actions">
+        <input
+          type="text" aria-label="Answer" placeholder="Your answer" value={answer} disabled={busy}
+          onChange={event => setAnswer(event.target.value)}
+          onKeyDown={event => { if (event.key === "Enter" && ready) { onAnswer(answer); setAnswer("") } }}
+        />
+        <button type="button" className="qbtn accent" disabled={!ready} onClick={() => { onAnswer(answer); setAnswer("") }}>
+          {busy ? "Sending…" : "Send answer"}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 type TimelineItem = { kind: "message"; at: number; message: QcaMessage } | { kind: "step"; at: number; step: QcaStep }
 type TurnActivity = { id: string; prompt?: QcaMessage; activity: TimelineItem[] }
 
@@ -154,11 +185,13 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
   </>
 }
 
-export function ConversationView({ dictation, loadModels, windowControl, api, bot, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
+export function ConversationView({ dictation, loadModels, windowControl, api, bot, a2a, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
   dictation?: ComposerDictation | undefined
   loadModels?: QcaGateway["sessionModels"]
   api: WorkspaceApi
   bot: QcaBot
+  /** The imported A2A peer behind this bot, when it is one. */
+  a2a?: A2aBot | undefined
   layout: QcaLayout
   streamFailure?: string | undefined
   onBack: () => void
@@ -227,6 +260,10 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
     api.send(sessionId)
   }
 
+  // A2A has no attachments or session model overrides: those tools never appear.
+  const composerApi: WorkspaceApi = { ...api }
+  if (a2a) { delete composerApi.pickAttachment; delete composerApi.updateSessionModel }
+
   const header = (
     <header className="chat-head">
       {layout === "phone" && (
@@ -250,12 +287,28 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
     </header>
   )
 
+  // An invalid or unreachable peer states its problem with a way out: retry the
+  // connection test, or import the connection again. Never a silent empty chat.
+  const a2aNotice = a2a && a2a.state !== "ready" ? (
+    <div className="chat-banners">
+      <div className="qnotice bad" role="alert">
+        <div className="qnotice-body">
+          <p className="qnotice-title">{a2a.state === "invalid" ? "This connection needs re-import" : "This A2A peer is unreachable"}</p>
+          <p>{a2a.problem ?? "The peer did not answer. Retry, or import the connection again."}</p>
+        </div>
+        <button type="button" className="qbtn" onClick={() => api.a2aRetry?.()}>Retry</button>
+        <button type="button" className="qbtn" onClick={() => dispatch({ type: "a2aImport", open: true })}>Re-import</button>
+      </div>
+    </div>
+  ) : null
+
   // A bot with no open conversation yet: its sessions are loading, empty or failed.
   if (sessionId === undefined || !entry) {
     const latest = latestSessionOf(sessions?.rows ?? [])
     return (
       <section className="chat" aria-label={`Conversation with ${bot.name}`}>
         {header}
+        {a2aNotice}
         <div className="qca-placeholder">
           {sessions?.load === "loading" && <><span className="spinner" aria-hidden="true" /><p>Loading conversations…</p></>}
           {sessions?.load === "error" && (
@@ -289,7 +342,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   const hint = entry.sending !== undefined ? "Sending…"
     : busyTurn ? `${bot.name} is working — you can keep writing.`
     : pending?.status === "blocked" ? "A step above needs a client that supports that tool."
-    : conversation?.outcome === "waiting" ? "Waiting for your decision above."
+    : conversation?.outcome === "waiting" ? (entry.a2a?.question !== undefined ? "Answer the question above to continue." : "Waiting for your decision above.")
     : entry.stale ? "Saved messages are shown. Refresh to continue."
     : conversation?.outcome === "unavailable" ? "This conversation is unavailable."
     : conversation?.outcome === "unknown" && conversation.messages.length > 0 ? "Refresh to see where this turn ended."
@@ -298,6 +351,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   return (
     <section className="chat" aria-label={`Conversation with ${bot.name}`}>
       {header}
+      {a2aNotice}
       {modelOverride && (
         <div className="chat-session-model">
           <span><strong>Session model override</strong> · {modelOverride.model}{modelOverride.effort !== undefined && ` · Reasoning ${modelOverride.effort}`}</span>
@@ -361,6 +415,9 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
             pending={pending && (conversation?.outcome === "waiting" || pending.status === "blocked") ? pending : undefined}
             confirming={entry.confirming}
             onDecide={(toolUseId, decision) => api.confirm(sessionId, toolUseId, decision)} />)}
+          {a2a && entry.a2a?.question !== undefined && (
+            <A2aQuestionCard question={entry.a2a.question} busy={entry.sending !== undefined} onAnswer={text => api.a2aReply?.(sessionId, text)} />
+          )}
           {conversation && conversation.outcome === "failed" && (
             <div className="qnotice bad" role="alert">
               <div className="qnotice-body"><p className="qnotice-title">This turn failed</p><p>{conversation.error ?? "Qoder ended the turn with an error."}</p></div>
@@ -415,7 +472,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
                 </svg>
               </button>
             </div>
-            {(dictation || api.pickAttachment || api.updateSessionModel) && !composerDisabled && <ComposerTools key={sessionId} api={api} sessionId={sessionId} botId={bot.id} model={modelOverride} load={loadModels} dictation={dictation} field={textareaRef} />}
+            {(dictation || (!a2a && (api.pickAttachment || api.updateSessionModel))) && !composerDisabled && <ComposerTools key={sessionId} api={composerApi} sessionId={sessionId} botId={bot.id} model={modelOverride} load={loadModels} dictation={dictation} field={textareaRef} />}
           </div>
         </div>
       </div>

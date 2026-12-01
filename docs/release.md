@@ -41,6 +41,31 @@ Exact blockers and unverified boundaries:
   real device. The relay itself is covered by `bun run relay:test`.
 - The desktop acceptance baseline (`scripts/accept-permissions.ts`) is unrelated to the mobile host and unchanged.
 
+### Mobile A2A (unified Bots, QR/paste import)
+
+A2A agents join the same mobile Bots list as QCA Bots. Import parses the desktop `flybots.a2a.v1` connection shape
+(the same one `readConnection` accepts) from a scanned QR (`AVCaptureMetadataOutput`) or the pasteboard; the key and
+certificate pin are stored in the Keychain and attached by the native `A2aTransport` (URLSession, per-task pinning
+delegate, redirects refused) — neither crosses the Capacitor bridge. The WebView runs the vendored `createA2aBackend`
+over a fetch/SSE shim whose requests travel through that native transport. Foreground answers stream; reopening a
+conversation reconciles from the peer's durable task. There is no push for A2A (attention alerts stay QCA-only).
+
+Unverified boundaries for mobile A2A:
+
+- **Real-device import acceptance is owner-required and pending**: scanning the desktop *Share over A2A…* QR with the
+  phone camera, and pasting the desktop *Copy connection* string into the phone import entry (universal clipboard or
+  manual paste), have not been exercised on a device; each must produce a working bot row and a readable card. What is
+  verified here is the JavaScript shim/gateway (`bun test tests/a2a-transport.test.ts`), static/guard assertions over
+  the Swift sources (`tests/a2a-native.test.ts`), and the protocol chain against a local pinned-TLS peer
+  (`tests/a2a-real-acceptance.test.ts`).
+- **Trial signing limits**: a Personal Team (free Apple ID) profile expires after 7 days, carries no push entitlement,
+  and needs the on-device developer-trust step (a reinstall can reset it). **APNs requires a paid Developer team**
+  whose App ID has Push Notifications enabled; with a Personal Team, notifications are unavailable by design.
+- **Real-peer acceptance is opt-in**: `FLYBOTS_A2A_URL=<agent url> FLYBOTS_A2A_KEY=<key>
+  [FLYBOTS_A2A_PIN=<64 hex>] bun run accept:a2a`. Without the variables it SKIPs (exit 0), never a fabricated pass.
+  It has **not been run against a live peer in this checkout** (no env); its assertions are proven against a local
+  deterministic A2A peer over self-signed pinned TLS in `tests/a2a-real-acceptance.test.ts`.
+
 ## Desktop surfaces (QCA default)
 
 The main window opens on the QCA workspace (`dist/renderer/qca.html`); the complete local VoxLoom app
@@ -64,7 +89,8 @@ latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) 
 2. **Vendored SDK.** `bun scripts/sync-agent-client.ts` against the VoxLoom you are releasing with; commit the result. The
    freshness test must pass.
 3. **Test.** `bun install --frozen-lockfile`, `bun test`, `bun run typecheck`, `bun run build`, `bun run e2e`,
-   `bun run smoke:qca-ui`, `bun run mobile:build`, `bun run relay:test`. Optionally, with a token, `bun run accept:qca`.
+   `bun run smoke:qca-ui`, `bun run mobile:build`, `bun run relay:test`. Optionally, with a token, `bun run accept:qca`;
+   with a live A2A peer, `bun run accept:a2a` (`FLYBOTS_A2A_URL` + `FLYBOTS_A2A_KEY`, optional `FLYBOTS_A2A_PIN`).
 4. **Build the VoxLoom binary** with VoxLoom's own script on a clean VoxLoom checkout, for the target platform, **with A2A**
    (a compile-time feature its default build leaves out; without it the app's *Share…* cannot work):
    `cd ../voxloom && VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory bun run compile`

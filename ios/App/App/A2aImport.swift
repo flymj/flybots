@@ -1,0 +1,335 @@
+// Native A2A import (Task 2): parse the desktop Share connection string,
+// store its key and certificate pin in the Keychain, and return only a bot
+// view. The key and pin never cross the Capacitor bridge. The pure parser
+// mirrors src/main/a2a-connection.ts readConnection (same shape, same https
+// rule, pin required); the UIKit/AVFoundation entry points are compiled only
+// where UIKit exists, so the parser runs in the Swift interpreter harness.
+import Foundation
+import CryptoKit
+#if canImport(UIKit)
+import UIKit
+import AVFoundation
+#endif
+
+// MARK: - connection string (pure; mirrors desktop readConnection)
+
+enum A2aConnection {
+    struct Parsed {
+        let botId: String
+        let name: String
+        let agentUrl: String
+        let key: String
+        let pin: String
+    }
+
+    static let maxTextLength = 8_192
+
+    private static func invalid() -> QcaFailure {
+        QcaFailure(code: "invalid_request",
+                   message: "Copy a Flybots A2A connection from the Agent owner, then try again.", status: 0)
+    }
+
+    static func parse(_ text: String) throws -> Parsed {
+        guard text.count <= maxTextLength else { throw invalid() }
+        guard let data = text.data(using: .utf8),
+              let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              value["format"] as? String == "flybots.a2a.v1",
+              let rawName = value["name"] as? String,
+              let key = value["key"] as? String, QcaIds.matches(key, "^vlu_[A-Za-z0-9_-]{43}\\z"),
+              let pin = value["pin"] as? String, QcaIds.matches(pin, "^[a-f0-9]{64}\\z") else { throw invalid() }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80 else { throw invalid() }
+        let agentUrl = try normalizedAgentUrl(value["agentUrl"])
+        return Parsed(botId: botId(forAgentUrl: agentUrl), name: name, agentUrl: agentUrl, key: key, pin: pin)
+    }
+
+    /// Stable id: the same address always lands on the same Keychain accounts,
+    /// so a re-import replaces the key and pin in place.
+    static func botId(forAgentUrl agentUrl: String) -> String {
+        "a2a-" + String(A2aPin.sha256Hex(Data(agentUrl.utf8)).prefix(32))
+    }
+
+    static func isBotId(_ value: String) -> Bool { QcaIds.matches(value, "^a2a-[a-f0-9]{32}\\z") }
+
+    /// A request path is "" or starts with "/" — never a relative reference,
+    /// never a protocol-relative "//host", never whitespace, a query or a
+    /// fragment (the "?" refusal mirrors the TS shim's query rule).
+    static func isValidPath(_ path: String) -> Bool {
+        if path.isEmpty { return true }
+        guard path.hasPrefix("/"), !path.hasPrefix("//"), path.count <= 2_048 else { return false }
+        return !path.unicodeScalars.contains { $0.value <= 0x20 || $0.value == 0x7f || $0 == "\\" || $0 == "#" || $0 == "?" }
+    }
+
+    /// The desktop checkAgentUrl rule restricted to https (readConnection
+    /// refuses http even for loopback): no userinfo, no query, no fragment,
+    /// trailing slashes stripped exactly like `url.href.replace(/\/+$/, "")`.
+    static func normalizedAgentUrl(_ raw: Any?) throws -> String {
+        guard let text = raw as? String else { throw invalid() }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.count <= 2_048 else { throw invalid() }
+        guard !value.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7f }),
+              !value.contains("\\"), let url = URL(string: value) else { throw invalid() }
+        guard url.scheme?.lowercased() == "https" else { throw invalid() }
+        guard url.user == nil, url.password == nil else { throw invalid() }
+        guard let host = url.host, !host.isEmpty else { throw invalid() }
+        if let query = url.query, !query.isEmpty { throw invalid() }
+        if let fragment = url.fragment, !fragment.isEmpty { throw invalid() }
+        var normalized = url.absoluteString
+        if let scheme = url.scheme, scheme != "https" {
+            normalized = "https" + normalized.dropFirst(scheme.count)
+        }
+        while normalized.hasSuffix("/") { normalized.removeLast() }
+        return normalized
+    }
+}
+
+// MARK: - bot metadata (no secrets; key and pin live in the Keychain only)
+
+final class A2aStore {
+    struct Record {
+        let id: String
+        let name: String
+        let agentUrl: String
+        let description: String
+    }
+
+    private var records: [String: Record] = [:]
+    private let fileURL: URL
+
+    init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = support.appendingPathComponent("Flybots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        fileURL = dir.appendingPathComponent("a2a-bots.json")
+        load()
+    }
+
+    func all() -> [Record] { records.keys.sorted().compactMap { records[$0] } }
+    func record(_ id: String) -> Record? { records[id] }
+
+    func upsert(_ record: Record) {
+        records[record.id] = record
+        persist()
+    }
+
+    func remove(_ id: String) {
+        records.removeValue(forKey: id)
+        persist()
+    }
+
+    /// WHATWG `url.host` parity (desktop): brackets for IPv6, the explicit
+    /// port unless it is the https default. Foundation's URL.host omits both.
+    static func host(of agentUrl: String) -> String {
+        guard let url = URL(string: agentUrl), let host = url.host, !host.isEmpty else { return "" }
+        let named = host.contains(":") ? "[" + host + "]" : host
+        if let port = url.port, port != 443 { return named + ":\(port)" }
+        return named
+    }
+
+    /// The only shape JavaScript ever sees: no key, no pin.
+    static func view(_ record: Record) -> [String: Any] {
+        ["id": record.id, "kind": "a2a", "name": record.name, "host": host(of: record.agentUrl),
+         "agentUrl": record.agentUrl, "description": record.description, "streaming": false, "state": "ready"]
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: fileURL),
+              let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let rows = raw["bots"] as? [[String: Any]] else { return }
+        for row in rows {
+            guard let id = row["id"] as? String, A2aConnection.isBotId(id),
+                  let name = row["name"] as? String,
+                  let agentUrl = row["agentUrl"] as? String else { continue }
+            records[id] = Record(id: id, name: name, agentUrl: agentUrl, description: (row["description"] as? String) ?? "")
+        }
+    }
+
+    private func persist() {
+        let payload: [String: Any] = ["version": 1, "bots": all().map {
+            ["id": $0.id, "name": $0.name, "agentUrl": $0.agentUrl, "description": $0.description]
+        }]
+        // A full disk must not break the import list; it rebuilds on next read.
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+}
+
+#if canImport(UIKit)
+
+// MARK: - import service
+
+/// Parses and stores one connection; the result is a bot view only.
+final class A2aImportService {
+    private let store: A2aStore
+    private let keys = KeychainStore.shared
+
+    init(store: A2aStore) { self.store = store }
+
+    func importConnection(_ text: String) throws -> [String: Any] {
+        let parsed = try A2aConnection.parse(text)
+        // A re-import of the same address replaces the key and pin in place
+        // (the Keychain set updates in place; the old key is never echoed).
+        try keys.set(parsed.key, for: KeychainStore.a2aKeyAccount(parsed.botId))
+        try keys.set(parsed.pin, for: KeychainStore.a2aPinAccount(parsed.botId))
+        let description = store.record(parsed.botId)?.description ?? ""
+        let record = A2aStore.Record(id: parsed.botId, name: parsed.name, agentUrl: parsed.agentUrl, description: description)
+        store.upsert(record)
+        return ["bot": A2aStore.view(record)]
+    }
+
+    func paste() throws -> [String: Any] {
+        guard let text = UIPasteboard.general.string,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw QcaFailure(code: "empty_pasteboard",
+                             message: "The pasteboard has no text. Copy the connection from the Agent owner's Share dialog, then try again.", status: 0)
+        }
+        return try importConnection(text)
+    }
+
+    func remove(_ botId: String) throws {
+        guard A2aConnection.isBotId(botId) else {
+            throw QcaFailure(code: "invalid_request", message: "Invalid A2A agent id.", status: 0)
+        }
+        // Pin first, key second, and the store record only after both succeed:
+        // a partial failure leaves the bot listed but unusable
+        // (a2a_reimport_required), and a re-import restores key and pin in
+        // place — never a half-deleted state that hides the bot.
+        try keys.remove(KeychainStore.a2aPinAccount(botId))
+        try keys.remove(KeychainStore.a2aKeyAccount(botId))
+        store.remove(botId)
+    }
+}
+
+// MARK: - QR scanner
+
+/// Full-screen QR scanner. Delivers the first readable QR string exactly once;
+/// nil means the scan was cancelled or the camera could not start.
+final class A2aScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var onResult: ((String?) -> Void)?
+
+    private let session = AVCaptureSession()
+    /// startRunning/stopRunning block; one serial queue keeps a stop dispatched
+    /// by viewDidDisappear strictly after an in-flight start, never concurrent.
+    private let sessionQueue = DispatchQueue(label: "flybots.a2a.scanner.session", qos: .userInitiated)
+    private lazy var previewLayer = AVCaptureVideoPreviewLayer(session: session)
+    private var finished = false
+    private var disappeared = false
+    /// The result closure dismisses this controller and resumes the caller's
+    /// continuation. Dismissing while the present is still in flight can
+    /// swallow the dismiss completion, so delivery waits until viewDidAppear.
+    private var appeared = false
+    private var hasPendingResult = false
+    private var pendingText: String?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        previewLayer.videoGravity = .resizeAspectFill
+        previewLayer.frame = view.bounds
+        view.layer.addSublayer(previewLayer)
+
+        let hint = UILabel()
+        hint.text = "Point the camera at the Agent's connection QR."
+        hint.textColor = .white
+        hint.textAlignment = .center
+        hint.numberOfLines = 0
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(hint)
+        let cancel = UIButton(type: .system)
+        cancel.setTitle("Cancel", for: .normal)
+        cancel.setTitleColor(.white, for: .normal)
+        cancel.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
+        cancel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(cancel)
+        NSLayoutConstraint.activate([
+            hint.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            hint.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            hint.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),
+            cancel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            cancel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+        ])
+
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            finish(nil)
+            return
+        }
+        session.addInput(input)
+        let output = AVCaptureMetadataOutput()
+        guard session.canAddOutput(output) else {
+            finish(nil)
+            return
+        }
+        session.addOutput(output)
+        output.setMetadataObjectsDelegate(self, queue: .main)
+        output.metadataObjectTypes = [.qr]
+        // startRunning blocks; keep it off the main thread, and skip it once
+        // the scan has finished or the view is already gone (finished and
+        // disappeared are written on the main thread only; a stale read at
+        // worst starts a session the queued stop below then stops).
+        sessionQueue.async { [weak self, session] in
+            guard self?.finished != true, self?.disappeared != true else { return }
+            session.startRunning()
+            // The scan may have finished (or the view disappeared) while
+            // startRunning was in flight; stop here as well so the camera
+            // never keeps running behind a closed screen.
+            if self?.finished == true || self?.disappeared == true {
+                session.stopRunning()
+            }
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        appeared = true
+        deliverIfReady()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer.frame = view.bounds
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        disappeared = true
+        // Unconditional: the session's running flag reads false while
+        // startRunning is still in flight, and gating on it would leave the
+        // camera running. The serial queue runs this stop after that start.
+        sessionQueue.async { [session] in session.stopRunning() }
+    }
+
+    @objc private func cancelTapped() { finish(nil) }
+
+    private func finish(_ text: String?) {
+        guard !finished else { return }
+        finished = true
+        pendingText = text
+        hasPendingResult = true
+        deliverIfReady()
+    }
+
+    /// Invokes the result closure exactly once, and only after the scanner has
+    /// fully appeared: the closure's dismiss then always runs its completion,
+    /// so the caller's continuation resumes exactly once on every path
+    /// (camera failure in viewDidLoad, Cancel, or a decoded QR).
+    private func deliverIfReady() {
+        guard appeared, hasPendingResult else { return }
+        hasPendingResult = false
+        let result = onResult
+        onResult = nil
+        let text = pendingText
+        pendingText = nil
+        result?(text)
+    }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
+        guard let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+              object.type == .qr, let text = object.stringValue, !text.isEmpty else { return }
+        finish(text)
+    }
+}
+
+#endif

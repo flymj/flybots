@@ -15,6 +15,7 @@ import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView, 
 import { standingViewOf } from "../shared/model.ts"
 import { engineKind, engineWords } from "../shared/engine-words.ts"
 import type { BotsService } from "./a2a-bots.ts"
+import { A2aShellService, type A2aFrameSink } from "./a2a-shell.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
@@ -134,6 +135,8 @@ export interface HandlerDeps {
   imeAssets?: ImeAssetReader
   /** The desktop QCA shell (Task 2); tests without one get an in-memory instance. */
   qcaShell?: QcaShellService
+  /** The desktop A2A shell (mobile-A2A Task 3); tests without one get an instance over the same registry and bots. */
+  a2aShell?: A2aShellService
   marketplaceCacheDir?: string
   /** Hands an already validated http(s) URL to the system browser. */
   openExternal(url: string): void | Promise<void>
@@ -208,6 +211,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     env: deps.hostEnv ?? {}, keys: deps.botKeys, bots: () => deps.store.read().bots,
     io: memorySettingsIo(), secure: deps.secure, openExternal: deps.openExternal,
   })
+  const a2aShell = deps.a2aShell ?? new A2aShellService({ registry, bots: deps.bots, clipboard: deps.clipboard })
+  /** A window's run sink carries the A2A shell frames too (main.ts `sinkFor` forwards whatever it is given). */
+  const a2aSinkOf = (sink: RunSink): A2aFrameSink => sink as unknown as A2aFrameSink
   let marketplace: VivariumMarketplace | undefined
   let marketplaceConfig: string | undefined
   const requireMarketplace = () => {
@@ -1074,5 +1080,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.qcaShellNotificationState]: handler(CHANNELS.qcaShellNotificationState, () => qcaShell.notificationState()),
     [CHANNELS.qcaShellRegisterNotifications]: handler(CHANNELS.qcaShellRegisterNotifications, () => qcaShell.registerNotifications()),
     [CHANNELS.qcaShellUnregisterNotifications]: handler(CHANNELS.qcaShellUnregisterNotifications, () => qcaShell.unregisterNotifications()),
+    // ------------------------------------------------------------ a2aShell (mobile-A2A Task 3): main window only; the key, pin and Authorization stay here
+    [CHANNELS.a2aShellBots]: handler(CHANNELS.a2aShellBots, () => a2aShell.a2aBots()),
+    [CHANNELS.a2aShellPaste]: handler(CHANNELS.a2aShellPaste, () => a2aShell.a2aPaste()),
+    [CHANNELS.a2aShellRemove]: handler(CHANNELS.a2aShellRemove, async ({ botId }) => { await a2aShell.a2aRemove({ botId }); return null }),
+    [CHANNELS.a2aShellCard]: handler(CHANNELS.a2aShellCard, ({ botId }) => a2aShell.card(botId)),
+    [CHANNELS.a2aShellRun]: handler(CHANNELS.a2aShellRun, (input) => a2aShell.run(input)),
+    [CHANNELS.a2aShellEvents]: handler(CHANNELS.a2aShellEvents, async (input, { sink }) => { a2aShell.attachEvents(input, a2aSinkOf(sink)); return null }),
+    [CHANNELS.a2aShellCancel]: handler(CHANNELS.a2aShellCancel, ({ botId, runId }) => a2aShell.cancelRun(botId, runId)),
   }
 }

@@ -822,9 +822,15 @@ export type SchedulesListOutcome =
   | { status: "ok"; schedules: ScheduleView[]; canManage?: boolean }
   | { status: "unsupported"; reason: string }
 
+/** QR pixels encoded in the main process; the renderer only paints them, never sees the connection string. */
+export interface A2aShareQrPixels {
+  size: number
+  data: Uint8ClampedArray
+}
+
 export type A2aPublishOutcome =
   | { status: "cancelled" }
-  | { status: "ready"; handle: string; agentName: string; host: string; origin: string; pinFingerprint: string; expiresAt: number }
+  | { status: "ready"; handle: string; agentName: string; host: string; origin: string; pinFingerprint: string; expiresAt: number; qrPixels?: A2aShareQrPixels }
 
 export type A2aShareSaveOutcome = { saved: false } | { saved: true; fileName: string }
 

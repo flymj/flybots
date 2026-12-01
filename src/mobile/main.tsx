@@ -1,7 +1,8 @@
-// The Capacitor entry: the very same shared workspace, on the native gateway.
+// The Capacitor entry: the very same shared workspace, on the native gateway
+// (QCA plus the A2A surface: the vendored client over the native transport).
 import { useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
-import type { QcaGateway } from "../qca-ui/gateway.ts"
+import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
 import { mobileDictation } from "./dictation.ts"
 import { mobileGateway, type StreamFailure } from "./gateway.ts"
@@ -11,7 +12,7 @@ import { MobileAgentMarkdown } from "../qca-ui/MobileAgentMarkdown.tsx"
 
 function MobileRoot() {
   const [streamFailure, setStreamFailure] = useState<StreamFailure | undefined>(undefined)
-  const gatewayRef = useRef<QcaGateway | undefined>(undefined)
+  const gatewayRef = useRef<WorkspaceGateway | undefined>(undefined)
   if (gatewayRef.current === undefined) gatewayRef.current = mobileGateway(setStreamFailure)
   useLayoutEffect(() => {
     const viewport = window.visualViewport

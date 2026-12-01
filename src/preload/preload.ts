@@ -3,7 +3,7 @@
 // `ipcRenderer` through this bridge with arbitrary values.
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import { isTheme, themeAttribute, themeFromArguments, type Theme } from "../shared/theme.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
 import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
@@ -271,6 +271,15 @@ const api: FlybotsApi = {
     unregisterNotifications: () => call(CHANNELS.qcaShellUnregisterNotifications),
 
   },
+  a2aShell: {
+    bots: () => call(CHANNELS.a2aShellBots),
+    paste: () => call(CHANNELS.a2aShellPaste),
+    remove: (botId) => call(CHANNELS.a2aShellRemove, { botId }),
+    card: (botId) => call(CHANNELS.a2aShellCard, { botId }),
+    run: (input) => call(CHANNELS.a2aShellRun, input),
+    events: (input) => call(CHANNELS.a2aShellEvents, input),
+    cancel: (botId, runId) => call(CHANNELS.a2aShellCancel, { botId, runId }),
+  },
   onSecureRequested(listener) {
     const wrapped = (): void => listener()
     ipcRenderer.on(EVENT_SECURE_REQUESTED, wrapped)
@@ -315,6 +324,14 @@ const api: FlybotsApi = {
     if (!QCA_SESSION_ID.test(sessionId)) return () => undefined
     const channel = qcaSessionChannel(sessionId)
     const wrapped = (_event: IpcRendererEvent, event: QcaEvent): void => listener(event)
+    ipcRenderer.on(channel, wrapped)
+    return () => { ipcRenderer.removeListener(channel, wrapped) }
+  },
+  onA2aRun(runId, listener) {
+    // Same rule as runs: a run id may only name its own A2A run channel.
+    if (!OPAQUE_ID.test(runId)) return () => undefined
+    const channel = a2aRunChannel(runId)
+    const wrapped = (_event: IpcRendererEvent, message: A2aRunStreamMessage): void => listener(message)
     ipcRenderer.on(channel, wrapped)
     return () => { ipcRenderer.removeListener(channel, wrapped) }
   },

@@ -22,10 +22,13 @@ import { checkAgentUrl } from "./agent-url.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
+import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
+import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, LoggedRunEvent, Meta, RunContextItem, RunView, StartRunInput } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -315,6 +318,17 @@ export const CHANNELS = {
   qcaShellRegisterNotifications: "flybots:qcaShell.registerNotifications",
   qcaShellUnregisterNotifications: "flybots:qcaShell.unregisterNotifications",
 
+  // The desktop A2A shell (mobile-A2A plan, Task 3): the main window's two pages only.
+  // The page names an imported A2A bot, its runs and text; the key, the certificate pin
+  // and the Authorization header stay in the main process (A2aBot.backend attaches them).
+  a2aShellBots: "flybots:a2aShell.bots",
+  a2aShellPaste: "flybots:a2aShell.paste",
+  a2aShellRemove: "flybots:a2aShell.remove",
+  a2aShellRun: "flybots:a2aShell.run",
+  a2aShellEvents: "flybots:a2aShell.events",
+  a2aShellCancel: "flybots:a2aShell.cancel",
+  a2aShellCard: "flybots:a2aShell.card",
+
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
 
@@ -366,6 +380,8 @@ export const QCA_SESSION_ID = /^sess_[\w-]{1,128}$/u
 export const QCA_EVENT_ID = /^evt_[\w-]{1,128}$/u
 /** Each attached QCA session streams on its own channel (main window only). */
 export const qcaSessionChannel = (sessionId: string): string => `flybots:qcaSession:${sessionId}`
+/** Each A2A shell run streams on its own channel (main window only), like the local runs. */
+export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}`
 
 // ---------------------------------------------------------------- payloads
 
@@ -424,6 +440,24 @@ export interface SettingsPatch {
 }
 export interface BundleExportPayload { botId: string; agent: AgentTarget; memory: BundleMemoryChoice; knowledge: BundleKnowledgeChoice }
 export interface NewAgentPayload { botId: string; submission: string; name: string; purpose?: string; skills: string[]; /** One id from `models.list`; absent: the default model. */ model?: string; /** A level the chosen model offers, `auto`, or null/absent for the model default. */ thinkingEffort?: string | null }
+
+// ---------------------------------------------------------------- desktop A2A shell (mobile-A2A plan, Task 3)
+
+/** One run operation of the desktop A2A shell. The page names a bot, a run, a conversation and text only. */
+export type A2aShellRunInput =
+  | { op: "start"; botId: string; agent: AgentTarget; input: string; conversation?: string; context?: RunContextItem[] }
+  | { op: "get"; botId: string; runId: string }
+  | { op: "reply"; botId: string; runId: string; expectedRevision: number; message: string }
+  | { op: "history"; botId: string; conversationId: string; limit?: number }
+
+/** What the card channel answers: the vendored meta and agent rows of one A2A peer. No credential is in either. */
+export interface A2aCardView { meta: Meta; agents: AgentInfo[] }
+
+/** One frame of an A2A shell run stream: the vendored logged events in order, then one end (the final run view, or the error). */
+export type A2aRunStreamMessage =
+  | { type: "event"; event: LoggedRunEvent }
+  | { type: "end"; run: RunView | null; error: IpcError | null }
+
 export interface Payloads {
   [CHANNELS.appStatus]: undefined
   [CHANNELS.fullscreenStatus]: undefined
@@ -662,6 +696,15 @@ export interface Payloads {
   [CHANNELS.qcaShellRegisterNotifications]: undefined
   [CHANNELS.qcaShellUnregisterNotifications]: undefined
 
+  [CHANNELS.a2aShellBots]: undefined
+  [CHANNELS.a2aShellPaste]: undefined
+  [CHANNELS.a2aShellRemove]: { botId: string }
+  [CHANNELS.a2aShellCard]: { botId: string }
+  [CHANNELS.a2aShellRun]: A2aShellRunInput
+  /** `after`: replay from this readSeq. `detach: true`: stop this run's stream for this window (the page stopped watching). */
+  [CHANNELS.a2aShellEvents]: { botId: string; runId: string; after?: number; detach?: true }
+  [CHANNELS.a2aShellCancel]: { botId: string; runId: string }
+
 }
 export interface Responses {
   [CHANNELS.appStatus]: AppStatus
@@ -865,6 +908,14 @@ export interface Responses {
   [CHANNELS.qcaShellRegisterNotifications]: QcaNotificationState
   [CHANNELS.qcaShellUnregisterNotifications]: QcaNotificationState
 
+  [CHANNELS.a2aShellBots]: A2aBot[]
+  [CHANNELS.a2aShellPaste]: A2aImportResult
+  [CHANNELS.a2aShellRemove]: null
+  [CHANNELS.a2aShellCard]: A2aCardView
+  [CHANNELS.a2aShellRun]: RunView | ConversationHistory
+  [CHANNELS.a2aShellEvents]: null
+  [CHANNELS.a2aShellCancel]: RunView
+
 }
 
 // ---------------------------------------------------------------- surfaces
@@ -949,6 +1000,11 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.qcaShellCancel]: WORKSPACE, [CHANNELS.qcaShellAttach]: WORKSPACE, [CHANNELS.qcaShellDetach]: WORKSPACE, [CHANNELS.qcaShellCredentialState]: WORKSPACE,
   [CHANNELS.qcaShellConnect]: WORKSPACE, [CHANNELS.qcaShellDisconnect]: WORKSPACE, [CHANNELS.qcaShellNotificationState]: WORKSPACE,
   [CHANNELS.qcaShellRegisterNotifications]: WORKSPACE, [CHANNELS.qcaShellUnregisterNotifications]: WORKSPACE,
+
+  // The A2A shell belongs to the main window's two pages (the shared workspace and the local app): the quick-ask and
+  // secure windows never import a peer, drive its runs or read its streams. The key and pin stay in the main process.
+  [CHANNELS.a2aShellBots]: WORKSPACE, [CHANNELS.a2aShellPaste]: WORKSPACE, [CHANNELS.a2aShellRemove]: WORKSPACE,
+  [CHANNELS.a2aShellRun]: WORKSPACE, [CHANNELS.a2aShellEvents]: WORKSPACE, [CHANNELS.a2aShellCancel]: WORKSPACE, [CHANNELS.a2aShellCard]: WORKSPACE,
 
 }
 
@@ -2164,6 +2220,59 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.qcaShellNotificationState]: nothing,
   [CHANNELS.qcaShellRegisterNotifications]: nothing,
   [CHANNELS.qcaShellUnregisterNotifications]: nothing,
+
+  // ---- desktop A2A shell (Task 3). Whitelisted keys only: a credential-shaped field is refused, never trimmed.
+  [CHANNELS.a2aShellBots]: nothing,
+  [CHANNELS.a2aShellPaste]: nothing,
+  [CHANNELS.a2aShellRemove]: (raw) => ({ botId: opaque(record(raw, "a2aShell.remove", ["botId"]).botId, "botId") }),
+  [CHANNELS.a2aShellCard]: (raw) => ({ botId: opaque(record(raw, "a2aShell.card", ["botId"]).botId, "botId") }),
+  [CHANNELS.a2aShellRun]: (raw) => {
+    const op = (raw as Rec | null)?.op
+    if (op === "start") {
+      const r = record(raw, "a2aShell.run", ["op", "botId", "agent", "input", "conversation", "context"])
+      const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+      const context = r.context === undefined ? undefined : a2aRunContext(r.context)
+      return {
+        op, botId: opaque(r.botId, "botId"),
+        agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
+        input: text(r.input, "input", LIMITS.input),
+        ...(r.conversation === undefined ? {} : { conversation: pattern(r.conversation, "conversation", CONVERSATION_ID) }),
+        ...(context === undefined ? {} : { context }),
+      }
+    }
+    if (op === "get") {
+      const r = record(raw, "a2aShell.run", ["op", "botId", "runId"])
+      return { op, botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") }
+    }
+    if (op === "reply") {
+      const r = record(raw, "a2aShell.run", ["op", "botId", "runId", "expectedRevision", "message"])
+      return { op, botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), expectedRevision: revision(r.expectedRevision), message: text(r.message, "message", LIMITS.reply) }
+    }
+    if (op === "history") {
+      const r = record(raw, "a2aShell.run", ["op", "botId", "conversationId", "limit"])
+      if (r.limit !== undefined && (typeof r.limit !== "number" || !Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 100)) throw new IpcValidationError("limit must be a whole number from 1 to 100")
+      return { op, botId: opaque(r.botId, "botId"), conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), ...(r.limit === undefined ? {} : { limit: r.limit }) }
+    }
+    throw new IpcValidationError("op must be start, get, reply or history")
+  },
+  [CHANNELS.a2aShellEvents]: (raw) => {
+    const r = record(raw, "a2aShell.events", ["botId", "runId", "after", "detach"])
+    if (r.detach !== undefined && r.detach !== true) throw new IpcValidationError("detach must be true when present")
+    if (r.after !== undefined && (typeof r.after !== "number" || !Number.isSafeInteger(r.after) || r.after < 0)) throw new IpcValidationError("after must be a non-negative integer")
+    if (r.detach === true && r.after !== undefined) throw new IpcValidationError("detach takes no cursor")
+    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), ...(r.after === undefined ? {} : { after: r.after }), ...(r.detach === true ? { detach: true as const } : {}) }
+  },
+  [CHANNELS.a2aShellCancel]: (raw) => { const r = record(raw, "a2aShell.cancel", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
+}
+
+/** Context items of an A2A shell run: the engine's own bounded shape (text only, never a path or bytes). */
+function a2aRunContext(raw: unknown): RunContextItem[] {
+  if (!Array.isArray(raw) || raw.length > 8) throw new IpcValidationError("context must be a list of at most 8 items")
+  return raw.map((item) => {
+    const r = record(item, "context item", ["kind", "label", "text"])
+    if (r.kind !== "selection" && r.kind !== "file" && r.kind !== "note") throw new IpcValidationError("context kind must be selection, file or note")
+    return { kind: r.kind, label: text(r.label, "label", 200), text: text(r.text, "text", LIMITS.input) }
+  })
 }
 
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
@@ -2415,6 +2524,24 @@ export interface FlybotsApi {
     unregisterNotifications(): Promise<Result<QcaNotificationState>>
   }
 
+  /**
+   * The desktop A2A shell (main window only). The page names an imported A2A bot, its runs and text;
+   * the key, the certificate pin and the Authorization header stay in the main process. `paste` reads
+   * the clipboard there and returns the bot view only.
+   */
+  a2aShell: {
+    bots(): Promise<Result<A2aBot[]>>
+    paste(): Promise<Result<A2aImportResult>>
+    remove(botId: string): Promise<Result<null>>
+    card(botId: string): Promise<Result<A2aCardView>>
+    run(input: A2aShellRunInput): Promise<Result<RunView | ConversationHistory>>
+    /** Subscribe with `onA2aRun` first. `detach: true` stops the run's stream for this window. */
+    events(input: { botId: string; runId: string; after?: number; detach?: true }): Promise<Result<null>>
+    cancel(botId: string, runId: string): Promise<Result<RunView>>
+  }
+  /** One A2A shell run's frames; the run id may only name its own channel. */
+  onA2aRun(runId: string, listener: (message: A2aRunStreamMessage) => void): () => void
+
   onSecureRequested(listener: () => void): () => void
   onSecureEnded(listener: (ended: SecureEndedView) => void): () => void
   onOpenConversation(listener: (target: OpenTarget) => void): () => void
@@ -2437,4 +2564,84 @@ export function surfaceOfUrl(frameUrl: string | undefined, pages: { main: string
   if (isTrustedSenderUrl(frameUrl, pages.secure)) return "secure"
   if (pages.qca !== undefined && isTrustedSenderUrl(frameUrl, pages.qca)) return "qca"
   return null
+}
+
+// ---------------------------------------------------------------- desktop A2A backend proxy (Task 3)
+
+/** The slice of `window.flybots` the desktop A2A backend proxy needs. */
+export type A2aShellClient = Pick<FlybotsApi, "a2aShell" | "onA2aRun">
+
+/**
+ * The vendored `AgentBackend` shape over the a2aShell IPC. Every call goes to the main process, where
+ * `A2aBot.backend()` (createA2aBackend + the keyring key + the origin-guarded, pinned fetch) does the protocol
+ * work; no key, pin or header is named here. Events arrive on the run's own channel; the last iterator of a run
+ * leaving detaches the window's stream. A2A has no approvals, conversation list, files or images: those say so.
+ */
+export function createA2aBackendProxy(client: A2aShellClient, botId: string): AgentBackend {
+  const shell = client.a2aShell
+  const unwrap = async <T>(pending: Promise<Result<T>>): Promise<T> => {
+    const result = await pending
+    if (!result.ok) throw new AgentApiError(result.error.code, result.error.message, 0)
+    return result.value
+  }
+  const unsupported = (what: string): AgentApiError => new AgentApiError("unsupported", `${what} is not supported over A2A.`, 0)
+  // Active iterators per run in this window. The window's sink and channel are shared, so detach is refcounted:
+  // only the last iterator leaving tells the main process to stop pumping, and an earlier one never hangs a later one.
+  const watchers = new Map<string, number>()
+  async function* events(id: string, options?: EventsOptions): AsyncGenerator<LoggedRunEvent> {
+    if (options?.signal?.aborted) return
+    const queue: A2aRunStreamMessage[] = []
+    let wake: (() => void) | null = null
+    let aborted = false
+    // The channel fans every frame out to all of the window's iterators, and a late subscriber's replay re-sends
+    // frames the earlier ones already saw. readSeq is monotonic per run, so each iterator skips what it has yielded.
+    let lastSeq = options?.after ?? Number.NEGATIVE_INFINITY
+    const unsubscribe = client.onA2aRun(id, (message) => { queue.push(message); wake?.() })
+    const onAbort = (): void => { aborted = true; wake?.() }
+    options?.signal?.addEventListener("abort", onAbort, { once: true })
+    watchers.set(id, (watchers.get(id) ?? 0) + 1)
+    try {
+      await unwrap(shell.events({ botId, runId: id, ...(options?.after === undefined ? {} : { after: options.after }) }))
+      for (;;) {
+        while (queue.length === 0 && !aborted) await new Promise<void>((resolve) => { wake = resolve })
+        wake = null
+        if (aborted) return
+        const message = queue.shift()!
+        if (message.type === "event") {
+          if (message.event.readSeq <= lastSeq) continue
+          lastSeq = message.event.readSeq
+          yield message.event
+          continue
+        }
+        // An end frame: a clean finish, an intentional close (`stream_closed`, e.g. cancel grace or bot removal),
+        // or a real failure. Only a real failure is thrown; the other two end the iterator.
+        if (message.error !== null && message.error.code !== "stream_closed") throw new AgentApiError(message.error.code, message.error.message, 0)
+        return
+      }
+    } finally {
+      unsubscribe()
+      options?.signal?.removeEventListener("abort", onAbort)
+      const left = (watchers.get(id) ?? 1) - 1
+      if (left <= 0) {
+        watchers.delete(id)
+        // The last watcher stopped (end, break or abort): the main process stops pumping for this window.
+        void shell.events({ botId, runId: id, detach: true })
+      } else watchers.set(id, left)
+    }
+  }
+  return {
+    meta: async () => (await unwrap(shell.card(botId))).meta,
+    agents: async () => (await unwrap(shell.card(botId))).agents,
+    startRun: async (input: StartRunInput) => {
+      if (input.files !== undefined || input.fileRefs !== undefined || input.images !== undefined) throw unsupported("Sending files or images")
+      return await unwrap(shell.run({ op: "start", botId, agent: input.agent, input: input.input, ...(input.conversation === undefined ? {} : { conversation: input.conversation }), ...(input.context === undefined ? {} : { context: input.context }) })) as RunView
+    },
+    getRun: async (id) => await unwrap(shell.run({ op: "get", botId, runId: id })) as RunView,
+    events,
+    reply: async (id, input) => await unwrap(shell.run({ op: "reply", botId, runId: id, expectedRevision: input.expectedRevision, message: input.message })) as RunView,
+    approve: async () => { throw unsupported("Approvals") },
+    cancel: async (id) => await unwrap(shell.cancel(botId, id)),
+    conversations: async () => { throw unsupported("Listing conversations") },
+    conversationRuns: async (id, options) => await unwrap(shell.run({ op: "history", botId, conversationId: id, ...(options?.limit === undefined ? {} : { limit: options.limit }) })) as ConversationHistory,
+  }
 }

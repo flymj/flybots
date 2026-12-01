@@ -9,6 +9,8 @@
 // the core module after this file was first loaded).
 import type { AgentModelOption } from "../shared/agent-settings.ts"
 import type { QcaAttachment } from "../qca-ui/gateway.ts"
+import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import type { A2aFrame, A2aRequestInput, A2aRequestResult, A2aStreamInput } from "./a2a-transport.ts"
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
 import type {
   QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaEvent,
@@ -39,6 +41,17 @@ export interface MobileQcaPlugin {
   registerNotifications(): Promise<QcaNotificationState>
   unregisterNotifications(): Promise<QcaNotificationState>
   addListener(eventName: "qcaEvent", listenerFunc: (frame: { sessionId: string; event: QcaEvent }) => void): Promise<PluginListenerHandle>
+  // A2A (Task 1): the key and certificate pin are attached natively; these
+  // calls carry typed references and request bodies only. SSE frames arrive
+  // on the `a2aFrame` channel, routed by streamId.
+  a2aBots(): Promise<{ bots: A2aBot[] }>
+  a2aScan(): Promise<A2aImportResult>
+  a2aPaste(): Promise<A2aImportResult>
+  a2aRemove(options: { botId: string }): Promise<void>
+  a2aRequest(options: A2aRequestInput): Promise<A2aRequestResult>
+  a2aStream(options: A2aStreamInput): Promise<void>
+  a2aCancelStream(options: { streamId: string }): Promise<void>
+  addListener(eventName: "a2aFrame", listenerFunc: (frame: A2aFrame) => void): Promise<PluginListenerHandle>
 }
 
 /** The only keys each method may ever send. Anything else never reaches native. */
@@ -61,6 +74,13 @@ const ALLOWED_KEYS = {
   cancel: ["sessionId", "submission"],
   attach: ["sessionId", "after"],
   detach: ["sessionId"],
+  a2aBots: [],
+  a2aScan: [],
+  a2aPaste: [],
+  a2aRemove: ["botId"],
+  a2aRequest: ["botId", "path", "method", "body", "contentType"],
+  a2aStream: ["botId", "path", "method", "body", "contentType", "streamId"],
+  a2aCancelStream: ["streamId"],
 } as const satisfies Record<string, readonly string[]>
 
 type GuardedMethod = keyof typeof ALLOWED_KEYS
@@ -100,8 +120,16 @@ export const FlybotsQca: MobileQcaPlugin = {
   cancel: guarded("cancel") as MobileQcaPlugin["cancel"],
   attach: guarded("attach") as MobileQcaPlugin["attach"],
   detach: guarded("detach") as MobileQcaPlugin["detach"],
+  a2aBots: guarded("a2aBots") as MobileQcaPlugin["a2aBots"],
+  a2aScan: guarded("a2aScan") as MobileQcaPlugin["a2aScan"],
+  a2aPaste: guarded("a2aPaste") as MobileQcaPlugin["a2aPaste"],
+  a2aRemove: guarded("a2aRemove") as MobileQcaPlugin["a2aRemove"],
+  a2aRequest: guarded("a2aRequest") as MobileQcaPlugin["a2aRequest"],
+  a2aStream: guarded("a2aStream") as MobileQcaPlugin["a2aStream"],
+  a2aCancelStream: guarded("a2aCancelStream") as MobileQcaPlugin["a2aCancelStream"],
   notificationState: () => native().notificationState(),
   registerNotifications: () => native().registerNotifications(),
   unregisterNotifications: () => native().unregisterNotifications(),
-  addListener: (eventName, listenerFunc) => native().addListener(eventName, listenerFunc),
+  addListener: (eventName: "qcaEvent" | "a2aFrame", listenerFunc: (frame: never) => void) =>
+    (native().addListener as unknown as (event: string, fn: (frame: never) => void) => Promise<PluginListenerHandle>)(eventName, listenerFunc),
 }

@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Flybots uses the camera to scan an Agent's connection QR when you add an A2A agent.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Flybots uses the microphone when you dictate a chat draft.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

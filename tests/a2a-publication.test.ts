@@ -228,9 +228,10 @@ test("A2aTransferService share holds bearer key out of renderer and supports cli
   try {
     const share = await transfer.startShare({ ownerAccountId: "o", agentId: "a" })
     expect(share.status).toBe("ready")
+    if (share.status !== "ready") throw new Error("expected ready")
+    // The whole outcome stays sanitized: QR pixels are encoded in main, so no key or pin crosses to the renderer.
     expect(JSON.stringify(share)).not.toContain(key)
     expect(JSON.stringify(share)).not.toContain(pin)
-    if (share.status !== "ready") throw new Error("expected ready")
     expect(share.origin).toBe(origin)
     expect(share.pinFingerprint).toBe("abab:abab:abab:abab")
 

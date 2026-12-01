@@ -196,6 +196,28 @@ through the minimal relay (`relay/README.md`) and need `FlybotsRelayURL` set in 
 the build machine has only CommandLineTools (no Xcode, no iOS SDK), and device APNs delivery is unverified. See
 [docs/release.md → Mobile / iOS](docs/release.md#mobile--ios-qca-workspace) for the exact blockers.
 
+### A2A agents on desktop and mobile
+
+A2A agents (a VoxLoom Agent shared over A2A, or any A2A 1.0 peer) live in the **same Bots list** as QCA Bots on both
+platforms, with a kind badge. Import is by **QR or paste**: the desktop *Share over A2A…* dialog shows a scannable QR
+beside *Copy connection*; the phone imports by scanning that QR with its camera or pasting the connection string
+(same-Apple-ID universal clipboard or manual paste). The connection's key and certificate pin are stored natively —
+the device Keychain on iOS, the OS-keyring-encrypted store on desktop — and never reach the page or the WebView; the
+native transport attaches the Bearer key and verifies the pin before any request. Both platforms speak A2A through the
+one vendored client (`vendor/voxloom-agent-client/src/a2a.ts`); import parsing accepts exactly the connection shape
+desktop `readConnection` accepts.
+
+Conversation behaviour is A2A's capability level: answers arrive as **committed bodies** (no token deltas), questions
+through a question card, no approvals. While the app is in the **foreground** the answer streams (SSE when the peer
+advertises it, polling otherwise); reopening a conversation **reconciles from the peer's durable task** and appends the
+final answer once, never a duplicate. There is **no push for A2A**: attention notifications remain QCA-only through the
+relay, and a backgrounded phone does not stream A2A runs — reopen reconciles them.
+
+Real-device trial builds are signed with a **Personal Team** (free Apple ID): the provisioning profile expires after
+**7 days** (re-sign and reinstall from Xcode after that), carries **no push entitlement** (APNs needs a paid Developer
+team), and the device must **trust the developer** once under Settings → General → VPN & Device Management; a reinstall
+can reset that trust step. See `docs/release.md` for what is verified and what awaits owner acceptance on a real device.
+
 ## Launch at login
 
 Settings has a *Start Flybots when I log in* switch, off by default. It reflects the system's own state, read when the page
@@ -245,6 +267,7 @@ bun run smoke:qca-ui            # loads the built QCA workspace in headless Chro
 bun run mobile:build            # builds the shared workspace into dist/mobile and syncs the Capacitor iOS host
 bun run relay:test              # the minimal notification relay's tests (webhook HMAC, APNs, storage)
 bun run accept:qca              # opt-in REAL QCA acceptance (skips without VOXLOOM_QCA_PAT); see below
+bun run accept:a2a              # opt-in REAL A2A acceptance (skips without FLYBOTS_A2A_URL + FLYBOTS_A2A_KEY); see below
 bun scripts/make-tray-icons.ts  # regenerates assets/tray-*.png, assets/icons/*.png and assets/icon.icns (a test checks the committed files equal its output)
 bun run package:linux           # release/Flybots-<version>-linux-x64.tar.gz (see "Build a package")
 bun run smoke:package           # installs that archive into a temp HOME and drives the installed app (node, xvfb)
@@ -285,6 +308,26 @@ VOXLOOM_QCA_PAT=<token> [VOXLOOM_QCA_REGION=global|cn] bun run accept:qca
 
 The PAT stays in the script's process and is never printed. The scratch Template is left in the account (the Forward
 client exposes no delete); remove it in Qoder when done.
+
+### Real A2A acceptance (opt-in)
+
+`scripts/a2a-real-acceptance.ts` drives the vendored `createA2aBackend` directly against a live A2A peer: card read →
+startRun → streamed/committed answer → `getRun` reconcile → reopen reconcile (a fresh client) → cancel, plus an
+invalid-key refusal through the desktop's own `testAgent` path (the error must say what to do). It also starts a local
+self-signed HTTPS server and proves the pin rules with real TLS: a mismatched pin refuses the handshake **before any
+HTTP request**, and the pin computed from the certificate is accepted. Without both variables it prints an explicit
+SKIP and exits 0 — it never fabricates a pass; a scenario the peer does not surface (a run that finishes before cancel,
+a peer without CancelTask) is reported as not-exercised. `tests/a2a-real-acceptance.test.ts` proves the same assertions
+against a local deterministic A2A peer over pinned TLS, and runs the live sequence only when the variables are set.
+
+```bash
+FLYBOTS_A2A_URL=https://host/a2a/agents/<id> FLYBOTS_A2A_KEY=<key> \
+[FLYBOTS_A2A_PIN=<64-hex certificate fingerprint>] bun run accept:a2a
+```
+
+The key stays in the script's process, is sent to the peer's own origin only and is never printed. `FLYBOTS_A2A_PIN`
+is the fingerprint a *Share over A2A…* connection carries; set it for a self-signed peer (without it the system trust
+store decides, as for any CA-signed address).
 
 ## Security model
 

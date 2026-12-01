@@ -412,10 +412,10 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   // The owner is here while a chat or quick window is focused or typed in: presence (online/away) for the groups with other people.
   win.on("focus", () => core.presence.used())
   contents.on("before-input-event", () => core.presence.used())
-  // A closed or reloaded renderer stops the streams it was listening to (runs, groups and QCA sessions).
+  // A closed or reloaded renderer stops the streams it was listening to (runs, groups, QCA sessions and A2A runs).
   // A window that closes or reloads also drops its staged files and every file handle it was given.
-  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.attachments.windowClosed(sink) } })
-  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.attachments.windowClosed(sink) })
+  contents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.a2aShell.detach(sink); core.attachments.windowClosed(sink) } })
+  win.on("closed", () => { core.runs.detach(sink); core.groups.detach(sink); core.qcaShell.detach(sink); core.a2aShell.detach(sink); core.attachments.windowClosed(sink) })
 
   void win.loadFile(page)
   return win

@@ -4,6 +4,7 @@ import { peerReceiptMatches, sshPeerDescription, type SshPeerReceipt } from "./s
 import { randomBytes } from "node:crypto"
 import { isIPv4, isIPv6 } from "node:net"
 import { basename } from "node:path"
+import { create as createQr } from "qrcode"
 import {
   AgentApiError,
   supportsA2aImport,
@@ -26,6 +27,7 @@ import type {
   A2aInvitesOutcome,
   A2aMigrateOutcome,
   A2aPublishOutcome,
+  A2aShareQrPixels,
   A2aShareSaveOutcome,
 } from "../shared/model.ts"
 import type { BotsService } from "./a2a-bots.ts"
@@ -73,6 +75,41 @@ export function formatPinFingerprint(pin: string): string {
   const clean = pin.trim().toLowerCase()
   const prefix = clean.slice(0, 16)
   return prefix.match(/.{1,4}/gu)?.join(":") ?? prefix
+}
+
+const QR_QUIET_MODULES = 4
+const QR_PIXELS_PER_MODULE = 4
+
+/**
+ * Encode the exact connection bytes `copyShare` writes as black-on-white RGBA pixels with a quiet zone,
+ * entirely in the main process: the renderer paints these pixels but never holds the key, pin or
+ * connection string. Null when there is nothing to encode or the payload does not fit a QR.
+ */
+export function shareQrPixels(payload: string): A2aShareQrPixels | null {
+  if (payload.trim() === "") return null
+  let modules: { size: number; data: Uint8Array }
+  try {
+    modules = createQr(payload, { errorCorrectionLevel: "M" }).modules
+  } catch {
+    return null
+  }
+  const size = (modules.size + QR_QUIET_MODULES * 2) * QR_PIXELS_PER_MODULE
+  const data = new Uint8ClampedArray(size * size * 4).fill(255)
+  for (let row = 0; row < modules.size; row += 1) {
+    for (let col = 0; col < modules.size; col += 1) {
+      if (modules.data[row * modules.size + col] !== 1) continue
+      for (let dy = 0; dy < QR_PIXELS_PER_MODULE; dy += 1) {
+        const start = (((row + QR_QUIET_MODULES) * QR_PIXELS_PER_MODULE + dy) * size + (col + QR_QUIET_MODULES) * QR_PIXELS_PER_MODULE) * 4
+        for (let dx = 0; dx < QR_PIXELS_PER_MODULE; dx += 1) {
+          const at = start + dx * 4
+          data[at] = 0
+          data[at + 1] = 0
+          data[at + 2] = 0
+        }
+      }
+    }
+  }
+  return { size, data }
 }
 
 function isPrivateIpv4(ip: string): boolean {
@@ -270,10 +307,12 @@ export class A2aTransferService {
       }
       const agentName = agent.name.slice(0, 80)
       const connection = { format: "flybots.a2a.v1", name: agentName, agentUrl: address.href, key: invite.key, pin: sharing.pin }
+      const serialized = JSON.stringify(connection, null, 2)
       const handle = this.#newHandle()
       this.#trimOldest(this.#shares, (item) => this.#clock.clearTimeout(item.expiry))
       const expiry = this.#clock.setTimeout(() => { this.#shares.delete(handle) }, this.#ttl)
-      this.#shares.set(handle, { handle, agentName, serialized: JSON.stringify(connection, null, 2), expiry })
+      this.#shares.set(handle, { handle, agentName, serialized, expiry })
+      const qrPixels = shareQrPixels(serialized)
       return {
         status: "ready",
         handle,
@@ -282,6 +321,9 @@ export class A2aTransferService {
         origin: sharing.origin,
         pinFingerprint: formatPinFingerprint(sharing.pin),
         expiresAt: invite.expiresAt,
+        // Pixels of the exact bytes `copyShare` writes, encoded here in the main process: the Share dialog
+        // only paints them onto a canvas; the connection string (key + pin) never crosses into the renderer.
+        ...(qrPixels === null ? {} : { qrPixels }),
       }
     })
   }

@@ -2,9 +2,11 @@ import type { ReactNode } from "react"
 // The home surface: a compact, recency-ordered list of Bots with their latest
 // conversation, not a task dashboard. Also exports the small shared atoms
 // (identity tile, outcome dot/label) the other workspace surfaces reuse.
-import type { QcaBot, QcaBotRow, QcaOutcome } from "./model.ts"
+// Imported A2A peers share the same rows, marked with a kind badge; a peer that
+// is invalid or unreachable says why, so the owner can retry or re-import.
+import type { QcaBot, QcaOutcome } from "./model.ts"
 import { accentStyle } from "./accent.ts"
-import { isoTime, relativeTime, type WorkspaceState } from "./useQcaWorkspace.ts"
+import { isoTime, relativeTime, type WorkspaceBotRow, type WorkspaceState } from "./useQcaWorkspace.ts"
 
 export { accentInk, accentStyle } from "./accent.ts"
 
@@ -63,10 +65,10 @@ export function credentialDotClass(state: WorkspaceState): string {
   }
 }
 
-export function BotList({ windowControl, state, rows, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal }: {
+export function BotList({ windowControl, state, rows, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal, onImportA2a }: {
   windowControl?: ReactNode
   state: WorkspaceState
-  rows: QcaBotRow[]
+  rows: WorkspaceBotRow[]
   onSelect: (botId: string) => void
   onSearch: (value: string) => void
   onNewBot: () => void
@@ -74,14 +76,20 @@ export function BotList({ windowControl, state, rows, onSelect, onSearch, onNewB
   onRetry: () => void
   /** Desktop only: opens the complete local VoxLoom app. Absent on mobile, where there is no local page. */
   onOpenLocal?: () => void
+  /** Present when the platform offers A2A import (QR scan / paste). */
+  onImportA2a?: () => void
 }) {
   const view = state.catalog.view
   const searching = state.search.trim() !== ""
+  const a2aCount = state.a2a?.bots.length ?? 0
   return (
     <section className="botlist" aria-label="Bots">
       <header className="botlist-head">
         <h1>Bots</h1>
         {windowControl}
+        {onImportA2a && (
+          <button type="button" className="icon-btn" aria-label="Import agent" title="Import an A2A agent (scan or paste)" onClick={onImportA2a}>⤓</button>
+        )}
         <button type="button" className="icon-btn" aria-label="New bot" title="New bot" onClick={onNewBot}>+</button>
       </header>
       <div className="botlist-search">
@@ -101,7 +109,15 @@ export function BotList({ windowControl, state, rows, onSelect, onSearch, onNewB
       {state.catalog.load === "loading" && !view && (
         <div className="botlist-note" role="status"><span className="spinner" aria-hidden="true" /> Loading your bots…</div>
       )}
-      {view && view.bots.length === 0 && state.catalog.load !== "loading" && (
+      {state.a2a?.error !== undefined && (
+        <div className="botlist-note">
+          <div className="qnotice warn" role="alert">
+            <div className="qnotice-body">{state.a2a.error}</div>
+            <button type="button" className="qbtn" onClick={onRetry}>Retry</button>
+          </div>
+        </div>
+      )}
+      {view && view.bots.length === 0 && a2aCount === 0 && state.catalog.load !== "loading" && (
         <div className="botlist-empty">
           <p>No bots yet. A bot is a Qoder agent you can talk to from here.</p>
           <button type="button" className="qbtn primary" onClick={onNewBot}>New bot</button>
@@ -122,10 +138,14 @@ export function BotList({ windowControl, state, rows, onSelect, onSearch, onNewB
               <span className="bot-row-body">
                 <span className="bot-row-top">
                   <span className="bot-name">{row.bot.name}</span>
+                  {row.a2a && <span className="bot-kind approval-kind">A2A</span>}
                   {row.latest && <time {...(isoTime(row.latest.updatedAt) !== undefined ? { dateTime: isoTime(row.latest.updatedAt) } : {})}>{relativeTime(row.latest.updatedAt)}</time>}
                 </span>
-                <span className="bot-row-preview">{row.latest?.preview || row.bot.description || "No conversations yet"}</span>
+                <span className="bot-row-preview">{row.a2a && row.a2a.state !== "ready"
+                  ? row.a2a.problem ?? "This peer needs attention. Open it to retry or re-import."
+                  : row.latest?.preview || row.bot.description || "No conversations yet"}</span>
               </span>
+              {row.a2a && row.a2a.state !== "ready" && <span className="qdot warn" role="img" aria-label="Needs attention" title="Needs attention" />}
               {row.latest?.outcome === "running" && <span className="qdot running" role="img" aria-label="Running" title="Running" />}
               {row.latest?.outcome === "waiting" && <span className="qdot waiting" role="img" aria-label="Waiting for you" title="Waiting for you" />}
             </button>

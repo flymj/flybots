@@ -5,9 +5,10 @@
 // reported to the workspace as a real failure banner, never guessed away.
 import { useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
-import type { FlybotsApi } from "../shared/ipc.ts"
+import { createA2aBackendProxy, type FlybotsApi } from "../shared/ipc.ts"
 import type { Result } from "../shared/model.ts"
-import { QcaSettingsError, type QcaGateway, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
+import { QcaSettingsError, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
+import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
 import { ExitFullscreen } from "./components/DesktopWindow.tsx"
 
@@ -27,7 +28,7 @@ async function unwrapSettings<T>(call: Promise<Result<T>>): Promise<T> {
   return result.value
 }
 
-function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure | undefined) => void): QcaGateway {
+function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure | undefined) => void): WorkspaceGateway {
   const shell = api.qcaShell
   return {
     credentialState: input => unwrap(shell.credentialState(input.region)),
@@ -57,6 +58,15 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
     notificationState: () => unwrap(shell.notificationState()),
     registerNotifications: () => unwrap(shell.registerNotifications()),
     unregisterNotifications: () => unwrap(shell.unregisterNotifications()),
+    // A2A (Task 4): the key, pin and Authorization header stay in the main
+    // process; the page gets bot views and the vendored backend over IPC.
+    ...(api.a2aShell && typeof api.a2aShell.bots === "function" ? {
+      a2aBots: () => unwrap(api.a2aShell.bots()),
+      a2aScan: (): Promise<never> => Promise.reject(new Error("Scanning a QR needs the phone camera. On this computer, copy the connection from the owner's Share card and use Paste.")),
+      a2aPaste: () => unwrap(api.a2aShell.paste()),
+      a2aRemove: async (input: { botId: string }) => { await unwrap(api.a2aShell.remove(input.botId)) },
+      a2aBackend: (input: { botId: string }) => Promise.resolve(createA2aBackendProxy(api, input.botId)),
+    } : {}),
     attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
       // Subscribe first, then ask the main process to open the stream.
       const off = api.onQcaSession(sessionId, onEvent)
@@ -80,7 +90,7 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
 
 function DesktopRoot({ api }: { api: FlybotsApi }) {
   const [streamFailure, setStreamFailure] = useState<StreamFailure | undefined>(undefined)
-  const gatewayRef = useRef<QcaGateway | undefined>(undefined)
+  const gatewayRef = useRef<WorkspaceGateway | undefined>(undefined)
   if (gatewayRef.current === undefined) gatewayRef.current = desktopGateway(api, setStreamFailure)
   return (
     <QcaWorkspace

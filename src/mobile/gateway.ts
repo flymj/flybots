@@ -7,7 +7,9 @@
 import { QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MODEL_ID } from "../shared/agent-settings.ts"
 import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type { PluginListenerHandle } from "@capacitor/core"
+import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
+import { createMobileA2aBackend } from "./a2a-transport.ts"
 import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
 
 export { FlybotsQca, type MobileQcaPlugin }
@@ -47,8 +49,8 @@ function modelFields(override: AgentSessionModelOverride): AgentSessionModelOver
   return { model, ...(effort === undefined ? {} : { effort }) }
 }
 
-/** Builds the shared gateway on top of the native plugin. */
-export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway {
+/** Builds the shared gateway on top of the native plugin, including the A2A surface (Task 4). */
+export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway & A2aGateway {
   return {
     credentialState: input => call(FlybotsQca.credentialState(input)),
     connect: input => call(FlybotsQca.connect(input)),
@@ -95,6 +97,18 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
     notificationState: () => call(FlybotsQca.notificationState()),
     registerNotifications: () => call(FlybotsQca.registerNotifications()),
     unregisterNotifications: () => call(FlybotsQca.unregisterNotifications()),
+    // A2A (Task 4): the key and pin stay in the Keychain; the vendored client
+    // runs in the WebView over the native authenticated transport shim.
+    a2aBots: async () => (await call(FlybotsQca.a2aBots())).bots,
+    a2aScan: () => call(FlybotsQca.a2aScan()),
+    a2aPaste: () => call(FlybotsQca.a2aPaste()),
+    a2aRemove: input => call(FlybotsQca.a2aRemove({ botId: input.botId })),
+    a2aBackend: async input => {
+      const bots = (await call(FlybotsQca.a2aBots())).bots
+      const bot = bots.find(candidate => candidate.id === input.botId)
+      if (bot === undefined) throw new Error("This A2A agent is no longer imported on this device. Import the connection again.")
+      return createMobileA2aBackend(FlybotsQca, bot)
+    },
     attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
       let closed = false
       let listenerFailed = false

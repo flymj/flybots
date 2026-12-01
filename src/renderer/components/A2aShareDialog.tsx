@@ -1,5 +1,6 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { A2aPublishOutcome } from "../../shared/model.ts"
+import { paintShareQr, type ShareQrPixels } from "../state/a2a-share-qr.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
 export type A2aShareMetadata = Extract<A2aPublishOutcome, { status: "ready" }>
@@ -10,12 +11,22 @@ interface Props {
 }
 
 /**
- * Hardened A2A export modal: displays only non-secret connection metadata and asks the main process to
- * copy the serialized `flybots.a2a.v1` connection or write a private `0600` `.a2a.json` file.
+ * Hardened A2A export modal: displays only non-secret connection metadata, paints the QR pixels the main
+ * process encoded from the `flybots.a2a.v1` connection (the renderer never holds the connection string),
+ * and asks the main process to copy that same connection or write a private `0600` `.a2a.json` file.
  */
 export function A2aShareDialog({ share, onClose }: Props) {
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
+  const qrPixels = share?.qrPixels ?? null
+  const qrRef = useRef<HTMLCanvasElement>(null)
+  // Remember which pixel object failed to paint (no 2d context, mismatched data length); a new qrPixels
+  // object remounts the canvas and gets a fresh paint attempt.
+  const [failedPixels, setFailedPixels] = useState<ShareQrPixels | null>(null)
+  useEffect(() => {
+    if (qrRef.current !== null && qrPixels !== null && !paintShareQr(qrRef.current, qrPixels)) setFailedPixels(qrPixels)
+  }, [qrPixels])
+  const qrAvailable = qrPixels !== null && failedPixels !== qrPixels
 
   if (share === null) return null
 
@@ -49,12 +60,22 @@ export function A2aShareDialog({ share, onClose }: Props) {
         <div><strong>Certificate fingerprint:</strong> <code>{share.pinFingerprint}</code></div>
         <div><strong>Expires:</strong> {new Date(share.expiresAt).toLocaleString()}</div>
       </dl>
-      <p className="muted">The access key stays in Flybots’ main process and is written only when you copy or save the connection file. You can revoke active invites in Network settings.</p>
+      <p className="muted">The access key stays in Flybots’ main process and travels only inside the connection you copy, save, or show as a QR. You can revoke active invites in Network settings.</p>
       {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
-      <div className="choices">
-        <button type="button" className="primary" disabled={busy} onClick={() => { void copyConnection() }}>Copy connection</button>
-        <button type="button" disabled={busy} onClick={() => { void saveFile() }}>Save .a2a.json file…</button>
-        <button type="button" disabled={busy} onClick={close}>Close</button>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "flex-start" }}>
+        <div className="choices" style={{ flexDirection: "column", alignItems: "stretch" }}>
+          <button type="button" className="primary" disabled={busy} onClick={() => { void copyConnection() }}>Copy connection</button>
+          <button type="button" disabled={busy} onClick={() => { void saveFile() }}>Save .a2a.json file…</button>
+          <button type="button" disabled={busy} onClick={close}>Close</button>
+        </div>
+        {qrAvailable ? (
+          <div>
+            <canvas ref={qrRef} role="img" aria-label="Connection QR code" style={{ display: "block", background: "#fff" }} />
+            <p className="muted">Scan with Flybots on the other device to import this connection.</p>
+          </div>
+        ) : (
+          <p className="note warn" role="status">The QR code is not available for this connection. Use Copy connection or Save .a2a.json file… to hand it over instead.</p>
+        )}
       </div>
     </Modal>
   )

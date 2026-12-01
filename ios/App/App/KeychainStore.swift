@@ -27,6 +27,10 @@ final class KeychainStore {
     static func endpointAccount(_ region: String) -> String { "notification-webhook-endpoint-" + region }
     static func endpointBoundAccount(_ region: String) -> String { "notification-webhook-bound-" + region }
     static func endpointRegionAccount() -> String { "notification-webhook-region" }
+    // A2A (Task 2): the bot key and certificate pin, under the stable derived
+    // bot id (a2a-<first 32 hex of sha256(agentUrl)>). Never logged, never bridged.
+    static func a2aKeyAccount(_ botId: String) -> String { "a2a-key-" + botId }
+    static func a2aPinAccount(_ botId: String) -> String { "a2a-pin-" + botId }
 
     // MARK: CRUD
 

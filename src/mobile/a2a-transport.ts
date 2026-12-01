@@ -1,0 +1,256 @@
+// The mobile A2A transport shim. The vendored A2A client (`createA2aBackend`)
+// runs in the WebView over this fetch/ReadableStream shim; every request
+// travels through the native authenticated transport as a typed
+// {botId, path, method, body, contentType} call. The bot's key and certificate
+// pin are attached by URLSession natively — this file never sees, accepts or
+// forwards an Authorization header, a key, a pin or an arbitrary origin.
+//
+// Defense in depth mirrors the plugin guard: init fields are read only as the
+// caller's own keys, so a value inherited through the prototype chain (a
+// smuggled body or header bag) is dropped here even if the type system was
+// bypassed.
+import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
+import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { A2aBot } from "../qca-ui/a2a-model.ts"
+
+/** One SSE frame from the native transport, routed by the stream it belongs to. */
+export type A2aFrame = {
+  streamId: string
+  kind: "chunk" | "end" | "fail"
+  chunkBase64?: string
+  message?: string
+}
+
+/** The only fields a one-shot A2A request may ever carry across the bridge. */
+export type A2aRequestInput = { botId: string; path: string; method: string; body?: string; contentType?: string }
+export type A2aStreamInput = A2aRequestInput & { streamId: string }
+export type A2aRequestResult = { status: number; headers: Record<string, string>; bodyBase64: string }
+
+/** The slice of the native plugin the shim consumes. FlybotsQca satisfies it. */
+export interface A2aTransportPlugin {
+  a2aRequest(options: A2aRequestInput): Promise<A2aRequestResult>
+  a2aStream(options: A2aStreamInput): Promise<void>
+  a2aCancelStream(options: { streamId: string }): Promise<void>
+  addListener(eventName: "a2aFrame", listenerFunc: (frame: A2aFrame) => void): Promise<{ remove(): Promise<void> }>
+}
+
+/** The fetch shape the vendored backend accepts (a subset of `typeof fetch`). */
+export type A2aFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
+
+const own = <T extends object, K extends keyof T & string>(input: T, key: K): T[K] | undefined =>
+  Object.hasOwn(input, key) ? input[key] : undefined
+
+const abortError = (signal?: AbortSignal): Error => {
+  if (signal?.reason instanceof Error) return signal.reason
+  const error = new Error("The A2A request was aborted.")
+  error.name = "AbortError"
+  return error
+}
+
+const decodeBase64 = (value: string): Uint8Array => {
+  try { return Uint8Array.from(atob(value), char => char.charCodeAt(0)) }
+  catch { throw new Error("The native A2A transport delivered data that is not valid base64.") }
+}
+
+/**
+ * Maps a requested URL to the path relative to the bot's own agentUrl. The
+ * origin and the path prefix must match exactly (a sibling path that merely
+ * starts with the same text is outside); a query or fragment is refused too,
+ * because the native transport accepts a path that is empty or starts with
+ * "/" only — never "?x". Anything else is refused before any native call, so
+ * a redirect-shaped or foreign URL can never reach the transport.
+ */
+function pathOf(bot: A2aBot, rawUrl: string): string {
+  const base = new URL(bot.agentUrl.replace(/\/+$/u, ""))
+  let url: URL
+  try { url = new URL(rawUrl) } catch {
+    throw new Error("The A2A request URL is not a valid URL; the request was refused.")
+  }
+  if (url.search !== "" || url.hash !== "") {
+    throw new Error("The A2A request URL carries a query or fragment; the native transport accepts a bare path only. The request was refused.")
+  }
+  const prefix = base.pathname.replace(/\/+$/u, "")
+  const inside = url.origin === base.origin && (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))
+  if (!inside) {
+    throw new Error(`Refusing an A2A request outside bot "${bot.name}" (${bot.agentUrl}). Re-import the connection if the peer's address changed.`)
+  }
+  const path = url.pathname.slice(prefix.length)
+  // Mirror the native isValidPath guard: never a protocol-relative "//host",
+  // never longer than 2048 characters.
+  if (path.startsWith("//") || path.length > 2048) {
+    throw new Error("The A2A request path must be empty or start with a single \"/\" (never \"//\") and be at most 2048 characters; the request was refused.")
+  }
+  return path
+}
+
+/** Headers are read from the caller's own init only; an inherited header bag is dropped. */
+function headersOf(input: string | URL | Request, init?: RequestInit): Headers {
+  const inherited = input instanceof Request ? input.headers : undefined
+  return new Headers((own(init ?? {}, "headers") as ConstructorParameters<typeof Headers>[0] | undefined) ?? inherited)
+}
+
+type Prepared = { path: string; method: string; body?: string; contentType?: string; signal?: AbortSignal }
+
+async function prepare(bot: A2aBot, input: string | URL | Request, init?: RequestInit): Promise<Prepared> {
+  const request = input instanceof Request ? input : null
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+  const path = pathOf(bot, rawUrl)
+  const options = init ?? {}
+  const method = (own(options, "method") ?? request?.method ?? "GET").toUpperCase()
+  const headers = headersOf(input, init)
+  const rawBody = own(options, "body")
+  let body: string | undefined
+  if (typeof rawBody === "string") body = rawBody
+  else if (rawBody !== undefined && rawBody !== null) throw new Error("Only a text request body can travel over the native A2A transport.")
+  else if (request !== null && request.body !== null) body = await request.text()
+  const contentType = headers.get("content-type") ?? undefined
+  const signal = own(options, "signal") ?? undefined
+  return {
+    path, method,
+    ...(body === undefined ? {} : { body }),
+    ...(contentType === undefined ? {} : { contentType }),
+    ...(signal === undefined ? {} : { signal }),
+  }
+}
+
+const payloadOf = (bot: A2aBot, prepared: Prepared): A2aRequestInput => ({
+  botId: bot.id, path: prepared.path, method: prepared.method,
+  ...(prepared.body === undefined ? {} : { body: prepared.body }),
+  ...(prepared.contentType === undefined ? {} : { contentType: prepared.contentType }),
+})
+
+/** Rejects as soon as the signal aborts; the native call's late result is discarded. */
+async function raceAbort<T>(signal: AbortSignal | undefined, work: Promise<T>): Promise<T> {
+  if (signal === undefined) return await work
+  if (signal.aborted) {
+    // The native call was already started; keep a handler on it so its late
+    // rejection is discarded, never an unhandled rejection.
+    void work.catch(() => { /* the late native result is discarded */ })
+    throw abortError(signal)
+  }
+  return await new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => { reject(abortError(signal)) }
+    signal.addEventListener("abort", onAbort, { once: true })
+    work.then(
+      value => { signal.removeEventListener("abort", onAbort); resolve(value) },
+      error => { signal.removeEventListener("abort", onAbort); reject(error) },
+    )
+  })
+}
+
+/**
+ * The fetch the vendored backend runs over. A one-shot request rebuilds its
+ * Response from {status, headers, bodyBase64}; a request that accepts
+ * `text/event-stream` opens a native stream instead. The authorization header
+ * is never read: the native side attaches the bot's key from the Keychain.
+ */
+export function createA2aFetch(plugin: A2aTransportPlugin, bot: A2aBot): A2aFetch {
+  const streaming = createA2aStreamFetch(plugin, bot)
+  return async (input, init) => {
+    const accept = (headersOf(input, init).get("accept") ?? "").toLowerCase()
+    if (accept.includes("text/event-stream")) return await streaming(input, init)
+    const prepared = await prepare(bot, input, init)
+    const result = await raceAbort(prepared.signal, plugin.a2aRequest(payloadOf(bot, prepared)))
+    const bytes = decodeBase64(result.bodyBase64)
+    const nullBody = result.status === 204 || result.status === 205 || result.status === 304
+    return new Response(nullBody || bytes.length === 0 ? null : bytes, { status: result.status, headers: result.headers })
+  }
+}
+
+/**
+ * The streaming fetch: opens `a2aStream(streamId)`, subscribes to `a2aFrame`
+ * first (so no frame is lost), and enqueues each chunk into a ReadableStream
+ * in arrival order. `end` closes the body, `fail` errors it with the native
+ * reason; an abort or a body cancel tears down the native stream exactly once.
+ * Frame handling is independent of when the open promise resolves: a terminal
+ * frame that lands first settles the body, and the open resolving afterwards
+ * still returns that body — only an actual abort rejects the fetch.
+ */
+export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A2aFetch {
+  return async (input, init) => {
+    const prepared = await prepare(bot, input, init)
+    const { signal } = prepared
+    if (signal?.aborted) throw abortError(signal)
+    const streamId = crypto.randomUUID()
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    let settled = false
+    let aborted = false
+    let cancelled = false
+    let torn = false
+    let handle: { remove(): Promise<void> } | undefined
+    const cancelNative = (): void => {
+      if (cancelled) return
+      cancelled = true
+      void plugin.a2aCancelStream({ streamId }).catch(() => { /* the stream is already gone */ })
+    }
+    const teardown = (): void => {
+      if (torn) return
+      torn = true
+      signal?.removeEventListener("abort", onAbort)
+      if (handle) void handle.remove().catch(() => { /* the listener is already gone */ })
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      aborted = true
+      controller.error(abortError(signal))
+      teardown()
+      cancelNative()
+    }
+    const failBody = (message: string): void => {
+      settled = true
+      controller.error(new Error(message))
+      teardown()
+    }
+    const onFrame = (frame: A2aFrame): void => {
+      if (frame.streamId !== streamId || settled) return
+      if (frame.kind === "chunk") {
+        let bytes: Uint8Array
+        try { bytes = decodeBase64(frame.chunkBase64 ?? "") }
+        catch {
+          // A corrupt frame settles the body as a failure (fail semantics);
+          // it must never throw out of the sink and leave the reader hanging.
+          failBody("The A2A stream delivered a chunk that is not valid base64. Reopen the conversation to reconcile the task.")
+          return
+        }
+        controller.enqueue(bytes)
+      } else if (frame.kind === "end") { settled = true; controller.close(); teardown() }
+      else failBody(frame.message ?? "The A2A stream failed. Reopen the conversation to reconcile the task.")
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) { controller = c },
+      cancel() { settled = true; teardown(); cancelNative() },
+    })
+    const response = (): Response => new Response(stream, { status: 200, headers: { "content-type": "text/event-stream" } })
+    signal?.addEventListener("abort", onAbort, { once: true })
+    // Listen first, then open: a frame can never arrive before its sink exists.
+    const opened = await plugin.addListener("a2aFrame", onFrame)
+    handle = opened
+    if (torn) {
+      void opened.remove().catch(() => {})
+      if (aborted) throw abortError(signal)
+      // A terminal frame settled the body before the open; nothing left to open.
+      return response()
+    }
+    try {
+      await plugin.a2aStream({ ...payloadOf(bot, prepared), streamId })
+    } catch (error) {
+      settled = true
+      teardown()
+      // An abort already settled this fetch as AbortError; a late native
+      // failure must not replace that reason.
+      throw aborted ? abortError(signal) : error
+    }
+    if (aborted) throw abortError(signal)
+    return response()
+  }
+}
+
+/**
+ * The vendored A2A backend over the native transport. No token is passed:
+ * `createA2aBackend` must never build an Authorization header here, because
+ * the key is attached natively and never enters JavaScript.
+ */
+export function createMobileA2aBackend(plugin: A2aTransportPlugin, bot: A2aBot): AgentBackend {
+  return createA2aBackend({ agentUrl: bot.agentUrl, fetch: createA2aFetch(plugin, bot) as typeof fetch })
+}

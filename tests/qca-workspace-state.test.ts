@@ -3,11 +3,16 @@
 // The gateway fixture lives only in the UI smoke; these tests exercise the real
 // reducer with real normalized events through the real projection.
 import { describe, expect, mock, test } from "bun:test"
+import * as realReact from "react"
+import * as realCapacitor from "@capacitor/core"
 import type { QcaBot, QcaCatalogView, QcaEvent, QcaSession } from "../src/qca-ui/model.ts"
+import type { A2aBot } from "../src/qca-ui/a2a-model.ts"
+import type { AgentBackend, LoggedRunEvent, RunEvent, RunView } from "../vendor/voxloom-agent-client/src/types.ts"
 import { accentInk } from "../src/qca-ui/accent.ts"
 import {
-  canSend, initialWorkspace, isoTime, layoutOf, relativeTime, visibleBotRows, workspaceInitial, workspaceReducer,
-  type WorkspaceAction, type WorkspaceState,
+  a2aEventsOf, a2aReconcileEvents, a2aSessionOfRun,
+  canSend, initialWorkspace, isoTime, layoutOf, relativeTime, useQcaWorkspace, visibleBotRows, workspaceInitial, workspaceReducer,
+  type WorkspaceAction, type WorkspaceApi, type WorkspaceGateway, type WorkspaceState,
 } from "../src/qca-ui/useQcaWorkspace.ts"
 
 const bot = (id: string, name: string, accent = "#e8590c"): QcaBot => ({
@@ -633,21 +638,586 @@ describe("re-selecting the open bot (M7)", () => {
 
 describe("mobile stream listener failure is perceptible (M6)", () => {
   test("a failed addListener is reported even when attach succeeds", async () => {
+    // Deterministic gates: the test decides exactly when the stream opens and
+    // when the listener registration fails — no timed sleep races the report.
+    let failListener!: (error: Error) => void
+    let openStream!: () => void
+    const listenerGate = new Promise<never>((_, reject) => { failListener = reject })
+    const attachGate = new Promise<void>(resolve => { openStream = resolve })
     mock.module("@capacitor/core", () => ({
       registerPlugin: () => ({
-        addListener: () => Promise.reject(new Error("listener boom")),
-        attach: () => Promise.resolve(),
+        addListener: () => listenerGate,
+        attach: () => attachGate,
         detach: () => Promise.resolve(),
       }),
     }))
-    const { mobileGateway } = await import("../src/mobile/gateway.ts")
-    const reports: Array<{ sessionId: string; message: string } | undefined> = []
-    const off = mobileGateway(failure => reports.push(failure)).attach("sess_x", undefined, () => {})
-    await new Promise(resolve => setTimeout(resolve, 20))
-    const live = reports.filter(entry => entry !== undefined)
-    off()
-    expect(live.length).toBeGreaterThan(0)
-    expect(live[live.length - 1]?.sessionId).toBe("sess_x")
-    expect(live[live.length - 1]?.message).toMatch(/listener boom|Live updates/u)
+    try {
+      const { mobileGateway } = await import("../src/mobile/gateway.ts")
+      const reports: Array<{ sessionId: string; message: string } | undefined> = []
+      const off = mobileGateway(failure => reports.push(failure)).attach("sess_x", undefined, () => {})
+      openStream()
+      failListener(new Error("listener boom"))
+      // Both outcomes are now queued microtasks; yielding once lets them run.
+      await Promise.resolve()
+      await Promise.resolve()
+      off()
+      const live = reports.filter(entry => entry !== undefined)
+      expect(live.length).toBeGreaterThan(0)
+      expect(live[live.length - 1]?.sessionId).toBe("sess_x")
+      expect(live[live.length - 1]?.message).toMatch(/listener boom|Live updates/u)
+    } finally {
+      // The mock must not leak into later tests in this process.
+      mock.module("@capacitor/core", () => realCapacitor)
+    }
+  })
+})
+
+// ---------------------------------------------------------------- A2A (mobile-A2A plan, Task 4)
+
+const peer: A2aBot = {
+  id: "a2a-peer", kind: "a2a", name: "Peer", host: "peer.example",
+  agentUrl: "https://peer.example/a2a/agents/helper", description: "A remote helper", streaming: true, state: "ready",
+}
+const a2aSession = (id: string, updatedAt: number, over: Partial<QcaSession> = {}): QcaSession =>
+  session(id, "a2a-peer", updatedAt, { outcome: "unknown", preview: "", ...over })
+const logged = (readSeq: number, event: Record<string, unknown>): LoggedRunEvent =>
+  ({ readSeq, at: 6_000 + readSeq, event: event as RunEvent })
+const runView = (over: Partial<RunView> = {}): RunView => ({
+  taskId: "task-1", status: "running", revision: 1, title: "go", input: "go",
+  agent: { ref: "peer.example/helper", ownerAccountId: "peer.example", agentId: "helper", revision: 1 },
+  createdAt: 1_000, revokedAt: null, question: null, result: null,
+  attention: null, attentionSource: null, team: null, collaboration: null,
+  approvals: [], selfApprovals: [], mcpApprovals: [], cancellationRequested: false, conversation: null, ...over,
+})
+
+/** An imported A2A bot selected, with one local conversation opened and reconciled empty. */
+function a2aLoaded(): WorkspaceState {
+  const fresh = a2aSession("a2a-sess", 5_000)
+  return run(
+    initialWorkspace,
+    { type: "viewport", width: 1280 },
+    { type: "catalog", view: catalog([bot("qca-alpha", "Alpha")]) },
+    { type: "a2aBots", bots: [peer] },
+    { type: "selectBot", botId: "a2a-peer" },
+    { type: "createSessionStarted", botId: "a2a-peer" },
+    { type: "newConversation", session: fresh },
+    { type: "a2aReconcile", sessionId: "a2a-sess", session: fresh, events: [] },
+  )
+}
+
+/** A send acknowledged by the vendored backend, before any stream event. */
+function a2aSent(): WorkspaceState {
+  const accepted = ev("a2a:task-1:user", "a2a-sess", "user.message", { text: "go", at: 6_000 })
+  return run(a2aLoaded(),
+    { type: "draft", sessionId: "a2a-sess", text: "go" },
+    { type: "sendStarted", sessionId: "a2a-sess", submission: "sub-a2a", sentText: "go" },
+    { type: "sendOk", sessionId: "a2a-sess", session: a2aSession("a2a-sess", 6_000, { status: "running", outcome: "running" }), acceptedMessage: accepted },
+    { type: "a2aRunStarted", sessionId: "a2a-sess", runId: "task-1", revision: 1 },
+  )
+}
+
+describe("a2a bots in the shared Bots list", () => {
+  test("a2a bots merge into the rows with their kind badge and are searchable by host", () => {
+    const state = a2aLoaded()
+    const rows = visibleBotRows(state)
+    const row = rows.find(item => item.bot.id === "a2a-peer")
+    expect(row?.a2a?.kind).toBe("a2a")
+    expect(row?.bot.name).toBe("Peer")
+    expect(rows.some(item => item.bot.id === "qca-alpha" && item.a2a === undefined)).toBe(true)
+    const byHost = run(state, { type: "search", value: "peer.example" })
+    expect(visibleBotRows(byHost).map(item => item.bot.id)).toEqual(["a2a-peer"])
+  })
+  test("a2a rows list even when the QCA catalog failed, and keep the problem visible", () => {
+    const broken: A2aBot = { ...peer, state: "unreachable", problem: "The peer did not answer. Retry or re-import the connection." }
+    const state = run(initialWorkspace, { type: "catalogError", message: "offline" }, { type: "a2aBots", bots: [broken] })
+    const rows = visibleBotRows(state)
+    expect(rows.map(item => item.bot.id)).toEqual(["a2a-peer"])
+    expect(rows[0]?.a2a?.state).toBe("unreachable")
+    expect(rows[0]?.a2a?.problem).toMatch(/Retry/u)
+  })
+  test("removing an a2a bot clears its conversations, drafts and selection", () => {
+    let state = run(a2aLoaded(), { type: "draft", sessionId: "a2a-sess", text: "keep" })
+    state = run(state, { type: "a2aRemoved", botId: "a2a-peer" })
+    expect(state.a2a?.bots).toEqual([])
+    expect(state.conversations["a2a-sess"]).toBeUndefined()
+    expect(state.sessionsByBot["a2a-peer"]).toBeUndefined()
+    expect(state.drafts["a2a-sess"]).toBeUndefined()
+    expect(state.selectedBotId).toBeUndefined()
+    expect(state.selectedSessionId).toBeUndefined()
+    expect(state.phoneScreen).toBe("bots")
+  })
+  test("a region switch keeps a2a bots and their conversations; QCA state still resets", () => {
+    const state = run(a2aLoaded(), { type: "region", region: "cn" })
+    expect(state.region).toBe("cn")
+    expect(state.a2a?.bots.map(item => item.id)).toEqual(["a2a-peer"])
+    expect(state.conversations["a2a-sess"]).toBeDefined()
+    expect(state.sessionsByBot["a2a-peer"]).toBeDefined()
+    expect(state.selectedBotId).toBe("a2a-peer")
+    expect(state.catalog.load).toBe("loading")
+  })
+})
+
+describe("a2a import sheet", () => {
+  test("the sheet opens, a failed import keeps it open with the reason, success adds and selects the bot", () => {
+    let state = run(a2aLoaded(), { type: "a2aImport", open: true }, { type: "a2aImportStarted" })
+    expect(state.a2a?.import).toMatchObject({ open: true, busy: true })
+    state = run(state, { type: "a2aImportError", message: "Scanning a QR needs the phone camera." })
+    expect(state.a2a?.import.open).toBe(true)
+    expect(state.a2a?.import.busy).toBe(false)
+    expect(state.a2a?.import.error).toMatch(/phone camera/u)
+    const pasted: A2aBot = { ...peer, id: "a2a-pasted", name: "Pasted", host: "paste.example" }
+    state = run(state, { type: "a2aImportOk", bot: pasted })
+    expect(state.a2a?.import.open).toBe(false)
+    expect(state.a2a?.bots.map(item => item.id)).toContain("a2a-pasted")
+    expect(state.selectedBotId).toBe("a2a-pasted")
+  })
+  test("a late import success after the sheet closed adds the bot without stealing the selection", () => {
+    const pasted: A2aBot = { ...peer, id: "a2a-late", name: "Late", host: "late.example" }
+    let state = run(a2aLoaded(), { type: "a2aImport", open: true }, { type: "a2aImportStarted" }, { type: "a2aImport", open: false })
+    state = run(state, { type: "a2aImportOk", bot: pasted })
+    expect(state.a2a?.bots.map(item => item.id)).toContain("a2a-late")
+    expect(state.a2a?.import).toMatchObject({ open: false, busy: false })
+    expect(state.selectedBotId).toBe("a2a-peer")
+    expect(state.selectedSessionId).toBe("a2a-sess")
+    expect(state.sessionsByBot["a2a-late"]).toBeUndefined()
+  })
+  test("navigating away mid-import keeps the late success from choosing the bot", () => {
+    const pasted: A2aBot = { ...peer, id: "a2a-late", name: "Late", host: "late.example" }
+    let state = run(a2aLoaded(), { type: "a2aImport", open: true }, { type: "a2aImportStarted" }, { type: "selectBot", botId: "qca-alpha" })
+    state = run(state, { type: "a2aImportOk", bot: pasted })
+    expect(state.a2a?.bots.map(item => item.id)).toContain("a2a-late")
+    expect(state.selectedBotId).toBe("qca-alpha")
+  })
+})
+
+describe("a2a conversation: send, stream, reconcile, question", () => {
+  test("send records the run; committed bodies and the terminal fold through the projection", () => {
+    let state = a2aSent()
+    expect(state.conversations["a2a-sess"]?.a2a?.runId).toBe("task-1")
+    expect(state.conversations["a2a-sess"]?.projection?.conversation.messages.at(-1)?.text).toBe("go")
+    const frames = [
+      logged(1, { kind: "status", code: "running" }),
+      logged(2, { kind: "body.commit", outputId: "out1", text: "the answer" }),
+      logged(3, { kind: "terminal", code: "completed", resultOutputId: "out1" }),
+    ]
+    for (const frame of frames) {
+      state = run(state, { type: "a2aEvents", sessionId: "a2a-sess", events: a2aEventsOf("a2a-sess", "task-1", frame), seq: frame.readSeq })
+    }
+    const conversation = state.conversations["a2a-sess"]?.projection?.conversation
+    expect(conversation?.messages.map(message => message.text)).toEqual(["go", "the answer"])
+    expect(conversation?.outcome).toBe("complete")
+    expect(state.conversations["a2a-sess"]?.a2a?.lastSeq).toBe(3)
+    expect(canSend(state, "a2a-sess")).toBe(true)
+  })
+  test("reopen reconcile appends the terminal artifact exactly once (taskId + index dedup)", () => {
+    const completed = runView({ status: "completed", revision: 3, result: { text: "the answer", completedAt: 9_000 } })
+    let state = a2aSent()
+    for (let pass = 0; pass < 2; pass += 1) {
+      const held = state.conversations["a2a-sess"]?.projection?.conversation.messages ?? []
+      state = run(state, {
+        type: "a2aReconcile", sessionId: "a2a-sess", session: a2aSessionOfRun(a2aSession("a2a-sess", 6_000), completed),
+        events: a2aReconcileEvents("a2a-sess", completed, held), question: null, revision: completed.revision,
+      })
+    }
+    const conversation = state.conversations["a2a-sess"]?.projection?.conversation
+    expect(conversation?.messages.filter(message => message.text === "the answer")).toHaveLength(1)
+    expect(conversation?.outcome).toBe("complete")
+    expect(state.conversations["a2a-sess"]?.load).toBe("ready")
+    expect(canSend(state, "a2a-sess")).toBe(true)
+  })
+  test("a reconcile after the streamed commit never duplicates the answer", () => {
+    let state = a2aSent()
+    for (const frame of [
+      logged(1, { kind: "status", code: "running" }),
+      logged(2, { kind: "body.commit", outputId: "out1", text: "the answer" }),
+      logged(3, { kind: "terminal", code: "completed", resultOutputId: "out1" }),
+    ]) state = run(state, { type: "a2aEvents", sessionId: "a2a-sess", events: a2aEventsOf("a2a-sess", "task-1", frame), seq: frame.readSeq })
+    const completed = runView({ status: "completed", revision: 3, result: { text: "the answer", completedAt: 9_000 } })
+    const held = state.conversations["a2a-sess"]?.projection?.conversation.messages ?? []
+    state = run(state, {
+      type: "a2aReconcile", sessionId: "a2a-sess", session: a2aSessionOfRun(a2aSession("a2a-sess", 6_000), completed),
+      events: a2aReconcileEvents("a2a-sess", completed, held), question: null, revision: 3,
+    })
+    expect(state.conversations["a2a-sess"]?.projection?.conversation.messages.filter(message => message.text === "the answer")).toHaveLength(1)
+  })
+  test("a later run with the same answer text appends even when the earlier run streamed it", () => {
+    let state = a2aSent()
+    for (const frame of [
+      logged(1, { kind: "status", code: "running" }),
+      logged(2, { kind: "body.commit", outputId: "out1", text: "the answer" }),
+      logged(3, { kind: "terminal", code: "completed", resultOutputId: "out1" }),
+    ]) state = run(state, { type: "a2aEvents", sessionId: "a2a-sess", events: a2aEventsOf("a2a-sess", "task-1", frame), seq: frame.readSeq })
+    // A second turn whose stream never arrived: the peer answered identically.
+    state = run(state,
+      { type: "sendStarted", sessionId: "a2a-sess", submission: "sub-a2a-2", sentText: "again" },
+      { type: "sendOk", sessionId: "a2a-sess", session: a2aSession("a2a-sess", 10_000, { status: "running", outcome: "running" }), acceptedMessage: ev("a2a:task-2:user", "a2a-sess", "user.message", { text: "again", at: 10_000 }) },
+      { type: "a2aRunStarted", sessionId: "a2a-sess", runId: "task-2", revision: 1 })
+    const completed = runView({ taskId: "task-2", status: "completed", revision: 3, result: { text: "the answer", completedAt: 12_000 } })
+    const held = state.conversations["a2a-sess"]?.projection?.conversation.messages ?? []
+    state = run(state, {
+      type: "a2aReconcile", sessionId: "a2a-sess", session: a2aSessionOfRun(state.conversations["a2a-sess"]!.session!, completed),
+      events: a2aReconcileEvents("a2a-sess", completed, held), question: null, revision: 3,
+    })
+    const conversation = state.conversations["a2a-sess"]?.projection?.conversation
+    expect(conversation?.messages.filter(message => message.text === "the answer")).toHaveLength(2)
+    expect(conversation?.outcome).toBe("complete")
+    expect(canSend(state, "a2a-sess")).toBe(true)
+  })
+  test("same-text answers reconciled across two runs both land; repeating one run's reconcile stays once", () => {
+    const reconcile = (state: WorkspaceState, view: RunView): WorkspaceState => {
+      const held = state.conversations["a2a-sess"]?.projection?.conversation.messages ?? []
+      return run(state, {
+        type: "a2aReconcile", sessionId: "a2a-sess", session: a2aSessionOfRun(state.conversations["a2a-sess"]!.session!, view),
+        events: a2aReconcileEvents("a2a-sess", view, held), question: null, revision: view.revision,
+      })
+    }
+    const first = runView({ taskId: "task-1", status: "completed", revision: 3, result: { text: "the answer", completedAt: 9_000 } })
+    let state = a2aSent()
+    state = reconcile(reconcile(state, first), first)
+    expect(state.conversations["a2a-sess"]?.projection?.conversation.messages.filter(message => message.text === "the answer")).toHaveLength(1)
+    state = run(state,
+      { type: "sendStarted", sessionId: "a2a-sess", submission: "sub-a2a-2", sentText: "again" },
+      { type: "sendOk", sessionId: "a2a-sess", session: a2aSession("a2a-sess", 10_000, { status: "running", outcome: "running" }), acceptedMessage: ev("a2a:task-2:user", "a2a-sess", "user.message", { text: "again", at: 10_000 }) },
+      { type: "a2aRunStarted", sessionId: "a2a-sess", runId: "task-2", revision: 1 })
+    const second = runView({ taskId: "task-2", status: "completed", revision: 3, result: { text: "the answer", completedAt: 12_000 } })
+    state = reconcile(reconcile(state, second), second)
+    expect(state.conversations["a2a-sess"]?.projection?.conversation.messages.filter(message => message.text === "the answer")).toHaveLength(2)
+  })
+  test("INPUT_REQUIRED raises the question card and blocks sending until it is answered", () => {
+    let state = a2aSent()
+    state = run(state, {
+      type: "a2aEvents", sessionId: "a2a-sess",
+      events: a2aEventsOf("a2a-sess", "task-1", logged(1, { kind: "status", code: "waiting_for_input" })),
+      seq: 1, question: "Which branch should I deploy?",
+    })
+    expect(state.conversations["a2a-sess"]?.a2a?.question).toBe("Which branch should I deploy?")
+    expect(state.conversations["a2a-sess"]?.projection?.conversation.outcome).toBe("waiting")
+    expect(canSend(state, "a2a-sess")).toBe(false)
+    state = run(state, { type: "a2aEvents", sessionId: "a2a-sess", events: [], question: null })
+    expect(state.conversations["a2a-sess"]?.a2a?.question).toBeUndefined()
+  })
+  test("the adapter maps failed and cancelled terminals honestly", () => {
+    const failed = a2aEventsOf("a2a-sess", "task-1", logged(4, { kind: "terminal", code: "failed", reasonCode: "model exploded" }))
+    expect(failed[0]).toMatchObject({ type: "session.status_idle", stopReason: "error", text: "model exploded" })
+    const cancelled = a2aEventsOf("a2a-sess", "task-1", logged(4, { kind: "terminal", code: "cancelled" }))
+    expect(cancelled[0]).toMatchObject({ type: "session.status_idle", stopReason: "cancelled" })
+    const state = run(a2aSent(), { type: "a2aEvents", sessionId: "a2a-sess", events: failed, seq: 4 })
+    expect(state.conversations["a2a-sess"]?.projection?.conversation.outcome).toBe("failed")
+    expect(canSend(state, "a2a-sess")).toBe(true)
+  })
+  test("a working run reconciles to running and keeps the question from the task snapshot", () => {
+    const asking = runView({ status: "waiting_for_input", question: "Which branch?" })
+    const session = a2aSessionOfRun(a2aSession("a2a-sess", 6_000), asking)
+    expect(session.outcome).toBe("waiting")
+    const state = run(a2aSent(), {
+      type: "a2aReconcile", sessionId: "a2a-sess", session,
+      events: a2aReconcileEvents("a2a-sess", asking, []), question: asking.question, revision: asking.revision,
+    })
+    expect(state.conversations["a2a-sess"]?.a2a?.question).toBe("Which branch?")
+    expect(canSend(state, "a2a-sess")).toBe(false)
+  })
+})
+
+describe("mobile gateway a2a surface", () => {
+  test("a2a bots, paste and remove travel the plugin; the backend is the vendored client over the shim", async () => {
+    const calls: Array<{ method: string; input: Record<string, unknown> }> = []
+    const card = { name: "Peer", version: "1", capabilities: { streaming: true }, supportedInterfaces: [{ protocolBinding: "JSONRPC", url: "https://peer.example/a2a/agents/helper", protocolVersion: "1.0" }] }
+    mock.module("@capacitor/core", () => ({
+      registerPlugin: () => ({
+        a2aBots: (input: Record<string, unknown>) => { calls.push({ method: "a2aBots", input }); return Promise.resolve({ bots: [peer] }) },
+        a2aPaste: (input: Record<string, unknown>) => { calls.push({ method: "a2aPaste", input }); return Promise.resolve({ bot: peer }) },
+        a2aRemove: (input: Record<string, unknown>) => { calls.push({ method: "a2aRemove", input }); return Promise.resolve() },
+        a2aRequest: (input: Record<string, unknown>) => {
+          calls.push({ method: "a2aRequest", input })
+          return Promise.resolve({ status: 200, headers: { "content-type": "application/json" }, bodyBase64: Buffer.from(JSON.stringify(card)).toString("base64") })
+        },
+      }),
+    }))
+    try {
+      const { mobileGateway } = await import("../src/mobile/gateway.ts")
+      const gateway = mobileGateway()
+      expect(await gateway.a2aBots?.()).toEqual([peer])
+      expect(await gateway.a2aPaste?.()).toEqual({ bot: peer })
+      await gateway.a2aRemove?.({ botId: "a2a-peer" })
+      expect(calls.find(entry => entry.method === "a2aRemove")?.input).toEqual({ botId: "a2a-peer" })
+      const backend = await gateway.a2aBackend?.({ botId: "a2a-peer" })
+      expect(backend).toBeDefined()
+      const meta = await backend!.meta()
+      expect(meta.backend).toBe("a2a")
+      const request = calls.find(entry => entry.method === "a2aRequest")?.input
+      expect(request).toMatchObject({ botId: "a2a-peer", path: "/.well-known/agent-card.json", method: "GET" })
+      expect(JSON.stringify(calls)).not.toContain("authorization")
+    } finally {
+      // The mock must not leak into later tests in this process.
+      mock.module("@capacitor/core", () => realCapacitor)
+    }
+  })
+})
+
+// ---------------------------------------------------------------- A2A foreground reconcile (Task 4 spec)
+// The REAL hook runs here on a minimal synchronous React harness (fake hooks
+// installed with mock.module, the real module restored afterwards) against fake
+// document/window surfaces. No browser: the foreground wiring itself is what
+// these tests prove — a visible page or a regained focus reconciles the open
+// a2a run exactly once through the existing refresh path, a hidden page never
+// does, repeat foregrounds never duplicate the answer, QCA is untouched, and
+// unmount removes every listener.
+
+type HarnessSlot =
+  | { kind: "ref"; ref: { current: unknown } }
+  | { kind: "reducer"; state: unknown; dispatch: (action: unknown) => void }
+  | { kind: "callback"; fn: unknown; deps: readonly unknown[] }
+  | { kind: "effect"; fn: () => unknown; deps: readonly unknown[]; cleanup: (() => void) | undefined; pending: boolean }
+
+/** Just enough React to run one hook: stable refs/callbacks, dep-checked effects, synchronous re-render on dispatch. */
+function createHookHarness() {
+  const slots: HarnessSlot[] = []
+  let cursor = 0
+  let rendering = false
+  let dirty = false
+  let unmounted = false
+  let component: () => void = () => {}
+  const sameDeps = (a: readonly unknown[], b: readonly unknown[]): boolean =>
+    a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
+  const render = (): void => {
+    rendering = true
+    try {
+      do {
+        dirty = false
+        cursor = 0
+        component()
+        for (const slot of slots) {
+          if (slot.kind !== "effect" || !slot.pending) continue
+          slot.pending = false
+          slot.cleanup?.()
+          const cleanup = slot.fn()
+          slot.cleanup = typeof cleanup === "function" ? cleanup as () => void : undefined
+        }
+      } while (dirty && !unmounted)
+    } finally {
+      rendering = false
+    }
+  }
+  const schedule = (): void => {
+    if (unmounted) return
+    if (rendering) dirty = true
+    else render()
+  }
+  const react = {
+    useRef: (initial: unknown): { current: unknown } => {
+      const index = cursor++
+      const held = slots[index]
+      if (held?.kind === "ref") return held.ref
+      const slot = { kind: "ref" as const, ref: { current: initial } }
+      slots[index] = slot
+      return slot.ref
+    },
+    useReducer: (reducer: (state: unknown, action: unknown) => unknown, arg: unknown, init: (arg: unknown) => unknown): [unknown, (action: unknown) => void] => {
+      const index = cursor++
+      const held = slots[index]
+      if (held?.kind === "reducer") return [held.state, held.dispatch]
+      const slot = { kind: "reducer" as const, state: init(arg), dispatch: (_action: unknown): void => {} }
+      slot.dispatch = (action: unknown): void => { slot.state = reducer(slot.state, action); schedule() }
+      slots[index] = slot
+      return [slot.state, slot.dispatch]
+    },
+    useCallback: (fn: unknown, deps: readonly unknown[]): unknown => {
+      const index = cursor++
+      const held = slots[index]
+      if (held?.kind === "callback" && sameDeps(held.deps, deps)) return held.fn
+      slots[index] = { kind: "callback", fn, deps }
+      return fn
+    },
+    useEffect: (fn: () => unknown, deps: readonly unknown[]): void => {
+      const index = cursor++
+      const held = slots[index]
+      if (held?.kind === "effect" && sameDeps(held.deps, deps)) return
+      slots[index] = { kind: "effect", fn, deps, cleanup: held?.kind === "effect" ? held.cleanup : undefined, pending: true }
+    },
+  }
+  return {
+    react,
+    mount: (fn: () => void): void => { component = fn; render() },
+    unmount: (): void => {
+      unmounted = true
+      for (const slot of slots) if (slot.kind === "effect") slot.cleanup?.()
+    },
+  }
+}
+
+/** A fake document/window pair that records listeners and fires them by hand. */
+function fakeForegroundSurface() {
+  const make = () => {
+    const listeners = new Map<string, Set<() => void>>()
+    return {
+      addEventListener: (type: string, listener: () => void): void => {
+        let set = listeners.get(type)
+        if (set === undefined) { set = new Set(); listeners.set(type, set) }
+        set.add(listener)
+      },
+      removeEventListener: (type: string, listener: () => void): void => { listeners.get(type)?.delete(listener) },
+      fire: (type: string): void => { for (const listener of [...(listeners.get(type) ?? [])]) listener() },
+      listenerCount: (): number => { let total = 0; for (const set of listeners.values()) total += set.size; return total },
+    }
+  }
+  return { doc: { ...make(), visibilityState: "visible" }, win: make() }
+}
+
+/** One completed task snapshot behind a counting getRun; QCA reads are counted too. */
+function foregroundFixture() {
+  const gets: string[] = []
+  const historyReads: string[] = []
+  const completed = runView({ status: "completed", revision: 3, result: { text: "the answer", completedAt: 9_000 } })
+  const backend = {
+    getRun: async (id: string): Promise<RunView> => { gets.push(id); return completed },
+    agents: async (): Promise<never[]> => [],
+    events: async function* (): AsyncGenerator<LoggedRunEvent> {},
+  } as unknown as AgentBackend
+  const gateway: WorkspaceGateway = {
+    credentialState: async ({ region }) => ({ region, state: "missing" }),
+    connect: async ({ region }) => ({ region, state: "missing" }),
+    disconnect: async ({ region }) => ({ region, state: "missing" }),
+    catalog: async ({ region }) => ({ region: region ?? "global", bots: [bot("qca-alpha", "Alpha")], identities: [], environments: [], fetchedAt: 1_000 }),
+    createBot: async () => { throw new Error("not used in this test") },
+    sessions: async ({ botId }) => botId === "qca-alpha" ? [session("sess_alpha", "qca-alpha", 2_000)] : [],
+    session: async ({ sessionId }) => session(sessionId, "qca-alpha", 2_000),
+    history: async ({ sessionId }) => { historyReads.push(sessionId); return { sessionId, events: [], hasMore: false } },
+    createSession: async () => { throw new Error("not used in this test") },
+    send: async () => { throw new Error("not used in this test") },
+    confirm: async () => { throw new Error("not used in this test") },
+    cancel: async () => { throw new Error("not used in this test") },
+    attach: () => () => {},
+    notificationState: async () => ({ state: "unavailable" }),
+    registerNotifications: async () => ({ state: "unavailable" }),
+    unregisterNotifications: async () => ({ state: "unavailable" }),
+    a2aBots: async () => [peer],
+    a2aBackend: async () => backend,
+  }
+  return { gateway, gets, historyReads }
+}
+
+/** Lets the hook's async gateway chains settle between synchronous steps. */
+const settle = async (): Promise<void> => { for (let turn = 0; turn < 12; turn += 1) await new Promise(resolve => setTimeout(resolve, 0)) }
+
+type ForegroundContext = {
+  api: () => WorkspaceApi
+  gets: string[]
+  historyReads: string[]
+  doc: { visibilityState: string; fire: (type: string) => void; listenerCount: () => number }
+  win: { fire: (type: string) => void; listenerCount: () => number }
+  unmount: () => void
+}
+
+/** Mounts the real hook with an imported peer and one open local conversation holding a started run. */
+async function withForegroundWorkspace(scenario: (context: ForegroundContext) => Promise<void>, extraGateway: Partial<WorkspaceGateway> = {}): Promise<void> {
+  const { doc, win } = fakeForegroundSurface()
+  const globals = globalThis as Record<string, unknown>
+  const saved = { document: globals.document, window: globals.window }
+  globals.document = doc
+  globals.window = win
+  const harness = createHookHarness()
+  mock.module("react", () => ({ ...realReact, ...harness.react }))
+  const fixture = foregroundFixture()
+  const gateway: WorkspaceGateway = { ...fixture.gateway, ...extraGateway }
+  let api: WorkspaceApi | undefined
+  try {
+    harness.mount(() => { api = useQcaWorkspace(gateway) })
+    await settle()
+    api!.dispatch({ type: "selectBot", botId: "a2a-peer" })
+    api!.dispatch({ type: "createSessionStarted", botId: "a2a-peer" })
+    api!.dispatch({ type: "newConversation", session: a2aSession("a2a-sess", 5_000) })
+    await settle()
+    api!.dispatch({ type: "a2aRunStarted", sessionId: "a2a-sess", runId: "task-1", revision: 1 })
+    await scenario({ api: () => api!, gets: fixture.gets, historyReads: fixture.historyReads, doc, win, unmount: harness.unmount })
+  } finally {
+    harness.unmount()
+    mock.module("react", () => realReact)
+    if (saved.document === undefined) delete globals.document
+    else globals.document = saved.document
+    if (saved.window === undefined) delete globals.window
+    else globals.window = saved.window
+  }
+}
+
+describe("a2a foreground reconcile (Task 4 spec)", () => {
+  test("becoming visible reconciles the open run once, even when focus arrives with it", async () => {
+    await withForegroundWorkspace(async ({ api, gets, doc, win }) => {
+      expect(gets).toEqual([])
+      doc.visibilityState = "visible"
+      doc.fire("visibilitychange")
+      win.fire("focus")
+      await settle()
+      expect(gets).toEqual(["task-1"])
+      const entry = api().state.conversations["a2a-sess"]
+      expect(entry?.load).toBe("ready")
+      expect(entry?.projection?.conversation.messages.filter(message => message.text === "the answer")).toHaveLength(1)
+      expect(entry?.session?.outcome).toBe("complete")
+    })
+  })
+  test("focus alone reconciles, and a repeat foreground never duplicates the answer", async () => {
+    await withForegroundWorkspace(async ({ api, gets, win }) => {
+      win.fire("focus")
+      await settle()
+      win.fire("focus")
+      await settle()
+      expect(gets).toEqual(["task-1", "task-1"])
+      expect(api().state.conversations["a2a-sess"]?.projection?.conversation.messages.filter(message => message.text === "the answer")).toHaveLength(1)
+    })
+  })
+  test("a hidden page never reconciles", async () => {
+    await withForegroundWorkspace(async ({ gets, doc, win }) => {
+      doc.visibilityState = "hidden"
+      doc.fire("visibilitychange")
+      win.fire("focus")
+      await settle()
+      expect(gets).toEqual([])
+    })
+  })
+  test("unmount removes the listeners; later foregrounds reconcile nothing", async () => {
+    await withForegroundWorkspace(async ({ gets, doc, win, unmount }) => {
+      unmount()
+      expect(doc.listenerCount()).toBe(0)
+      expect(win.listenerCount()).toBe(0)
+      doc.fire("visibilitychange")
+      win.fire("focus")
+      await settle()
+      expect(gets).toEqual([])
+    })
+  })
+  test("a selected QCA conversation is untouched by foreground events", async () => {
+    await withForegroundWorkspace(async ({ api, gets, historyReads, doc, win }) => {
+      api().dispatch({ type: "selectBot", botId: "qca-alpha" })
+      api().dispatch({ type: "selectSession", sessionId: "sess_alpha" })
+      await settle()
+      const reads = historyReads.length
+      expect(reads).toBeGreaterThan(0)
+      doc.fire("visibilitychange")
+      win.fire("focus")
+      await settle()
+      expect(gets).toEqual([])
+      expect(historyReads.length).toBe(reads)
+    })
+  })
+})
+
+describe("a2a import navigation guard (hook)", () => {
+  test("a paste that resolves after Back adds the bot without selecting it or opening a conversation", async () => {
+    const pasted: A2aBot = { ...peer, id: "a2a-late", name: "Late", host: "late.example" }
+    let resolvePaste!: (result: { bot: A2aBot }) => void
+    const pasteGate = new Promise<{ bot: A2aBot }>(resolve => { resolvePaste = resolve })
+    await withForegroundWorkspace(async ({ api }) => {
+      api().dispatch({ type: "a2aImport", open: true })
+      api().a2aImport?.("paste")
+      await settle()
+      expect(api().state.a2a?.import).toMatchObject({ open: true, busy: true })
+      api().dispatch({ type: "back" }) // closes the sheet and navigates away
+      resolvePaste({ bot: pasted })
+      await settle()
+      expect(api().state.a2a?.bots.map(item => item.id)).toContain("a2a-late")
+      expect(api().state.a2a?.import).toMatchObject({ open: false, busy: false })
+      expect(api().state.selectedBotId).toBe("a2a-peer")
+      expect(api().state.selectedSessionId).toBe("a2a-sess")
+      expect(api().state.sessionsByBot["a2a-late"]).toBeUndefined()
+    }, { a2aPaste: () => pasteGate })
   })
 })

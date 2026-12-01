@@ -117,6 +117,99 @@ function installFixture(): void {
   const boundSkills = new Set<string>()
   const available = { available: true }
   const settingsSection = { state: "reported", items: [], action: available }
+
+  // ---- A2A fixture (Task 4): one imported peer; runs stream on their own channels.
+  const a2aBots: Array<Record<string, unknown>> = [
+    { id: "a2a-peer", kind: "a2a", name: "Peer", host: "peer.example", agentUrl: "https://peer.example/a2a/agents/helper", description: "A remote helper over A2A", streaming: true, state: "ready" },
+  ]
+  const a2aRuns = new Map<string, { run: Record<string, unknown>; frames: Array<Record<string, unknown>>; timers: Set<ReturnType<typeof setTimeout>>; seq: number }>()
+  const a2aSinks = new Map<string, Set<(frame: unknown) => void>>()
+  const a2aEmit = (runId: string, frame: Record<string, unknown>): void => {
+    a2aRuns.get(runId)?.frames.push(frame)
+    const set = a2aSinks.get(runId)
+    if (set) for (const sink of [...set]) sink(frame)
+  }
+  const a2aLater = (runId: string, delay: number, fn: () => void): void => {
+    const state = a2aRuns.get(runId)
+    if (!state) return
+    const handle = setTimeout(() => { state.timers.delete(handle); fn() }, delay)
+    state.timers.add(handle)
+  }
+  const a2aShell = {
+    async bots() { log.push("a2aBots"); return ok(a2aBots.map(bot => ({ ...bot }))) },
+    async paste() {
+      log.push("a2aPaste")
+      const bot = { id: "a2a-pasted", kind: "a2a", name: "Pasted", host: "paste.example", agentUrl: "https://paste.example/a2a/agents/pasted", description: "Imported from the clipboard", streaming: false, state: "ready" }
+      if (!a2aBots.some(held => held.id === bot.id)) a2aBots.push(bot)
+      return ok({ bot: { ...bot } })
+    },
+    async remove(botId: string) {
+      log.push(`a2aRemove:${botId}`)
+      const index = a2aBots.findIndex(bot => bot.id === botId)
+      if (index >= 0) a2aBots.splice(index, 1)
+      return ok(null)
+    },
+    async card(_botId: string) {
+      return ok({
+        meta: { backend: "a2a", product: "Peer", version: "1", api: { a2a: { protocolVersion: "1.0" } }, capabilities: {} },
+        agents: [{ ref: "peer.example/helper", ownerAccountId: "peer.example", agentId: "helper", revision: 1, name: "Peer" }],
+      })
+    },
+    async run(input: { op: string; botId: string; runId?: string; input?: string; conversation?: string }) {
+      if (input.op === "start") {
+        log.push(`a2aStart:${input.botId}`)
+        const runId = nid("task")
+        const text = String(input.input ?? "")
+        const answer = `Peer answer to: ${text}`
+        const run: Record<string, unknown> = { taskId: runId, status: "running", revision: 1, title: text.slice(0, 80), input: text, question: null, result: null, createdAt: Date.now(), conversation: input.conversation ?? null }
+        const state = { run, frames: [] as Array<Record<string, unknown>>, timers: new Set<ReturnType<typeof setTimeout>>(), seq: 0 }
+        a2aRuns.set(runId, state)
+        const frame = (event: Record<string, unknown>): Record<string, unknown> => { state.seq += 1; return { type: "event", event: { readSeq: state.seq, at: Date.now(), event } } }
+        const slow = text.startsWith("Slow")
+        a2aLater(runId, 60, () => a2aEmit(runId, frame({ kind: "status", code: "running" })))
+        a2aLater(runId, slow ? 60000 : 220, () => a2aEmit(runId, frame({ kind: "body.commit", outputId: "out1", text: answer })))
+        a2aLater(runId, slow ? 60001 : 380, () => {
+          run.status = "completed"; run.revision = 2; run.result = { text: answer, completedAt: Date.now() }
+          a2aEmit(runId, frame({ kind: "terminal", code: "completed", resultOutputId: "out1" }))
+          a2aEmit(runId, { type: "end", run: { ...run }, error: null })
+        })
+        return ok({ ...run })
+      }
+      if (input.op === "get") {
+        log.push(`a2aGet:${input.runId}`)
+        const state = a2aRuns.get(String(input.runId))
+        return state ? ok({ ...state.run }) : { ok: false, error: { code: "not_found", message: "That task no longer exists on the peer." } }
+      }
+      return { ok: false, error: { code: "unsupported", message: "Unsupported run operation." } }
+    },
+    async events(input: { botId: string; runId: string; after?: number; detach?: boolean }) {
+      if (input.detach === true) { log.push(`a2aDetach:${input.runId}`); return ok(null) }
+      log.push(`a2aAttach:${input.runId}`)
+      const state = a2aRuns.get(input.runId)
+      if (state) {
+        const after = input.after ?? 0
+        for (const frame of state.frames) {
+          const event = frame.event as { readSeq?: number } | undefined
+          if (frame.type === "event" && (event?.readSeq ?? 0) <= after) continue
+          const set = a2aSinks.get(input.runId)
+          if (set) for (const sink of [...set]) sink(frame)
+        }
+      }
+      return ok(null)
+    },
+    async cancel(_botId: string, runId: string) {
+      log.push(`a2aCancel:${runId}`)
+      const state = a2aRuns.get(runId)
+      if (!state) return { ok: false, error: { code: "not_found", message: "That task no longer exists on the peer." } }
+      for (const handle of [...state.timers]) clearTimeout(handle)
+      state.timers.clear()
+      state.run.status = "cancelled"; state.run.revision = Number(state.run.revision) + 1
+      state.seq += 1
+      a2aEmit(runId, { type: "event", event: { readSeq: state.seq, at: Date.now(), event: { kind: "terminal", code: "cancelled" } } })
+      a2aEmit(runId, { type: "end", run: { ...state.run }, error: null })
+      return ok({ ...state.run })
+    },
+  }
   const shell = {
     async agentSettings() {
       return ok({
@@ -280,6 +373,13 @@ function installFixture(): void {
   let fullscreenListener: ((value: boolean) => void) | undefined
   w.flybots = {
     qcaShell: shell,
+    a2aShell,
+    onA2aRun(runId: string, listener: (frame: unknown) => void) {
+      let set = a2aSinks.get(runId)
+      if (!set) { set = new Set(); a2aSinks.set(runId, set) }
+      set.add(listener)
+      return () => { set.delete(listener) }
+    },
     async marketplaceSearch(input: { target: { qcaBotId: string }; query: string }) {
       const id = input.target.qcaBotId
       log.push(`marketplace:search:${id}:${input.query}`)
@@ -375,7 +475,7 @@ try {
   // ---- desktop: home, selection, search, drafts -----------------------------
   await page.getByRole("heading", { name: "Bots", exact: true }).waitFor()
   await page.locator(".bot-row").first().waitFor()
-  check("desktop: three bot rows, recency order", await page.locator(".bot-row").count() === 3
+  check("desktop: four bot rows (QCA + A2A), recency order", await page.locator(".bot-row").count() === 4
     && (await page.locator(".bot-row .bot-name").first().textContent()) === "Atlas")
   check("desktop: three columns", await page.locator('.qca[data-layout="desktop"]').count() === 1
     && await page.locator(".botlist").isVisible() && await page.locator(".inspector").isVisible())
@@ -426,7 +526,7 @@ try {
   check("desktop: search filters to Nova", await page.locator(".bot-row").count() === 1
     && (await page.locator(".bot-row .bot-name").textContent()) === "Nova")
   await page.getByLabel("Search bots").fill("")
-  check("desktop: clearing search restores rows", await page.locator(".bot-row").count() === 3)
+  check("desktop: clearing search restores rows", await page.locator(".bot-row").count() === 4)
 
   const composer = page.getByLabel("Message", { exact: true })
   await composer.fill("Keep this draft")
@@ -491,6 +591,76 @@ try {
   await noOverflow(page, "desktop blocked")
   await page.screenshot({ path: join(shots, "desktop-blocked.png") })
 
+  // ---- desktop: an imported A2A peer in the same Bots list --------------------
+  const smokeLog = () => page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog)
+  check("a2a: the peer row carries the A2A kind badge", (await page.locator(".bot-row", { hasText: "Peer" }).locator(".bot-kind").textContent()) === "A2A")
+  check("a2a: the import entry is visible", await page.getByLabel("Import agent", { exact: true }).isVisible())
+  await page.locator(".bot-row", { hasText: "Peer" }).click()
+  await page.getByText("No conversations yet. Start one and say hello.").waitFor()
+  await page.locator(".qca-placeholder").getByRole("button", { name: "New conversation" }).click()
+  await page.getByText("This is the very beginning", { exact: false }).waitFor()
+  await composer.fill("Hello over A2A")
+  await page.getByLabel("Send", { exact: true }).click()
+  await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).waitFor({ timeout: 5000 })
+  await page.locator(".chat-head-status").filter({ hasText: "Ready" }).waitFor({ timeout: 5000 })
+  check("a2a: the streamed committed answer completes the turn", (await page.locator(".chat-head-status").textContent())?.includes("Ready") === true)
+  check("a2a: no approval card is offered", await page.locator(".approval").count() === 0)
+  check("a2a: the send went through the vendored backend", (await smokeLog()).some(line => line.startsWith("a2aStart:a2a-peer")))
+  await page.screenshot({ path: join(shots, "desktop-a2a.png") })
+
+  // Reopen: leave the conversation and come back; the task snapshot reconciles once.
+  await page.locator(".bot-row", { hasText: "Atlas" }).click()
+  await page.getByText("Summarize the launch plan").waitFor()
+  await page.locator(".bot-row", { hasText: "Peer" }).click()
+  await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).waitFor({ timeout: 5000 })
+  check("a2a: reopen reconciles without duplicating the answer", await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).count() === 1)
+  check("a2a: reopen read the task snapshot", (await smokeLog()).some(line => line.startsWith("a2aGet:")))
+
+  // Foreground: becoming visible / regaining focus reconciles the open a2a run
+  // without a manual Refresh — one snapshot read even when both events arrive.
+  const getsBeforeForeground = (await smokeLog()).filter(line => line.startsWith("a2aGet:")).length
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event("visibilitychange"))
+    window.dispatchEvent(new Event("focus"))
+  })
+  await page.waitForFunction(count => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.filter(line => line.startsWith("a2aGet:")).length > count, getsBeforeForeground)
+  await page.waitForTimeout(200)
+  const getsAfterForeground = (await smokeLog()).filter(line => line.startsWith("a2aGet:")).length
+  check("a2a: foreground reconciles the open run exactly once", getsAfterForeground === getsBeforeForeground + 1, `gets=${getsAfterForeground}`)
+  check("a2a: foreground reconcile never duplicates the answer", await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).count() === 1)
+
+  // Cancel a running task through the backend.
+  await composer.fill("Slow task")
+  await page.getByLabel("Send", { exact: true }).click()
+  await page.getByRole("button", { name: "Cancel", exact: true }).waitFor({ timeout: 5000 })
+  await page.getByRole("button", { name: "Cancel", exact: true }).click()
+  await page.locator(".chat-head-status").filter({ hasText: "Cancelled" }).waitFor({ timeout: 5000 })
+  check("a2a: Cancel ends the running task", (await page.locator(".chat-head-status").textContent())?.includes("Cancelled") === true)
+  check("a2a: cancel went through the backend", (await smokeLog()).some(line => line.startsWith("a2aCancel:")))
+  await noOverflow(page, "desktop a2a")
+
+  // Import sheet: desktop Scan explains the phone-camera path; Paste imports a row.
+  await page.getByLabel("Import agent", { exact: true }).click()
+  const importDialog = page.getByRole("dialog", { name: "Import agent" })
+  await importDialog.waitFor()
+  check("a2a: the import sheet offers Scan and Paste", await importDialog.getByRole("button", { name: "Scan QR" }).isVisible()
+    && await importDialog.getByRole("button", { name: "Paste connection" }).isVisible())
+  await importDialog.getByRole("button", { name: "Scan QR" }).click()
+  await importDialog.locator('[role="alert"]', { hasText: "phone camera" }).waitFor()
+  check("a2a: desktop Scan explains the phone-camera path", true)
+  await importDialog.getByRole("button", { name: "Paste connection" }).click()
+  await importDialog.waitFor({ state: "detached", timeout: 5000 })
+  await page.locator(".bot-row", { hasText: "Pasted" }).waitFor()
+  check("a2a: Paste imports a working row", await page.locator(".bot-row", { hasText: "Pasted" }).count() === 1)
+  await noOverflow(page, "desktop a2a imported")
+
+  // Removing the imported peer clears its row and conversations.
+  await page.locator(".bot-row", { hasText: "Pasted" }).click()
+  await page.getByRole("button", { name: "Remove agent" }).click()
+  await page.locator(".bot-row", { hasText: "Pasted" }).waitFor({ state: "detached" })
+  check("a2a: removing the peer clears its row", await page.locator(".bot-row", { hasText: "Pasted" }).count() === 0)
+  check("a2a: removal went through the adapter", (await smokeLog()).includes("a2aRemove:a2a-pasted"))
+
   // ---- desktop: account panel focus trap + region race -----------------------
   await page.locator(".account-chip").click()
   await page.getByRole("dialog", { name: "QCA account" }).waitFor()
@@ -514,7 +684,7 @@ try {
   await page.getByRole("dialog", { name: "QCA account" }).waitFor({ state: "detached" })
   check("account: closing restores focus to the account chip", await page.evaluate(() => document.activeElement?.classList.contains("account-chip") === true))
   await page.waitForTimeout(1200)
-  check("region: a late China catalog never replaces Global", await page.locator(".bot-row").count() === 3
+  check("region: a late China catalog never replaces Global", await page.locator(".bot-row").count() === 4
     && await page.locator(".bot-row", { hasText: "Yuan" }).count() === 0)
   await page.locator(".bot-row", { hasText: "Atlas" }).click()
   await page.getByText("Summarize the launch plan").waitFor()
@@ -535,6 +705,13 @@ try {
   await noOverflow(page, "tablet")
   await page.screenshot({ path: join(shots, "tablet.png") })
 
+  // The a2a conversation fits the tablet layout too.
+  await page.locator(".bot-row", { hasText: "Peer" }).click()
+  await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).waitFor({ timeout: 5000 })
+  await noOverflow(page, "tablet a2a")
+  await page.locator(".bot-row", { hasText: "Atlas" }).click()
+  await page.getByText("Summarize the launch plan").waitFor()
+
   // ---- phone: one level at a time --------------------------------------------
   await page.setViewportSize({ width: 430, height: 932 })
   await page.locator('.qca[data-layout="phone"]').waitFor()
@@ -552,8 +729,8 @@ try {
   check("phone: session-less bot shows a real empty state", true)
   await page.locator(".qca-placeholder").getByRole("button", { name: "New conversation" }).click()
   const conversationDialog = page.getByRole("dialog", { name: "New conversation" })
-  await conversationDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
-  await conversationDialog.getByLabel("Reasoning effort", { exact: true }).selectOption("high")
+  await conversationDialog.getByLabel(/^Model/).selectOption("ultimate")
+  await conversationDialog.getByLabel(/^Reasoning effort/).selectOption("high")
   await conversationDialog.getByRole("button", { name: "Start conversation" }).click()
   check("phone: the chosen model and reasoning effort apply to the new session", await page.evaluate(() =>
     (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.includes("sessionModel:qca-nova:ultimate:high")))
@@ -574,7 +751,7 @@ try {
   await page.getByLabel("New bot", { exact: true }).click()
   await page.getByRole("dialog", { name: "New bot" }).waitFor()
   check("phone: New bot dialog offers name, purpose and defaults", await page.getByLabel("Name", { exact: true }).isVisible()
-    && await page.getByLabel("Runs as").isVisible() && await page.getByLabel("Environment").isVisible())
+    && await page.getByLabel("Runs as").isVisible() && await page.getByLabel(/^Environment/).isVisible())
   check("phone: New bot dialog takes initial focus", await focusInDialog(page))
   await noOverflow(page, "phone dialog")
   await page.screenshot({ path: join(shots, "phone-dialog.png") })
@@ -591,12 +768,12 @@ try {
   await page.getByLabel("Cursor Origin CLI (includes Git)").check()
   check("phone: Origin preinstall includes Git", await page.getByRole("checkbox", { name: "Git", exact: true }).isChecked())
   await page.getByRole("button", { name: "Create environment", exact: true }).click()
-  const environmentSelect = page.getByLabel("Environment", { exact: true })
+  const environmentSelect = page.getByRole("dialog", { name: "New bot" }).getByLabel(/^Environment/)
   await environmentSelect.locator("option", { hasText: "Development" }).waitFor({ state: "attached" })
   check("phone: the new environment is selected", await environmentSelect.locator("option:checked").textContent() === "Development")
   const newBotDialog = page.getByRole("dialog", { name: "New bot" })
-  await newBotDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
-  await newBotDialog.getByLabel("Reasoning effort").selectOption("high")
+  await newBotDialog.getByLabel(/^Model/).selectOption("ultimate")
+  await newBotDialog.getByLabel(/^Reasoning effort/).selectOption("high")
   await newBotDialog.getByRole("button", { name: "Create bot" }).click()
   await page.getByRole("dialog", { name: "New bot" }).waitFor({ state: "detached", timeout: 8000 })
   await page.locator(".timeline-empty").waitFor({ timeout: 8000 })
@@ -623,8 +800,8 @@ try {
   await page.getByText("Summarize the launch plan").waitFor()
   await armCreate()
   await newConversation.click()
-  await conversationDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
-  await conversationDialog.getByLabel("Reasoning effort", { exact: true }).selectOption("high")
+  await conversationDialog.getByLabel(/^Model/).selectOption("ultimate")
+  await conversationDialog.getByLabel(/^Reasoning effort/).selectOption("high")
   await conversationDialog.getByRole("button", { name: "Start conversation" }).click()
   await scout.click()
   await page.locator(".timeline-empty").waitFor()
@@ -640,8 +817,8 @@ try {
   const refusal = "Atlas conversation creation timed out."
   await armCreate()
   await newConversation.click()
-  await conversationDialog.getByLabel("Model", { exact: true }).selectOption("ultimate")
-  await conversationDialog.getByLabel("Reasoning effort", { exact: true }).selectOption("high")
+  await conversationDialog.getByLabel(/^Model/).selectOption("ultimate")
+  await conversationDialog.getByLabel(/^Reasoning effort/).selectOption("high")
   await conversationDialog.getByRole("button", { name: "Start conversation" }).click()
   await scout.click()
   await finishCreate(refusal)
@@ -652,8 +829,8 @@ try {
   check("create: a late refusal does not show in Scout", await page.getByText(refusal, { exact: true }).count() === 0)
   await atlas.click()
   await page.locator(".chat-head-actions").getByRole("button", { name: "Retry new conversation" }).click()
-  check("create: retry retains the failed model and effort", await conversationDialog.getByLabel("Model", { exact: true }).inputValue() === "ultimate"
-    && await conversationDialog.getByLabel("Reasoning effort", { exact: true }).inputValue() === "high")
+  check("create: retry retains the failed model and effort", await conversationDialog.getByLabel(/^Model/).inputValue() === "ultimate"
+    && await conversationDialog.getByLabel(/^Reasoning effort/).inputValue() === "high")
   await conversationDialog.getByRole("button", { name: "Retry", exact: true }).click()
   const submissions = await page.evaluate(() => (window as unknown as { __qcaSmokeCreate: { submissions: string[] } }).__qcaSmokeCreate.submissions.slice(-2))
   check("create: retry in the originating bot reuses the submission key", submissions.length === 2 && submissions[0] === submissions[1])
@@ -676,6 +853,16 @@ try {
   await atlas.click()
   check("private collaboration: setup guidance belongs to the originating Bot", await page.getByText("Connect Nova under Local agents", { exact: false }).count() === 0)
 
+  // ---- phone (500): the a2a conversation still fits ---------------------------
+  await page.setViewportSize({ width: 500, height: 900 })
+  await page.locator('.qca[data-layout="phone"]').waitFor()
+  await page.getByLabel("Back to Bots").click()
+  await page.locator(".bot-row", { hasText: "Peer" }).click()
+  await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).waitFor({ timeout: 5000 })
+  check("phone 500: the a2a answer reads exactly once", await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).count() === 1)
+  await noOverflow(page, "phone a2a")
+  await page.screenshot({ path: join(shots, "phone-a2a.png") })
+
   // ---- first frame: a fresh phone page never paints desktop -------------------
   const phonePage = await browser.newPage({ viewport: { width: 390, height: 844 } })
   const phoneErrors: string[] = []
@@ -694,11 +881,25 @@ try {
   check("first frame: no console errors", phoneErrors.length === 0, phoneErrors.join(" | "))
   await phonePage.close()
 
+  // End on a QCA conversation so the live-stream invariant below reads one open
+  // QCA stream (the a2a section above left the a2a peer selected).
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.locator('.qca[data-layout="desktop"]').waitFor()
+  await page.locator(".bot-row", { hasText: "Atlas" }).click()
+  await page.locator(".chat-head-name").filter({ hasText: "Atlas" }).waitFor()
+  await page.waitForFunction(() => {
+    const log = (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog
+    return log.filter(entry => entry.startsWith("attach:")).length - log.filter(entry => entry.startsWith("detach:")).length === 1
+  })
+
   // ---- stream hygiene + console ----------------------------------------------
   const log = await page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog)
   const attaches = log.filter(entry => entry.startsWith("attach:")).length
   const detaches = log.filter(entry => entry.startsWith("detach:")).length
   check("gateway: exactly one live stream after all the switching", attaches - detaches === 1, `attach=${attaches} detach=${detaches}`)
+  const a2aAttaches = log.filter(entry => entry.startsWith("a2aAttach:")).length
+  const a2aDetaches = log.filter(entry => entry.startsWith("a2aDetach:")).length
+  check("a2a: no live run stream left after all the switching", a2aAttaches > 0 && a2aAttaches === a2aDetaches, `attach=${a2aAttaches} detach=${a2aDetaches}`)
   check("gateway: history paged before attaching", log.findIndex(entry => entry.startsWith("history:")) < log.findIndex(entry => entry.startsWith("attach:")))
   check("no console errors or page errors", consoleErrors.length === 0, consoleErrors.join(" | "))
 } finally {

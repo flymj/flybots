@@ -1,0 +1,20 @@
+// The shared A2A gateway contract. Electron implements it in the main process
+// over the existing A2A bot service; Capacitor implements it through the native
+// Swift bridge. Like QcaGateway, every method accepts typed resource references
+// only: no method accepts a key, a pin, an arbitrary origin or a header bag.
+// `a2aBackend` returns the vendored A2A client over an adapter-owned fetch, so
+// the protocol implementation is never forked per platform.
+import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { A2aBot, A2aImportResult } from "./a2a-model.ts"
+
+export interface A2aGateway {
+  a2aBots(): Promise<A2aBot[]>
+  /** Opens the native QR scanner; the connection string is parsed and stored by the trusted adapter. */
+  a2aScan(): Promise<A2aImportResult>
+  /** Imports the desktop connection string from the clipboard/pasteboard; the key never reaches the page. */
+  a2aPaste(): Promise<A2aImportResult>
+  /** Deletes the bot and its stored credential. */
+  a2aRemove(input: { botId: string }): Promise<void>
+  /** The vendored A2A backend for one bot, over the adapter's authenticated transport. */
+  a2aBackend(input: { botId: string }): Promise<AgentBackend>
+}

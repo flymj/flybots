@@ -8,6 +8,7 @@ import { managedQcaBackend } from "./qca-collaboration.ts"
 // Assembles the Electron-free part of the main process: sidecar manager, key holder, backend registry, run streams and
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
 import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts"
+import { A2aShellService } from "./a2a-shell.ts"
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
 import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
@@ -116,6 +117,9 @@ export interface Core {
   /** The desktop QCA gateway: Forward sessions, streams and the credential health behind the typed IPC. */
   qcaShell: QcaShellService
 
+  /** The desktop A2A gateway: the imported peers, their runs and streams behind the typed IPC (keys stay in the keyring). */
+  a2aShell: A2aShellService
+
   handlers: Handlers
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
@@ -181,6 +185,7 @@ export function createCore(options: CoreOptions): Core {
   })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   const clipboard = options.clipboard ?? { readText: async () => "" }
+  const a2aShell = new A2aShellService({ registry, bots, clipboard })
   // The secure-input window and what follows an added model. `models` is created after `secure` and read by it only when a request is applied.
   // eslint-disable-next-line prefer-const
   let models: ModelSetup
@@ -288,7 +293,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -335,7 +340,7 @@ export function createCore(options: CoreOptions): Core {
 
   return {
 
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, presence, attachments, qcaShell,
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, presence, attachments, qcaShell, a2aShell,
 
     handlers: createHandlers(deps),
     status,
@@ -345,7 +350,7 @@ export function createCore(options: CoreOptions): Core {
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
     async start() { servers.startAll(); qcaPeers.sync(); presence.start(); await sidecar.start() },
-    async stop() { qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }

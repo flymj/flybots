@@ -84,6 +84,18 @@ model, the IPC surface or how credentials are held.
   a native SwiftUI sheet, stored in the Keychain and attached by URLSession
   natively; it never reaches JavaScript. The native client mirrors the desktop
   origin/path/redirect/stream rules and folds history into session summaries.
+- A2A agents (desktop `src/main/a2a-shell.ts` over `src/main/a2a-bots.ts`,
+  mobile `ios/App/App/A2aTransport.swift`): the key and certificate pin live
+  only in the OS keyring / device Keychain and main-process memory; neither
+  crosses IPC or the Capacitor bridge. The vendored `createA2aBackend`
+  (`vendor/voxloom-agent-client/src/a2a.ts`) is the single A2A protocol
+  implementation on both platforms. The pin is strict: exactly 64 hex
+  characters, matched against the presented leaf certificate's sha256 (the
+  native side also accepts the SPKI sha256 of that same leaf); a mismatch
+  refuses the connection before any HTTP request and never falls back to
+  unpinned TLS. QR and paste import parse exactly the `flybots.a2a.v1`
+  connection shape desktop `readConnection` accepts
+  (`src/main/a2a-connection.ts`).
 - The relay (`relay/`) verifies Forward webhooks by raw-body HMAC
   (`webhookId.timestamp.rawBody`, base64 secret), stores signing secrets
   encrypted, and sends content-free APNs alerts (neutral text, opaque session

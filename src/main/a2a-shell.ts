@@ -1,0 +1,291 @@
+// The desktop A2A gateway (mobile-A2A plan, Task 3): the shared workspace's `A2aGateway` implemented over the
+// existing BotsService/A2aBot, plus the run streams behind the a2aShell IPC channels.
+//
+// Credential boundary: nothing here reads or returns a key or a pin. `A2aBot.backend()` already builds the vendored
+// `createA2aBackend` with the keyring key and the origin-guarded, certificate-pinned fetch; this service only names
+// bots and runs. Import (`a2aPaste`) reads the clipboard in the main process, parses it with `readConnection` and
+// hands it to `BotsService.add` — the page gets the bot view only.
+//
+// Streams follow the run-channel pattern of runs.ts: one channel per run (`flybots:a2aRun:<runId>`), the vendored
+// logged events forwarded as they are, one end frame (the final RunView, or the error). A stream nobody watches
+// stops; a window that navigates or closes detaches everywhere.
+import { AgentApiError, type AgentBackend, type ConversationHistory, type LoggedRunEvent, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
+import type { A2aBot as A2aBotView, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import { a2aRunChannel, type A2aCardView, type A2aRunStreamMessage, type A2aShellRunInput } from "../shared/ipc.ts"
+import type { RunStreamMessage } from "../shared/model.ts"
+import { A2aBot, type BotsService } from "./a2a-bots.ts"
+import { readConnection } from "./a2a-connection.ts"
+import type { BackendRegistry } from "./backends.ts"
+import type { ClipboardLike } from "./desktop.ts"
+import { toIpcError } from "./project.ts"
+
+/**
+ * What an A2A run stream writes to. The renderer's sink (the runs' RunSink) carries every frame family on its own
+ * channel, so a RunSink satisfies this and A2A frames travel on the run's own channel, never a local-run channel.
+ */
+export interface A2aFrameSink {
+  send(channel: string, message: A2aRunStreamMessage | RunStreamMessage): boolean
+}
+
+export interface A2aShellOptions {
+  /** After `start`, how long the stream waits for the first subscriber. */
+  attachGraceMs?: number
+  /** After a cancel, how long the stream may stay open before it is aborted. */
+  cancelGraceMs?: number
+  /** Events kept per live run for late subscribers. */
+  maxRetainedEvents?: number
+}
+
+export interface A2aShellDeps {
+  registry: BackendRegistry
+  bots: BotsService
+  clipboard: ClipboardLike
+  options?: A2aShellOptions
+}
+
+/**
+ * A problem that says the connection itself is wrong (key, pin, address): the bot needs re-import, not a retry.
+ * Tradeoff: `A2aBot.describe()` exposes only the redacted problem text, not the error code, so we cannot branch on
+ * `code`. We therefore match the card-endpoint 404 phrasing ("endpoint was not found") specifically, rather than any
+ * "not found": a transient task/run `not_found` must leave the bot reachable, not mark the whole connection invalid.
+ */
+const INVALID_PROBLEM = /refused|needs a key|not granted|endpoint was not found|certificate|did not answer as an A2A|secure storage|could not be read/iu
+
+class LiveRun {
+  readonly sinks = new Set<A2aFrameSink>()
+  readonly abort = new AbortController()
+  /** Null once the log outgrew its bound. */
+  log: LoggedRunEvent[] | null = []
+  ended: A2aRunStreamMessage | null = null
+  graceTimer: ReturnType<typeof setTimeout> | null = null
+  cancelTimer: ReturnType<typeof setTimeout> | null = null
+  constructor(readonly botId: string, readonly runId: string, readonly after: number | undefined) {}
+}
+
+export class A2aShellService implements A2aGateway {
+  readonly #deps: A2aShellDeps
+  readonly #attachGraceMs: number
+  readonly #cancelGraceMs: number
+  readonly #maxRetained: number
+  readonly #shared = new Map<string, LiveRun>()
+  readonly #all = new Set<LiveRun>()
+
+  constructor(deps: A2aShellDeps) {
+    this.#deps = deps
+    this.#attachGraceMs = deps.options?.attachGraceMs ?? 15_000
+    this.#cancelGraceMs = deps.options?.cancelGraceMs ?? 10_000
+    this.#maxRetained = deps.options?.maxRetainedEvents ?? 20_000
+  }
+
+  /** Number of streams currently open (tests, and a guard against leaks). */
+  get open(): number { return this.#all.size }
+
+  // ------------------------------------------------------------ A2aGateway
+
+  /** The imported peers as the shared Bots list shows them: host, address and state, never a key or a pin. */
+  async a2aBots(): Promise<A2aBotView[]> {
+    const peers = this.#deps.registry.list().filter((bot): bot is A2aBot => bot instanceof A2aBot)
+    return await Promise.all(peers.map(async (bot) => {
+      const view = await bot.describe()
+      const state = view.capabilities !== null ? "ready" as const : view.problem !== undefined && INVALID_PROBLEM.test(view.problem) ? "invalid" as const : "unreachable" as const
+      return {
+        id: bot.id, kind: "a2a" as const, name: bot.name, host: bot.host, agentUrl: bot.agentUrl,
+        description: "", streaming: view.capabilities?.streaming === true, state,
+        ...(view.problem === undefined ? {} : { problem: view.problem }),
+      }
+    }))
+  }
+
+  /** Desktop has no camera flow: the owner's Share card is copied and pasted (or shown as a QR for the phone). */
+  async a2aScan(): Promise<A2aImportResult> {
+    throw new AgentApiError("unsupported", "Scanning a QR needs the phone camera. On this computer, copy the connection from the owner's Share card and use Paste.", 0)
+  }
+
+  /** The clipboard is read and parsed here; the key goes to the keyring, never back to the page. */
+  async a2aPaste(): Promise<A2aImportResult> {
+    const connection = readConnection(await this.#deps.clipboard.readText())
+    const checked = await this.#deps.bots.test(connection)
+    if (!checked.ok) throw new AgentApiError(checked.code, checked.message, 0)
+    if (!checked.keyVerified) throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)
+    const view = this.#deps.bots.add(connection)
+    return { bot: { id: view.id, kind: "a2a", name: view.name, host: new URL(connection.agentUrl).host, agentUrl: connection.agentUrl, description: checked.description, streaming: checked.streaming, state: "ready" } }
+  }
+
+  async a2aRemove({ botId }: { botId: string }): Promise<void> {
+    this.#deps.bots.remove(botId)
+    this.stopBot(botId)
+  }
+
+  /** The real vendored backend, for main-process callers. The page gets the IPC proxy instead. */
+  async a2aBackend({ botId }: { botId: string }): Promise<AgentBackend> {
+    this.#peer(botId)
+    return await this.#deps.registry.call(botId, async (backend) => backend)
+  }
+
+  // ------------------------------------------------------------ IPC operations
+
+  async card(botId: string): Promise<A2aCardView> {
+    this.#peer(botId)
+    return await this.#deps.registry.call(botId, async (backend) => ({ meta: await backend.meta(), agents: await backend.agents() }))
+  }
+
+  async run(input: A2aShellRunInput): Promise<RunView | ConversationHistory> {
+    this.#peer(input.botId)
+    if (input.op === "start") {
+      const run = await this.#deps.registry.call(input.botId, (backend) => backend.startRun({
+        agent: input.agent, input: input.input, idempotencyKey: crypto.randomUUID(),
+        ...(input.conversation === undefined ? {} : { conversation: input.conversation }),
+        ...(input.context === undefined ? {} : { context: input.context }),
+      }))
+      const stream = this.#open(input.botId, run.taskId, undefined, true)
+      stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream, "No subscriber attached in time.") }, this.#attachGraceMs)
+      return run
+    }
+    if (input.op === "get") return await this.#deps.registry.call(input.botId, (backend) => backend.getRun(input.runId))
+    if (input.op === "reply") return await this.#deps.registry.call(input.botId, (backend) => backend.reply(input.runId, { expectedRevision: input.expectedRevision, message: input.message }))
+    return await this.#deps.registry.call(input.botId, (backend) => backend.conversationRuns(input.conversationId, { limit: input.limit ?? 100 }))
+  }
+
+  /** Subscribes this window to a run's frames (or detaches it). Live streams replay what the late subscriber missed. */
+  attachEvents(input: { botId: string; runId: string; after?: number; detach?: true }, sink: A2aFrameSink): void {
+    this.#peer(input.botId)
+    const existing = this.#shared.get(input.runId)
+    if (input.detach === true) {
+      // Detach every stream of this run for the window: the shared one and any private overflow replay.
+      for (const stream of [...this.#all]) {
+        if (stream.runId !== input.runId) continue
+        if (stream.sinks.delete(sink) && stream.sinks.size === 0 && stream.graceTimer === null) this.#close(stream, "The subscriber detached.")
+      }
+      return
+    }
+    if (existing !== undefined && existing.botId !== input.botId) throw new AgentApiError("invalid_request", "This run belongs to another bot.", 0)
+    if (existing !== undefined && existing.log !== null && existing.ended === null) { this.#join(existing, sink, input.after); return }
+    if (existing !== undefined && existing.ended !== null && existing.log !== null) { this.#replay(existing, sink, input.after); return }
+    // No live stream, or one that outgrew its log: this subscriber gets its own, replayed by the backend.
+    const stream = this.#open(input.botId, input.runId, input.after, existing === undefined)
+    this.#join(stream, sink, input.after)
+  }
+
+  async cancelRun(botId: string, runId: string): Promise<RunView> {
+    this.#peer(botId)
+    const run = await this.#deps.registry.call(botId, (backend) => backend.cancel(runId))
+    for (const stream of this.#all) {
+      if (stream.runId !== runId || stream.cancelTimer !== null) continue
+      stream.cancelTimer = setTimeout(() => this.#close(stream, "The run was cancelled and its stream closed."), this.#cancelGraceMs)
+    }
+    return run
+  }
+
+  /** The renderer behind `sink` is gone (navigation, close): drop it everywhere, stop streams nobody watches. */
+  detach(sink: A2aFrameSink): void {
+    for (const stream of [...this.#all]) {
+      if (stream.sinks.delete(sink) && stream.sinks.size === 0 && stream.graceTimer === null) this.#close(stream)
+    }
+  }
+
+  /** A bot was removed: stop its streams. */
+  stopBot(botId: string): void { for (const stream of [...this.#all]) if (stream.botId === botId) this.#close(stream, "The bot was removed.") }
+
+  /** App quit: abort everything. */
+  dispose(): void { for (const stream of [...this.#all]) this.#close(stream, "The app is closing.") }
+
+  // ------------------------------------------------------------ internals
+
+  #peer(botId: string): A2aBot {
+    const bot = this.#deps.registry.get(botId)
+    if (!(bot instanceof A2aBot)) throw new AgentApiError("invalid_request", "Only an imported A2A bot can be used here.", 0)
+    return bot
+  }
+
+  #open(botId: string, runId: string, after: number | undefined, shared: boolean): LiveRun {
+    const stream = new LiveRun(botId, runId, after)
+    this.#all.add(stream)
+    if (shared) this.#shared.set(runId, stream)
+    void this.#pump(stream)
+    return stream
+  }
+
+  #join(stream: LiveRun, sink: A2aFrameSink, after: number | undefined): void {
+    if (stream.graceTimer !== null) { clearTimeout(stream.graceTimer); stream.graceTimer = null }
+    // A replay and the registration happen in the same tick, so no event can fall between them.
+    if (!this.#replay(stream, sink, after)) return
+    if (stream.ended === null) stream.sinks.add(sink)
+  }
+
+  /** Sends what the stream has logged so far (and its end, if over). False when the sink is gone. */
+  #replay(stream: LiveRun, sink: A2aFrameSink, after: number | undefined): boolean {
+    const channel = a2aRunChannel(stream.runId)
+    for (const event of stream.log ?? []) {
+      if (after !== undefined && event.readSeq <= after) continue
+      if (!sink.send(channel, { type: "event", event })) { stream.sinks.delete(sink); this.#closeIfUnwatched(stream); return false }
+    }
+    if (stream.ended !== null && !sink.send(channel, stream.ended)) return false
+    return true
+  }
+
+  #closeIfUnwatched(stream: LiveRun): void {
+    if (stream.sinks.size === 0 && stream.graceTimer === null && stream.ended === null) this.#close(stream)
+  }
+
+  #broadcast(stream: LiveRun, message: A2aRunStreamMessage): void {
+    const channel = a2aRunChannel(stream.runId)
+    for (const sink of [...stream.sinks]) if (!sink.send(channel, message)) stream.sinks.delete(sink)
+    if (stream.sinks.size === 0 && stream.graceTimer === null && message.type === "event") this.#close(stream)
+  }
+
+  async #pump(stream: LiveRun): Promise<void> {
+    let end: A2aRunStreamMessage
+    try {
+      for await (const logged of this.#deps.registry.events(stream.botId, stream.runId, { ...(stream.after === undefined ? {} : { after: stream.after }), signal: stream.abort.signal })) {
+        if (stream.log !== null) {
+          if (stream.log.length >= this.#maxRetained) stream.log = null
+          else stream.log.push(logged)
+        }
+        this.#broadcast(stream, { type: "event", event: logged })
+        if (stream.abort.signal.aborted) return
+      }
+      const final = await this.#deps.registry.call(stream.botId, (backend) => backend.getRun(stream.runId)).catch(() => null)
+      end = { type: "end", run: final, error: null }
+    } catch (error) {
+      if (stream.abort.signal.aborted) return // stopped on purpose: nobody is waiting for an end message
+      end = { type: "end", run: null, error: toIpcError(error) }
+    }
+    if (stream.abort.signal.aborted) return
+    stream.ended = end
+    this.#broadcast(stream, end)
+    this.#finish(stream)
+  }
+
+  /** The stream is over: free it. A retained log lingers briefly so a subscriber arriving now still gets the replay. */
+  #finish(stream: LiveRun): void {
+    stream.sinks.clear()
+    if (stream.graceTimer !== null) clearTimeout(stream.graceTimer)
+    if (stream.cancelTimer !== null) clearTimeout(stream.cancelTimer)
+    stream.graceTimer = stream.cancelTimer = null
+    this.#all.delete(stream)
+    if (stream.log === null && this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
+    else if (stream.log !== null) setTimeout(() => { if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId) }, 5_000).unref?.()
+  }
+
+  /**
+   * Stops a stream for good. Every close path (cancel grace, stopBot, dispose, last detach) first sends one terminal
+   * end frame carrying the reason, so a proxy iterator waiting on the channel ends instead of hanging on an abort.
+   * The `stream_closed` code marks an intentional stop: the proxy reads it as a clean end, not a failure.
+   */
+  #close(stream: LiveRun, reason = "The run stream was closed."): void {
+    if (stream.ended === null) {
+      const end: A2aRunStreamMessage = { type: "end", run: null, error: { code: "stream_closed", message: reason } }
+      stream.ended = end
+      const channel = a2aRunChannel(stream.runId)
+      for (const sink of [...stream.sinks]) sink.send(channel, end)
+    }
+    stream.abort.abort()
+    stream.sinks.clear()
+    if (stream.graceTimer !== null) clearTimeout(stream.graceTimer)
+    if (stream.cancelTimer !== null) clearTimeout(stream.cancelTimer)
+    stream.graceTimer = stream.cancelTimer = null
+    this.#all.delete(stream)
+    if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
+  }
+}
