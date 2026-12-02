@@ -16,9 +16,23 @@ export const A2A_PORT = 47822
 export const A2A_PIN = /^[a-f0-9]{64}$/u
 export interface A2aConnection { name: string; agentUrl: string; key: string; pin: string }
 
+/** A QCA Forward agent-card URL pasted into the Share import is a real misuse: the card's RPC address hides in
+ *  `supportedInterfaces`, it authenticates with the Qoder PAT and has no certificate pin, so the generic A2A
+ *  path can only fail with a misleading error. Recognize both official hosts and point at Connect Qoder.
+ *  Mirrored by A2aConnection.qcaForwardCardFailure in ios/App/App/A2aImport.swift. */
+export function qcaForwardCardError(text: string): AgentApiError | null {
+  let url: URL
+  try { url = new URL(text.trim()) } catch { return null }
+  if (url.protocol !== "https:" || (url.hostname !== "api.qoder.com" && url.hostname !== "api.qoder.com.cn")) return null
+  if (!url.pathname.includes("/api/v1/forward/templates/") || !url.pathname.endsWith("/a2a/agent-card.json")) return null
+  return new AgentApiError("qca_forward_card", "This is a Qoder Cloud Agent card. Connect your Qoder account (Connect Qoder) and it appears as a QCA bot; the A2A paste entry is for Flybots Share connections.", 0)
+}
+
 export function readConnection(text: string): A2aConnection {
   const invalid = () => new AgentApiError("invalid_request", "Copy a Flybots A2A connection from the Agent owner, then try again.", 0)
   if (text.length > 8_192) throw invalid()
+  const card = qcaForwardCardError(text)
+  if (card !== null) throw card
   let value: Partial<A2aConnection> & { format?: unknown }
   try { value = JSON.parse(text) } catch { throw invalid() }
   if (value === null || value.format !== "flybots.a2a.v1" ||

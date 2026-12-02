@@ -175,6 +175,45 @@ describe("a2aPaste", () => {
     }
   })
 
+  test("a QCA Forward card URL is refused with Connect Qoder guidance before any peer test", async () => {
+    // The real misuse: the card's RPC address hides in supportedInterfaces, it authenticates with the
+    // Qoder PAT and has no pin — the generic Share path can only fail with a misleading error.
+    const cardUrls = [
+      "https://api.qoder.com/api/v1/forward/templates/tpl_9f2/a2a/agent-card.json?identity_id=id_7",
+      "https://api.qoder.com.cn/api/v1/forward/templates/tpl_9f2/a2a/agent-card.json?identity_id=id_7",
+      "  https://api.qoder.com/api/v1/forward/templates/tpl_9f2/a2a/agent-card.json \n",
+    ]
+    for (const clipboard of cardUrls) {
+      const s = setup({ clipboard })
+      let thrown: AgentApiError | undefined
+      try { await s.shell.a2aPaste() } catch (error) { thrown = error as AgentApiError }
+      expect(thrown?.code).toBe("qca_forward_card")
+      expect(thrown?.message).toContain("Qoder Cloud Agent card")
+      expect(thrown?.message).toContain("Connect Qoder")
+      expect(thrown?.message).toContain("Flybots Share")
+      expect(s.built).toEqual([]) // refused before any backend is built or any request is made
+      expect(s.store.read().bots).toEqual([])
+    }
+  })
+
+  test("lookalike URLs are not QCA cards and keep the generic Share-connection refusal", async () => {
+    const lookalikes = [
+      "https://evil.example/api/v1/forward/templates/t/a2a/agent-card.json",
+      "https://api.qoder.com.evil.example/api/v1/forward/templates/t/a2a/agent-card.json",
+      "http://api.qoder.com/api/v1/forward/templates/t/a2a/agent-card.json",
+      "https://api.qoder.com/api/v1/forward/templates/t/a2a/other.json",
+      "https://api.qoder.com/api/v1/sessions/t/a2a/agent-card.json",
+    ]
+    for (const clipboard of lookalikes) {
+      const s = setup({ clipboard })
+      let thrown: AgentApiError | undefined
+      try { await s.shell.a2aPaste() } catch (error) { thrown = error as AgentApiError }
+      expect(thrown?.code).toBe("invalid_request")
+      expect(thrown?.message).toContain("Copy a Flybots A2A connection")
+      expect(s.store.read().bots).toEqual([])
+    }
+  })
+
   test("a key the peer refuses is not imported", async () => {
     const s = setup({ clipboard: CONNECTION, onBackend: (backend) => { backend.failures.conversationRuns = [new AgentApiError("unauthorized", "The peer refused the access key.", 401)] } })
     let thrown: AgentApiError | undefined

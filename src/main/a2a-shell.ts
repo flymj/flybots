@@ -102,7 +102,9 @@ export class A2aShellService implements A2aGateway {
     throw new AgentApiError("unsupported", "Scanning a QR needs the phone camera. On this computer, copy the connection from the owner's Share card and use Paste.", 0)
   }
 
-  /** The clipboard is read and parsed here; the key goes to the keyring, never back to the page. */
+  /** The clipboard is read and parsed here; the key goes to the keyring, never back to the page.
+   *  `readConnection` also refuses a pasted QCA Forward card URL (`qca_forward_card`) with Connect Qoder
+   *  guidance before any peer test — that card belongs to the QCA account flow, not the Share import. */
   async a2aPaste(): Promise<A2aImportResult> {
     const connection = readConnection(await this.#deps.clipboard.readText())
     const checked = await this.#deps.bots.test(connection)

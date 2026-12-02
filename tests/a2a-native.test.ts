@@ -197,6 +197,22 @@ describe("the native import stores secrets and returns a bot view only", () => {
     expect(message.toLowerCase()).toContain("paste")
   })
 
+  test("the parser recognizes QCA Forward card URLs on both official hosts before JSON parsing", () => {
+    const source = read("A2aImport.swift")
+    expect(source).toContain('"api.qoder.com"')
+    expect(source).toContain('"api.qoder.com.cn"')
+    expect(source).toContain('"/api/v1/forward/templates/"')
+    expect(source).toContain('"/a2a/agent-card.json"')
+    expect(source).toContain('"qca_forward_card"')
+    expect(source).toContain("Connect Qoder")
+    expect(source).toContain("Flybots Share")
+    // parse consults the card check before it tries to read a Share connection.
+    const start = source.indexOf("static func parse(")
+    expect(start).toBeGreaterThan(-1)
+    const body = source.slice(start, source.indexOf("static func botId", start))
+    expect(body).toContain("qcaForwardCard")
+  })
+
   test("key and pin are stored in the Keychain under the derived bot id", () => {
     const source = read("A2aImport.swift")
     expect(source).toContain("KeychainStore.a2aKeyAccount(parsed.botId)")
@@ -366,6 +382,23 @@ check((try? A2aConnection.parse(String(repeating: "x", count: 8193))) == nil, "o
 check((try? A2aConnection.parse(connection("https://user:pass@peer.example"))) == nil, "userinfo in the address is refused")
 check((try? A2aConnection.parse(connection("https://peer.example?x=1"))) == nil, "a query is refused")
 check((try? A2aConnection.parse(connection("https://peer.example#frag"))) == nil, "a fragment is refused")
+
+// QCA Forward card URLs: their own actionable refusal, never the generic paste error.
+func parseFailure(_ text: String) -> QcaFailure? {
+    do { _ = try A2aConnection.parse(text); return nil } catch { return error as? QcaFailure }
+}
+let qcaCard = "https://api.qoder.com/api/v1/forward/templates/tpl_9f2/a2a/agent-card.json?identity_id=id_7"
+let cardFailure = parseFailure(qcaCard)
+check(cardFailure?.code == "qca_forward_card", "a QCA Forward card URL gets its own refusal code")
+check(cardFailure?.message.contains("Qoder Cloud Agent card") == true, "the card refusal names what was pasted")
+check(cardFailure?.message.contains("Connect Qoder") == true && cardFailure?.message.contains("Flybots Share") == true, "the card refusal points at Connect Qoder and the Share entry")
+check(parseFailure("https://api.qoder.com.cn/api/v1/forward/templates/tpl_9f2/a2a/agent-card.json?identity_id=id_7")?.code == "qca_forward_card", "the cn official host is recognized too")
+check(parseFailure("  " + qcaCard + "\n")?.code == "qca_forward_card", "surrounding whitespace does not hide the card URL")
+check(parseFailure("https://evil.example/api/v1/forward/templates/t/a2a/agent-card.json")?.code == "invalid_request", "a lookalike host keeps the generic refusal")
+check(parseFailure("https://api.qoder.com.evil.example/api/v1/forward/templates/t/a2a/agent-card.json")?.code == "invalid_request", "a suffix-lookalike host keeps the generic refusal")
+check(parseFailure("http://api.qoder.com/api/v1/forward/templates/t/a2a/agent-card.json")?.code == "invalid_request", "http is not the official card origin")
+check(parseFailure("https://api.qoder.com/api/v1/forward/templates/t/a2a/other.json")?.code == "invalid_request", "a different document keeps the generic refusal")
+check(parseFailure("https://api.qoder.com/api/v1/sessions/t/a2a/agent-card.json")?.code == "invalid_request", "a different API path keeps the generic refusal")
 
 // Path validation: the path can never move the request to another origin.
 check(A2aConnection.isValidPath(""), "an empty path is valid (the agent card root)")

@@ -29,8 +29,26 @@ enum A2aConnection {
                    message: "Copy a Flybots A2A connection from the Agent owner, then try again.", status: 0)
     }
 
+    /// A QCA Forward agent-card URL pasted into the Share import is a real
+    /// misuse: the card's RPC address hides in supportedInterfaces, it
+    /// authenticates with the Qoder PAT and has no certificate pin, so the
+    /// generic A2A path can only fail with a misleading error. Recognize both
+    /// official hosts and point at Connect Qoder. Mirrors qcaForwardCardError
+    /// in src/main/a2a-connection.ts.
+    static func qcaForwardCardFailure(_ text: String) -> QcaFailure? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: value), url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(),
+              host == "api.qoder.com" || host == "api.qoder.com.cn" else { return nil }
+        let path = url.path
+        guard path.contains("/api/v1/forward/templates/"), path.hasSuffix("/a2a/agent-card.json") else { return nil }
+        return QcaFailure(code: "qca_forward_card",
+                          message: "This is a Qoder Cloud Agent card. Connect your Qoder account (Connect Qoder) and it appears as a QCA bot; the A2A paste entry is for Flybots Share connections.", status: 0)
+    }
+
     static func parse(_ text: String) throws -> Parsed {
         guard text.count <= maxTextLength else { throw invalid() }
+        if let card = qcaForwardCardFailure(text) { throw card }
         guard let data = text.data(using: .utf8),
               let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               value["format"] as? String == "flybots.a2a.v1",
