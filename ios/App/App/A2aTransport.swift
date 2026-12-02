@@ -247,6 +247,11 @@ final class A2aTransport {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        // The vendored wire implements A2A 1.0 only. The shim never forwards
+        // the card's declared version (a "0.3" would be refused with JSON-RPC
+        // -32009), so the implemented version is attached here, on every
+        // one-shot request and stream alike.
+        request.setValue("1.0", forHTTPHeaderField: "A2A-Version")
         if let body, !body.isEmpty {
             guard body.utf8.count <= A2aTaskDelegate.maxResponseBytes else { throw invalid("The request body is too large (at most 8 MiB).") }
             let type = contentType ?? "application/json"

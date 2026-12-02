@@ -104,6 +104,10 @@ async function prepare(bot: A2aBot, input: string | URL | Request, init?: Reques
   else if (rawBody !== undefined && rawBody !== null) throw new Error("Only a text request body can travel over the native A2A transport.")
   else if (request !== null && request.body !== null) body = await request.text()
   const contentType = headers.get("content-type") ?? undefined
+  // Only content-type travels. `a2a-version` is deliberately never forwarded:
+  // the vendored client sends the card's declared version (e.g. "0.3"), but the
+  // vendored wire implements A2A 1.0 only, and the native transport attaches
+  // the implemented `A2A-Version: 1.0` itself (A2aTransport.swift#prepared).
   const signal = own(options, "signal") ?? undefined
   return {
     path, method,

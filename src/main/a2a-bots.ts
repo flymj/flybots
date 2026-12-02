@@ -91,10 +91,16 @@ export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike 
   return async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
     if (url.origin !== options.origin) throw new TypeError("A request to another origin was refused.")
+    // The vendored client sends the protocolVersion the peer's card declares,
+    // but the vendored wire implements A2A 1.0 only; a declared "0.3" would be
+    // refused with JSON-RPC -32009. Clamp the header to the implemented version
+    // here (the vendor copy is synced, never edited); keep every other header.
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    headers.set("a2a-version", "1.0")
     const controller = new AbortController()
     const signals = [controller.signal, ...(init?.signal == null ? [] : [init.signal]), ...(options.signal === undefined ? [] : [options.signal])]
     const timer = options.headersMs === undefined ? null : setTimeout(() => controller.abort(new Error(`The bot did not answer within ${Math.round(options.headersMs! / 1000)} seconds.`)), options.headersMs)
-    try { return await base(input, { ...init, redirect: "error", signal: AbortSignal.any(signals) }) } finally { if (timer !== null) clearTimeout(timer) }
+    try { return await base(input, { ...init, headers, redirect: "error", signal: AbortSignal.any(signals) }) } finally { if (timer !== null) clearTimeout(timer) }
   }
 }
 

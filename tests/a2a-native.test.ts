@@ -87,6 +87,17 @@ describe("the native transport keeps the credential boundary", () => {
     expect(transport).toContain("KeychainStore.a2aPinAccount(botId)")
   })
 
+  test("the implemented A2A version 1.0 is attached natively on every request", () => {
+    const transport = read("A2aTransport.swift")
+    // The vendored wire implements A2A 1.0 only; the shim never forwards the
+    // card's declared version, so prepared() must attach 1.0 itself — before
+    // the request is returned, covering both one-shot requests and streams.
+    const start = transport.indexOf("private func prepared(")
+    expect(start).toBeGreaterThan(-1)
+    const body = transport.slice(start, transport.indexOf("return (request, pin)", start))
+    expect(body).toContain('request.setValue("1.0", forHTTPHeaderField: "A2A-Version")')
+  })
+
   test("the URL is rebuilt from the stored agentUrl plus a validated path", () => {
     const transport = read("A2aTransport.swift")
     expect(transport).toContain("record.agentUrl + path")

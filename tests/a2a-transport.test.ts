@@ -195,6 +195,30 @@ describe("createA2aFetch", () => {
     expect(fake.countOf("a2aRequest")).toBe(1)
   })
 
+  test("an a2a-version header never crosses the bridge; the native side attaches 1.0", async () => {
+    const fake = fakePlugin()
+    const fetchShim = createA2aFetch(fake.plugin, bot)
+    // The vendored client sends the card's declared version (e.g. 0.3); the
+    // shim must drop it — the native transport attaches the implemented 1.0.
+    await fetchShim("https://peer.example/a2a", {
+      method: "POST",
+      headers: { "a2a-version": "0.3", "content-type": "application/json" },
+      body: "{}",
+    })
+    expect(fake.calls[0]!.input).toEqual({ botId: "a2a-1", path: "", method: "POST", body: "{}", contentType: "application/json" })
+    const streaming = await createA2aStreamFetch(fake.plugin, bot)("https://peer.example/a2a", {
+      method: "POST",
+      headers: { "A2A-Version": "0.3", "content-type": "application/json" },
+      body: "{}",
+    })
+    const streamCall = fake.calls.find(call => call.method === "a2aStream")!
+    expect(streamCall.input).toEqual({ botId: "a2a-1", path: "", method: "POST", body: "{}", contentType: "application/json", streamId: streamCall.input.streamId })
+    expect(JSON.stringify(fake.calls)).not.toContain("a2a-version")
+    expect(JSON.stringify(fake.calls)).not.toContain("0.3")
+    fake.emit({ streamId: fake.streamId(), kind: "end" })
+    await readAll(streaming)
+  })
+
   test("an accept of text/event-stream routes through the native stream", async () => {
     const fake = fakePlugin()
     const fetchShim = createA2aFetch(fake.plugin, bot)
@@ -405,6 +429,30 @@ describe("the vendored backend runs over the shim without a token", () => {
     expect(fake.countOf("a2aRequest")).toBe(2) // card + SendMessage, nothing else
     expect(JSON.stringify(fake.calls)).not.toContain("authorization")
     expect(JSON.stringify(fake.calls)).not.toContain("Bearer")
+  })
+
+  test("a card declaring 0.3 still travels as typed calls without any version header", async () => {
+    const card = {
+      name: "Peer", version: "1", description: "a peer", capabilities: { streaming: false },
+      supportedInterfaces: [{ protocolBinding: "JSONRPC", url: "https://peer.example/a2a", protocolVersion: "0.3" }],
+    }
+    const task = {
+      id: "task-1", contextId: "ctx-1",
+      status: { state: "TASK_STATE_COMPLETED", timestamp: "2026-12-01T00:00:00Z" },
+      artifacts: [{ parts: [{ text: "answer" }] }],
+    }
+    const fake = fakePlugin(input => {
+      if (input.path === "/.well-known/agent-card.json") return jsonResult(card)
+      return jsonResult({ jsonrpc: "2.0", id: 1, result: { task } })
+    })
+    const backend = createMobileA2aBackend(fake.plugin, bot)
+    const view = await backend.startRun({ agent: { ownerAccountId: "peer.example", agentId: "a2a" }, input: "hi", idempotencyKey: "key-1" })
+    expect(view.status).toBe("completed")
+    expect(fake.countOf("a2aRequest")).toBe(2)
+    // The declared 0.3 never crosses the bridge: the native transport attaches
+    // the implemented wire version (1.0) itself.
+    expect(JSON.stringify(fake.calls)).not.toContain("a2a-version")
+    expect(JSON.stringify(fake.calls)).not.toContain("0.3")
   })
 })
 
