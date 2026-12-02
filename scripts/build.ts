@@ -1,6 +1,6 @@
 // Bundles the three parts with Bun: main and preload for Electron (CommonJS, `electron` left external), the renderer
 // for the browser (one classic script, so a `file:` page can load it under the strict CSP). Output: dist/.
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
 const root = resolve(import.meta.dir, "..")
@@ -57,7 +57,10 @@ export async function build(): Promise<void> {
     entrypoints: [join(root, "src/mobile/main.tsx")], outdir: join(dist, "mobile"), naming: "app.js", target: "browser", format: "iife",
     define: { "process.env.NODE_ENV": JSON.stringify("production") }, minify: true,
   })
-  for (const file of ["index.html", "styles.css", "desktop-window.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
+  // The built-in fonts: only the font files travel with the pages (licences stay in vendor/fonts).
+  mkdirSync(join(dist, "renderer", "fonts"), { recursive: true })
+  for (const file of readdirSync(join(root, "vendor/fonts"))) if (file.endsWith(".woff2")) copyFileSync(join(root, "vendor/fonts", file), join(dist, "renderer", "fonts", file))
+  for (const file of ["index.html", "fonts.css", "styles.css", "desktop-window.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
   copyFileSync(join(root, "src/renderer/quick/index.html"), join(dist, "renderer", "quick.html"))
   copyFileSync(join(root, "src/renderer/secure/index.html"), join(dist, "renderer", "secure.html"))
   copyFileSync(join(root, "src/renderer/qca.html"), join(dist, "renderer", "qca.html"))

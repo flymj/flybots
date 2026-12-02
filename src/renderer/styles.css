@@ -2,8 +2,10 @@
   color-scheme: light dark;
   --bg: #fafaf8; --panel: #f1f0ec; --text: #1f2328; --muted: #6b7280; --line: #dedcd6;
   --accent: #2f6f5e; --accent-text: #ffffff; --bad-text: #ffffff; --user: #e6e4dd; --agent: #ffffff; --warn: #8a5a00; --bad: #b3261e; --ok: #2f7d4f; --busy: #3b6fb6;
-  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "PingFang SC", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  /* Built-in fonts first (fonts.css); the system fonts stay as the fallback for scripts they do not cover. */
+  --font: "Flybots Sans", "Flybots Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "PingFang SC", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sans: var(--font);
+  --mono: "Flybots Mono", "Flybots Sans SC", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bad-text: #1f0f0e; --bg: #17181a; --panel: #1e2023; --text: #e6e6e3; --muted: #9a9fa6; --line: #2e3136; --accent: #5fb39b; --accent-text: #0f1a16; --user: #2a2d31; --agent: #1e2023; --warn: #e0b050; --bad: #f2877f; --ok: #6fcf97; --busy: #7aa7e8; }
@@ -23,7 +25,7 @@
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
-body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); }
+body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--font); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 button, textarea { font: inherit; color: inherit; }
 button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--muted); }
@@ -645,9 +647,9 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .secret-input-row input { flex: 1; min-width: 0; width: auto; }
 .secret-input-row .secret-toggle { flex: none; white-space: nowrap; }
 .form .field > label { margin: 0; }
-.field input.secret-text, .secret-input-row input.secret-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+.field input.secret-text, .secret-input-row input.secret-text { font-family: var(--mono); font-size: 0.92em; }
 .field-hint.warn { color: var(--warn); }
-.field textarea.secret-file-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; white-space: pre; resize: vertical; min-height: 7em; }
+.field textarea.secret-file-text { font-family: var(--mono); font-size: 0.9em; white-space: pre; resize: vertical; min-height: 7em; }
 .field textarea.secret-file-text.masked { -webkit-text-security: disc; }
 .file-loaded { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 

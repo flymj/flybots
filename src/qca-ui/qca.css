@@ -24,8 +24,9 @@ html, body { margin: 0; height: 100%; }
   --qbad: #bf3b2f;
   --qbusy: #3b6fb6;
   --qscrim: rgba(36, 33, 26, .32);
-  --qfont: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "PingFang SC", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --qmono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  /* The desktop page loads the built-in fonts (fonts.css); the mobile page does not, and falls through to the system fonts. */
+  --qfont: "Flybots Sans", "Flybots Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "PingFang SC", "Microsoft YaHei", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --qmono: "Flybots Mono", "Flybots Sans SC", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --bot-accent: #3b6fb6;
   color-scheme: light;
   display: grid;
