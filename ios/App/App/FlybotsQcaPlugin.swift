@@ -62,6 +62,10 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     // the bridge); keep the override nonisolated and hop to the main actor.
     public override nonisolated func load() {
         CAPLog.print("FlybotsQca plugin loaded")
+        // Posted under both the scene and the application lifecycle. Live streams are reopened at once on return.
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.service.resumeStreams() }
+        }
         Task { @MainActor in
             self.service.onEvent = { [weak self] sessionId, event in
                 self?.notifyListeners("qcaEvent", data: ["sessionId": sessionId, "event": event])

@@ -815,7 +815,10 @@ private let outcomes: Set<String> = ["running", "waiting", "complete", "failed",
 private let streamOnlyTypes: Set<String> = ["event_delta", "event_start"]
 private let maxCached = 200
 private let maxHistoryPages = 10
+/// Fast reconnects (0.5 s doubling to 5 s) before the pump slows down. It never gives up: a phone loses its network and
+/// is suspended as a matter of course, so a stream ends only on detach, a refused credential or a deleted session.
 private let maxStreamRetries = 6
+private let slowStreamRetrySeconds: UInt64 = 30
 
 /// A stable, safe bot id for region × template × identity (same digest as desktop).
 private func botIdentity(_ region: QcaRegion, _ templateId: String, _ identityId: String) -> (id: String, accent: String) {
@@ -1345,6 +1348,14 @@ final class QcaService {
         stop(stream)
     }
 
+    /// The app is back in the foreground: iOS may have suspended it with sockets that are now dead but not yet reported,
+    /// or left a pump waiting out a slow retry. Reopen every live stream now from its durable complete-event cursor.
+    func resumeStreams() {
+        for (sessionId, stream) in streams where !stream.stopped {
+            try? attach(sessionId, after: stream.durable)
+        }
+    }
+
     private func stop(_ stream: LiveStream) {
         stream.stopped = true
         stream.task?.cancel()
@@ -1356,7 +1367,9 @@ final class QcaService {
     }
 
     private func backoff(_ attempts: Int) -> UInt64 {
-        UInt64(min(500 * (1 << min(attempts - 1, 10)), 5000)) * 1_000_000
+        // Past the fast attempts a server that keeps refusing or dropping the stream is asked at a slow, fixed pace: no spin, no give-up.
+        if attempts > maxStreamRetries { return slowStreamRetrySeconds * 1_000_000_000 }
+        return UInt64(min(500 * (1 << min(attempts - 1, 10)), 5000)) * 1_000_000
     }
 
     private func pump(_ stream: LiveStream) async {
@@ -1382,7 +1395,6 @@ final class QcaService {
                             stream.primed = true
                             if stream.lastFrame != before {
                                 stream.attempts += 1
-                                if stream.attempts > maxStreamRetries { stop(stream); return }
                                 try? await Task.sleep(nanoseconds: backoff(stream.attempts))
                                 if stream.stopped { return }
                                 continue
@@ -1395,7 +1407,6 @@ final class QcaService {
             }
             // Reconnect: history FIRST from the durable cursor, then resume with Last-Event-ID.
             stream.attempts += 1
-            if stream.attempts > maxStreamRetries { stop(stream); return }
             try? await Task.sleep(nanoseconds: backoff(stream.attempts))
             if stream.stopped { return }
             do {
