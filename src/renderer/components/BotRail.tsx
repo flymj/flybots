@@ -180,7 +180,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               title={agent.callable ? (bot.server ?? agent.name) : agent.callableReason} onClick={() => onSelect(bot.id, agent.ref)}>
               {avatar}
               <span className="agent-name">{name}</span>
-              {bot.server && <span className="chip">{bot.name}</span>}
+              {bot.server && <span className="chip agent-server" title={`On ${bot.name}`}>{bot.name}</span>}
               {unreadDot}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button>}

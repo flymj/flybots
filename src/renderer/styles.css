@@ -255,6 +255,8 @@ body.quick-body, body.quick-body #root { height: auto; overflow: hidden; }
 .agent-line .row.agent { flex: 1; min-width: 0; min-height: 38px; background: none; }
 .agent-name, .agent-owner { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-owner { flex: 0 1 auto; max-width: 35%; margin-left: auto; font-size: 12px; }
+/* The server an Agent lives on: a short tag that gives way to the Agent's name (its full name is in the tooltip). */
+.agent-server { flex: 0 100 auto; min-width: 0; max-width: 64px; margin-left: 0; padding: 0 5px; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-more { flex: none; width: 28px; height: 28px; padding: 0; background: none; border-color: transparent; color: var(--muted); font-size: 19px; line-height: 1; }
 .agent-more:hover, .agent-more[aria-expanded="true"] { color: var(--text); background: var(--panel); }
 .agent-more[data-reorder] { cursor: grab; touch-action: none; user-select: none; }
