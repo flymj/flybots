@@ -12,8 +12,8 @@
 //    group's unread count is read from the engine's own list when the page reads it again, never counted from a sequence number here.
 import { AgentApiError, subscribeAccountEvents, supportsAccountEvents, type AccountEventMessage } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { GROUP_ID } from "../shared/groups.ts"
-import type { AccountHint, AccountHintKind, AgentTarget } from "../shared/ipc.ts"
-import type { WatchStatusView, WatchTriggeredNotice } from "../shared/model.ts"
+import { CONVERSATION_ID, type AccountHint, type AccountHintKind, type AgentTarget } from "../shared/ipc.ts"
+import type { WakeStartedNotice, WatchStatusView, WatchTriggeredNotice } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 /** The group a `groups` hint is about, when the frame names a well-formed one. The only identifier a hint carries; no sequence number crosses. */
@@ -24,8 +24,15 @@ export function hintGroupIdOf(message: AccountEventMessage): string | undefined 
 
 const ID_PART = /^[A-Za-z0-9._:@-]{1,128}$/u
 
-/** What a hint of this kind names besides the bot, from a well-formed frame; null for a frame that lacks it (a `pins` or `dream` hint without its subject tells the page nothing). */
-export function hintExtraOf(kind: AccountHintKind, message: AccountEventMessage): { groupId?: string; agent?: AgentTarget } | null {
+/** What a hint of this kind names besides the bot, from a well-formed frame; null for a frame that lacks it (a `pins`, `dream` or `wake` hint without its subject tells the page nothing). */
+export function hintExtraOf(kind: AccountHintKind, message: AccountEventMessage): { groupId?: string; agent?: AgentTarget; conversationId?: string } | null {
+  if (kind === "wake") {
+    // Only a turn the engine started to wake the Agent; the run id stays here (the page reads the conversation and attaches through its own history).
+    const r = message as { ownerAccountId?: unknown; agentId?: unknown; conversationId?: unknown; origin?: unknown }
+    return r.origin === "wake" && typeof r.ownerAccountId === "string" && typeof r.agentId === "string" && typeof r.conversationId === "string"
+      && ID_PART.test(r.ownerAccountId) && ID_PART.test(r.agentId) && CONVERSATION_ID.test(r.conversationId)
+      ? { agent: { ownerAccountId: r.ownerAccountId, agentId: r.agentId }, conversationId: r.conversationId } : null
+  }
   if (kind === "groups") { const groupId = hintGroupIdOf(message); return groupId === undefined ? {} : { groupId } }
   if (kind === "pins") { const groupId = hintGroupIdOf(message); return groupId === undefined ? null : { groupId } }
   if (kind === "dream") {
@@ -44,6 +51,8 @@ export interface AccountEventsOptions {
   emit(hint: AccountHint): void
   /** Optional main-process hook when a background Watch triggers, expires or fails (for unfocused OS notifications). */
   onWatchTriggered?(notice: WatchTriggeredNotice): void
+  /** Optional main-process hook when the engine starts a turn to wake an Agent with finished background work (for unfocused OS notifications). */
+  onWakeStarted?(notice: WakeStartedNotice): void
   /** Minimum gap between two hints of one kind for one bot. */
   coalesceMs?: number
   /** Wait after the n-th failure in a row (n from 1). */
@@ -71,6 +80,7 @@ export function hintKindOf(message: AccountEventMessage): AccountHintKind | null
     case "pin.changed": return "pins"
     case "dream.report": return "dream"
     case "watch.changed": case "watch.triggered": return "watches"
+    case "conversation.run_started": return "wake"
     case "reset": return "reset"
     default: return null
   }
@@ -197,6 +207,15 @@ export class AccountEventsService {
       }
     }
     const extra = hintExtraOf(kind, message)
+    if (kind === "wake") {
+      // Never coalesced: each wake names its own conversation, and a window would hide the second one.
+      if (extra?.agent !== undefined && extra.conversationId !== undefined) {
+        const { agent, conversationId } = extra
+        this.#send(botId, kind, extra)
+        try { this.#o.onWakeStarted?.({ botId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, conversationId }) } catch { /* notification listener never breaks the event stream */ }
+      }
+      return
+    }
     if (extra !== null) this.#hint(botId, kind, extra)
   }
 
@@ -219,8 +238,9 @@ export class AccountEventsService {
     this.#throttles.set(key, { dirty: false, cancel: (this.#o.schedule ?? defaultSchedule)(window, this.#o.coalesceMs ?? 300) })
   }
 
-  #send(botId: string, kind: AccountHintKind, extra: { groupId?: string; agent?: AgentTarget }): void {
-    if (kind === "groups") this.#o.emit({ botId, kind, ...(extra.groupId === undefined ? {} : { groupId: extra.groupId }) })
+  #send(botId: string, kind: AccountHintKind, extra: { groupId?: string; agent?: AgentTarget; conversationId?: string }): void {
+    if (kind === "wake") { if (extra.agent !== undefined && extra.conversationId !== undefined) this.#o.emit({ botId, kind, agent: extra.agent, conversationId: extra.conversationId }) }
+    else if (kind === "groups") this.#o.emit({ botId, kind, ...(extra.groupId === undefined ? {} : { groupId: extra.groupId }) })
     else if (kind === "pins") { if (extra.groupId !== undefined) this.#o.emit({ botId, kind, groupId: extra.groupId }) }
     else if (kind === "dream") { if (extra.agent !== undefined) this.#o.emit({ botId, kind, agent: extra.agent }) }
     else this.#o.emit({ botId, kind })

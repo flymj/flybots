@@ -386,16 +386,18 @@ export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
-  | { botId: string; kind: Exclude<AccountHintKind, "groups" | "pins" | "dream"> }
+  | { botId: string; kind: Exclude<AccountHintKind, "groups" | "pins" | "dream" | "wake"> }
   | { botId: string; kind: "groups"; groupId?: string }
   /** `pins`: a pin or a pin proposal of this group changed (read the group again). */
   | { botId: string; kind: "pins"; groupId: string }
   /** `dream`: this Agent's Dream wrote a report with group sections (read it again). The Agent is named as the page already knows it. */
   | { botId: string; kind: "dream"; agent: AgentTarget }
+  /** `wake`: the engine started a turn in this conversation by itself to wake the Agent with finished background work. Read the conversation again (it streams like a run you started) or, when it is not open, mark the Agent unread. Names only what the page already knows. */
+  | { botId: string; kind: "wake"; agent: AgentTarget; conversationId: string }
 /** Rebuilds a hint from whatever arrived on the event channel, or null: a different shape (extra fields included) is dropped, not trimmed. */
 export function parseAccountHint(raw: unknown): AccountHint | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null
@@ -420,8 +422,15 @@ export function parseAccountHint(raw: unknown): AccountHint | null {
     if (Object.keys(a).length !== 2 || typeof a.ownerAccountId !== "string" || typeof a.agentId !== "string" || !OPAQUE_ID.test(a.ownerAccountId) || !OPAQUE_ID.test(a.agentId)) return null
     return { botId, kind, agent: { ownerAccountId: a.ownerAccountId, agentId: a.agentId } }
   }
+  if (kind === "wake") {
+    const { agent, conversationId } = raw as Record<string, unknown>
+    if (keys.length !== 4 || !keys.includes("agent") || !keys.includes("conversationId") || typeof agent !== "object" || agent === null || Array.isArray(agent)) return null
+    const a = agent as Record<string, unknown>
+    if (Object.keys(a).length !== 2 || typeof a.ownerAccountId !== "string" || typeof a.agentId !== "string" || !OPAQUE_ID.test(a.ownerAccountId) || !OPAQUE_ID.test(a.agentId)) return null
+    return typeof conversationId === "string" && CONVERSATION_ID.test(conversationId) ? { botId, kind, agent: { ownerAccountId: a.ownerAccountId, agentId: a.agentId }, conversationId } : null
+  }
   if (keys.length !== 2) return null
-  return { botId, kind: kind as Exclude<AccountHintKind, "groups" | "pins" | "dream"> }
+  return { botId, kind: kind as Exclude<AccountHintKind, "groups" | "pins" | "dream" | "wake"> }
 }
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }

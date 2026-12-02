@@ -1,7 +1,8 @@
 // State of one conversation's chat and its transitions, as pure functions (tested without a DOM).
-import type { IpcError, LoggedRunEvent, RunActivityView, RunFileView, RunImageView, RunViewModel, TurnOrigin, TurnView } from "../../shared/model.ts"
+import type { IpcError, LoggedRunEvent, PeerReplyView, RunActivityView, RunFileView, RunImageView, RunViewModel, TurnOrigin, TurnView, WakeView } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
 import { applyActivityPage, markUnreadable, noActivity, type TurnActivity } from "./activity.ts"
+import { mergePeerReplies, toPeerReplyView } from "../../shared/peer-reply.ts"
 import { applyCommit, applyDelta, applyReset, emptyAnswer, hasAnswer, visibleCommits, type AnswerState, type CommittedBlock, type PendingBody } from "./answer-stream.ts"
 
 export type TurnStatus = "starting" | "running" | "waiting_input" | "waiting_approval" | "completed" | "failed" | "cancelled"
@@ -31,6 +32,8 @@ export interface Turn {
   input: string
   /** `"routine"` when triggered by a scheduled routine rather than a user message. */
   origin?: TurnOrigin
+  /** For a `"wake"` turn: what finished (the turn has no user message of its own). */
+  wake?: WakeView
   /** Pictures sent with this message (their previews while this window holds them, else only their names: the engine does not return them). */
   images?: readonly RunImageView[]
   /** Non-image files (PDFs, documents, data files) sent with this message. */
@@ -48,6 +51,8 @@ export interface Turn {
   /** What main decided about the control plane for this message (known for messages sent here; null for history). */
   /** What the run did (thinking, tools, calls to other Agents), as far as it was read. Only a bot that reports it fills this. */
   activity: TurnActivity
+  /** Other Agents' answers shown as their own messages in this turn, oldest first (the live `peer.reply` events and the run view's `peerReplies`, one entry per call). */
+  peerReplies?: readonly PeerReplyView[]
   /** Messages the active Runtime accepted during this turn. */
   steers?: readonly Steer[]
   lastReadSeq?: number
@@ -108,12 +113,15 @@ function fromView(turn: TurnView, superseded: boolean): Turn {
   const outcomeUnknown = superseded && turn.run.status === "unknown"
   const status = outcomeUnknown ? "failed" : statusOfView(turn.run.status)
   const routine = turn.origin === "routine"
+  const woke = turn.origin === "wake"
   const silent = isTerminalTurn(status) && turn.run.outcomeKind === "silent"
   const progress = silent ? emptyAnswer : (turn.progress ?? []).reduce((answer, note) => applyCommit(answer, note.id, note.text, true, note.at), emptyAnswer)
   const answer = !silent && isTerminalTurn(status) && turn.run.resultText ? applyCommit(progress, "result", turn.run.resultText, false, turn.run.completedAt) : progress
   return {
-    ...blank(`run:${turn.run.runId}`, routine ? "" : turn.input), runId: turn.run.runId, answer, status, run: turn.run,
+    ...blank(`run:${turn.run.runId}`, routine || woke ? "" : turn.input), runId: turn.run.runId, answer, status, run: turn.run,
     ...(routine ? { origin: "routine" as const } : {}),
+    ...(woke ? { origin: "wake" as const, wake: turn.wake ?? { kind: "background" as const, title: "" } } : {}),
+    ...(turn.run.peerReplies === undefined || turn.run.peerReplies.length === 0 ? {} : { peerReplies: turn.run.peerReplies }),
     ...(turn.images === undefined || turn.images.length === 0 ? {} : { images: turn.images }),
     ...((turn.files ?? turn.run.files) === undefined || (turn.files ?? turn.run.files)!.length === 0 ? {} : { files: turn.files ?? turn.run.files }),
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
@@ -162,6 +170,11 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
       return typeof event.inputId === "string" && typeof event.text === "string" && typeof logged.at === "number"
         ? recordSteer(turn, { id: event.inputId, input: event.text, at: logged.at }, true)
         : turn
+    case "peer.reply": {
+      // Another Agent's answer, as its own message. A replay of the log and the run view carry the same call id: it is shown once.
+      const reply = toPeerReplyView(event)
+      return reply === null ? turn : { ...turn, peerReplies: mergePeerReplies(turn.peerReplies, [reply]) ?? [], phase: null }
+    }
     case "body.delta": return { ...resumed(turn), answer: applyDelta(turn.answer, String(event.outputId), String(event.delta), logged.readSeq), phase: null }
     case "body.reset": return { ...resumed(turn), answer: applyReset(turn.answer, String(event.outputId)) }
     case "body.commit": return { ...resumed(turn), answer: applyCommit(turn.answer, String(event.outputId), String(event.text), event.purpose === "progress", logged.at, logged.readSeq), phase: null }
@@ -215,7 +228,8 @@ function applyView(turn: Turn, run: RunViewModel, reconcile = false): Turn {
     if (reconcile || lastSteer || !hasAnswer(answer)) answer = settledAnswer(answer, run, lastSteer)
   }
   const question = status === "waiting_input" ? (turn.question ?? (run.question === null ? null : { text: run.question, choices: [] })) : null
-  return { ...turn, run, status, answer, question, failure: turn.failure ?? (turn.streamEnded && status === "failed" ? { code: "failed" } : null) }
+  const peerReplies = mergePeerReplies(turn.peerReplies, run.peerReplies)
+  return { ...turn, ...(peerReplies === undefined ? {} : { peerReplies }), run, status, answer, question, failure: turn.failure ?? (turn.streamEnded && status === "failed" ? { code: "failed" } : null) }
 }
 
 function advancedDuringHistory(prior: Turn, startedWith: ReadonlyMap<string, Turn> | undefined): boolean {
@@ -271,6 +285,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           : turn.question
         const run = waitingApproval && view.run.approvals.length === 0 && prior.run?.revision === view.run.revision && prior.run.approvals.length
           ? { ...view.run, approvals: prior.run.approvals } : view.run
+        const peerReplies = mergePeerReplies(prior.peerReplies, turn.peerReplies)
         const terminal = isTerminalTurn(turn.status)
         const followTail = terminal && !prior.streamEnded && run.resultText === null && run.outcomeKind !== "silent"
         if (terminal && run.outcomeKind === "silent") answer = emptyAnswer
@@ -278,7 +293,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         return {
           ...turn,
           key: prior.key,
-          ...(origin === "routine" ? { origin, input: "" } : origin === undefined ? {} : { origin }),
+          ...(origin === "routine" ? { origin, input: "" } : origin === "wake" ? { origin, input: "", wake: turn.wake ?? prior.wake ?? { kind: "background" as const, title: "" } } : origin === undefined ? {} : { origin }),
+          ...(peerReplies === undefined ? {} : { peerReplies }),
           ...(turn.images === undefined && prior.images !== undefined ? { images: prior.images } : {}),
           ...(turn.files === undefined && prior.files !== undefined ? { files: prior.files } : {}),
           ...(waitingApproval && prior.approvalSignal !== undefined ? { approvalSignal: prior.approvalSignal } : {}),
@@ -327,9 +343,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 /** Turns whose steps should be read now: asked for, not read to the end, and the run has an id. */
 export const turnsWantingActivity = (state: ChatState): Turn[] => state.turns.filter((turn) => turn.runId !== null && turn.activity.wanted && !turn.activity.complete)
 
-/** A proactive run that ended with nothing worth showing (for example a routine that answered NO_REPLY or was suppressed). */
+/**
+ * A proactive run that ended with nothing worth showing (for example a routine that answered NO_REPLY or was suppressed). A turn that showed another Agent's answer is never silent here:
+ * the engine calls it `silent` because the asked Agent added nothing, but the reply is the message.
+ */
 export const isSilentTurn = (turn: Turn): boolean =>
-  turn.run?.outcomeKind === "silent" && isTerminalTurn(turn.status) && (turn.steers?.length ?? 0) === 0
+  turn.run?.outcomeKind === "silent" && isTerminalTurn(turn.status) && (turn.steers?.length ?? 0) === 0 && (turn.peerReplies?.length ?? 0) === 0
 
 /** Turns shown in the conversation (silent proactive runs stay hidden). */
 export const visibleTurns = (state: ChatState): Turn[] => state.turns.filter((turn) => !isSilentTurn(turn))

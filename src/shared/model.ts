@@ -462,7 +462,10 @@ export type ChangeActionOutcome =
 /** Why a message went without the control plane. `scope_required` is not here: that run is refused, with the reason in the error. */
 
 export type RunOutcomeKind = "notify" | "silent" | "needs_decision" | "failed" | "uncertain"
-export type TurnOrigin = "user" | "routine"
+/** `wake`: a turn the engine started to wake the Agent when background work it launched finished (no user message; `TurnView.wake` says what). */
+export type TurnOrigin = "user" | "routine" | "wake"
+/** What a wake turn is about: a background task or a Watch, by its own short title. */
+export interface WakeView { kind: "background" | "watch"; title: string }
 
 /** A run as the UI needs it. `status` is the server's, unknown values included. */
 export interface RunViewModel {
@@ -491,6 +494,8 @@ export interface RunViewModel {
   files?: RunFileView[]
   /** Output file artifacts published by this run (images, SVGs, PDFs, reports), each with a window-scoped handle. */
   artifacts?: RunArtifactView[]
+  /** Other Agents' answers shown as their own messages in this run, oldest first (`peerReplies`, engine 1.4.28); absent when there are none. */
+  peerReplies?: PeerReplyView[]
 }
 
 export interface RunArtifactView {
@@ -521,7 +526,12 @@ export interface ChatProgressNote { id: string; at: number; text: string }
 /** A picture sent with a run: its name, and a preview handle while this window still holds it (the engine does not return pictures: later, only the name is known). */
 export interface RunImageView { name: string; previewHandle?: string }
 export interface RunFileView { name: string; mediaType: string; sizeBytes: number }
-export interface TurnView { input: string; run: RunViewModel; origin?: TurnOrigin; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[]; files?: RunFileView[] }
+/**
+ * Another Agent's answer shown in this turn as that Agent's own message (the user asked the Agent of the turn to ask or talk to it; the Agent does not repeat it).
+ * `agent` is the pair the page already holds from the Agent list; `remote`: an imported (A2A / Qoder) Agent. `callId` de-duplicates a live event against the run view.
+ */
+export interface PeerReplyView { callId: string; agent: { ownerAccountId: string; agentId: string }; name: string; remote: boolean; text: string; at: number }
+export interface TurnView { input: string; run: RunViewModel; origin?: TurnOrigin; wake?: WakeView; progress?: ChatProgressNote[]; steers?: ChatProgressNote[]; images?: RunImageView[]; files?: RunFileView[] }
 
 export interface AgentExchangeView {
   id: string
@@ -951,6 +961,14 @@ export interface WatchViewModel {
 export type WatchesListOutcome =
   | { status: "ok"; watches: WatchViewModel[] }
   | { status: "unsupported"; reason: string }
+
+/** A wake turn started in a conversation (main process only, for the native notification): which conversation of which Agent. */
+export interface WakeStartedNotice {
+  botId: string
+  ownerAccountId: string
+  agentId: string
+  conversationId: string
+}
 
 export interface WatchTriggeredNotice {
   botId: string

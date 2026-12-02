@@ -70,6 +70,8 @@ export type AppAction =
   | { type: "select_agent"; ref: string }
   | { type: "conversations"; botId?: string; conversations: ConversationView[] }
   | { type: "agent_exchanges"; botId: string; agent: AgentView; exchanges: AgentExchangeView[] }
+  /** The engine woke this Agent (finished background work) in a conversation that is not open: its rail row shows the unread dot. */
+  | { type: "wake_unread"; botId: string; agent: { ownerAccountId: string; agentId: string } }
   | { type: "select_conversation"; id: string | null }
   /** Back to the selected Agent's long-term conversation (from an earlier conversation). */
   | { type: "open_thread"; now: number }
@@ -214,6 +216,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         threadActivityByBot: { ...state.threadActivityByBot, [botId]: nextBotSnap },
         unreadByBot: { ...state.unreadByBot, [botId]: [...unread] },
       }
+    }
+    case "wake_unread": {
+      const agents = action.botId === state.selectedBotId ? state.agents : state.railGroups[action.botId]?.agents
+      const agent = agents?.find((candidate) => candidate.ownerAccountId === action.agent.ownerAccountId && candidate.agentId === action.agent.agentId)
+      const unread = state.unreadByBot[action.botId] ?? []
+      if (agent === undefined || unread.includes(agent.ref)) return state
+      return { ...state, unreadByBot: { ...state.unreadByBot, [action.botId]: [...unread, agent.ref] } }
     }
     case "agent_exchanges": {
       const { botId, agent } = action

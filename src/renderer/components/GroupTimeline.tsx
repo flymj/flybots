@@ -34,7 +34,8 @@ const NO_FILE_ACTIONS: FileActions = { view: () => undefined, save: () => undefi
 
 const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
 
-function Author({ name, at, qca = false, a2a = false }: { name: string; at: number; qca?: boolean; a2a?: boolean }) {
+/** The line above a message by an Agent: its name, its Qoder / A2A origin chip and the time (shared with the Agent chat, where another Agent answers in its own voice). */
+export function Author({ name, at, qca = false, a2a = false }: { name: string; at: number; qca?: boolean; a2a?: boolean }) {
   return <span className="group-author">{name}{qca && <> <span className="chip qoder-chip" title="Runs in Qoder's cloud on your Qoder account">Qoder</span></>}{a2a && <> <A2aChip /></>}{at > 0 && <time dateTime={new Date(at).toISOString()} className="muted"> · {timeOf(at)}</time>}</span>
 }
 

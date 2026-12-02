@@ -6,6 +6,7 @@ import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, type GroupFloor, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
+import { toPeerReplyViews } from "../shared/peer-reply.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
@@ -223,6 +224,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
         return [{ name, mediaType: str(f.mediaType, 128) ?? "application/octet-stream", sizeBytes: Math.max(0, num(f.sizeBytes)) }]
       })
     : []
+  const peerReplies = toPeerReplyViews(run.peerReplies)
   return {
     runId: run.taskId,
     status: String(run.status),
@@ -238,6 +240,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     ...(typeof run.result?.completedAt === "number" && Number.isFinite(run.result.completedAt) ? { completedAt: run.result.completedAt } : {}),
     ...(outcomeKind === undefined ? {} : { outcomeKind }),
     ...(files.length === 0 ? {} : { files }),
+    ...(peerReplies.length === 0 ? {} : { peerReplies }),
     changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true, ...(features.placementOf === undefined ? {} : { placementOf: features.placementOf }) })),
   }
 }
@@ -389,11 +392,16 @@ export function toTurnView(turn: ConversationTurn, features: ProjectionFeatures 
     return id === undefined || text === undefined || at < 1 ? [] : [{ id, text, at }]
   }) : []
   const routine = turn.origin === "routine"
+  // A wake turn is the host's notice, not something the user typed: no input, and only the kind and the title of what finished.
+  const wakeInfo = turn.wake ?? turn.run?.wake
+  const woke = !routine && (turn.origin === "wake" || turn.run?.origin === "wake")
+  const wake = woke ? { kind: wakeInfo?.kind === "watch" ? "watch" as const : "background" as const, title: str(wakeInfo?.title, 160) ?? "" } : undefined
   const run = toRunView(turn.run, features)
   return {
-    input: routine ? "" : turn.input,
-    run: routine ? { ...run, input: "" } : run,
+    input: routine || woke ? "" : turn.input,
+    run: routine || woke ? { ...run, input: "" } : run,
     ...(routine ? { origin: "routine" as const } : {}),
+    ...(wake === undefined ? {} : { origin: "wake" as const, wake }),
     ...(progress.length === 0 ? {} : { progress }),
     ...(steers.length === 0 ? {} : { steers }),
   }

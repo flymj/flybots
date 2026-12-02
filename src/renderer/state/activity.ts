@@ -72,7 +72,7 @@ export type StepRow =
   | { kind: "note"; key: string; at: number; text: string }
   | { kind: "tool"; key: string; at: number; label: string; subject: string; name: string; state: ToolState; input?: string; output?: string; summary?: string; errorCode?: string }
   | { kind: "notice"; key: string; at: number; text: string }
-  | { kind: "call"; key: string; at: number; call: AgentCallView; title: string; stateText: string; tone: "busy" | "ok" | "bad" | "wait"; steps: StepRow[]; /** The other Agent's own steps cannot be shown, and why. */ stepsNote: string | null }
+  | { kind: "call"; key: string; at: number; call: AgentCallView; title: string; stateText: string; tone: "busy" | "ok" | "bad" | "wait"; steps: StepRow[]; /** The other Agent's own steps cannot be shown, and why. */ stepsNote: string | null; /** The Agent's answer was shown in the conversation as its own message, so the card does not quote it again. */ answerShown: boolean }
 
 export interface NoteInput { key: string; at: number; text: string }
 
@@ -155,7 +155,7 @@ function callWords(call: AgentCallView): { title: string; stateText: string; ton
  * (`notes`, the turn's run only) and one card per call to another Agent with that Agent's steps inside. `live`: the run is still going,
  * so a tool without an outcome is running; in a finished run it simply has no recorded outcome.
  */
-export function stepRows(activity: TurnActivity, runId: string, options: { notes?: readonly NoteInput[]; live: boolean; depth?: number; seen?: ReadonlySet<string> } = { live: false }): StepRow[] {
+export function stepRows(activity: TurnActivity, runId: string, options: { notes?: readonly NoteInput[]; live: boolean; depth?: number; seen?: ReadonlySet<string>; /** Call ids whose answer the conversation shows as that Agent's own message. */ shown?: ReadonlySet<string> } = { live: false }): StepRow[] {
   const depth = options.depth ?? 0
   const steps = activity.runs[runId] ?? noSteps
   const seen = new Set(options.seen ?? []).add(runId)
@@ -191,11 +191,11 @@ export function stepRows(activity: TurnActivity, runId: string, options: { notes
     const child = call.childRunId
     const readable = child !== null && !seen.has(child) && depth < MAX_CALL_DEPTH
     const childSteps = child === null ? undefined : activity.runs[child]
-    const inner = readable && childSteps !== undefined && !childSteps.unreadable ? stepRows(activity, child, { live: options.live && !callSettled(call.state), depth: depth + 1, seen }) : []
+    const inner = readable && childSteps !== undefined && !childSteps.unreadable ? stepRows(activity, child, { live: options.live && !callSettled(call.state), depth: depth + 1, seen, ...(options.shown === undefined ? {} : { shown: options.shown }) }) : []
     const stepsNote = call.remote ? "It runs somewhere else, so its own steps are not visible here."
       : childSteps?.unreadable === true ? "Its own steps belong to another account and are not visible here."
       : null
-    rows.push({ kind: "call", key: `${runId}:call:${call.callId}`, at: call.createdAt, call, ...callWords(call), steps: inner, stepsNote })
+    rows.push({ kind: "call", key: `${runId}:call:${call.callId}`, at: call.createdAt, call, ...callWords(call), steps: inner, stepsNote, answerShown: options.shown?.has(call.callId) === true })
   }
   // Stable: rows of the same millisecond keep the order they were added in (steps, then notes, then calls).
   return rows.map((row, index) => ({ row, index })).sort((a, b) => a.row.at - b.row.at || a.index - b.index).map(({ row }) => row).filter((row) => row.kind !== "notice" || row.text !== "")

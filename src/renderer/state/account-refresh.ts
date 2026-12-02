@@ -31,6 +31,6 @@ export function readsForHint(hint: AccountHint, selectedBotId: string | null): H
     case "watches": return { agents: false, models: false, changes: false, watches: selected }
     case "reset": return { agents: true, models: selected, changes: selected, watches: selected }
     // Group hints are read by the groups hook (state/groups.ts `groupReadsForHint`), and a `dream` hint by the Dream card's hook (hooks/use-dream.ts), not here.
-    case "groups": case "pins": case "dream": return { agents: false, models: false, changes: false, watches: false }
+    case "groups": case "pins": case "dream": case "wake": return { agents: false, models: false, changes: false, watches: false }
   }
 }

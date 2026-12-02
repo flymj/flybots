@@ -716,9 +716,12 @@ if (singleInstance) {
     // What changed in a bot's account, to the chat window only, as the narrow hint and nothing else.
     core.onAccountChange((hint) => { if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(EVENT_ACCOUNT_CHANGED, hint) })
     // Unfocused desktop notification when a background Watch wakes, expires or fails.
+    // A watch that wakes an Agent in a conversation announces itself twice (the watch, then the turn it starts): the turn's notification is skipped while the watch's is fresh.
+    const watchNoticeAt = new Map<string, number>()
     core.onWatchTriggered((notice) => {
       const focused = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused()
       if (focused || !Notification.isSupported()) return
+      if (notice.conversationId !== null) watchNoticeAt.set(`${notice.botId}\0${notice.conversationId}`, Date.now())
       const body = notice.status === "expired"
         ? "后台监控已超时结束，点击查看详情。"
         : notice.status === "failed"
@@ -732,6 +735,16 @@ if (singleInstance) {
           showMain()
         }
       })
+      note.show()
+    })
+    // Unfocused desktop notification when background work finished and the Agent is now telling the conversation about it.
+    core.onWakeStarted((notice) => {
+      const focused = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused()
+      if (focused || !Notification.isSupported()) return
+      const key = `${notice.botId}\0${notice.conversationId}`
+      if (Date.now() - (watchNoticeAt.get(key) ?? 0) < 120_000) return
+      const note = new Notification({ title: "后台任务已完成", body: "助手正在对话中汇报结果，点击查看。" })
+      note.on("click", () => openInFlybots({ botId: notice.botId, agent: { ownerAccountId: notice.ownerAccountId, agentId: notice.agentId }, conversationId: notice.conversationId }))
       note.show()
     })
     tray = createTray()

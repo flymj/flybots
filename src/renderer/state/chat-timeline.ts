@@ -66,3 +66,11 @@ export function chatReplies(turn: Turn): Array<{ key: string; input: string; at:
     return { ...prompt, blocks: displayBlocks({ blocks: visibleCommits(parts), pending: end ? [] : pending }) }
   })
 }
+
+/**
+ * The answer blocks of a turn that showed another Agent's answer, without the Agent's bare `NO_REPLY` ("nothing to add"): the engine ends such a turn silent, but
+ * the token streams in first and must not flash as a message. Anything else the Agent wrote stays.
+ */
+export function withoutSilentToken<T extends { kind: string; text: string }>(blocks: readonly T[], hasPeerReplies: boolean): readonly T[] {
+  return hasPeerReplies ? blocks.filter(block => !(block.kind === "answer" && block.text.trim() === "NO_REPLY")) : blocks
+}

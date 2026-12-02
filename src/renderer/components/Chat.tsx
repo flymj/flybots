@@ -17,7 +17,9 @@ import { Markdown } from "./Markdown.tsx"
 import { QuestionCard } from "./QuestionCard.tsx"
 import { Steps } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
-import { chatReplies, exchangeNotes, timelineBlocks, type ExchangeNote } from "../state/chat-timeline.ts"
+import { Author } from "./GroupTimeline.tsx"
+import type { PeerReplyView } from "../../shared/model.ts"
+import { chatReplies, exchangeNotes, timelineBlocks, withoutSilentToken, type ExchangeNote } from "../state/chat-timeline.ts"
 import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
 
 export interface TurnActions {
@@ -46,10 +48,32 @@ export interface StepsUi { onWant(turn: Turn): void }
  */
 export type AsksPlacement = "inline" | "docked"
 
-interface Props { chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined }
+/** How an Agent that answers in its own voice looks in this app: its icon, and whether it is a Qoder Cloud Agent (an A2A one otherwise, from the reply's own `remote`). */
+export interface PeerLook { icon: BuiltinAgentIcon; qoder: boolean }
+export type PeerLookup = (agent: { ownerAccountId: string; agentId: string }) => PeerLook | null
+
+interface Props { peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined }
 
 function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
+}
+
+/** The quiet line that stands where a user message would: the Agent was woken by finished background work. */
+export const wakeLine = (wake: { kind: "background" | "watch"; title: string } | undefined): string => {
+  const title = wake?.title ?? ""
+  return wake?.kind === "watch" ? (title === "" ? "Watch triggered" : `Watch: ${title}`) : (title === "" ? "Background task finished" : `Background task finished: ${title}`)
+}
+
+/** Another Agent's answer, drawn as that Agent's own message: its avatar, name and origin chip (the same author line as a group message), the full text, no copy by the asked Agent. */
+export function PeerMessage({ reply, peers }: { reply: PeerReplyView; peers: PeerLookup | undefined }) {
+  const look = peers?.(reply.agent) ?? null
+  const qoder = look?.qoder === true
+  return (
+    <div className="agent-message group-msg peer-reply" role="group" aria-label={reply.name} data-peer-call={reply.callId}>
+      <AgentAvatar icon={look?.icon ?? builtinAgentIcon(undefined, `${reply.agent.ownerAccountId}/${reply.agent.agentId}`)} />
+      <div className="agent-message-content"><Author name={reply.name} at={reply.at} qca={qoder} a2a={reply.remote && !qoder} /><div className="bubble agent"><Markdown text={reply.text} /></div></div>
+    </div>
+  )
 }
 
 function ExchangeLine({ note }: { note: ExchangeNote }) {
@@ -101,7 +125,7 @@ function needsImagegenConfig(turn: Turn, blocks: readonly DisplayBlock[]): boole
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen }: Props) {
+export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen }: Props) {
   const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -143,8 +167,9 @@ export function Chat({ chat, agentName, agentIcon, status, busyKeys, actions, ap
         return <article className="turn" key={`${turn.key}/${reply.key}`} data-origin={turn.origin}>
           {i === 0 && turn.origin !== "routine" && turn.images !== undefined && turn.images.length > 0 && <TurnImages images={turn.images} />}
           {i === 0 && turn.origin !== "routine" && attachedFiles !== undefined && attachedFiles.length > 0 && <TurnFiles files={attachedFiles} />}
+          {i === 0 && turn.origin === "wake" && <p className="phase wake-line" data-wake={turn.wake?.kind ?? "background"}>{wakeLine(turn.wake)}</p>}
           {showUserBubble && <div className="bubble user">{reply.input}</div>}
-          <TurnBody turn={turn} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
+          <TurnBody turn={turn} peers={peers} showPeers={i === 0} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
             blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
@@ -176,8 +201,10 @@ interface TurnControlsProps {
   steps: StepsUi | undefined
 }
 
-function TurnBody({ notices, blocks, interrupted, fileActions, onConfigureImagegen, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined }) {
+function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConfigureImagegen, peers, showPeers, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined; peers: PeerLookup | undefined; showPeers: boolean }) {
   const { turn, agentName, agentIcon } = controls
+  const peerReplies = showPeers ? turn.peerReplies ?? [] : []
+  const blocks = withoutSilentToken(rawBlocks, (turn.peerReplies?.length ?? 0) > 0)
   const artifacts = !interrupted ? turn.run?.artifacts : undefined
   const onViewArtifact = (artifact: RunArtifactView) => fileActions.view(artifactToAttachment(artifact))
   const showImagegenSetup = !interrupted && onConfigureImagegen !== undefined && isTerminalTurn(turn.status) && needsImagegenConfig(turn, blocks)
@@ -191,6 +218,7 @@ function TurnBody({ notices, blocks, interrupted, fileActions, onConfigureImageg
   const phaseJoins = phase !== null && timeline.at(-1)?.kind === "agent"
   return (
     <div className="reply-body">
+      {peerReplies.map((reply) => <PeerMessage key={reply.callId} reply={reply} peers={peers} />)}
       {timeline.map((item, index) => item.kind === "exchange"
         ? <ExchangeLine key={item.key} note={item} />
         : <AgentMessage key={item.key} icon={agentIcon} name={agentName}>

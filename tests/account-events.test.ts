@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import { AccountEventsService, hintKindOf, type EngineProbe } from "../src/main/account-events.ts"
 import { AgentApiError, type AccountEventMessage } from "../vendor/voxloom-agent-client/src/index.ts"
+import type { WakeStartedNotice } from "../src/shared/model.ts"
 import { ACCOUNT_HINT_KINDS, CHANNELS, CHANNEL_SURFACES, EVENT_ACCOUNT_CHANGED, EVENT_SURFACES, parseAccountHint, type AccountHint } from "../src/shared/ipc.ts"
 import { agentPollMs, AGENT_POLL_MS, AGENT_POLL_SAFETY_NET_MS, readsForHint } from "../src/renderer/state/account-refresh.ts"
 import { effortChangeText, effortRefusalStale } from "../src/renderer/state/agent-effort.ts"
@@ -42,7 +43,7 @@ function fakeBot(id: string, kind: "voxloom" | "a2a", stream: FakeStream, option
   }
 }
 
-function setup(bots: ReturnType<typeof fakeBot>[], engines: EngineProbe[]) {
+function setup(bots: ReturnType<typeof fakeBot>[], engines: EngineProbe[], extra: { onWakeStarted?: (notice: WakeStartedNotice) => void } = {}) {
   const hints: AccountHint[] = []
   const timers: Array<{ at: number; fn: () => void; live: boolean }> = []
   let now = 0
@@ -53,6 +54,7 @@ function setup(bots: ReturnType<typeof fakeBot>[], engines: EngineProbe[]) {
     engines: () => engines,
     emit: (hint) => hints.push(hint),
     coalesceMs: 300,
+    ...extra,
     backoffMs: (n) => { waits.push(n); return 1_000 * n },
     schedule: (fn, ms) => { const timer = { at: now + ms, fn, live: true }; timers.push(timer); return () => { timer.live = false } },
   })
@@ -278,7 +280,7 @@ describe("hint mapping, wire shape and renderer policy", () => {
   })
 
   test("parseAccountHint takes exactly { botId, kind } and nothing else", () => {
-    for (const kind of ACCOUNT_HINT_KINDS.filter((k) => k !== "pins" && k !== "dream")) expect(parseAccountHint({ botId: "voxloom", kind })).toEqual({ botId: "voxloom", kind })
+    for (const kind of ACCOUNT_HINT_KINDS.filter((k) => k !== "pins" && k !== "dream" && k !== "wake")) expect(parseAccountHint({ botId: "voxloom", kind })).toEqual({ botId: "voxloom", kind })
     expect(parseAccountHint({ botId: "voxloom", kind: "agents", seq: 3 })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom", kind: "agents", agentId: "a" })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom" })).toBeNull()
@@ -405,5 +407,55 @@ describe("account events: pins and the Dream (group memory)", () => {
     await t.advance(300)
     await waitFor(() => t.hints.filter((hint) => hint.kind === "pins" && hint.groupId === G).length === 2)
     t.service.stop()
+  })
+})
+
+describe("account events: the engine wakes an Agent in a conversation", () => {
+  const started = (seq: number, conversationId: string, extra: Record<string, unknown> = {}): AccountEventMessage =>
+    ({ type: "conversation.run_started", seq, at: 1, conversationId, ownerAccountId: "acct-1", agentId: "a1", runId: "run-secret-1", origin: "wake", ...extra } as AccountEventMessage)
+
+  test("conversation.run_started becomes a wake hint naming the Agent and the conversation; the run id stays in main; every wake crosses, none is coalesced", async () => {
+    const stream = new FakeStream()
+    const notices: unknown[] = []
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }], { onWakeStarted: (notice) => notices.push(notice) })
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), started(6, "conv-1"), started(7, "conv-2"), started(8, "conv-1"))
+    await waitFor(() => t.hints.length === 3)
+    expect(t.hints).toEqual([
+      { botId: "voxloom", kind: "wake", agent: { ownerAccountId: "acct-1", agentId: "a1" }, conversationId: "conv-1" },
+      { botId: "voxloom", kind: "wake", agent: { ownerAccountId: "acct-1", agentId: "a1" }, conversationId: "conv-2" },
+      { botId: "voxloom", kind: "wake", agent: { ownerAccountId: "acct-1", agentId: "a1" }, conversationId: "conv-1" },
+    ])
+    expect(JSON.stringify(t.hints)).not.toMatch(/run-secret|seq|runId/u)
+    expect(notices).toEqual([
+      { botId: "voxloom", ownerAccountId: "acct-1", agentId: "a1", conversationId: "conv-1" },
+      { botId: "voxloom", ownerAccountId: "acct-1", agentId: "a1", conversationId: "conv-2" },
+      { botId: "voxloom", ownerAccountId: "acct-1", agentId: "a1", conversationId: "conv-1" },
+    ])
+    for (const hint of t.hints) expect(parseAccountHint(hint)).toEqual(hint)
+    t.service.stop()
+  })
+
+  test("a frame that is not a wake, or lacks its subject, tells the page nothing", async () => {
+    const stream = new FakeStream()
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }])
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), started(6, "conv-1", { origin: "user" }), started(7, "bad id!"), started(8, "conv-1", { agentId: 4 }), started(9, "conv-1"))
+    await waitFor(() => t.hints.length === 1)
+    await sleep(10)
+    expect(t.hints).toHaveLength(1)
+    t.service.stop()
+  })
+
+  test("the wake hint's wire shape is exact and wake reads no list by itself", () => {
+    const hint = { botId: "voxloom", kind: "wake", agent: { ownerAccountId: "o", agentId: "a" }, conversationId: "c-1" }
+    expect(parseAccountHint(hint)).toEqual(hint as AccountHint)
+    expect(parseAccountHint({ ...hint, runId: "r" })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom", kind: "wake" })).toBeNull()
+    expect(parseAccountHint({ ...hint, conversationId: "../x" })).toBeNull()
+    expect(parseAccountHint({ ...hint, agent: { ownerAccountId: "o", agentId: "a", extra: 1 } })).toBeNull()
+    expect(readsForHint(hint as AccountHint, "voxloom")).toEqual({ agents: false, models: false, changes: false, watches: false })
   })
 })

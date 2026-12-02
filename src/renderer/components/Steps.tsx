@@ -3,6 +3,8 @@ import { NO_STEPS_TEXT, stepRows, stepsSummary, type NoteInput, type StepRow } f
 import { isTerminalTurn, type Turn } from "../state/chat.ts"
 
 const LONG_TEXT = 320
+/** What stands where a call's answer would be quoted when the conversation already shows it as the other Agent's own message. */
+export const ANSWER_SHOWN_TEXT = "Answer shown in the conversation"
 
 /** Text that may be long: the first lines, and the rest on request. Always shown as text, never as markup. */
 function Clamp({ text, className }: { text: string; className: string }) {
@@ -51,7 +53,8 @@ function CallRow({ row }: { row: Extract<StepRow, { kind: "call" }> }) {
       {row.steps.length > 0 && <StepList rows={row.steps} />}
       {row.stepsNote !== null && <p className="step-meta">{row.stepsNote}</p>}
       {call.question !== null && <><p className="step-meta">{call.agentName ?? "The other Agent"} asked back</p><Clamp className="step-quote" text={call.question} /></>}
-      {call.result !== null && <><p className="step-meta">{call.agentName ?? "The other Agent"} answered</p><Clamp className="step-quote" text={call.result} /></>}
+      {call.result !== null && !row.answerShown && <><p className="step-meta">{call.agentName ?? "The other Agent"} answered</p><Clamp className="step-quote" text={call.result} /></>}
+      {call.result !== null && row.answerShown && <p className="step-meta" data-answer-shown="true">{ANSWER_SHOWN_TEXT}</p>}
     </div>
   )
 }
@@ -82,7 +85,7 @@ export function Steps({ turn, notes, onWant }: { turn: Turn; notes: readonly Not
   const [choice, setChoice] = useState<boolean | null>(null)
   if (turn.runId === null) return null
   if (!turn.activity.wanted) return notes.length > 0 || turn.status === "completed" || turn.status === "failed" ? <p className="steps-ask"><button className="quiet" onClick={() => onWant(turn)}>Show steps</button></p> : null
-  const rows = stepRows(turn.activity, turn.runId, { notes, live })
+  const rows = stepRows(turn.activity, turn.runId, { notes, live, ...(turn.peerReplies === undefined ? {} : { shown: new Set(turn.peerReplies.map((reply) => reply.callId)) }) })
   // While it runs and nothing is open: the answer being written, else the run's own phase.
   const idle = turn.answer.pending.some((item) => item.text !== "") ? "Writing the answer…" : turn.status === "waiting_input" ? "Waiting for your answer" : turn.status === "waiting_approval" ? "Waiting for an approval" : turn.phase === null || turn.phase === "Working…" || turn.phase === "Started" || turn.phase === "Received" ? "Thinking…" : turn.phase
   if (rows.length === 0) {

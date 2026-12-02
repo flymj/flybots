@@ -9,7 +9,8 @@ import { AddImagegenDialog } from "./components/AddImagegenDialog.tsx"
 import { qoderSetupRequest } from "./state/qoder-setup.ts"
 import { QcaSetupForm } from "./components/QcaSetup.tsx"
 import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
-import { Chat } from "./components/Chat.tsx"
+import { Chat, type PeerLookup } from "./components/Chat.tsx"
+import { isQoderApiHost } from "../shared/agent-url.ts"
 import { ApprovalDock } from "./components/ApprovalDock.tsx"
 import { WatchDock } from "./components/WatchDock.tsx"
 import { Watches, emptyWatchScope } from "./state/watches.ts"
@@ -495,8 +496,20 @@ export function App() {
       const currentConv = latest.current.selectedConversation
       if (currentConv !== null) void loadHistory(currentConv)
     }
+    if (hint.kind === "wake") onWakeHint(hint)
     groups.onHint(hint)
     dream.onHint(hint)
+  }
+  // The engine woke the Agent with finished background work: a turn exists in that conversation now. Open here: read it, and the run follower
+  // attaches to it (`attachRun`) like to any unfinished run found in history, so it streams live. Not open: forget what was read of it (the next
+  // opening reads again), refresh the lists and mark the Agent unread.
+  const onWakeHint = (hint: Extract<AccountHint, { kind: "wake" }>): void => {
+    const s = latest.current
+    const open = s.view === "chat" && s.groups.selected === null && s.selectedBotId === hint.botId && s.selectedConversation === hint.conversationId
+    if (open) { void readHistory(hint.botId, hint.conversationId); return }
+    loaded.current.delete(hint.conversationId)
+    dispatch({ type: "wake_unread", botId: hint.botId, agent: hint.agent })
+    void readConversations(hint.botId)
   }
   const accountHintRef = useRef(onAccountHint)
   accountHintRef.current = onAccountHint
@@ -643,6 +656,11 @@ export function App() {
     return true
   }
 
+  // Another Agent that answers in its own voice in this chat: its icon and Qoder origin, from the Agent lists the app already holds (else the app's default look for it).
+  const peerLook: PeerLookup = (target) => {
+    const found = [...state.agents, ...Object.values(state.railGroups).flatMap((group) => group.agents)].find((item) => item.ownerAccountId === target.ownerAccountId && item.agentId === target.agentId)
+    return found === undefined ? null : { icon: builtinAgentIcon(found.icon, found.ref), qoder: isQoderApiHost(found.a2aSummary?.host) }
+  }
   // An earlier conversation is read-only: the Agent is talked to in its one long-term conversation.
   const earlier = viewingEarlier(state)
   const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)
@@ -778,7 +796,7 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
+              <Chat peers={peerLook} chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               {botId !== null && watchAgentId !== null && <WatchDock
                 watches={watchScope.rows} now={now} pending={watchScope.pending} feedback={watchScope.feedback} listError={watchScope.listError}
