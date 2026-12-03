@@ -4,6 +4,7 @@ import type { LaunchAtLoginView, OpenTarget, SecureEndedView, ShortcutStatus } f
 import type { AppPage } from "../shared/ipc.ts"
 
 export interface DesktopHooks {
+  showPlazaNotice?: import("./pzone-notifications.ts").ShowPlazaNotice
   plazaFiles?: import("./bundles.ts").BundleFiles
   shortcut(): ShortcutStatus
   /** Registers (or, with null, removes) the global shortcut and returns the outcome; a refusal is `state: "failed"`. */

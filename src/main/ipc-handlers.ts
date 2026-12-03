@@ -100,6 +100,7 @@ export function validateExternalOAuthUrl(rawUrl: string): string {
 }
 
 export interface HandlerDeps {
+  refreshPlazaNotices?(): void
   botKeys?: BotKeyStore
   hostEnv?: Readonly<Record<string, string | undefined>>
   sidecar: SidecarManager
@@ -494,7 +495,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (outcome.status === "opened") await deps.openExternal(profile.region === "cn" ? "https://qoder.cn/account/integrations" : "https://qoder.com/account/integrations")
       return outcome
     }),
-    [CHANNELS.pzone]: handler(CHANNELS.pzone, ({ botId, agent, command }) => plaza.run(botId, agent, command)),
+    [CHANNELS.pzone]: handler(CHANNELS.pzone, async ({ botId, agent, command }) => {
+      const result = await plaza.run(botId, agent, command)
+      if (command.action === "join" || command.action === "restore" || command.action === "connect") deps.refreshPlazaNotices?.()
+      return result
+    }),
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.

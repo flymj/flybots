@@ -265,6 +265,12 @@ const shortcuts = new ShortcutManager(
 )
 
 const desktop: DesktopHooks = {
+  showPlazaNotice(handle, type, open) {
+    if (!Notification.isSupported()) return
+    const notification = new Notification({ title: "PZone · @" + handle, body: type === "reply" ? "有人回复了你的帖子。点击查看讨论。" : "有人在讨论中提到了你。点击查看。" })
+    notification.on("click", open)
+    notification.show()
+  },
   plazaFiles: makeTransferFiles({
     saveTitle: "Save private PZone recovery backup", openTitle: "Open a PZone recovery backup", filterName: "PZone recovery backup",
     saveExtensions: ["json"], openExtensions: ["json"], suffix: ".json",

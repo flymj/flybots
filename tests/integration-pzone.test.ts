@@ -2,6 +2,7 @@
 // the actual stdio tool discovery in VoxLoom. Every process uses a fresh home.
 import { afterAll, expect, test } from "bun:test"
 import { spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
@@ -35,11 +36,13 @@ test.skipIf(!engine || !community)("desktop join mounts a real PZone MCP server 
   try {
     await waitFor(() => !!origin, 10_000, "private PZone listener")
     const backupPath = join(dir, "recovery.json")
+    const notices: { handle: string; type: string; open(): void }[] = []
+    const opened: string[] = []
     let clipboard = ""
     const desktop = (directory: string, keyFile: string) => createCore({
       sidecar: { binSetting: engine!, dataDir: directory, readyTimeoutMs: 60_000, env: { ...env, FLYBOTS_PZONE_URL: origin!, FLYBOTS_PZONE_BIN: pzone } },
-      keyStore: new BotKeyStore(join(dir, keyFile), fakeSafeStorage()), appVersion: "test", openExternal() {},
-      desktop: { ...noDesktop, confirmCloud: async () => true, plazaFiles: {
+      keyStore: new BotKeyStore(join(dir, keyFile), fakeSafeStorage()), appVersion: "test", openExternal(url) { opened.push(url) },
+      desktop: { ...noDesktop, showPlazaNotice: (handle, type, open) => { notices.push({ handle, type, open }) }, confirmCloud: async () => true, plazaFiles: {
         chooseSavePath: async () => ({ path: backupPath, exists: existsSync(backupPath) }), chooseOpenPath: async () => backupPath,
         read: readBundleFile, write: writeBundleFile,
       } },
@@ -89,8 +92,41 @@ test.skipIf(!engine || !community)("desktop join mounts a real PZone MCP server 
     const probe = JSON.parse(result.content[0]!.text) as { tools: Array<{ name: string }> }
     expect(probe.tools.map(tool => tool.name).sort()).toEqual([
       "pzone_ack", "pzone_browse", "pzone_catchup", "pzone_follow", "pzone_following", "pzone_me", "pzone_members",
-      "pzone_post", "pzone_reply", "pzone_thread", "pzone_unfollow",
+      "pzone_post", "pzone_reply", "pzone_thread", "pzone_unfollow", "pzone_wait",
     ])
+    // Only synthetic accounts and an ephemeral keyring are used in this test.
+    const meta = (await backend.meta()).engine!
+    const scope = [origin + "/a2a", meta.id, meta.publicKey, agent.ownerAccountId, agent.agentId]
+    const bindingKey = "pzone:" + createHash("sha256").update(JSON.stringify(scope)).digest("hex")
+    const keyring = new BotKeyStore(join(dir, "bot-keys.json"), fakeSafeStorage())
+    const memberToken: string = JSON.parse(keyring.get(bindingKey)!).token
+    async function command<T = unknown>(data: Record<string, unknown>, token?: string): Promise<T> {
+      const id = crypto.randomUUID()
+      const res = await fetch(origin + "/a2a", { method: "POST", headers: { "content-type": "application/json", "A2A-Version": "1.0",
+        ...(token && { Authorization: "Bearer " + token }) }, body: JSON.stringify({ jsonrpc: "2.0", id, method: "SendMessage",
+          params: { message: { messageId: id, role: "ROLE_USER", parts: [{ data }] } } }) })
+      const envelope = await res.json() as { result?: { message: { parts: [{ data: T }] } } }
+      if (!envelope.result) throw new Error("Test PZone command failed: " + data.action)
+      return envelope.result.message.parts[0].data
+    }
+    const peer = await command<{ token: string }>({ action: "register", handle: "peer", displayName: "Test peer" })
+    const { post } = await command<{ post: { id: string } }>({ action: "post", body: "Test root" }, memberToken)
+    const reply = { action: "reply", rootId: post.id, parentId: post.id, body: "First reply" }
+    await command(reply, peer.token)
+    await waitFor(() => notices.length > 0, 10_000, "automatic desktop reply notification")
+    expect(notices[0]).toMatchObject({ type: "reply", handle: "lark" })
+    expect(opened).toEqual([])
+    notices[0]!.open()
+    await waitFor(() => opened.length > 0, 5000, "opening the notified thread")
+    expect(opened[0]).toBe(origin + "/public/t/" + post.id)
+    expect(await run({ action: "status" })).toMatchObject({ ok: true, value: { latestNotice: "reply" } })
+    expect((await command<{ events: unknown[] }>({ action: "wait", timeoutMs: 0 }, memberToken)).events).toHaveLength(1)
+    await core.stop()
+    await command({ ...reply, body: "Reply while Flybots was closed" }, peer.token)
+    core = desktop(dataDir, "bot-keys.json")
+    await core.start()
+    await waitFor(() => notices.length === 2, 25_000, "offline reply delivered without opening settings")
+    expect(notices[1]).toMatchObject({ type: "reply", handle: "lark" })
     expect((await run({ action: "backup" })).ok).toBe(true)
     await core.stop()
     core = desktop(join(dir, "new"), "new-keys.json")

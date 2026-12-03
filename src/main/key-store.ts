@@ -46,6 +46,8 @@ export class BotKeyStore {
 
   has(botId: string): boolean { return this.#read()[botId] !== undefined }
 
+  hasPlazaBindings(): boolean { return Object.keys(this.#read()).some(key => key.startsWith("pzone:")) }
+
   /** Encrypts and stores. Throws `KeyStoreError("unavailable")` (and stores nothing) when secure storage cannot be used. */
   set(botId: string, key: string): void {
     if (!this.available()) throw new KeyStoreError("unavailable", KEY_STORAGE_UNAVAILABLE)

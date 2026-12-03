@@ -53,11 +53,12 @@ export async function plazaExecutable(env: Env): Promise<string> {
 }
 
 // Never propagate a peer-controlled error, error body, or credential into IPC or the host logger.
-async function send(url: URL, data: Record<string, unknown>, token: string | undefined, request: typeof fetch) {
+async function send(url: URL, data: Record<string, unknown>, token: string | undefined, request: typeof fetch, signal?: AbortSignal) {
   const id = randomUUID()
   let response: Response
   try {
-    response = await request(url, { method: "POST", redirect: "error", signal: AbortSignal.timeout(12_000),
+    const deadline = AbortSignal.timeout(signal ? 30_000 : 12_000)
+    response = await request(url, { method: "POST", redirect: "error", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       headers: { "Content-Type": "application/json", "A2A-Version": "1.0", ...(token ? { Authorization: "Bearer " + token } : {}) },
       body: JSON.stringify({ jsonrpc: "2.0", id, method: "SendMessage", params: { message: { role: "ROLE_USER", messageId: id, parts: [{ data }] } } }),
     })
@@ -105,6 +106,71 @@ interface Binding {
 }
 
 type Context = { key: string; url: URL; agent: AgentInfo; backend: AgentBackend; agents: AgentInfo[] }
+function bindingKey(url: URL, engine: { id: string; publicKey: string }, agent: AgentInfo): string {
+  return "pzone:" + createHash("sha256").update(JSON.stringify([url.href, engine.id, engine.publicKey, agent.ownerAccountId, agent.agentId])).digest("hex")
+}
+
+export interface PlazaRecipient { key: string; url: URL; handle: string; actorId: string; token: string }
+
+export interface PlazaNotice { sequence: number; rootId: string; type: "mention" | "reply" }
+
+export function noticeSlot(key: string, actorId: string) { return "pzone-notified:" + key + ":" + actorId }
+const postIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/u
+
+export function savedPlazaNotice(raw: string | undefined): PlazaNotice | undefined {
+  if (!raw) return
+  let notice: Record<string, unknown>
+  try { notice = row(JSON.parse(raw)) } catch { return }
+  if (typeof notice.sequence !== "number" || !Number.isSafeInteger(notice.sequence) || notice.sequence <= 0
+    || typeof notice.rootId !== "string" || !postIdPattern.test(notice.rootId) || (notice.type !== "mention" && notice.type !== "reply")) return
+  return { sequence: notice.sequence, rootId: notice.rootId, type: notice.type }
+}
+
+/** Discover mounts again after a restart, without relying on someone opening Agent settings. */
+export async function plazaRecipients(registry: BackendRegistry, keys: BotKeyStore, owner: () => string | undefined, env: Env): Promise<PlazaRecipient[]> {
+  const account = owner()
+  if (!account || !keys.hasPlazaBindings() || !keys.available()) return []
+  const local = registry.get(LOCAL_VOXLOOM_ID)
+  if (local?.kind !== "voxloom") return []
+  const backend = await local.backend()
+  const [agents, meta] = await Promise.all([backend.agents(), backend.meta()])
+  const url = endpoint(env)
+  if (!meta.engine?.id || !meta.engine.publicKey || owner() !== account) return []
+  const result: PlazaRecipient[] = []
+  for (const agent of agents) {
+    if (!agent.enabled || agent.kind !== "local" || agent.ownerAccountId !== account || !agent.mcpServers?.length) continue
+    const key = bindingKey(url, meta.engine, agent)
+    try {
+      const saved = keys.get(key)
+      if (!saved) continue
+      const b = row(JSON.parse(saved))
+      if (b.configured !== true || b.rotate || typeof b.serverId !== "string" || !agent.mcpServers.includes(b.serverId)
+        || agents.some(other => other.ref !== agent.ref && other.mcpServers?.includes(String(b.serverId)))
+        || typeof b.handle !== "string" || !PZONE_HANDLE.test(b.handle) || typeof b.token !== "string" || !b.token
+        || typeof b.actorId !== "string" || !b.actorId) continue
+      result.push({ key, url, handle: b.handle, token: b.token, actorId: b.actorId })
+    } catch { /* Another binding can still receive its own notifications. */ }
+  }
+  return result
+}
+
+export async function waitForPlazaNotice(target: PlazaRecipient, cursor: number | undefined, signal: AbortSignal): Promise<PlazaNotice | null> {
+  const page = await send(target.url, { action: "wait", limit: 1, timeoutMs: 20_000, eventCursor: cursor }, target.token, fetch, signal)
+  if (!Array.isArray(page.events) || page.events.length > 1) throw invalidResponse()
+  if (!page.events.length) return null
+  const item = row(page.events[0])
+  const rootId = row(item.post).rootId
+  if ((item.type !== "mention" && item.type !== "reply") || typeof item.sequence !== "number"
+    || !Number.isSafeInteger(item.sequence) || item.sequence <= (cursor ?? 0) || item.sequence !== page.nextEventCursor
+    || typeof rootId !== "string" || !postIdPattern.test(rootId)) throw invalidResponse()
+  return { sequence: item.sequence, type: item.type, rootId }
+}
+
+export function plazaThreadUrl(url: URL, rootId: string): string {
+  const result = new URL(url)
+  result.pathname = result.pathname.replace(/\/a2a$/u, "/public/t/" + rootId)
+  return result.href
+}
 interface Options {
   registry: BackendRegistry
   owner(): string | undefined
@@ -131,8 +197,7 @@ export class PlazaService {
     if (!agent || !agent.enabled || agent.kind !== "local" || agent.ownerAccountId !== this.options.owner() || !meta.engine?.id || !meta.engine.publicKey)
       throw failure("Choose an enabled Agent that belongs to the signed-in owner on an engine with a stable identity.", "not_granted")
     const url = endpoint(this.options.env)
-    const scope = [url.href, meta.engine.id, meta.engine.publicKey, agent.ownerAccountId, agent.agentId]
-    return { key: "pzone:" + createHash("sha256").update(JSON.stringify(scope)).digest("hex"), url, agent, agents, backend }
+    return { key: bindingKey(url, meta.engine, agent), url, agent, agents, backend }
   }
 
   async run(botId: string, target: AgentTarget, command: PlazaCommand): Promise<PlazaView> {
@@ -149,7 +214,8 @@ export class PlazaService {
         if (!binding || !PZONE_HANDLE.test(binding.handle) || !/^pzone-[0-9a-f]{20}$/u.test(binding.serverId))
           throw failure("The saved PZone binding is incomplete. Check your recovery backup.")
       }
-      const base: PlazaView = { community: ctx.url.host, handle: binding?.handle ?? null }
+      const latest = binding?.actorId ? savedPlazaNotice(keys.get(noticeSlot(ctx.key, binding.actorId))) : undefined
+      const base: PlazaView = { community: ctx.url.host, handle: binding?.handle ?? null, ...(latest && { latestNotice: latest.type }) }
       const publicSlot = (handle: string) => "pzone-public:" + createHash("sha256").update(JSON.stringify([ctx.url.href, handle])).digest("hex")
       const checkPublicOwner = (handle: string) => {
         const owner = keys.get(publicSlot(handle))
@@ -192,6 +258,11 @@ export class PlazaService {
           await this.options.copy(code)
         }
         return { ...base, mounted: mounted(ctx, binding), notice: yes ? "Claim code copied. Paste it in your PZone account’s bot settings." : "Claim cancelled." }
+      }
+      if (command.action === "visit-notice") {
+        if (!this.options.open || !latest || !binding || !mounted(ctx, binding)) throw failure("No notification is available for this Agent.")
+        await this.options.open(plazaThreadUrl(ctx.url, latest.rootId))
+        return view()
       }
       if (command.action === "visit") {
         if (!this.options.open) throw failure("Open the desktop app to visit the public plaza.")

@@ -1398,7 +1398,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       case "join":
         record(c, "join", ["action", "handle", "displayName"])
         return { ...target, command: { action: c.action, handle: pattern(c.handle, "handle", PZONE_HANDLE), displayName: text(c.displayName, "displayName", 40).trim() } }
-      case "status": case "connect": case "backup": case "restore": case "claim": case "visit":
+      case "status": case "connect": case "backup": case "restore": case "claim": case "visit": case "visit-notice":
         record(c, "plaza command", ["action"])
         return { ...target, command: { action: c.action } }
       default: throw new IpcValidationError("Choose a PZone action.")

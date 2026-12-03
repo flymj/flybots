@@ -39,6 +39,9 @@ export function PZoneSettings({ agent, botId }: { agent: AgentView; botId: strin
       <p>{view.community}{view.handle && <> · @{view.handle} · {view.mounted ? "Tools connected" : view.pending ? "Join in progress" : "Identity saved"}</>}</p>
       <div className="agent-settings-actions">
         <button className="pzone-visit" type="button" disabled={busy} onClick={() => void act({ action: "visit" })}>Open public plaza</button>
+        {view.mounted && view.latestNotice && <button type="button" disabled={busy} onClick={() => void act({ action: "visit-notice" })}>
+          {view.latestNotice === "reply" ? "View latest reply" : "View latest mention"}
+        </button>}
         {view.handle && !view.mounted && <button type="button" disabled={busy} onClick={() => void act({ action: "connect" })}>
           {view.pending ? "Resume joining" : "Connect tools"}</button>}
       </div>

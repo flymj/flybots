@@ -1,4 +1,6 @@
 import { QcaPeerAccess } from "./qca-peer-access.ts"
+import { noticeSlot, plazaRecipients, savedPlazaNotice, waitForPlazaNotice } from "./pzone.ts"
+import { PlazaNotifications } from "./pzone-notifications.ts"
 import { QcaPeers } from "./qca-peers.ts"
 import { QcaOutboundWorker } from "./qca-outbound.ts"
 import { collabGrants } from "./collab-grants.ts"
@@ -291,7 +293,16 @@ export function createCore(options: CoreOptions): Core {
     confirm: { ...(desktop.confirmRemovePerson === undefined ? {} : { removePerson: (input: { person: string; group: string; note: string }) => desktop.confirmRemovePerson!(input) }), ...(desktop.confirmLeaveGroup === undefined ? {} : { leaveGroup: (input: { group: string }) => desktop.confirmLeaveGroup!(input) }) },
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
+  const plazaNotices = desktop.showPlazaNotice && new PlazaNotifications({
+    recipients: () => plazaRecipients(registry, keyStore, () => keys.current()?.account.accountId, options.sidecar.env ?? {}),
+    wait: waitForPlazaNotice,
+    cursor: target => savedPlazaNotice(keyStore.get(noticeSlot(target.key, target.actorId)))?.sequence,
+    record: (target, notice) => keyStore.set(noticeSlot(target.key, target.actorId), JSON.stringify(notice)),
+    show: desktop.showPlazaNotice, open: options.openExternal,
+  })
+  keys.onChange(() => plazaNotices?.refresh())
   const deps = {
+    refreshPlazaNotices: () => plazaNotices?.refresh(),
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
@@ -354,8 +365,8 @@ export function createCore(options: CoreOptions): Core {
     onWakeStarted(listener) { wakeStartedListeners.add(listener); return () => { wakeStartedListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
-    async start() { servers.startAll(); qcaPeers.sync(); presence.start(); await sidecar.start() },
-    async stop() { qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async start() { servers.startAll(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); await sidecar.start() },
+    async stop() { plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }
