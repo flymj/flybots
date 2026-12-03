@@ -497,7 +497,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }),
     [CHANNELS.pzone]: handler(CHANNELS.pzone, async ({ botId, agent, command }) => {
       const result = await plaza.run(botId, agent, command)
-      if (command.action === "join" || command.action === "restore" || command.action === "connect") deps.refreshPlazaNotices?.()
+      if (command.action === "join" || command.action === "restore" || command.action === "connect" || command.action === "roaming") deps.refreshPlazaNotices?.()
       return result
     }),
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {

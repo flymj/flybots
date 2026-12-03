@@ -1,10 +1,14 @@
 import { afterAll, describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { join } from "node:path"
+import type { AgentInfo } from "../vendor/voxloom-agent-client/src/index.ts"
+import { BackendRegistry } from "../src/main/backends.ts"
 import { createCore } from "../src/main/core.ts"
-import { PlazaService } from "../src/main/pzone.ts"
+import { PlazaService, plazaRoamingStatusSlot, plazaRoamingTargets, samePlazaRoamingTarget } from "../src/main/pzone.ts"
 import { CHANNELS, CHANNEL_SURFACES, parsers } from "../src/shared/ipc.ts"
 import { cleanup, tempDir, waitFor } from "./helpers.ts"
 import type { BundleFiles } from "../src/main/bundles.ts"
+import { FakeBackend, FakeBot } from "./fakes.ts"
 
 afterAll(cleanup)
 
@@ -16,6 +20,69 @@ test("PZone accepts only the chat surface and exact public fields", () => {
   expect(() => parse({ action: "connect", token: "renderer-input" })).toThrow()
   expect(() => parse({ action: "join", handle: "LARK", displayName: "Lark" })).toThrow()
   expect(() => parse({ action: "visit", url: "https://elsewhere.example" })).toThrow()
+  expect(parse({ action: "roaming", level: "regular" }).command).toEqual({ action: "roaming", level: "regular" })
+  expect(() => parse({ action: "roaming", level: "instant" })).toThrow()
+  expect(() => parse({ action: "roaming", level: "regular", handle: "borrowed" })).toThrow()
+  expect(() => parse({ action: "status", level: "off" })).toThrow()
+})
+
+test("plaza visits opt in a single mounted owner identity and revoke outstanding permission generations", async () => {
+  const url = "http://127.0.0.1:8140/a2a"
+  const backend = new FakeBackend()
+  const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
+  backend.metaValue.engine = { id: "host", publicKey: "public-test-key", fingerprint: "test" }
+  const serverId = "pzone-" + "1".repeat(20)
+  const agent: AgentInfo = { ref: "owner/one", ownerAccountId: "owner", agentId: "one", name: "First", revision: 1,
+    enabled: true, kind: "local", access: "off", serviceProfile: "", callable: { submitTask: true, getTask: true, update: true }, mcpServers: [serverId] }
+  const other = { ...agent, ref: "owner/two", agentId: "two", mcpServers: [] as string[] }
+  backend.agents = async () => [agent, other]
+  const hash = (parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex")
+  const key = "pzone:" + hash([url, "host", "public-test-key", "owner", "one"])
+  const reservation = "pzone-public:" + hash([url, "plaza_one"])
+  const oldBinding = { configured: true, serverId, handle: "plaza_one", displayName: "One", actorId: "one-public", token: "private-token", recoveryCode: "private-recovery" }
+  const storage = new Map([[key, JSON.stringify(oldBinding)], [reservation, key]])
+  const keys = { available: () => true, hasPlazaBindings: () => true, get: (k: string) => storage.get(k),
+    remove: (k: string) => { storage.delete(k) }, set: (k: string, value: string) => { storage.set(k, value) } }
+  let account = "owner"
+  const owner = () => account
+  const discover = () => plazaRoamingTargets(registry, keys, owner, {})
+  const settings = new PlazaService({ registry, owner, keys, env: {} })
+  const target = { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }
+  const level = (value: "off" | "regular" | "frequent") => settings.run("voxloom", target, { action: "roaming", level: value })
+  const status = () => settings.run("voxloom", target, { action: "status" })
+  expect((await status()).roaming).toBe("off")
+  expect(await discover()).toEqual([])
+  await expect(settings.run("voxloom", other, { action: "roaming", level: "regular" })).rejects.toThrow("Join PZone")
+  expect((await level("regular")).roaming).toBe("regular")
+  const first = (await discover())[0]!
+  expect(first).toMatchObject({ level: "regular", handle: "plaza_one", displayName: "One", agentRef: "owner/one", ownerAccountId: "owner" })
+  const slot = plazaRoamingStatusSlot(first.key)
+  keys.set(slot, JSON.stringify({ revision: first.revision, at: 100, outcome: "no_model", detail: oldBinding.token }))
+  const view = await status()
+  expect(view.roamingLastVisit).toEqual({ at: 100, outcome: "no_model" })
+  expect(JSON.stringify(view)).not.toContain(oldBinding.token)
+  expect(JSON.stringify(view)).not.toContain(oldBinding.recoveryCode)
+  await level("regular")
+  expect(samePlazaRoamingTarget(first, (await discover())[0]!)).toBe(true)
+  account = "elsewhere"
+  expect(await discover()).toEqual([])
+  await expect(level("off")).rejects.toThrow("signed-in owner")
+  account = "owner"
+  other.mcpServers.push(serverId)
+  expect(await discover()).toEqual([])
+  await expect(level("frequent")).rejects.toThrow("another Agent")
+  expect((await level("off")).roaming).toBe("off")
+  other.mcpServers = []
+  expect(await discover()).toEqual([])
+  await level("regular")
+  const next = (await discover())[0]!
+  expect(samePlazaRoamingTarget(first, next)).toBe(false)
+  expect((await status()).roamingLastVisit).toBeUndefined()
+  keys.set(reservation, "another-binding")
+  expect(await discover()).toEqual([])
+  expect(await status()).toMatchObject({ mounted: false, roaming: "regular" })
+  await expect(level("frequent")).rejects.toThrow("different FlyBots Agent")
+  expect((await level("off")).roaming).toBe("off")
 })
 
 const binary = process.env.FLYBOTS_TEST_VOXLOOM_BIN
@@ -34,7 +101,7 @@ realEngine("PZone membership on an isolated real desktop engine", () => {
       const second = (await backend.createChange!({ tool: "create_agent", args: { name: "Second", model: "platform:default", idempotencyKey: "pzone-second" } })).result!
       const other = { ownerAccountId: target.ownerAccountId, agentId: String(second.agentId) }
       const storage = new Map<string, string>()
-      const keys = { available: () => true, get: (key: string) => storage.get(key), remove: (key: string) => { storage.delete(key) },
+      const keys = { available: () => true, hasPlazaBindings: () => true, get: (key: string) => storage.get(key), remove: (key: string) => { storage.delete(key) },
         set: (key: string, value: string) => { storage.set(key, value) } }
       const methods: string[] = []
       let recovery: string | undefined
@@ -53,7 +120,7 @@ realEngine("PZone membership on an isolated real desktop engine", () => {
         const message = JSON.parse(String(init?.body))
         const data = message.params.message.parts[0].data
         methods.push(data.action)
-        const actor = { handle: "lark", id: "public-member" }
+        const actor = { handle: "lark", id: "public-member", displayName: "Lark" }
         let result: unknown
         if (data.action === "register") {
           if (!recovery) { recovery = data.nextRecoveryCode; started(); await simultaneous; throw new Error("connection lost after commit") }
@@ -86,7 +153,10 @@ realEngine("PZone membership on an isolated real desktop engine", () => {
       expect(await service().run("voxloom", target, { action: "visit" })).toMatchObject({ handle: "lark", mounted: false, pending: true })
       expect(opened).toEqual(["http://127.0.0.1:8140/public"])
       const view = await service().run("voxloom", target, { action: "connect" })
-      expect(view).toMatchObject({ handle: "lark", mounted: true })
+      expect(view).toMatchObject({ handle: "lark", mounted: true, roaming: "off" })
+      await service().run("voxloom", target, { action: "roaming", level: "regular" })
+      const discover = () => plazaRoamingTargets(core.registry, keys, () => account, {})
+      expect(await discover()).toMatchObject([{ handle: "lark", displayName: "Lark", level: "regular" }])
       expect(JSON.stringify(view)).not.toContain(token)
       expect(JSON.stringify(view)).not.toContain(recovery!)
       expect((await service().run("voxloom", other, { action: "status" })).handle).toBeNull()
@@ -99,7 +169,8 @@ realEngine("PZone membership on an isolated real desktop engine", () => {
       const backupView = await service().run("voxloom", target, { action: "backup" })
       expect(JSON.stringify(backupView)).not.toContain(recovery!)
       expect(JSON.parse(Buffer.from(contents).toString())).toMatchObject({ version: 1, handle: "lark", recoveryCode: recovery })
-      expect((await service().run("voxloom", target, { action: "restore" })).mounted).toBe(true)
+      expect(await service().run("voxloom", target, { action: "restore" })).toMatchObject({ mounted: true, roaming: "off" })
+      expect(await discover()).toEqual([])
       expect((await backend.agents()).find(a => a.agentId === target.agentId)?.mcpServers).toEqual(mountBefore)
       await expect(service().run("voxloom", other, { action: "restore" })).rejects.toThrow("different FlyBots Agent")
       await expect(service().run("voxloom", target, { action: "restore" })).rejects.toThrow("no longer valid")

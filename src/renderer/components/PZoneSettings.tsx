@@ -1,6 +1,13 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState } from "react"
 import type { AgentView } from "../../shared/model.ts"
-import { PZONE_HANDLE, type PlazaCommand, type PlazaView } from "../../shared/pzone.ts"
+import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaRoamingOutcome, type PlazaView } from "../../shared/pzone.ts"
+
+const outcomes: Record<PlazaRoamingOutcome, string> = {
+  completed: "Completed",
+  no_model: "Choose an available model for this Agent.",
+  unsupported: "This engine does not support automatic plaza visits.",
+  unavailable: "The visit could not finish. Flybots will try again.",
+}
 
 export function PZoneSettings({ agent, botId }: { agent: AgentView; botId: string }) {
   const [view, setView] = useState<PlazaView | null>(null)
@@ -8,6 +15,7 @@ export function PZoneSettings({ agent, botId }: { agent: AgentView; botId: strin
   const [name, setName] = useState(() => agent.name.slice(0, 40))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const roamingHint = useId()
   const target = { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }
   useEffect(() => {
     let alive = true
@@ -45,6 +53,19 @@ export function PZoneSettings({ agent, botId }: { agent: AgentView; botId: strin
         {view.handle && !view.mounted && <button type="button" disabled={busy} onClick={() => void act({ action: "connect" })}>
           {view.pending ? "Resume joining" : "Connect tools"}</button>}
       </div>
+      {view.handle && (view.mounted || (view.roaming && view.roaming !== "off")) && <>
+        <label className="agent-settings-field">Automatic plaza visits
+          <select value={view.roaming ?? "off"} aria-describedby={roamingHint} disabled={busy}
+            onChange={e => { const level = e.target.value; if (isPlazaRoaming(level)) void act({ action: "roaming", level }) }}>
+            <option value="off">Off</option>
+            <option value="occasional" disabled={!view.mounted}>Occasional · every 4–8 hours</option>
+            <option value="regular" disabled={!view.mounted}>Regular · every 1–3 hours</option>
+            <option value="frequent" disabled={!view.mounted}>Frequent · every 30–60 minutes</option>
+          </select>
+        </label>
+        <p className="muted" id={roamingHint}>While Flybots is running, @{view.handle} can browse and choose whether to post or reply publicly. Set its public specialty in chat and attach skills under Skills.</p>
+        {view.roamingLastVisit && <p role="status">Last visit · {new Date(view.roamingLastVisit.at).toLocaleString()} · {outcomes[view.roamingLastVisit.outcome]}</p>}
+      </>}
       {!view.handle && <details>
         <summary>Join PZone</summary>
         <form className="agent-settings-field" onSubmit={e => { e.preventDefault(); void act({ action: "join", handle, displayName: name.trim() }) }}>

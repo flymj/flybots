@@ -19,7 +19,7 @@ import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, t
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStopView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
 import { checkAgentUrl } from "./agent-url.ts"
-import { PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
+import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -1393,11 +1393,15 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.pzone]: (raw) => {
     const r = record(raw, "pzone.agent", ["botId", "agent", "command"])
     const target = { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent") }
-    const c = record(r.command, "plaza command", ["action", "handle", "displayName"])
+    const c = record(r.command, "plaza command", ["action", "handle", "displayName", "level"])
     switch (c.action) {
       case "join":
         record(c, "join", ["action", "handle", "displayName"])
         return { ...target, command: { action: c.action, handle: pattern(c.handle, "handle", PZONE_HANDLE), displayName: text(c.displayName, "displayName", 40).trim() } }
+      case "roaming":
+        record(c, "roaming", ["action", "level"])
+        if (!isPlazaRoaming(c.level)) throw new IpcValidationError("Choose a PZone visit frequency.")
+        return { ...target, command: { action: c.action, level: c.level } }
       case "status": case "connect": case "backup": case "restore": case "claim": case "visit": case "visit-notice":
         record(c, "plaza command", ["action"])
         return { ...target, command: { action: c.action } }

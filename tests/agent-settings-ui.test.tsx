@@ -116,6 +116,7 @@ async function inBrowser(scenario: (page: Page) => Promise<void>) {
         window.flybots = {
           pzone: async (bot, target, command) => {
             window.calls.push([bot, target, command.action])
+            if (command.action === "roaming") window.plazaView = { ...window.plazaView, roaming: command.level }
             return { ok: true, value: window.plazaView }
           },
           librarySkills: async (botId) => ({ ok: true, value: { status: "listed", skills: [{ name: "lint", description: "Lints code", level: "read" }] } }),
@@ -242,6 +243,16 @@ browserTest("public plaza opens before joining, while pending, and after connect
       const expectedStatus = !state.handle ? "Join PZone" : "pending" in state ? "Resume joining" : "mounted" in state ? "Tools connected" : "Connect tools"
       await page.getByText(expectedStatus, { exact: !("mounted" in state) }).first().waitFor()
       const open = page.getByRole("button", { name: "Open public plaza", exact: true })
+      const roaming = page.getByRole("combobox", { name: "Automatic plaza visits" })
+      expect(await roaming.count()).toBe("mounted" in state ? 1 : 0)
+      if ("mounted" in state) {
+        expect(await roaming.inputValue()).toBe("off")
+        await roaming.selectOption("regular")
+        expect(await roaming.inputValue()).toBe("regular")
+        expect(await page.evaluate("window.calls.at(-1)")).toEqual(["voxloom", { ownerAccountId: "owner", agentId: "alice" }, "roaming"])
+        await roaming.selectOption("off")
+        expect(await roaming.inputValue()).toBe("off")
+      }
       expect(await open.count()).toBe(1)
       await open.click()
       expect(await page.evaluate("window.calls.at(-1)")).toEqual(["voxloom", { ownerAccountId: "owner", agentId: "alice" }, "visit"])

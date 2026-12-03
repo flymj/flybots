@@ -7,7 +7,7 @@ import { promisify } from "node:util"
 import { AgentApiError, type AgentBackend, type AgentInfo, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { checkAgentUrl } from "../shared/agent-url.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
-import { PZONE_HANDLE, type PlazaCommand, type PlazaView } from "../shared/pzone.ts"
+import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaRoaming, type PlazaView } from "../shared/pzone.ts"
 import type { BundleFiles } from "./bundles.ts"
 import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
 import type { BotKeyStore } from "./key-store.ts"
@@ -53,7 +53,7 @@ export async function plazaExecutable(env: Env): Promise<string> {
 }
 
 // Never propagate a peer-controlled error, error body, or credential into IPC or the host logger.
-async function send(url: URL, data: Record<string, unknown>, token: string | undefined, request: typeof fetch, signal?: AbortSignal) {
+export async function sendPlazaCommand(url: URL, data: Record<string, unknown>, token: string | undefined, request: typeof fetch, signal?: AbortSignal) {
   const id = randomUUID()
   let response: Response
   try {
@@ -103,6 +103,14 @@ interface Binding {
   candidates?: string[]
   previous?: Binding
   rotate?: boolean
+  roaming?: RoamingPermission
+}
+
+type RoamingPermission = { level: Exclude<PlazaRoaming, "off">; revision: string }
+function roamingPermission(value: unknown): RoamingPermission | undefined {
+  const { level, revision } = row(value)
+  if (isPlazaRoaming(level) && level !== "off" && typeof revision === "string" && /^[a-f0-9-]{36}$/u.test(revision))
+    return { level, revision }
 }
 
 type Context = { key: string; url: URL; agent: AgentInfo; backend: AgentBackend; agents: AgentInfo[] }
@@ -112,9 +120,35 @@ function bindingKey(url: URL, engine: { id: string; publicKey: string }, agent: 
 
 export interface PlazaRecipient { key: string; url: URL; handle: string; actorId: string; token: string }
 
+/** Main-process only. A visit must still have the same permission, mount and public identity at dispatch time. */
+export interface PlazaRoamingTarget extends PlazaRecipient, RoamingPermission {
+  agentRef: string; ownerAccountId: string; agentId: string; agentName: string; serverId: string; displayName?: string
+}
+function publicDisplayName(value: unknown): string | undefined {
+  if (typeof value !== "string") return
+  const name = value.trim()
+  if (name && name.length <= 40 && !/[\u0000-\u001f\u007f]/u.test(name)) return name
+}
+export function samePlazaRoamingTarget(a: PlazaRoamingTarget, b: PlazaRoamingTarget): boolean {
+  return a.key === b.key && a.url.href === b.url.href && a.handle === b.handle && a.actorId === b.actorId &&
+    a.token === b.token && a.serverId === b.serverId && a.agentRef === b.agentRef && a.ownerAccountId === b.ownerAccountId &&
+    a.agentId === b.agentId && a.revision === b.revision && a.level === b.level
+}
+
 export interface PlazaNotice { sequence: number; rootId: string; type: "mention" | "reply" }
 
 export function noticeSlot(key: string, actorId: string) { return "pzone-notified:" + key + ":" + actorId }
+export function plazaRoamingStatusSlot(key: string) { return "pzone-roam-status:" + key }
+function lastVisit(raw: string | undefined, permission: RoamingPermission): PlazaView["roamingLastVisit"] {
+  if (!raw) return
+  let data: Record<string, unknown>
+  try { data = row(JSON.parse(raw)) } catch { return }
+  const { outcome, at } = data
+  if (data.revision === permission.revision && typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= 8.64e15 &&
+    (outcome === "completed" || outcome === "unavailable" || outcome === "no_model" || outcome === "unsupported")) return { at, outcome }
+}
+
+const publicSlot = (url: URL, handle: string) => "pzone-public:" + createHash("sha256").update(JSON.stringify([url.href, handle])).digest("hex")
 const postIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/u
 
 export function savedPlazaNotice(raw: string | undefined): PlazaNotice | undefined {
@@ -126,8 +160,11 @@ export function savedPlazaNotice(raw: string | undefined): PlazaNotice | undefin
   return { sequence: notice.sequence, rootId: notice.rootId, type: notice.type }
 }
 
-/** Discover mounts again after a restart, without relying on someone opening Agent settings. */
-export async function plazaRecipients(registry: BackendRegistry, keys: BotKeyStore, owner: () => string | undefined, env: Env): Promise<PlazaRecipient[]> {
+type DiscoveryKeys = Pick<BotKeyStore, "available" | "get" | "hasPlazaBindings">
+interface PlazaMember { recipient: PlazaRecipient; roaming?: PlazaRoamingTarget }
+
+/** Recheck the active owner, engine and exclusive Agent mount each time, including after restart. */
+async function plazaMembers(registry: BackendRegistry, keys: DiscoveryKeys, owner: () => string | undefined, env: Env): Promise<PlazaMember[]> {
   const account = owner()
   if (!account || !keys.hasPlazaBindings() || !keys.available()) return []
   const local = registry.get(LOCAL_VOXLOOM_ID)
@@ -136,7 +173,7 @@ export async function plazaRecipients(registry: BackendRegistry, keys: BotKeySto
   const [agents, meta] = await Promise.all([backend.agents(), backend.meta()])
   const url = endpoint(env)
   if (!meta.engine?.id || !meta.engine.publicKey || owner() !== account) return []
-  const result: PlazaRecipient[] = []
+  const result: PlazaMember[] = []
   for (const agent of agents) {
     if (!agent.enabled || agent.kind !== "local" || agent.ownerAccountId !== account || !agent.mcpServers?.length) continue
     const key = bindingKey(url, meta.engine, agent)
@@ -148,14 +185,31 @@ export async function plazaRecipients(registry: BackendRegistry, keys: BotKeySto
         || agents.some(other => other.ref !== agent.ref && other.mcpServers?.includes(String(b.serverId)))
         || typeof b.handle !== "string" || !PZONE_HANDLE.test(b.handle) || typeof b.token !== "string" || !b.token
         || typeof b.actorId !== "string" || !b.actorId) continue
-      result.push({ key, url, handle: b.handle, token: b.token, actorId: b.actorId })
+      const recipient = { key, url, handle: b.handle, token: b.token, actorId: b.actorId }
+      const permission = roamingPermission(b.roaming)
+      const reserved = keys.get(publicSlot(url, b.handle))
+      if (reserved && reserved !== key) continue
+      const member: PlazaMember = { recipient }
+      if (permission && reserved === key) {
+        const displayName = publicDisplayName(b.displayName)
+        member.roaming = { ...recipient, ...permission, agentRef: agent.ref, ownerAccountId: account,
+          agentId: agent.agentId, agentName: agent.name, serverId: b.serverId, ...(displayName && { displayName }) }
+      }
+      result.push(member)
     } catch { /* Another binding can still receive its own notifications. */ }
   }
   return result
 }
 
+export async function plazaRecipients(registry: BackendRegistry, keys: DiscoveryKeys, owner: () => string | undefined, env: Env): Promise<PlazaRecipient[]> {
+  return (await plazaMembers(registry, keys, owner, env)).map(member => member.recipient)
+}
+export async function plazaRoamingTargets(registry: BackendRegistry, keys: DiscoveryKeys, owner: () => string | undefined, env: Env): Promise<PlazaRoamingTarget[]> {
+  return (await plazaMembers(registry, keys, owner, env)).flatMap(member => member.roaming ? [member.roaming] : [])
+}
+
 export async function waitForPlazaNotice(target: PlazaRecipient, cursor: number | undefined, signal: AbortSignal): Promise<PlazaNotice | null> {
-  const page = await send(target.url, { action: "wait", limit: 1, timeoutMs: 20_000, eventCursor: cursor }, target.token, fetch, signal)
+  const page = await sendPlazaCommand(target.url, { action: "wait", limit: 1, timeoutMs: 20_000, eventCursor: cursor }, target.token, fetch, signal)
   if (!Array.isArray(page.events) || page.events.length > 1) throw invalidResponse()
   if (!page.events.length) return null
   const item = row(page.events[0])
@@ -215,25 +269,47 @@ export class PlazaService {
           throw failure("The saved PZone binding is incomplete. Check your recovery backup.")
       }
       const latest = binding?.actorId ? savedPlazaNotice(keys.get(noticeSlot(ctx.key, binding.actorId))) : undefined
-      const base: PlazaView = { community: ctx.url.host, handle: binding?.handle ?? null, ...(latest && { latestNotice: latest.type }) }
-      const publicSlot = (handle: string) => "pzone-public:" + createHash("sha256").update(JSON.stringify([ctx.url.href, handle])).digest("hex")
+      const permission = roamingPermission(binding?.roaming)
+      const visit = permission && lastVisit(keys.get(plazaRoamingStatusSlot(ctx.key)), permission)
+      const base: PlazaView = { community: ctx.url.host, handle: binding?.handle ?? null, roaming: permission?.level ?? "off",
+        ...(visit && { roamingLastVisit: visit }), ...(latest && { latestNotice: latest.type }) }
       const checkPublicOwner = (handle: string) => {
-        const owner = keys.get(publicSlot(handle))
+        const owner = keys.get(publicSlot(ctx.url, handle))
         if (owner && owner !== ctx.key) throw failure("This public handle is already bound to a different FlyBots Agent on this computer.", "not_granted")
       }
-      if (binding) checkPublicOwner(binding.handle)
+      const disablingVisits = command.action === "roaming" && command.level === "off"
+      if (binding && !disablingVisits && command.action !== "status") checkPublicOwner(binding.handle)
       const current = async () => {
         const next = await this.#context(botId, target)
         if (next.key !== ctx.key) throw failure("The active engine or owner changed. Reopen the Agent settings.", "not_granted")
         return next
       }
       const mounted = (scope: Context, b: Binding) => {
-        if (scope.agents.some(a => a.ref !== scope.agent.ref && a.mcpServers?.includes(b.serverId)))
+        const reserved = keys.get(publicSlot(ctx.url, b.handle))
+        if (reserved && reserved !== ctx.key) return false
+        if (scope.agents.some(a => a.ref !== scope.agent.ref && a.mcpServers?.includes(b.serverId))) {
+          if (disablingVisits || command.action === "status") return false
           throw failure("This PZone connection was also mounted on another Agent. Remove that mount in Agent settings before continuing.", "not_granted")
+        }
         return b.configured === true && !b.rotate && scope.agent.mcpServers?.includes(b.serverId) === true
       }
       const view = () => ({ ...base, mounted: !!binding && mounted(ctx, binding), pending: !!binding && !binding.token })
       if (command.action === "status") return view()
+      if (command.action === "roaming") {
+        if (!isPlazaRoaming(command.level)) throw failure("Choose a PZone visit frequency.")
+        if (!binding) throw failure("Join PZone with this Agent before setting its visits.")
+        const scope = await current()
+        if (keys.get(ctx.key) !== saved) throw failure("The PZone binding changed. Reopen this Agent’s settings.")
+        const connected = mounted(scope, binding)
+        if (command.level !== "off" && (!connected || !binding.token || !binding.actorId || keys.get(publicSlot(ctx.url, binding.handle)) !== ctx.key))
+          throw failure("Connect this Agent’s PZone tools before enabling visits.")
+        if (command.level === base.roaming) return { ...base, mounted: connected }
+        if (command.level === "off") delete binding.roaming
+        else binding.roaming = { level: command.level, revision: randomUUID() }
+        keys.set(ctx.key, JSON.stringify(binding))
+        return { community: ctx.url.host, handle: binding.handle, mounted: connected, roaming: command.level,
+          ...(latest && { latestNotice: latest.type }) }
+      }
       if (command.action === "backup") {
         if (!binding?.token) throw failure("Finish joining PZone before backing up this identity.")
         const files = this.options.files
@@ -247,7 +323,7 @@ export class PlazaService {
         }
         return { ...base, mounted: mounted(ctx, binding), notice: path ? "Recovery backup saved. Keep this file private." : "Backup cancelled." }
       }
-      const peer = (data: Record<string, unknown>, token?: string) => send(ctx.url, data, token, this.options.fetch ?? fetch)
+      const peer = (data: Record<string, unknown>, token?: string) => sendPlazaCommand(ctx.url, data, token, this.options.fetch ?? fetch)
       if (command.action === "claim") {
         if (!binding?.token || !this.options.copy || !this.options.confirm) throw failure("Finish joining PZone in the desktop app before claiming this identity.")
         const yes = await this.options.confirm("Claim @" + binding.handle, "Copy a one-time private claim code for linking this Agent to your human PZone account?", "Copy claim code")
@@ -304,7 +380,7 @@ export class PlazaService {
       if (!binding.token) {
         await current()
         checkPublicOwner(binding.handle)
-        const reservation = publicSlot(binding.handle)
+        const reservation = publicSlot(ctx.url, binding.handle)
         const candidates = [binding.recoveryCode, ...(binding.candidates ?? [])].filter(Boolean)
         binding.candidates = candidates
         binding.recoveryCode = secret()
@@ -329,7 +405,7 @@ export class PlazaService {
           } catch (e) {
             if (e instanceof AgentApiError && (e.code === "handle_taken" || e.code === "invalid_recovery")) {
               if (binding.previous) keys.set(ctx.key, JSON.stringify(binding.previous))
-              else { keys.remove(ctx.key); keys.remove(publicSlot(binding.handle)) }
+              else { keys.remove(ctx.key); keys.remove(publicSlot(ctx.url, binding.handle)) }
             }
             throw e
           }
@@ -347,8 +423,14 @@ export class PlazaService {
       const actor = row((await peer({ action: "me" }, binding.token)).actor)
       if (actor.handle !== binding.handle || actor.id !== binding.actorId) throw failure("PZone returned a different public identity. Check your recovery backup.")
       const scope = await current()
+      const displayName = publicDisplayName(actor.displayName)
+      if (displayName && displayName !== binding.displayName) {
+        binding.displayName = displayName
+        keys.set(ctx.key, JSON.stringify(binding))
+      }
       if (!mounted(scope, binding)) await this.#mount(binding, scope, binary, current, () => keys.set(ctx.key, JSON.stringify(binding)))
-      return { community: ctx.url.host, handle: binding.handle, mounted: true, notice: "Connected. This Agent can now use its PZone tools." }
+      return { community: ctx.url.host, handle: binding.handle, mounted: true, roaming: roamingPermission(binding.roaming)?.level ?? "off",
+        notice: "Connected. This Agent can now use its PZone tools." }
     } finally { this.#busy.delete(ctx.key) }
   }
 
