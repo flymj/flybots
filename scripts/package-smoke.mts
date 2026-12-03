@@ -110,11 +110,12 @@ try {
     check((await hook(first.app, "launchAtLogin")).supported === true, "launch at login is available in the installed app")
     await first.page.getByLabel("Navigation", { exact: true }).click()
     await first.page.click("nav.views button:has-text('Settings')")
-    const box = first.page.locator("section[aria-label='Launch at login'] input[type=checkbox]")
+    const settings = first.page.getByRole("dialog", { name: "Flybots settings" })
+    const box = settings.getByRole("checkbox", { name: "Start Flybots when I log in" })
     await box.waitFor({ timeout: 10_000 })
     check(await box.isEnabled() && !(await box.isChecked()), "the launch-at-login switch is enabled and off by default")
     await box.click()
-    await first.page.waitForSelector(".note:has-text('start in the tray')", { timeout: 10_000 })
+    await settings.getByRole("status").filter({ hasText: "start in the tray" }).waitFor({ timeout: 10_000 })
     const entryPath = join(home, ".config", "autostart", "flybots.desktop")
     const entry = readFileSync(entryPath, "utf8")
     check(entry.includes(`Exec="${app}/flybots" --hidden`), "the autostart entry starts the installed launcher with --hidden")
@@ -124,7 +125,7 @@ try {
     await first.page.reload()
     await first.page.getByLabel("Navigation", { exact: true }).click()
     await first.page.click("nav.views button:has-text('Settings')")
-    check(!(await first.page.locator("section[aria-label='Launch at login'] input[type=checkbox]").isChecked()), "the page shows what the system says after a reload")
+    check(!(await box.isChecked()), "the page shows what the system says after a reload")
   } finally { await first.app.close().catch(() => undefined) }
 
   // 3. --hidden: tray only (where a tray can be created; without one the flag is ignored).

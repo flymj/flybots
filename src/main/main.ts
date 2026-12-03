@@ -265,6 +265,10 @@ const shortcuts = new ShortcutManager(
 )
 
 const desktop: DesktopHooks = {
+  plazaFiles: makeTransferFiles({
+    saveTitle: "Save private PZone recovery backup", openTitle: "Open a PZone recovery backup", filterName: "PZone recovery backup",
+    saveExtensions: ["json"], openExtensions: ["json"], suffix: ".json",
+  }),
   shortcut: () => shortcuts.status,
   applyShortcut: (accelerator) => shortcuts.apply(accelerator),
   hideQuick: () => hideQuick(),

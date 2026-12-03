@@ -19,6 +19,8 @@ import { useDream } from "./hooks/use-dream.ts"
 import { usePersonalMemory } from "./hooks/use-personal-memory.ts"
 import { ChangesView } from "./components/ChangesView.tsx"
 import { VoxAgentSettings } from "./components/VoxAgentSettings.tsx"
+import { AgentSettingsDialog } from "./components/AgentSettingsDialog.tsx"
+import { PZoneSettings } from "./components/PZoneSettings.tsx"
 import { ConversationHeader, ConversationSidebar, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
 import { Composer } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
@@ -119,8 +121,9 @@ export function App() {
   const hasList = listsConversations(bot)
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
   const heldDrafts = useHeldDrafts(state.groups.list.rows.map((row) => `${row.groupId}:${row.headSeq}`).join(","), state.bots.some((bot) => bot.capabilities?.groupInvitations === true))
-  const groups = useGroups({ state, status: state.status, dispatch, watching: state.view === "chat" && state.groups.selected !== null })
-  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: state.groups.selected, held: heldDrafts }))
+  const readingGroup = !state.settingsOpen && showsGroup(state)
+  const groups = useGroups({ state, status: state.status, dispatch, watching: readingGroup })
+  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: state.settingsOpen ? null : state.groups.selected, held: heldDrafts }))
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [joining, setJoining] = useState(false)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
@@ -692,8 +695,12 @@ export function App() {
     void unwrap(window.flybots.setOnboarding(conversationId, false)).then((r) => { if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) })
   }
   const askAgain = { askAgain: () => { void send(ONBOARDING_ASK_AGAIN_INPUT) }, canAskAgain: gate.enabled && activeTurn(chat) === null }
-  const show = (view: View): void => {
-    if (viewMenu.current !== null) viewMenu.current.open = false
+  const show = (view: View | "settings"): void => {
+    if (viewMenu.current !== null) {
+      // The menu item is hidden after selection. The native dialog returns focus to its visible trigger.
+      if (view === "settings") viewMenu.current.querySelector("summary")?.focus()
+      viewMenu.current.open = false
+    }
     dispatch({ type: "show_view", view })
   }
   const settingsBot = bot?.kind === "voxloom" ? bot : (state.bots.find((candidate) => candidate.id === "voxloom") ?? state.bots.find((candidate) => candidate.kind === "voxloom") ?? null)
@@ -736,7 +743,7 @@ export function App() {
             const waiting = view === "changes" ? pendingCount(state.changes, now) : 0
             const label = view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "models" ? "Models" : view === "network" ? "Network" : "Settings"
             return (
-              <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>
+              <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} aria-haspopup={view === "settings" ? "dialog" : undefined} onClick={() => show(view)}>
                 {label}
                 {waiting > 0 && <span className="badge" aria-label={`${waiting} waiting`}>{waiting}</span>}
               </button>
@@ -752,7 +759,6 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "network" && <NetworkPage status={state.status} bots={state.bots} readBots={readBots} onAgentsChanged={() => { void refreshAgents() }} />}
-        {state.view === "settings" && <SettingsPage status={status} bot={settingsBot} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
             {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
@@ -824,16 +830,20 @@ export function App() {
             )}
           </div>)}
       </main>
+      {state.settingsOpen &&
+        <AgentSettingsDialog title="Flybots settings" className="app-settings-dialog" onDismiss={() => dispatch({ type: "close_settings" })}>
+          <SettingsPage status={status} bot={settingsBot} />
+        </AgentSettingsDialog>}
       {state.view === "chat" && ownedSettingsTarget !== null && settingsTarget === ownedSettingsTarget && agent !== null && botId !== null &&
-        <Modal key={ownedSettingsTarget} title={`${agent.name} settings`} busy={false} onClose={() => setSettingsTarget(null)}>
+        <AgentSettingsDialog key={ownedSettingsTarget} title={`${agent.name} settings`} onDismiss={() => setSettingsTarget(null)}>
+          {botId === "voxloom" && agent.enabled && agent.owned && agent.kind === "local" && <PZoneSettings agent={agent} botId={botId} />}
           <VoxAgentSettings agent={agent} botId={botId} model={headerModel} effort={headerEffort}
             modelNote={settingsModelNote} canAttach={bot?.capabilities?.changes === true} canListLibrary={bot?.capabilities?.librarySkills === true}
             onRefreshAgents={refreshAgents}
             onQuickFill={gate.enabled && conversationId !== null && !showingWelcome ? (prompt) => { setSettingsTarget(null); setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) } : undefined}
             oauthServers={mcpOAuthSupported ? oauthServerIds.map(serverId => ({ serverId, entry: mcpOAuth.entries[serverId] })) : []}
             onAuthorizeOAuth={serverId => { void mcpOAuth.authorize(serverId) }} />
-          <div className="agent-settings-actions"><button type="button" onClick={() => setSettingsTarget(null)}>Close settings</button></div>
-        </Modal>}
+        </AgentSettingsDialog>}
       <BundleDialogs bundles={bundles} />
       <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>

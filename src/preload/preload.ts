@@ -55,6 +55,7 @@ const api: FlybotsApi = {
   },
   bots: (botId) => call(CHANNELS.botsList, botId === undefined ? {} : { botId }),
   agents: (botId) => call(CHANNELS.agentsList, { botId }),
+  pzone: (botId, agent, command) => call(CHANNELS.pzone, { botId, agent, command }),
   conversations: (botId) => call(CHANNELS.conversationsList, { botId }),
   conversationRuns: (botId, conversationId) => call(CHANNELS.conversationsRuns, { botId, conversationId }),
   startRun: (botId, input) => call(CHANNELS.runsStart, { botId, ...input }),

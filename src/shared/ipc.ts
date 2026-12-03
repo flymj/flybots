@@ -19,6 +19,7 @@ import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, t
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStopView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
 import { checkAgentUrl } from "./agent-url.ts"
+import { PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
 import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
@@ -110,6 +111,7 @@ export const CHANNELS = {
   fullscreenExit: "flybots:window.fullscreenExit",
   botsList: "flybots:bots.list",
   agentsList: "flybots:agents.list",
+  pzone: "flybots:pzone.agent",
   conversationsList: "flybots:conversations.list",
   conversationsRuns: "flybots:conversations.runs",
   runsStart: "flybots:runs.start",
@@ -477,6 +479,7 @@ export interface Payloads {
   [CHANNELS.unreadReport]: { count: number }
   [CHANNELS.botsList]: { botId?: string }
   [CHANNELS.agentsList]: { botId: string }
+  [CHANNELS.pzone]: { botId: string; agent: AgentTarget; command: PlazaCommand }
   [CHANNELS.conversationsList]: { botId: string }
   [CHANNELS.conversationsRuns]: { botId: string; conversationId: string }
   [CHANNELS.runsStart]: { botId: string; agent: AgentTarget; input: string; conversation: string; attachClipboard?: true; /** Handles of staged pictures (the chat window only; at most 8). */ images?: string[] }
@@ -723,6 +726,7 @@ export interface Responses {
   [CHANNELS.unreadReport]: undefined
   [CHANNELS.botsList]: BotView[]
   [CHANNELS.agentsList]: AgentView[]
+  [CHANNELS.pzone]: PlazaView
   [CHANNELS.conversationsList]: ConversationView[]
   [CHANNELS.conversationsRuns]: TurnView[]
   [CHANNELS.runsStart]: RunStartView
@@ -943,7 +947,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
-  [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
+  [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.pzone]: MAIN, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.fullscreenStatus]: WORKSPACE, [CHANNELS.fullscreenExit]: WORKSPACE,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
   [CHANNELS.runsSteer]: MAIN,
@@ -1386,6 +1390,20 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.botsList]: optionalBot("bots.list"),
   [CHANNELS.agentsList]: (raw) => ({ botId: opaque(record(raw, "agents.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.pzone]: (raw) => {
+    const r = record(raw, "pzone.agent", ["botId", "agent", "command"])
+    const target = { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent") }
+    const c = record(r.command, "plaza command", ["action", "handle", "displayName"])
+    switch (c.action) {
+      case "join":
+        record(c, "join", ["action", "handle", "displayName"])
+        return { ...target, command: { action: c.action, handle: pattern(c.handle, "handle", PZONE_HANDLE), displayName: text(c.displayName, "displayName", 40).trim() } }
+      case "status": case "connect": case "backup": case "restore": case "claim": case "visit":
+        record(c, "plaza command", ["action"])
+        return { ...target, command: { action: c.action } }
+      default: throw new IpcValidationError("Choose a PZone action.")
+    }
+  },
   [CHANNELS.conversationsList]: (raw) => ({ botId: opaque(record(raw, "conversations.list", ["botId"]).botId, "botId") }),
   [CHANNELS.conversationsRuns]: (raw) => {
     const r = record(raw, "conversations.runs", ["botId", "conversationId"])
@@ -2296,6 +2314,7 @@ export interface FlybotsApi {
   onFullscreenChanged(listener: (fullscreen: boolean) => void): () => void
   bots(activeBotId?: string): Promise<Result<BotView[]>>
   agents(botId: string): Promise<Result<AgentView[]>>
+  pzone(botId: string, agent: AgentTarget, command: PlazaCommand): Promise<Result<PlazaView>>
   conversations(botId: string): Promise<Result<ConversationView[]>>
   conversationRuns(botId: string, conversationId: string): Promise<Result<TurnView[]>>
   /** `attachClipboard` is served to the quick-ask window only: the main process reads the clipboard at send time. */

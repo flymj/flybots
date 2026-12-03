@@ -127,10 +127,34 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
       disabled: entry?.busy === true || entry?.status?.status === "pending", run: () => onAuthorizeOAuth(serverId) }],
   }))
 
-  return <AgentSettingsPanel name={agent.name} backend="VoxLoom" showTitle={false} model={model} effort={effort} modelNote={modelNote}
+  const availableSkills = library.skills.filter(skill => !agent.skills?.includes(skill.name)).length
+  const skillCounts = [
+    agent.skills && `${agent.skills.length} attached`,
+    library.state === "reported" && availableSkills > 0 && `${availableSkills} ${agent.skills ? "available" : "in library"}`,
+  ].filter(Boolean).join(" · ")
+  const authorization = { issues: 0, pending: 0, configured: 0, unknown: 0, needed: 0 }
+  for (const { entry } of oauth) {
+    const status = entry?.status
+    if (entry?.error || status?.status === "failed" || status?.status === "expired") authorization.issues++
+    else if (status?.status === "pending") authorization.pending++
+    else if (status?.configured) authorization.configured++
+    else if (status == null) authorization.unknown++
+    else authorization.needed++
+  }
+  const connectionSummary = [
+    authorization.issues && `${authorization.issues} with issues`,
+    authorization.needed && `${authorization.needed} need authorization`,
+    authorization.pending && `${authorization.pending} pending`,
+    authorization.unknown && `${authorization.unknown} unreported`,
+    authorization.configured && `${authorization.configured} configured`,
+  ].filter(Boolean).join(" · ")
+
+  return <AgentSettingsPanel name={agent.name} backend="VoxLoom" showTitle={false} compact={botId === "voxloom" && agent.owned && agent.kind === "local"}
+    model={model} effort={effort} modelNote={modelNote}
     busy={attaching} progress={attaching ? "Attaching skill…" : undefined} message={attachError}
     skills={{
       state: skillState,
+      summary: skillCounts,
       items: skills,
       footer: typeof window.flybots.marketplaceSearch === "function" && typeof window.flybots.marketplaceApply === "function" && <MarketplaceSkills
         key={JSON.stringify([botId, agent.ref])}
@@ -150,6 +174,7 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
     }}
     mcp={{
       state: agent.mcpServers === undefined ? "unreported" : "reported",
+      summary: agent.mcpServers && `${mounted.length} mounted`,
       items: mounted.map(name => ({ id: name, name, status: "Mounted for this Agent",
         actions: ask(`Rotate credentials for ${name}`, `Rotate credentials for ${name}: `) })),
       reason: "This engine has not reported this Agent’s MCP servers. Check Settings → Engine.",
@@ -163,6 +188,7 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
     }}
     connections={{
       state: connections.length > 0 ? "reported" : "unreported", items: connections,
+      summary: connectionSummary,
       reason: "No OAuth status is available for this Agent’s mounted servers. Ask the Agent to propose a connection; credentials are entered in the secure window when requested.",
       actions: ask("Configure integrations…", "Configure integrations and search keys: "),
     }}

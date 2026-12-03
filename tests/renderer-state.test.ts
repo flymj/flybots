@@ -599,6 +599,15 @@ describe("app state", () => {
     expect(unreadAgentsOf(s).size).toBe(0)
   })
 
+  test("opening and dismissing Settings keeps the current workspace; a quick-ask target dismisses it", () => {
+    const network = appReducer(withAgent(), { type: "show_view", view: "network" })
+    const opened = appReducer(network, { type: "show_view", view: "settings" })
+    expect(opened).toMatchObject({ view: "network", settingsOpen: true })
+    expect(appReducer(opened, { type: "close_settings" })).toMatchObject({ view: "network", settingsOpen: false })
+    const target = { botId: loom.id, agent: { ownerAccountId: "o", agentId: "a" }, conversationId: "earlier" }
+    expect(appReducer(opened, { type: "open_target", target, now: 20 })).toMatchObject({ view: "chat", settingsOpen: false })
+  })
+
   test("Agent selection in Settings and quick ask opening an earlier conversation preserve the unread thread", () => {
     let s = appReducer(withAgent(), { type: "conversations", conversations: [conv("agent.a", 10)] })
     s = appReducer(s, { type: "show_view", view: "settings" })

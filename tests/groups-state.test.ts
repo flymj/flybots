@@ -182,7 +182,7 @@ describe("the groups slice and the one selection", () => {
   test("selecting a group selects exactly it: the Agent selection is left, the unread is cleared, and the view is chat", () => {
     const withAgent = run(base, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [{ ref: `${O}/a1`, ownerAccountId: O, agentId: "a1", name: "Builder", enabled: true, owned: true, callable: true, kind: "local" } as AgentView] } })
     expect(withAgent.selectedAgentRef).toBe(`${O}/a1`)
-    const grouped = run({ ...withAgent, view: "settings" }, { type: "select_group", botId: "voxloom", groupId: G })
+    const grouped = run({ ...withAgent, settingsOpen: true }, { type: "select_group", botId: "voxloom", groupId: G })
     expect(grouped.groups.selected).toBe(G)
     expect(grouped.view).toBe("chat")
     expect(showsGroup(grouped)).toBe(true)

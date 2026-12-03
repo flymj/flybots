@@ -107,7 +107,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
       )}
       {newGroup !== undefined && <button type="button" className="header-cap-toggle" aria-label={`New group with ${newGroup.agentName}`} disabled={newGroup.disabled !== null}
         title={newGroup.disabled === null ? `Start a group with ${newGroup.agentName} in it` : engineWords(newGroup.disabled)} onClick={newGroup.onOpen}>New group…</button>}
-      {onOpenSettings !== undefined && <button type="button" className="header-cap-toggle" onClick={onOpenSettings}>Agent settings</button>}
+      {onOpenSettings !== undefined && <button type="button" className="header-cap-toggle" aria-haspopup="dialog" onClick={onOpenSettings}>Agent settings</button>}
       {onToggleSidebar !== undefined && sidebarOpen === false && (
         <button type="button" className="header-cap-toggle header-sidebar-toggle" aria-expanded={false} onClick={onToggleSidebar}>
           Details

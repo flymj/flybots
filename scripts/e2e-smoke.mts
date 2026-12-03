@@ -115,6 +115,57 @@ async function caseNotInstalled(): Promise<void> {
   } finally { await app.close() }
 }
 
+/** The app's real navigation, settings IPC and renderer on the minimum desktop-sized viewport. */
+async function caseSettings(): Promise<void> {
+  const { app, page, userData } = await launch({ PATH: tmp(), FLYBOTS_VOXLOOM_BIN: "" })
+  try {
+    await page.setViewportSize({ width: 800, height: 600 })
+    const navigation = page.getByLabel("Navigation", { exact: true })
+    const dialog = page.getByRole("dialog", { name: "Flybots settings", exact: true })
+    const tab = (name: string) => dialog.getByRole("tab", { name, exact: true })
+    const panel = dialog.getByRole("tabpanel")
+    await openView(page, "Settings")
+    await dialog.getByRole("radio", { name: "Match system" }).waitFor()
+    check(await dialog.evaluate(el => el.matches("dialog:modal")), "Flybots settings opens as a native modal")
+    check((await dialog.getByRole("tab").allTextContents()).map(text => text.trim()).join(",") === "General,Input,Engine,Access", "all four settings categories are visible")
+    check(await tab("General").getAttribute("aria-selected") === "true" && await panel.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1), "General fits at 800×600 without scrolling")
+    const popup = await dialog.boundingBox()
+    check(popup !== null && popup.x >= 0 && popup.y >= 0 && popup.x + popup.width <= 801 && popup.y + popup.height <= 601, "the whole settings popup fits the viewport")
+    if (process.env.FLYBOTS_E2E_SETTINGS_SCREENSHOT) await page.screenshot({ path: process.env.FLYBOTS_E2E_SETTINGS_SCREENSHOT })
+    await tab("Input").click()
+    const shortcut = panel.getByRole("textbox", { name: "Shortcut", exact: true })
+    await shortcut.fill("Alt+Shift+F9")
+    await tab("General").click()
+    await panel.getByRole("radio", { name: "Nord", exact: true }).click()
+    await until("the chosen theme is saved", () => existsSync(join(userData, "settings.json")) && JSON.parse(readFileSync(join(userData, "settings.json"), "utf8")).theme === "nord")
+    await tab("Input").click()
+    check(await shortcut.inputValue() === "Alt+Shift+F9", "changing a different setting preserves the unsubmitted shortcut")
+    await tab("Access").click()
+    await panel.getByRole("region", { name: "Standing approvals", exact: true }).waitFor()
+    await tab("General").click()
+    check(await panel.getByRole("radio", { name: "Nord", exact: true }).isChecked(), "the saved appearance is retained across categories")
+
+    await page.setViewportSize({ width: 520, height: 350 })
+    await tab("Engine").click()
+    await panel.locator("summary", { hasText: "Engine details" }).click()
+    await panel.locator("summary", { hasText: "VoxLoom paths" }).click()
+    await panel.getByRole("textbox", { name: "Data directory", exact: true }).waitFor()
+    await panel.evaluate(el => { el.scrollTop = 0 })
+    check(await panel.evaluate(el => el.scrollHeight > el.clientHeight), "advanced engine settings scroll in the constrained viewport")
+    const tabs = dialog.getByRole("tablist")
+    const before = await tabs.boundingBox()
+    const pageScroll = () => page.evaluate(() => [window.scrollY, document.scrollingElement?.scrollTop, ...Array.from(document.querySelectorAll("main, aside"), el => el.scrollTop)])
+    const background = await pageScroll()
+    await panel.hover()
+    await page.mouse.wheel(0, 370)
+    await until("scroll within the selected category", () => panel.evaluate(el => el.scrollTop > 0))
+    check(JSON.stringify(await tabs.boundingBox()) === JSON.stringify(before) && JSON.stringify(await pageScroll()) === JSON.stringify(background), "scrolling engine settings leaves the category tabs and background in place")
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "hidden" })
+    check(await navigation.evaluate(el => document.activeElement === el), "Escape restores focus to Navigation")
+  } finally { await app.close() }
+}
+
 async function checkGroupDeleteConfirmation(page: Page): Promise<void> {
   const names = ["Delete confirmation A", "Delete confirmation B"] as const
   await page.evaluate(async (names) => {
@@ -390,33 +441,39 @@ async function caseReal(): Promise<void> {
     const listed = await page.evaluate(async () => (await (window as any).flybots.bots("voxloom")).value as Array<{ id: string; kind: string; removable: boolean }>)
     check(listed.some((bot) => bot.kind === "voxloom" && bot.removable === false) && listed.every((bot) => bot.kind !== "a2a" || bot.removable), "the local VoxLoom cannot be removed; an added bot can")
 
-    // ---------------------------------------------------------------- F2: the Settings view
+    // ---------------------------------------------------------------- F2: the Settings dialog
     await openView(page, "Settings")
-    await page.waitForSelector("form[aria-label='Quick-ask shortcut']")
+    const settings = page.getByRole("dialog", { name: "Flybots settings", exact: true })
+    await settings.getByRole("tab", { name: "Engine", exact: true }).click()
+    await settings.locator("summary", { hasText: "Engine details" }).click()
     // The Engine card says which VoxLoom this window talks to, where its data is, and what it can do.
-    const engineCard = await page.locator("section[aria-label='Engine']").innerText()
+    const engineCard = await settings.getByRole("tabpanel").innerText()
     check(engineCard.includes("A VoxLoom binary you chose") && engineCard.includes("Data directory:") && engineCard.includes("Agent API") && engineCard.includes("Configuration by conversation (Changes)") && engineCard.includes("Approvals decided in Flybots"), "Settings has the Engine card: whose engine, its data directory, the versions and what it can do")
+    await settings.getByRole("tab", { name: "Input", exact: true }).click()
     await page.fill("form[aria-label='Quick-ask shortcut'] input", "oops")
     await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
-    await page.waitForSelector(".page [role='alert']:has-text('modifiers and a key')", { timeout: 10_000 })
+    await settings.getByRole("alert").filter({ hasText: "modifiers and a key" }).waitFor({ timeout: 10_000 })
     check(true, "an invalid shortcut is explained")
     await page.fill("form[aria-label='Quick-ask shortcut'] input", "Alt+Shift+F9")
     await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
-    await page.waitForSelector(".page [role='status']:has-text('The shortcut is active')", { timeout: 10_000 })
+    await settings.getByRole("status").filter({ hasText: "The shortcut is active" }).waitFor({ timeout: 10_000 })
     check((await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Alt+Shift+F9"))) === true && (await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("CommandOrControl+Shift+Space"))) === false, "the new shortcut replaced the old one")
     // A shortcut that is already taken: the app itself holds one, so the second registration is refused by the system.
     await app.evaluate(({ globalShortcut }) => globalShortcut.register("Alt+Shift+F8", () => undefined))
     await page.fill("form[aria-label='Quick-ask shortcut'] input", "Alt+Shift+F8")
     await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
-    await page.waitForSelector(".page [role='alert']:has-text('Another application already uses')", { timeout: 10_000 })
+    await settings.getByRole("alert").filter({ hasText: "Another application already uses" }).first().waitFor({ timeout: 10_000 })
     check((await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Alt+Shift+F9"))) === true, "a refused shortcut leaves the previous one active")
     await page.waitForSelector("footer.status .status-shortcut:has-text('Alt+Shift+F8')", { timeout: 10_000 })
     check(true, "the failure is shown in the status line and in the Settings view")
     check(!readFileSync(join(userData, "settings.json"), "utf8").includes("F8"), "a refused shortcut is not saved")
+    await settings.getByRole("tab", { name: "Engine", exact: true }).click()
+    await settings.locator("summary", { hasText: "VoxLoom paths" }).click()
     await page.fill("form[aria-label='VoxLoom'] label:has-text('Data directory') input", "relative/path")
     await page.click("form[aria-label='VoxLoom'] button:has-text('Save')")
-    await page.waitForSelector(".page [role='alert']", { timeout: 10_000 })
+    await settings.getByRole("alert").filter({ hasText: /absolute/i }).waitFor({ timeout: 10_000 })
     check(true, "a relative data directory is refused")
+    await settings.getByRole("button", { name: "Close settings" }).click()
     await openView(page, "Chat")
 
     // Navigation is denied in both windows (the chat window last: Playwright keeps waiting for a navigation that never commits).
@@ -566,6 +623,7 @@ async function caseReal(): Promise<void> {
     const loginBox = page.locator("section[aria-label='Launch at login'] input[type=checkbox]")
     await loginBox.waitFor({ timeout: 10_000 })
     check(!(await loginBox.isEnabled()) && (await page.locator("section[aria-label='Launch at login']").innerText()).includes("not when Flybots runs from source"), "running from source: launch at login is disabled, with the reason")
+    await page.getByRole("dialog", { name: "Flybots settings" }).getByRole("button", { name: "Close settings" }).click()
     await openView(page, "Chat")
 
     // Last, because Playwright keeps waiting for a navigation that the app (correctly) never lets commit.
@@ -668,10 +726,13 @@ async function caseModel(): Promise<void> {
 }
 
 try {
-  await caseNotInstalled()
-  const haveBun = spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0
-  if (haveBun && existsSync(sibling) && existsSync(join(root, "..", "voxloom", "node_modules"))) { await caseReal(); await caseModel() }
-  else console.log("skipped: real voxloom case (needs bun on PATH and a ../voxloom checkout with its dependencies)")
+  await caseSettings()
+  if (!process.argv.includes("--settings")) {
+    await caseNotInstalled()
+    const haveBun = spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0
+    if (haveBun && existsSync(sibling) && existsSync(join(root, "..", "voxloom", "node_modules"))) { await caseReal(); await caseModel() }
+    else console.log("skipped: real voxloom case (needs bun on PATH and a ../voxloom checkout with its dependencies)")
+  }
   console.log("e2e smoke passed")
 } finally {
   for (const dir of temps) { writable(dir); rmSync(dir, { recursive: true, force: true }) }

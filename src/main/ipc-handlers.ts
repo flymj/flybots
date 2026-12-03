@@ -22,6 +22,7 @@ import type { ServersService } from "./servers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
 import { PersonalMemoryService } from "./personal-memory.ts"
+import { PlazaService } from "./pzone.ts"
 import type { Attachments } from "./attachments.ts"
 import { NO_VISION } from "../shared/attachments.ts"
 import type { QcaGroupTargetView } from "../shared/groups.ts"
@@ -167,6 +168,11 @@ export type Handlers = { [C in InvokeChannel]: Handler }
 export function createHandlers(deps: HandlerDeps): Handlers {
   const { registry, runs, sidecar } = deps
   const desktop = deps.desktop ?? noDesktop
+  const plaza = new PlazaService({
+    registry, env: deps.hostEnv ?? {}, keys: deps.botKeys, owner: () => deps.keys.current()?.account.accountId,
+    files: desktop.plazaFiles, confirm: desktop.confirmCloud,
+    copy: deps.clipboard.writeText, open: deps.openExternal,
+  })
 
   /** A backend that cannot do something says so in this app's words instead of showing an empty result. */
   const honest = (error: unknown, message: string): unknown => (error instanceof AgentApiError && error.code === "unsupported" ? new AgentApiError("unsupported", message, 0) : error)
@@ -488,6 +494,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (outcome.status === "opened") await deps.openExternal(profile.region === "cn" ? "https://qoder.cn/account/integrations" : "https://qoder.com/account/integrations")
       return outcome
     }),
+    [CHANNELS.pzone]: handler(CHANNELS.pzone, ({ botId, agent, command }) => plaza.run(botId, agent, command)),
     [CHANNELS.agentsList]: handler(CHANNELS.agentsList, async ({ botId }) => {
       const agents = await registry.call(botId, (backend) => backend.agents())
       // The signed-in account is known once the key was fetched (the call above did that): it decides which Agents can be exported.

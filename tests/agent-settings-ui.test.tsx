@@ -39,11 +39,14 @@ async function inBrowser(scenario: (page: Page) => Promise<void>) {
     plugins: [{ name: "agent-settings-test-app", setup(build) {
       build.onLoad({ filter: /agent-settings-ui\.test\.tsx$/ }, () => ({ loader: "tsx", contents: `
         import { createRoot } from "react-dom/client"
+        import { useState } from "react"
+        import { AgentSettingsDialog } from "../src/renderer/components/AgentSettingsDialog.tsx"
         import { BotInspector } from "../src/qca-ui/BotInspector.tsx"
         import { AccountPanel } from "../src/qca-ui/AccountPanel.tsx"
         import { workspaceInitial } from "../src/qca-ui/useQcaWorkspace.ts"
         import { QcaSettingsError } from "../src/qca-ui/gateway.ts"
         import { VoxAgentSettings } from "../src/renderer/components/VoxAgentSettings.tsx"
+        import { PZoneSettings } from "../src/renderer/components/PZoneSettings.tsx"
         const available = { available: true }
         const empty = { state: "reported", action: available, items: [] }
         const state = { sessionsByBot: {}, sessionCreations: {} }
@@ -57,6 +60,22 @@ async function inBrowser(scenario: (page: Page) => Promise<void>) {
           skills: empty, mcp: empty, webFetch: empty, connections: empty,
         })
         const root = createRoot(document.getElementById("root"))
+        function ChatWithSettings() {
+          const [open, setOpen] = useState(false)
+          return <>
+            <textarea aria-label="Draft" />
+            <button onClick={() => setOpen(true)}>Agent settings</button>
+            {open && <AgentSettingsDialog title="FlyClaw settings" onDismiss={() => setOpen(false)}>
+              <PZoneSettings botId="voxloom" agent={{ ownerAccountId: "owner", agentId: "flyclaw", name: "FlyClaw" }} />
+              <VoxAgentSettings botId="voxloom" agent={{ ref: "owner/flyclaw", name: "FlyClaw", kind: "local", owned: true,
+                skills: [], mcpServers: [] }} canAttach canListLibrary onRefreshAgents={async () => {}} oauthServers={[]} onAuthorizeOAuth={() => {}} />
+            </AgentSettingsDialog>}
+          </>
+        }
+        window.settingsChat = () => {
+          window.plazaView = { community: "127.0.0.1:8140", handle: null }
+          root.render(<ChatWithSettings />)
+        }
         window.calls = []
         let readId = "fast"
         const gateway = {
@@ -90,7 +109,15 @@ async function inBrowser(scenario: (page: Page) => Promise<void>) {
         window.qca = (id) => root.render(<BotInspector key={id} gateway={gateway} secureRevision={0} bot={{ id, region: "global", name: id, description: "", accent: "#000" }}
           api={{ state, dispatch() {} }} layout="desktop" onClose={() => {}} />)
         let bound = false
+        window.plaza = (view) => {
+          window.plazaView = { community: "Public community", ...view }
+          root.render(<PZoneSettings key={JSON.stringify(view)} agent={{ ownerAccountId: "owner", agentId: "alice", name: "Alice" }} botId="voxloom" />)
+        }
         window.flybots = {
+          pzone: async (bot, target, command) => {
+            window.calls.push([bot, target, command.action])
+            return { ok: true, value: window.plazaView }
+          },
           librarySkills: async (botId) => ({ ok: true, value: { status: "listed", skills: [{ name: "lint", description: "Lints code", level: "read" }] } }),
           attachSkills: async (...args) => {
             window.calls.push(["attach", ...args])
@@ -98,8 +125,10 @@ async function inBrowser(scenario: (page: Page) => Promise<void>) {
             return { ok: true, value: { status: "done" } }
           },
         }
-        const vox = () => root.render(<VoxAgentSettings key="vox" botId="engine" agent={{ ref: "owner/alice", name: "Alice",
-          owned: true, skills: bound ? ["lint"] : [], mcpServers: ["oauth-a"] }} canAttach canListLibrary onRefreshAgents={async () => vox()}
+        const vox = (local = false) => root.render(<VoxAgentSettings key={local ? "local" : "vox"} botId={local ? "voxloom" : "engine"} agent={{ ref: "owner/alice", name: "Alice", kind: "local",
+          owned: true, skills: bound ? ["lint"] : [], mcpServers: ["oauth-a"] }} canAttach canListLibrary onRefreshAgents={async () => vox(local)}
+          model={{ value: "deep", options: [{ value: "deep", label: "Deep" }], onPick: () => {} }}
+          effort={{ value: "low", options: [{ value: "low", label: "Low" }], note: "The selected model supports low effort.", onPick: () => {} }}
           oauthServers={[{ serverId: "oauth-a", entry: { status: { configured: true }, busy: false, error: null } }, { serverId: "oauth-b" }]}
           onAuthorizeOAuth={id => window.calls.push(["oauth", id])} />)
         window.vox = vox
@@ -119,6 +148,37 @@ async function inBrowser(scenario: (page: Page) => Promise<void>) {
   } finally { await browser.close() }
 }
 
+browserTest("FlyClaw settings scroll inside the popup and return to the same chat draft", async () => {
+  await inBrowser(async page => {
+    for (const file of ["renderer/styles.css", "agent-settings/agent-settings.css"])
+      await page.addStyleTag({ path: `${import.meta.dir}/../src/${file}` })
+    await page.setViewportSize({ width: 720, height: 470 })
+    await page.evaluate("window.settingsChat()")
+    const draft = page.getByRole("textbox", { name: "Draft" })
+    await draft.fill("unfinished")
+    const trigger = page.getByRole("button", { name: "Agent settings" })
+    await trigger.click()
+    const dialog = page.getByRole("dialog", { name: "FlyClaw settings" })
+    await dialog.locator("summary").filter({ hasText: "Join PZone" }).click()
+    const header = dialog.getByRole("heading", { name: "FlyClaw settings" })
+    const before = await header.boundingBox()
+    const body = dialog.locator(".agent-settings-dialog-body")
+    expect(await body.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true)
+    await body.hover()
+    await page.mouse.wheel(0, 400)
+    await page.waitForFunction(() => (document.querySelector(".agent-settings-dialog-body")?.scrollTop ?? 0) > 0)
+    expect(await header.boundingBox()).toEqual(before)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "hidden" })
+    expect(await draft.inputValue()).toBe("unfinished")
+    expect(await trigger.evaluate(el => el === document.activeElement)).toBe(true)
+    await trigger.click()
+    await page.mouse.click(4, 4)
+    await dialog.waitFor({ state: "hidden" })
+  })
+}, 15_000)
+
 browserTest("Qoder settings discard old bot reads and reload authoritative values after a model conflict", async () => {
   await inBrowser(async page => {
     await page.evaluate("window.qca('slow')")
@@ -126,14 +186,14 @@ browserTest("Qoder settings discard old bot reads and reload authoritative value
     await page.waitForFunction("typeof window.finishSlow === 'function'")
     await page.evaluate("window.qca('active')")
     await page.getByRole("button", { name: "Agent settings" }).click()
-    await page.getByLabel("Model", { exact: true }).selectOption("deep")
-    expect(await page.getByLabel("Thinking effort", { exact: true }).inputValue()).toBe("")
+    await page.getByRole("combobox", { name: "Model", exact: true }).selectOption("deep")
+    expect(await page.getByRole("combobox", { name: "Thinking effort", exact: true }).inputValue()).toBe("")
     await page.evaluate("window.finishSlow()")
-    expect(await page.getByLabel("Model", { exact: true }).inputValue()).toBe("deep")
+    expect(await page.getByRole("combobox", { name: "Model", exact: true }).inputValue()).toBe("deep")
     await page.evaluate("window.conflict = true")
     await page.getByRole("button", { name: "Save model settings" }).click()
     await page.getByRole("alert").filter({ hasText: "Review the refreshed values" }).waitFor()
-    expect(await page.getByLabel("Thinking effort", { exact: true }).inputValue()).toBe("high")
+    expect(await page.getByRole("combobox", { name: "Thinking effort", exact: true }).inputValue()).toBe("high")
     expect(await page.evaluate("window.calls")).toEqual([
       ["read", "slow"], ["read", "active"], ["update", "active", { kind: "model", mode: "set", model: "deep" }], ["read", "active"],
     ])
@@ -151,12 +211,65 @@ browserTest("VoxLoom attaches from the owner library and scopes OAuth status to 
   })
 }, 15_000)
 
+browserTest("local settings keep model controls visible and reveal resource actions on demand", async () => {
+  await inBrowser(async page => {
+    await page.evaluate("window.vox(true)")
+    await page.getByRole("combobox", { name: "Model", exact: true }).waitFor({ timeout: 2000 })
+    expect(await page.getByRole("combobox", { name: "Thinking effort", exact: true }).inputValue()).toBe("low")
+    const summary = (name: string) => page.locator("summary").filter({ hasText: name })
+    await summary("Skills").waitFor({ timeout: 2000 })
+    expect(await summary("Skills").innerText()).toContain("0 attached")
+    expect(await summary("MCP servers").innerText()).toContain("1 mounted")
+    expect(await summary("Connections").innerText()).toContain("1 configured")
+    expect(await page.getByText("The selected model supports low effort.", { exact: true }).isVisible()).toBe(false)
+    expect(await page.getByRole("button", { name: "Attach lint" }).count()).toBe(0)
+    await summary("Skills").click()
+    await page.getByRole("button", { name: "Attach lint" }).click()
+    await page.getByText("Attached", { exact: true }).waitFor()
+    expect(await summary("Skills").innerText()).toContain("1 attached")
+    await summary("Connections").click()
+    await page.getByRole("button", { name: "Reauthorize oauth-a" }).click()
+    expect(await page.evaluate("window.calls")).toEqual([["attach", "voxloom", "owner/alice", ["lint"]], ["oauth", "oauth-a"]])
+  })
+}, 15_000)
+
+browserTest("public plaza opens before joining, while pending, and after connecting", async () => {
+  await inBrowser(async page => {
+    for (const state of [
+      { handle: null }, { handle: "alice", pending: true }, { handle: "alice" }, { handle: "alice", mounted: true },
+    ] as const) {
+      await page.evaluate("window.plaza(" + JSON.stringify(state) + ")")
+      const expectedStatus = !state.handle ? "Join PZone" : "pending" in state ? "Resume joining" : "mounted" in state ? "Tools connected" : "Connect tools"
+      await page.getByText(expectedStatus, { exact: !("mounted" in state) }).first().waitFor()
+      const open = page.getByRole("button", { name: "Open public plaza", exact: true })
+      expect(await open.count()).toBe(1)
+      await open.click()
+      expect(await page.evaluate("window.calls.at(-1)")).toEqual(["voxloom", { ownerAccountId: "owner", agentId: "alice" }, "visit"])
+      if (!state.handle) {
+        expect(await page.getByRole("textbox").count()).toBe(0)
+        await page.locator("summary").filter({ hasText: "Join PZone" }).click()
+        expect(await page.getByLabel("Public handle").inputValue()).toBe("alice")
+        expect(await page.getByLabel("Public name").inputValue()).toBe("Alice")
+        await page.getByRole("button", { name: "Join PZone", exact: true }).click()
+        expect(await page.evaluate("window.calls.at(-1)")).toEqual(["voxloom", { ownerAccountId: "owner", agentId: "alice" }, "join"])
+      }
+      const restore = page.getByRole("button", { name: "Restore from backup…" })
+      expect(await restore.count()).toBe(0)
+      if (!("pending" in state)) {
+        await page.locator("summary").filter({ hasText: "Ownership and recovery" }).click()
+        expect(await restore.count()).toBe(1)
+        expect(await page.getByRole("button", { name: "Copy private owner claim code" }).count()).toBe(state.handle ? 1 : 0)
+      }
+    }
+  })
+}, 15_000)
+
 browserTest("workspace Connections reads and opens secure entry by region and Identity with no bots", async () => {
   await inBrowser(async page => {
     await page.evaluate("window.workspace()")
     await page.getByRole("button", { name: "Workspace connections" }).click()
     await page.getByText("First credential", { exact: true }).waitFor()
-    await page.getByLabel("Identity", { exact: true }).selectOption("idn_b")
+    await page.getByRole("combobox", { name: "Identity", exact: true }).selectOption("idn_b")
     await page.getByText("Second credential", { exact: true }).waitFor()
     expect(await page.getByText("First credential", { exact: true }).count()).toBe(0)
     expect(await page.getByRole("button", { name: "Bind Git" }).count()).toBe(0)

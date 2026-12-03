@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react"
 import type { AppStatus, BotView, Result, SettingsView, StandingApprovalView, StandingListOutcome } from "../../shared/model.ts"
 import { THEME_LABELS } from "../../shared/theme.ts"
 import { AppearanceSection } from "./AppearanceSection.tsx"
@@ -12,7 +12,12 @@ import {
   type BuiltinImePreference,
 } from "../ime/enabled-storage.ts"
 
+const tabs = ["General", "Input", "Engine", "Access"] as const
+type SettingsTab = typeof tabs[number]
+
 export function SettingsPage({ status, bot = null }: { status: AppStatus | null; bot?: BotView | null }) {
+  const id = useId()
+  const [tab, setTab] = useState<SettingsTab>("General")
   const [view, setView] = useState<SettingsView | null>(null)
   const [shortcut, setShortcut] = useState("")
   const [bin, setBin] = useState("")
@@ -21,116 +26,167 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
   const [busy, setBusy] = useState(false)
   const [imePreference, setImePreference] = useState<BuiltinImePreference>(() => readBuiltinImePreference())
 
-  const load = (value: SettingsView): void => { setView(value); setShortcut(value.shortcut.accelerator); setBin(value.voxloomBin ?? ""); setDataDir(value.dataDir ?? "") }
-  useEffect(() => { void window.flybots.getSettings().then((r) => { if (r.ok) load(r.value); else setMessage({ tone: "warn", text: r.error.message }) }) }, [])
-
-  const save = async (patch: Parameters<typeof window.flybots.updateSettings>[0], done: string): Promise<void> => {
-    setBusy(true); setMessage(null)
-    const r = await window.flybots.updateSettings(patch)
-    setBusy(false)
-    if (r.ok) { load(r.value); setMessage({ tone: "ok", text: done }) } else setMessage({ tone: "warn", text: r.error.message })
+  async function load() {
+    setMessage(null)
+    try {
+      const result = await window.flybots.getSettings()
+      if (!result.ok) { setMessage({ tone: "warn", text: result.error.message }); return }
+      setView(result.value)
+      setShortcut(result.value.shortcut.accelerator)
+      setBin(result.value.voxloomBin ?? "")
+      setDataDir(result.value.dataDir ?? "")
+    } catch { setMessage({ tone: "warn", text: "Could not load settings. Try again." }) }
   }
+  useEffect(() => { void load() }, [])
+
+  async function save(patch: Parameters<typeof window.flybots.updateSettings>[0], done: string) {
+    setBusy(true)
+    setMessage(null)
+    try {
+      const result = await window.flybots.updateSettings(patch)
+      if (!result.ok) { setMessage({ tone: "warn", text: result.error.message }); return }
+      setView(result.value)
+      if ("shortcut" in patch) setShortcut(result.value.shortcut.accelerator)
+      if ("voxloomBin" in patch) setBin(result.value.voxloomBin ?? "")
+      if ("dataDir" in patch) setDataDir(result.value.dataDir ?? "")
+      setMessage({ tone: "ok", text: done })
+    } catch { setMessage({ tone: "warn", text: "Could not save this setting. Try again." }) }
+    finally { setBusy(false) }
+  }
+
+  function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let next: number
+    switch (event.key) {
+      case "ArrowRight": next = (index + 1) % tabs.length; break
+      case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break
+      case "Home": next = 0; break
+      case "End": next = tabs.length - 1; break
+      default: return
+    }
+    event.preventDefault()
+    setTab(tabs[next]!)
+    event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus()
+  }
+
+  if (view === null) return <div className="settings-loading">
+    {message ? <><p role="alert">{message.text}</p><button type="button" onClick={() => void load()}>Retry</button></> : <p role="status">Loading settings…</p>}
+  </div>
 
   const note = shortcutNote(status)
   const hostEnv = describeHostEnvironment(bot)
   const engine = describeEngine(status, bot)
   const packaged = status?.sidecar.bundled !== undefined && status.sidecar.remote === undefined
   const dirWarning = dataDirWarning(dataDir, packaged)
-  return (
-    <div className="page">
-      <h1>Settings</h1>
-      {note !== null && <p className="note warn" role="alert">{note}</p>}
-      {message !== null && <p className={`note ${message.tone === "warn" ? "warn" : ""}`} role={message.tone === "warn" ? "alert" : "status"}>{message.text}</p>}
-      {view === null ? <p className="muted">Loading…</p> : (
-        <>
-          <section className="card form" aria-label="Engine">
-            <p className="card-title">{engine.title}</p>
-            <p className="muted">{engine.summary}</p>
-            {engine.lines.map((line) => <p className="muted" key={line}>{line}</p>)}
-            {engine.warnings.map((line) => <p className="note warn" key={line}>{line}</p>)}
-            {engine.features !== null && (
-              <ul className="engine-features">
-                {engine.features.map((feature) => <li key={feature.label} className={feature.available ? undefined : "engine-feature-missing"}><span aria-hidden="true">{feature.available ? "✓" : "–"}</span> {feature.label}{feature.available ? "" : " (not available on this engine)"}</li>)}
-              </ul>
-            )}
-          </section>
-          <section className="card form" aria-label="Host environment">
-            <p className="card-title">{hostEnv.title}</p>
-            <p className="muted">{hostEnv.summary}</p>
-            {hostEnv.detail !== undefined && <p className="muted">{hostEnv.detail}</p>}
-            {hostEnv.tools.length > 0 && (
-              <ul className="host-tools">
-                {hostEnv.tools.map((tool) => (
-                  <li key={`${tool.id}:${tool.binary}`}>
-                    <strong>{tool.cli}</strong> <code>{tool.binary}</code>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-          <form className="card form" onSubmit={(event) => { event.preventDefault(); void save({ shortcut: shortcut.trim() }, shortcut.trim() === "" ? "The global shortcut is off." : "The shortcut is active.") }} aria-label="Quick-ask shortcut">
-            <p className="card-title">Quick-ask shortcut</p>
-            <label>Shortcut<input type="text" value={shortcut} placeholder={view.defaultShortcut} autoComplete="off" spellCheck={false} onChange={(event) => setShortcut(event.target.value)} /></label>
-            <p className="muted">Modifiers and a key joined by +, for example {view.defaultShortcut}. Leave it empty to turn the global shortcut off. Applies immediately; if another application owns it, you are told here and in the status line.</p>
-            <p className="muted">Now: {view.shortcut.state === "registered" ? `${view.shortcut.accelerator} is active.` : view.shortcut.state === "failed" ? `${view.shortcut.accelerator} is not active.` : "off."}</p>
-            <div className="choices"><button type="submit" className="primary" disabled={busy}>Save shortcut</button><button type="button" disabled={busy} onClick={() => setShortcut(view.defaultShortcut)}>Use the default</button></div>
-          </form>
-          <form className="card form" onSubmit={(event) => { event.preventDefault(); void save({ voxloomBin: bin.trim() === "" ? null : bin.trim(), dataDir: dataDir.trim() === "" ? null : dataDir.trim() }, "Saved. This applies after you restart Flybots.") }} aria-label="VoxLoom">
-            <p className="card-title">VoxLoom (advanced)</p>
-            {packaged && <p className="muted">Leave both empty to run the VoxLoom packaged with Flybots on Flybots' own data directory: that is the tested combination. Another binary, or another VoxLoom's data directory, makes this app share state with that install.</p>}
-            <label>voxloom binary<input type="text" value={bin} placeholder={packaged ? "The VoxLoom packaged with Flybots" : "voxloom (looked up on PATH)"} autoComplete="off" spellCheck={false} onChange={(event) => setBin(event.target.value)} /></label>
-            <label>Data directory<input type="text" value={dataDir} placeholder={packaged ? "Flybots' own data directory" : "VoxLoom's default"} autoComplete="off" spellCheck={false} onChange={(event) => setDataDir(event.target.value)} /></label>
-            {packaged && bin.trim() !== "" && <p className="note warn">With a binary set here, Flybots stops using its packaged VoxLoom and may attach to a VoxLoom that is already running.</p>}
-            {dirWarning !== null && <p className="note warn">{dirWarning}</p>}
-            <p className="muted">A path or a command name; the data directory must be absolute. Changing the binary asks you to confirm in a system dialog. <strong>Applies after restart.</strong> The environment variables FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR are used when a field is empty.</p>
-            <div className="choices">
-              <button type="submit" className="primary" disabled={busy}>Save</button>
-            </div>
-          </form>
-          <AppearanceSection theme={view.theme} busy={busy} onChoose={(theme) => { void save({ theme }, theme === "system" ? "Flybots now follows your system's light or dark setting." : `Flybots now uses the ${THEME_LABELS[theme]} theme.`) }} />
-          <section className="card form" aria-label="Launch at login">
-            <p className="card-title">Launch at login</p>
-            <label className="toggle">
-              <input type="checkbox" checked={view.launchAtLogin.enabled} disabled={busy || !view.launchAtLogin.supported} onChange={(event) => { void save({ launchAtLogin: event.target.checked }, event.target.checked ? "Flybots will start in the tray when you log in." : "Flybots will not start at login.") }} />
-              <span>Start Flybots when I log in</span>
-            </label>
-            {!view.launchAtLogin.supported && <p className="muted">{view.launchAtLogin.reason}</p>}
-            {view.launchAtLogin.supported && view.launchAtLogin.note !== undefined && <p className="note warn">{view.launchAtLogin.note}</p>}
-            {view.launchAtLogin.supported && <p className="muted">It starts hidden in the tray; the quick-ask shortcut works right away. This reflects the system's own setting, read just now.</p>}
-          </section>
-          <section className="card form" aria-label="Pictures">
-            <p className="card-title">Pictures and files</p>
-            <label className="toggle">
-              <input type="checkbox" checked={view.stripImageMetadata} disabled={busy} onChange={(event) => { void save({ stripImageMetadata: event.target.checked }, event.target.checked ? "Location and camera data will be removed from pictures before they are sent." : "Pictures will be sent exactly as they are.") }} />
-              <span>Remove location and camera data from images</span>
-            </label>
-            <p className="muted">Applies to JPEG and PNG pictures, sent in a group or to an Agent: where and with what a photo was taken (Exif, XMP, comments) is taken off, and the picture itself is not changed. GIF and WebP pictures, animated or not, and every other kind of file are sent as they are.</p>
-          </section>
-          <section className="card form" aria-label="Presence in groups">
-            <p className="card-title">Groups with other people</p>
-            <label className="toggle">
-              <input type="checkbox" checked={view.appearOffline} disabled={busy} onChange={(event) => { void save({ appearOffline: event.target.checked }, event.target.checked ? "The people in your groups now see you as offline, and your Agents there do not answer." : "The people in your groups see you as online while you use Flybots.") }} />
-              <span>Appear offline in groups</span>
-            </label>
-            <p className="muted">While Flybots runs, the people in your groups see you as online when you used it in the last five minutes, and as away otherwise; quit it and you show as offline within a minute and a half. With this on you always show as offline, and a mention of one of your Agents there ends at once with “owner is offline” instead of running on your model.</p>
-          </section>
-          <p className="muted">Keys of added bots: {view.keyStorage === "available" ? "stored encrypted by the system." : "this session has no secure storage, so keys cannot be saved."}</p>
-          <section className="card form" aria-label="Input method">
-            <p className="card-title">Input method</p>
-            <p className="muted">Flybots ships Aerie's built-in pinyin/wubi input method, so Chinese can be typed where the system has no usable IME. It is on by default everywhere except macOS, which keeps its own system input method.</p>
-            {(["auto", "on", "off"] as const).map((preference) => (
-              <label key={preference} className="toggle">
-                <input type="radio" name="builtin-ime" checked={imePreference === preference} onChange={() => { writeBuiltinImePreference(preference); setImePreference(preference) }} />
-                <span>{preference === "auto" ? "Automatic (on everywhere except macOS)" : preference === "on" ? "Always on" : "Off"}</span>
-              </label>
-            ))}
-            <p className="muted">Now: {resolveBuiltinImeEnabled() ? "on." : "off."} Ctrl+] switches the scheme (拼音/五笔), Shift switches 中/英. Applies immediately to both windows.</p>
-          </section>
-          {bot !== null && bot.kind === "voxloom" && <StandingApprovals botId={bot.id} />}
-        </>
-      )}
+  const sections: Record<SettingsTab, ReactNode> = {
+    General: <>
+      <AppearanceSection theme={view.theme} busy={busy} onChoose={theme => {
+        void save({ theme }, theme === "system" ? "Following system appearance." : `${THEME_LABELS[theme]} theme applied.`)
+      }} />
+      <section className="settings-row" aria-label="Launch at login">
+        <label className="settings-toggle">
+          <span>Start Flybots when I log in</span>
+          <input type="checkbox" checked={view.launchAtLogin.enabled} disabled={busy || !view.launchAtLogin.supported}
+            onChange={e => void save({ launchAtLogin: e.target.checked }, e.target.checked ? "Flybots will start in the tray at login." : "Launch at login turned off.")} />
+        </label>
+        {!view.launchAtLogin.supported && <p className="muted">{view.launchAtLogin.reason}</p>}
+        {view.launchAtLogin.supported && view.launchAtLogin.note && <p className="note warn">{view.launchAtLogin.note}</p>}
+      </section>
+      <section className="settings-row" aria-label="Presence in groups">
+        <label className="settings-toggle">
+          <span>Appear offline in groups</span>
+          <input type="checkbox" checked={view.appearOffline} disabled={busy} onChange={e => void save({ appearOffline: e.target.checked }, e.target.checked ? "You now appear offline in groups." : "Group presence follows your activity.")} />
+        </label>
+        <p className="muted">While offline, your Agents won't answer group mentions.</p>
+      </section>
+    </>,
+    Input: <>
+      <form className="settings-row" aria-label="Quick-ask shortcut" onSubmit={e => {
+        e.preventDefault()
+        void save({ shortcut: shortcut.trim() }, shortcut.trim() ? "The shortcut is active." : "The global shortcut is off.")
+      }}>
+        <h3>Quick-ask shortcut</h3>
+        <label className="settings-field"><span>Shortcut</span><input type="text" value={shortcut} disabled={busy} placeholder={view.defaultShortcut}
+          autoComplete="off" spellCheck={false} onChange={e => setShortcut(e.target.value)} /></label>
+        <p className="muted">{view.shortcut.state === "registered" ? `Active: ${view.shortcut.accelerator}. ` : "Currently off. "}Leave blank to turn it off.</p>
+        <div className="choices"><button type="submit" className="primary" disabled={busy}>Save shortcut</button>
+          <button type="button" disabled={busy} onClick={() => setShortcut(view.defaultShortcut)}>Use the default</button></div>
+      </form>
+      <section className="settings-row" aria-label="Input method">
+        <h3>Built-in input method</h3>
+        <div className="settings-radio-group" role="radiogroup" aria-label="Built-in input method">
+          {(["auto", "on", "off"] as const).map(preference => <label key={preference}>
+            <input type="radio" name="builtin-ime" checked={imePreference === preference} onChange={() => {
+              writeBuiltinImePreference(preference); setImePreference(preference)
+            }} />{preference === "auto" ? "Automatic" : preference === "on" ? "Always on" : "Off"}
+          </label>)}
+        </div>
+        <p className="muted">Pinyin / Wubi is {resolveBuiltinImeEnabled() ? "on" : "off"}. Automatic uses your system input method on macOS.</p>
+        <details><summary>Keyboard controls</summary><p>Ctrl+] switches between Pinyin and Wubi. Shift switches between Chinese and English.</p></details>
+      </section>
+    </>,
+    Engine: <>
+      <section className="settings-row" aria-label="Engine">
+        <h3>{engine.title}</h3>
+        <p>{engine.summary}</p>
+        {engine.warnings.map(line => <p className="note warn" key={line}>{line}</p>)}
+        {(engine.lines.length > 0 || engine.features !== null) && <details><summary>Engine details</summary>
+          {engine.lines.map(line => <p className="muted" key={line}>{line}</p>)}
+          {engine.features !== null && <ul className="engine-features">{engine.features.map(feature =>
+            <li key={feature.label} className={feature.available ? undefined : "engine-feature-missing"}>
+              <span aria-hidden="true">{feature.available ? "✓" : "–"}</span> {feature.label}{feature.available ? "" : " (unavailable)"}
+            </li>)}</ul>}
+        </details>}
+      </section>
+      <details className="settings-row" aria-label="Host environment"><summary>{hostEnv.title}</summary>
+        <p>{hostEnv.summary}</p>
+        {hostEnv.detail && <p className="muted">{hostEnv.detail}</p>}
+        {hostEnv.tools.length > 0 && <ul className="host-tools">{hostEnv.tools.map(tool =>
+          <li key={`${tool.id}:${tool.binary}`}><strong>{tool.cli}</strong> <code>{tool.binary}</code></li>)}</ul>}
+      </details>
+      <details className="settings-row"><summary>VoxLoom paths</summary>
+        <form aria-label="VoxLoom" onSubmit={e => {
+          e.preventDefault()
+          void save({ voxloomBin: bin.trim() || null, dataDir: dataDir.trim() || null }, "Saved. Restart Flybots to use these paths.")
+        }}>
+          {packaged && <p className="muted">Leave both fields empty to use the bundled engine and its own data directory.</p>}
+          <label className="settings-field"><span>voxloom binary</span><input type="text" value={bin} disabled={busy} placeholder={packaged ? "Packaged VoxLoom" : "voxloom on PATH"}
+            autoComplete="off" spellCheck={false} onChange={e => setBin(e.target.value)} /></label>
+          <label className="settings-field"><span>Data directory</span><input type="text" value={dataDir} disabled={busy} placeholder={packaged ? "Flybots' own data directory" : "VoxLoom's default"}
+            autoComplete="off" spellCheck={false} onChange={e => setDataDir(e.target.value)} /></label>
+          {packaged && bin.trim() !== "" && <p className="note warn">A custom binary can attach Flybots to an existing VoxLoom installation.</p>}
+          {dirWarning && <p className="note warn">{dirWarning}</p>}
+          <p className="muted">Use an absolute data directory. A binary change asks for confirmation and takes effect after restart. Empty fields also respect FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR.</p>
+          <button type="submit" className="primary" disabled={busy}>Save</button>
+        </form>
+      </details>
+    </>,
+    Access: <>
+      <section className="settings-row" aria-label="Pictures">
+        <label className="settings-toggle">
+          <span>Remove location and camera data from images</span>
+          <input type="checkbox" checked={view.stripImageMetadata} disabled={busy} onChange={e => void save({ stripImageMetadata: e.target.checked }, e.target.checked ? "Image metadata removal is on." : "Images will be sent with their original metadata.")} />
+        </label>
+        <p className="muted">Applies to JPEG and PNG files shared with Agents and groups.</p>
+      </section>
+      <section className="settings-row" aria-label="Key storage"><h3>Bot keys</h3>
+        <p className="muted">{view.keyStorage === "available" ? "Encrypted by your system." : "Secure storage is unavailable. Keys cannot be saved in this session."}</p>
+      </section>
+      {bot?.kind === "voxloom" && <StandingApprovals key={bot.id} botId={bot.id} />}
+    </>,
+  }
+
+  return <div className="app-settings">
+    <div className="app-settings-tabs" role="tablist" aria-label="Settings categories">
+      {tabs.map((name, index) => <button key={name} type="button" role="tab" id={`${id}-tab-${name}`} aria-controls={`${id}-panel-${name}`}
+        aria-selected={tab === name} tabIndex={tab === name ? 0 : -1} onClick={() => setTab(name)} onKeyDown={e => navigateTabs(e, index)}>{name}</button>)}
     </div>
-  )
+    {tabs.map(name => <section key={name} id={`${id}-panel-${name}`} role="tabpanel" aria-labelledby={`${id}-tab-${name}`}
+      className="app-settings-panel" tabIndex={0} hidden={tab !== name}>
+      {tab === name && note && <p className="note warn" role="alert">{note}</p>}
+      {tab === name && message && <p className={`settings-feedback ${message.tone}`} role={message.tone === "warn" ? "alert" : "status"}>{message.text}</p>}
+      {sections[name]}
+    </section>)}
+  </div>
 }
 
 const TTL_CHOICES: Array<{ label: string; value: number | null }> = [
@@ -165,9 +221,9 @@ function StandingApprovals({ botId }: { botId: string }) {
   }
 
   return (
-    <section className="card form" aria-label="Standing approvals">
-      <p className="card-title">Standing approvals</p>
-      <p className="muted">Kinds of action you chose to always allow, each for one Agent and one class of tool only. Revoke one here and the Agent asks again next time.</p>
+    <section className="settings-row" aria-label="Standing approvals">
+      <h3>Standing approvals</h3>
+      <p className="muted">Actions each Agent can take automatically. Revoke an approval to ask again next time.</p>
       {message !== null && <p className={`note ${message.tone === "warn" ? "warn" : ""}`} role={message.tone === "warn" ? "alert" : "status"}>{message.text}</p>}
       {state.status === "loading" && <p className="muted">Loading…</p>}
       {state.status === "unsupported" && <p className="muted">{state.reason}</p>}

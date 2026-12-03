@@ -9,13 +9,14 @@ import { groupKey, groupsReducer, initialGroups, type GroupsAction, type GroupsS
 /** A conversation that exists only here so far. `remote`: it is known to exist on the peer (opened from quick ask), so its history is worth loading. */
 export interface Draft { id: string; botId: string; agentRef: string; createdAt: number; remote?: boolean }
 
-export type View = "chat" | "changes" | "models" | "network" | "settings"
+export type View = "chat" | "changes" | "models" | "network"
 
 export interface AppState {
   status: AppStatus | null
   bots: BotView[]
   selectedBotId: string | null
   view: View
+  settingsOpen: boolean
   navigation: number
   /** The selected bot's Agents. */
   agents: AgentView[]
@@ -47,7 +48,7 @@ export interface AppState {
 }
 
 export const initialState: AppState = {
-  status: null, bots: [], selectedBotId: null, view: "chat", navigation: 0, agents: [], agentsError: null, selectedAgentRef: null,
+  status: null, bots: [], selectedBotId: null, view: "chat", settingsOpen: false, navigation: 0, agents: [], agentsError: null, selectedAgentRef: null,
   conversations: [], drafts: [], selectedConversation: null, chats: {}, botOf: {}, pendingOpen: null, changes: initialChanges, onboarding: [],
   threadActivityByBot: {}, exchangeActivityByBot: {}, unreadByBot: {}, railGroups: {}, groups: initialGroups,
 }
@@ -62,7 +63,8 @@ export function threadAdvanced(previous: ThreadActivity | undefined, current: Th
 export type AppAction =
   | { type: "status"; status: AppStatus }
   | { type: "bots"; bots: BotView[] }
-  | { type: "show_view"; view: View }
+  | { type: "show_view"; view: View | "settings" }
+  | { type: "close_settings" }
   | { type: "select_bot"; id: string }
   | { type: "agents_read"; botId: string; result: Result<AgentView[]> }
   | { type: "open_discovered_agent"; botId: string; ref: string; navigation: number; now: number }
@@ -97,7 +99,7 @@ function switchBot(state: AppState, id: string): AppState {
 const leaveGroup = (state: AppState): AppState => (state.groups.selected === null ? state : { ...state, groups: { ...state.groups, selected: null } })
 
 export function viewingAgentThread(state: AppState, botId: string, agent: AgentView): boolean {
-  return state.view === "chat" && state.groups.selected === null && state.selectedBotId === botId &&
+  return !state.settingsOpen && state.view === "chat" && state.groups.selected === null && state.selectedBotId === botId &&
     state.selectedAgentRef === agent.ref && state.selectedConversation === agentThreadId(agent, botId)
 }
 
@@ -153,8 +155,11 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const next = { ...state, bots: action.bots }
       return keep ? next : switchBot(next, (action.bots.find((bot) => bot.kind === "voxloom") ?? action.bots[0])?.id ?? "")
     }
-    case "show_view": return clearViewedUnread({ ...state, view: action.view })
-    case "select_bot": return { ...switchBot(state, action.id), view: "chat" }
+    case "show_view": return action.view === "settings"
+      ? { ...state, settingsOpen: true }
+      : clearViewedUnread({ ...state, view: action.view, settingsOpen: false })
+    case "close_settings": return clearViewedUnread({ ...state, settingsOpen: false })
+    case "select_bot": return { ...switchBot(state, action.id), view: "chat", settingsOpen: false }
     case "agents_read": {
       const { botId, result } = action
       if (!state.bots.some(bot => bot.id === botId)) return state
@@ -178,7 +183,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const target = switchBot(state, action.botId)
       if (!target.agents.some(agent => agent.ref === action.ref)) return state
       return clearViewedUnread(withThread({
-        ...leaveGroup(target), view: "chat", selectedAgentRef: action.ref, selectedConversation: null,
+        ...leaveGroup(target), view: "chat", settingsOpen: false, selectedAgentRef: action.ref, selectedConversation: null,
       }, action.now))
     }
     case "bot_imported": {
@@ -187,7 +192,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         : [...state.bots, action.bot]
       const next = { ...state, bots }
       return action.navigation === state.navigation
-        ? { ...leaveGroup(switchBot(next, action.bot.id)), view: "chat" }
+        ? { ...leaveGroup(switchBot(next, action.bot.id)), view: "chat", settingsOpen: false }
         : next
     }
     // Choosing an Agent, even the selected one, is choosing its long-term conversation.
@@ -255,7 +260,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return clearViewedUnread(next)
     }
     case "open_target": {
-      const opened = { ...leaveGroup(switchBot(state, action.target.botId)), view: "chat" as const, pendingOpen: action.target }
+      const opened = { ...leaveGroup(switchBot(state, action.target.botId)), view: "chat" as const, settingsOpen: false, pendingOpen: action.target }
       // Same bot and its Agents are already here: resolve at once; otherwise the `agents` action does it.
       return opened.agents.length > 0 ? resolveOpen(opened, action.now) : opened
     }
@@ -275,7 +280,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const opened = state
       const row = opened.groups.list.rows.find((candidate) => candidate.groupId === action.groupId)
       const selected = { ...opened.groups, selected: action.groupId }
-      return { ...opened, view: "chat", groups: row === undefined ? selected : groupsReducer(selected, { type: "read", botId: action.botId, groupId: action.groupId, readSeq: row.headSeq, unread: 0 }) }
+      return { ...opened, view: "chat", settingsOpen: false, groups: row === undefined ? selected : groupsReducer(selected, { type: "read", botId: action.botId, groupId: action.groupId, readSeq: row.headSeq, unread: 0 }) }
     }
   }
 }

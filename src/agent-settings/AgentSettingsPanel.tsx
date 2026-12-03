@@ -34,6 +34,7 @@ export interface SettingsItem {
 export interface SettingsSection {
   state: "reported" | "unreported" | "failed" | "loading"
   items: readonly SettingsItem[]
+  summary?: string | undefined
   reason?: string | undefined
   unavailable?: string | undefined
   note?: string | undefined
@@ -41,7 +42,7 @@ export interface SettingsSection {
   actions?: readonly SettingsCommand[]
 }
 
-export function AgentSettingsPanel({ name, backend, model, effort, modelNote, skills, mcp, webFetch, connections, busy, message, progress, children, showTitle = true }: {
+export function AgentSettingsPanel({ name, backend, model, effort, modelNote, skills, mcp, webFetch, connections, busy, message, progress, children, showTitle = true, compact = false }: {
   name: string
   backend: "VoxLoom" | "Qoder Cloud Agents"
   model?: SettingsSelect | undefined
@@ -56,31 +57,37 @@ export function AgentSettingsPanel({ name, backend, model, effort, modelNote, sk
   progress?: string | undefined
   children?: ReactNode
   showTitle?: boolean
+  compact?: boolean
 }) {
+  const modelNotes = [model?.note, effort?.note, modelNote].filter((note): note is string => Boolean(note))
   return (
-    <section className="agent-settings" aria-label={`${name} agent settings`} aria-busy={busy || undefined}>
-      <div className="agent-settings-title">
+    <section className={compact ? "agent-settings agent-settings-compact" : "agent-settings"} aria-label={`${name} agent settings`} aria-busy={busy || undefined}>
+      {!compact && <div className="agent-settings-title">
         {showTitle && <h3>{name} settings</h3>}
         <p>{backend}</p>
-      </div>
+      </div>}
       {progress && <p role="status">{progress}</p>}
       {message && <p className="agent-settings-error" role="alert">{message}</p>}
-      <section className="agent-settings-section">
-        <h4>Model and thinking</h4>
-        {model !== undefined && <AgentSettingSelect label="Model" field={model} />}
-        {effort !== undefined && <AgentSettingSelect label="Thinking effort" field={effort} />}
-        {modelNote !== undefined && <p>{modelNote}</p>}
+      {(!compact || model || effort || modelNote || children) && <section className="agent-settings-section">
+        {!compact && <h4>Model and thinking</h4>}
+        {model !== undefined && <AgentSettingSelect label="Model" field={model} showNote={!compact} />}
+        {effort !== undefined && <AgentSettingSelect label="Thinking effort" field={effort} showNote={!compact} />}
+        {!compact && modelNote !== undefined && <p>{modelNote}</p>}
         {children}
-      </section>
-      <SettingsResources title="Skills" empty="No skills listed." section={skills} busy={busy} />
-      <SettingsResources title="MCP servers" empty="No MCP servers configured." section={mcp} busy={busy} />
-      <SettingsResources title="WebFetch" empty="No WebFetch configuration reported." section={webFetch} busy={busy} />
-      <SettingsResources title="Connections" empty="No connections configured." section={connections} busy={busy} />
+        {compact && modelNotes.length > 0 && <details className="agent-settings-disclosure">
+          <summary><span>{model ? "Model details" : "Model availability"}</span></summary>
+          <div className="agent-settings-disclosure-body">{modelNotes.map(note => <p key={note}>{note}</p>)}</div>
+        </details>}
+      </section>}
+      <SettingsResources title="Skills" empty="No skills listed." section={skills} busy={busy} compact={compact} />
+      <SettingsResources title="MCP servers" empty="No MCP servers configured." section={mcp} busy={busy} compact={compact} />
+      <SettingsResources title="WebFetch" empty="No WebFetch configuration reported." section={webFetch} busy={busy} compact={compact} />
+      <SettingsResources title="Connections" empty="No connections configured." section={connections} busy={busy} compact={compact} />
     </section>
   )
 }
 
-export function AgentSettingSelect({ label, field }: { label: string; field: SettingsSelect }) {
+export function AgentSettingSelect({ label, field, showNote = true }: { label: string; field: SettingsSelect; showNote?: boolean }) {
   return <>
     <label className="agent-settings-field">
       <span>{label}</span>
@@ -89,7 +96,7 @@ export function AgentSettingSelect({ label, field }: { label: string; field: Set
         {field.options.map(option => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
       </select>
     </label>
-    {field.note && <p>{field.note}</p>}
+    {showNote && field.note && <p>{field.note}</p>}
     {field.error && <p className="agent-settings-error" role="alert">{field.error}</p>}
   </>
 }
@@ -101,9 +108,8 @@ export function SettingsCommands({ commands, busy }: { commands?: readonly Setti
   </div>
 }
 
-export function SettingsResources({ title, empty, section, busy }: { title: string; empty: string; section: SettingsSection; busy?: boolean | undefined }) {
-  return <section className="agent-settings-section">
-    <h4>{title}</h4>
+export function SettingsResources({ title, empty, section, busy, compact = false }: { title: string; empty: string; section: SettingsSection; busy?: boolean | undefined; compact?: boolean }) {
+  const content = <>
     {section.state === "loading" && <p role="status">Loading…</p>}
     {section.state === "unreported" && <p>{section.reason ?? "The backend did not report this setting."}</p>}
     {section.state === "failed" && <p className="agent-settings-error" role="alert">{section.reason ?? "Could not read this setting. Refresh and try again."}</p>}
@@ -122,5 +128,12 @@ export function SettingsResources({ title, empty, section, busy }: { title: stri
     {section.footer}
     {section.unavailable && section.unavailable !== section.reason && <p>{section.unavailable}</p>}
     <SettingsCommands commands={section.actions} busy={busy} />
-  </section>
+  </>
+  if (!compact) return <section className="agent-settings-section"><h4>{title}</h4>{content}</section>
+  const readStatus = { loading: "Loading…", unreported: "Not reported", failed: "Could not load", reported: "" }[section.state]
+  const summary = [section.summary, readStatus].filter(Boolean).join(" · ") || String(section.items.length)
+  return <details className="agent-settings-disclosure">
+    <summary><span>{title}</span><span className="agent-settings-summary">{summary}</span></summary>
+    <div className="agent-settings-disclosure-body">{content}</div>
+  </details>
 }
