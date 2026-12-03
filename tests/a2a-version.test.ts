@@ -18,7 +18,7 @@ function recording(): { base: FetchLike; seen: Array<{ url: string; headers: Hea
   const seen: Array<{ url: string; headers: Headers; init?: RequestInit }> = []
   const base: FetchLike = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
-    seen.push({ url, headers: new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)), init })
+    seen.push({ url, headers: new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)), ...(init === undefined ? {} : { init }) })
     return Response.json({ ok: true })
   }
   return { base, seen }
