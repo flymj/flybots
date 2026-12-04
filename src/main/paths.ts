@@ -1,7 +1,23 @@
 // Where the built app lives, relative to its root (`app.getAppPath()`): one place, so the windows, the preload script
 // and the sender check agree on the same files.
+import { lstatSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+
+export const LAST_ENGINE_DIRECTORY_FILE = "last-engine-directory.json"
+
+/** Linux release packages historically used the npm name. Keep that profile even if the package display name changes. */
+export function linuxUserData(appData: string, electronDefault: string, exists = (file: string) => lstatSync(file, { throwIfNoEntry: false }) !== undefined): { path: string; otherProfile?: string } {
+  const standard = join(appData, "flybots")
+  const capitalized = join(appData, "Flybots")
+  // The launcher may create Flybots/desktop.log on its own. Count only files that represent saved application state.
+  const hasProfile = (dir: string): boolean => ["settings.json", "bot-keys.json", "qca-shell.json", LAST_ENGINE_DIRECTORY_FILE, "voxloom/registry.sqlite", "voxloom/credentials.json", "voxloom/users"]
+    .some(file => exists(join(dir, file)))
+  if (!hasProfile(capitalized)) return { path: standard }
+  if (!hasProfile(standard)) return { path: capitalized }
+  // If both contain state, keep using the one the same build would already have opened.
+  return electronDefault === capitalized ? { path: capitalized, otherProfile: standard } : { path: standard, otherProfile: capitalized }
+}
 
 export interface AppPaths {
   preload: string

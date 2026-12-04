@@ -1,11 +1,12 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { appPng, APP_ICON_SIZES, icns, ICONS, png } from "../scripts/make-tray-icons.ts"
 import { BUNDLED_RUNTIME_REVISION, defaultVoxloomBinary, executableKind, parseFeaturesOutput, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
 import { checkBundled } from "../src/main/bundled-voxloom.ts"
-import { appPaths } from "../src/main/paths.ts"
+import { desktopEntry } from "../src/main/autostart.ts"
+import { appPaths, linuxUserData } from "../src/main/paths.ts"
 import { cleanup, script, tempDir } from "./helpers.ts"
 
 afterAll(cleanup)
@@ -69,6 +70,24 @@ describe("electron-builder configuration", () => {
     expect(pkg.scripts["package:macos"]).toBe("bun scripts/package.ts macos")
     expect(pkg.devDependencies["electron-builder"]).toBe("26.18.0")
   })
+})
+
+test("Linux finds existing profile data when package names change and ignores the launcher log", () => {
+  const config = "/home/fly/.config"
+  const standard = join(config, "flybots")
+  const capitalized = join(config, "Flybots")
+  const files = new Set([join(capitalized, "desktop.log"), join(standard, "settings.json")])
+  const exists = (file: string) => files.has(file)
+  expect(linuxUserData(config, capitalized, exists)).toEqual({ path: standard })
+
+  files.add(join(capitalized, "voxloom", "registry.sqlite"))
+  expect(linuxUserData(config, standard, exists)).toEqual({ path: standard, otherProfile: capitalized })
+  expect(linuxUserData(config, capitalized, exists)).toEqual({ path: capitalized, otherProfile: standard })
+
+  files.delete(join(standard, "settings.json"))
+  expect(linuxUserData(config, standard, exists)).toEqual({ path: capitalized })
+  files.delete(join(capitalized, "voxloom", "registry.sqlite"))
+  expect(linuxUserData(config, capitalized, exists)).toEqual({ path: standard })
 })
 
 describe("staging the VoxLoom binary", () => {
@@ -254,6 +273,101 @@ describe("Linux install and uninstall", () => {
     expect(quote.status).toBe(1)
     expect(quote.stderr).toContain("cannot hold")
     expect(lstatSync(odd).isDirectory()).toBe(true)
+  })
+
+  test("the trusted installer refuses malformed version markers and leaves existing installations untouched", () => {
+    const home = tempDir(), env = homeEnv(home), pkg = fakePackage("1.2.0")
+    const root = join(home, ".local/share/flybots")
+    expect(sh(join(pkg, "install.sh"), env).status).toBe(0)
+    const installer = join(root, "1.2.0/install.sh")
+    for (const invalid of ["../1.2.0", "1.2.x", "2.0.0\nother", "1.02.0", "1.2", ""]) {
+      writeFileSync(join(pkg, "FLYBOTS_VERSION"), invalid + "\n")
+      expect(sh(installer, env, ["--from-update", pkg]).status).toBe(1)
+      expect(sh(join(pkg, "uninstall.sh"), env).status).toBe(1)
+      expect(readdirSync(root)).toEqual(["1.2.0"])
+    }
+    expect(sh(installer, env, ["--from-update", "relative"]).status).toBe(1)
+  })
+
+  test("reinstall never overwrites an existing version and the update helper cannot activate an older one", () => {
+    const home = tempDir(), env = homeEnv(home), pkg = fakePackage("1.9.0")
+    const root = join(home, ".local/share/flybots")
+    const installer = join(root, "1.9.0/install.sh")
+    expect(sh(join(pkg, "install.sh"), env).status).toBe(0)
+    expect(sh(installer, env, ["--from-update", pkg]).status).toBe(0)
+    writeFileSync(join(root, "1.9.0", "my-settings.json"), "must stay")
+    expect(sh(installer, env, ["--from-update", pkg]).stderr).toContain("differs")
+    expect(sh(installer, env).status).toBe(0) // Re-activating the installed directory never copies over it.
+    expect(sh(installer, env, ["--from-update", fakePackage("1.10.0")]).status).toBe(0)
+    expect(sh(installer, env, ["--from-update", pkg]).stderr).toContain("downgrade")
+    expect(readlinkSync(join(home, ".local/bin/flybots"))).toBe(join(root, "1.10.0/flybots"))
+    expect(readFileSync(join(root, "1.9.0", "my-settings.json"), "utf8")).toBe("must stay")
+  })
+
+  test("an update from an extracted copy migrates its exact autostart command without re-enabling it", () => {
+    const home = tempDir(), env = { ...homeEnv(home), XDG_DATA_HOME: "relative-data" }
+    const original = fakePackage("1.0.0"), directlyRun = original + ' odd$%path'
+    renameSync(original, directlyRun)
+    const auto = join(home, ".config/autostart/flybots.desktop")
+    mkdirSync(join(home, ".config/autostart"), { recursive: true })
+    const launcher = join(realpathSync(directlyRun), "flybots")
+    const originalEntry = desktopEntry(launcher).replace("enabled=true", "enabled=false")
+    writeFileSync(auto, originalEntry)
+    expect(sh(join(directlyRun, "install.sh"), env, ["--from-update", fakePackage("1.1.0")]).status).toBe(0)
+    const target = join(home, ".local/share/flybots/1.1.0/flybots")
+    expect(readFileSync(auto, "utf8")).toBe(desktopEntry(target).replace("enabled=true", "enabled=false"))
+  })
+
+  test("an interrupted staging copy cannot expose an incomplete version or leave a stale lock", () => {
+    const home = tempDir(), env = homeEnv(home), current = fakePackage("1.0.0"), next = fakePackage("2.0.0")
+    const root = join(home, ".local/share/flybots"), active = join(root, "1.0.0/flybots")
+    expect(sh(join(current, "install.sh"), env).status).toBe(0)
+    const simulation = [
+      "import os, runpy, shutil, signal, sys",
+      "def interrupted_copy(src, dst, **kwargs):",
+      "    dst.mkdir()",
+      "    (dst / 'partial').write_bytes(b'x')",
+      "    os.kill(os.getpid(), signal.SIGTERM)",
+      "shutil.copytree = interrupted_copy",
+      "sys.argv = [sys.argv[1], 'install', '--from-update', sys.argv[2]]",
+      "runpy.run_path(sys.argv[0], run_name='__main__')",
+    ].join("\n")
+    const result = spawnSync("python3", ["-IB", "-c", simulation, join(root, "1.0.0/install.py"), next], { env: { ...env, PATH: process.env.PATH }, encoding: "utf8" })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain("interrupted")
+    expect(readlinkSync(join(home, ".local/bin/flybots"))).toBe(active)
+    expect(readdirSync(root)).toEqual(["1.0.0"])
+    expect(sh(join(root, "1.0.0/install.sh"), env, ["--from-update", next]).status).toBe(0)
+  })
+
+  test("a failure replacing the active launcher restores both desktop entries and removes only the staged version", () => {
+    const home = tempDir(), env = homeEnv(home), pkg = fakePackage("1.0.0"), next = fakePackage("2.0.0")
+    const root = join(home, ".local/share/flybots"), link = join(home, ".local/bin/flybots")
+    const menu = join(home, ".local/share/applications/flybots.desktop")
+    expect(sh(join(pkg, "install.sh"), env).status).toBe(0)
+    const originalMenu = readFileSync(menu, "utf8"), active = readlinkSync(link)
+    mkdirSync(join(home, ".config/autostart"), { recursive: true })
+    const auto = join(home, ".config/autostart/flybots.desktop")
+    const originalAuto = `[Desktop Entry]\nType=Application\nExec="${active}" --hidden\nX-GNOME-Autostart-enabled=false\n`
+    writeFileSync(auto, originalAuto)
+    const simulation = [
+      "import os, runpy, sys",
+      "replace = os.replace",
+      "def fail_on_launcher(src, dst):",
+      "    if str(dst) == sys.argv[3]: raise OSError('simulated full disk during activation')",
+      "    replace(src, dst)",
+      "os.replace = fail_on_launcher",
+      "runpy.run_path(sys.argv[1])['main'](['install', '--from-update', sys.argv[2]])",
+    ].join("\n")
+    const result = spawnSync("python3", ["-IB", "-c", simulation, join(root, "1.0.0/install.py"), next, link], { env: { ...env, PATH: process.env.PATH }, encoding: "utf8" })
+    expect(result.stderr).toContain("simulated full disk during activation")
+    expect(result.status).toBe(1)
+    expect(readlinkSync(link)).toBe(active)
+    expect(readFileSync(menu, "utf8")).toBe(originalMenu)
+    expect(readFileSync(auto, "utf8")).toBe(originalAuto)
+    expect(readdirSync(root)).toEqual(["1.0.0"])
+    expect(sh(join(root, "1.0.0/install.sh"), env, ["--from-update", next]).status).toBe(0)
+    expect(readFileSync(auto, "utf8")).toContain("X-GNOME-Autostart-enabled=false")
   })
 
   test("an install made earlier with launch-at-login on is pointed at the new version; an unrelated autostart entry is left alone", () => {

@@ -1,13 +1,13 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { agentThreadId } from "../src/shared/agent-thread.ts"
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { appPaths } from "../src/main/paths.ts"
 import { clampQuickHeight, QUICK_MAX_HEIGHT, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds, quickMaxHeight } from "../src/main/quick-window.ts"
 import { denyNavigation, secureWebPreferences } from "../src/main/secure-window.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
-import { effectiveShortcut, fileSettingsIo, memorySettingsIo, parseSettings, SettingsStore } from "../src/main/settings.ts"
+import { effectiveShortcut, fileSettingsIo, memorySettingsIo, parseSettings, readSettings, SettingsStore } from "../src/main/settings.ts"
 import { ShortcutManager, TAKEN_REASON, type ShortcutApi } from "../src/main/shortcut.ts"
 import { closeDecision, trayMenuModel, trayTooltip } from "../src/main/tray-model.ts"
 import { noDesktop, type DesktopHooks } from "../src/main/desktop.ts"
@@ -240,10 +240,47 @@ describe("settings", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600)
   })
 
-  test("malformed settings are ignored, not trusted", () => {
-    expect(parseSettings("not json")).toMatchObject({ bots: [], quickAsk: { selection: null, conversations: {} } })
-    expect(parseSettings(JSON.stringify({ bots: "x", quickAsk: 5, quickAskShortcut: 7, dataDir: "relative" }))).toMatchObject({ bots: [] })
+  test("existing malformed settings block startup and subsequent writes preserve the original bytes", () => {
+    const file = join(tempDir(), "settings.json")
+    for (const text of ['{"servers":[', "", "null", "[]"]) {
+      writeFileSync(file, text)
+      const store = new SettingsStore(fileSettingsIo(file))
+      expect(() => readSettings(file)).toThrow("Restore a valid copy")
+      expect(() => store.update(raw => { raw.theme = "nord" })).toThrow("Restore a valid copy")
+      expect(readFileSync(file, "utf8")).toBe(text)
+    }
+  })
+
+  test("a missing settings file can be created, but a read error cannot start a fresh profile", () => {
+    const dir = tempDir()
+    const file = join(dir, "settings.json")
+    const store = new SettingsStore(fileSettingsIo(file))
+    expect(readSettings(file).bots).toEqual([])
+    expect(existsSync(file)).toBe(false)
+    store.update(raw => { raw.theme = "nord" })
+    expect(readSettings(file).theme).toBe("nord")
+    const inaccessible = join(dir, "directory")
+    mkdirSync(inaccessible)
+    const dangling = join(dir, "broken-link")
+    symlinkSync(join(dir, "missing-target"), dangling)
+    for (const path of [inaccessible, dangling]) {
+      expect(() => readSettings(path)).toThrow("could not read")
+      expect(() => new SettingsStore(fileSettingsIo(path)).update(() => {})).toThrow("could not read")
+    }
+  })
+
+  test("malformed individual preference fields are ignored", () => {
+    expect(parseSettings(JSON.stringify({ bots: "x", quickAsk: 5, quickAskShortcut: 7 }))).toMatchObject({ bots: [] })
     expect(parseSettings(JSON.stringify({ quickAsk: { selection: { botId: "b", agentRef: "o/a" }, conversations: { "b|o/a": "ok-1", x: "bad id" } } })).quickAsk).toEqual({ selection: { botId: "b", agentRef: "o/a" }, conversations: { "b|o/a": "ok-1" } })
+  })
+
+  test("an invalid saved database location cannot fall back to a fresh engine", () => {
+    const file = join(tempDir(), "settings.json")
+    const text = JSON.stringify({ dataDir: "relative" })
+    writeFileSync(file, text)
+    expect(() => readSettings(file)).toThrow("absolute path")
+    expect(() => new SettingsStore(fileSettingsIo(file)).update(raw => { raw.theme = "dark" })).toThrow("absolute path")
+    expect(readFileSync(file, "utf8")).toBe(text)
   })
 
   function service(overrides: Partial<DesktopHooks> = {}) {

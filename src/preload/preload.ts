@@ -82,6 +82,7 @@ const api: FlybotsApi = {
   revokeCollabGrant: (botId) => call(CHANNELS.botsRevokeCollab, { botId }),
   testBot: (target) => call(CHANNELS.botsTest, target),
   getSettings: () => call(CHANNELS.settingsGet),
+  checkForUpdates: () => call(CHANNELS.checkForUpdates),
   updateSettings: (patch) => call(CHANNELS.settingsUpdate, patch),
   quickLoad: () => call(CHANNELS.quickLoad),
   quickSave: (prefs) => call(CHANNELS.quickSave, prefs),

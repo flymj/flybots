@@ -2,8 +2,7 @@
 // in `bot-keys.json` (mode 0600) as base64 ciphertext per bot id. The settings file never holds a key, a key is never
 // logged, and no error raised here contains one. When secure storage is unavailable (some Linux sessions without a
 // keyring), a key is REFUSED rather than stored in the clear; a bot without a key is unaffected.
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { dirname } from "node:path"
+import { readProfileFile, writeProfileFile } from "./profile-file.ts"
 
 /** The part of Electron's `safeStorage` this module uses (injected, so tests need no Electron). */
 export interface SafeStorageLike {
@@ -20,6 +19,9 @@ export class KeyStoreError extends Error {
 
 export const KEY_STORAGE_UNAVAILABLE = "This session has no secure storage for keys (on Linux a keyring such as GNOME Keyring or KWallet must be running). Save the bot without a key, or set up a keyring and try again."
 
+type KeyFile = Record<string, unknown> & { keys: Record<string, string> }
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
+
 export class BotKeyStore {
   readonly #file: string
   readonly #safe: SafeStorageLike
@@ -27,38 +29,44 @@ export class BotKeyStore {
 
   available(): boolean { try { return this.#safe.isEncryptionAvailable() } catch { return false } }
 
-  #read(): Record<string, string> {
+  #read(forUpdate = false): KeyFile {
     try {
-      const parsed: unknown = JSON.parse(readFileSync(this.#file, "utf8"))
-      const keys = typeof parsed === "object" && parsed !== null ? (parsed as { keys?: unknown }).keys : undefined
-      if (typeof keys !== "object" || keys === null || Array.isArray(keys)) return {}
-      return Object.fromEntries(Object.entries(keys).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
-    } catch { return {} }
+      const text = readProfileFile(this.#file)
+      if (text !== null) {
+        const parsed: unknown = JSON.parse(text)
+        if (!isObject(parsed) || !isObject(parsed.keys)) throw new Error()
+        const entries = Object.entries(parsed.keys)
+        const strings = entries.filter((entry): entry is [string, string] => typeof entry[1] === "string")
+        if (forUpdate && ((parsed.version !== undefined && parsed.version !== 1) || strings.length !== entries.length)) throw new Error()
+        return { ...parsed, keys: Object.fromEntries(strings) }
+      }
+    } catch {
+      if (forUpdate) throw new KeyStoreError("unreadable", "Flybots could not read the existing bot-keys.json in a supported format. Check its permissions and contents or restore it from a backup, then retry.")
+    }
+    return { version: 1, keys: {} }
   }
 
-  #write(keys: Record<string, string>): void {
-    mkdirSync(dirname(this.#file), { recursive: true })
-    const temp = `${this.#file}.${process.pid}.tmp`
-    writeFileSync(temp, `${JSON.stringify({ version: 1, keys }, null, 2)}\n`, { mode: 0o600 })
-    renameSync(temp, this.#file)
-    try { chmodSync(this.#file, 0o600) } catch { /* best effort */ }
+  #write(doc: KeyFile): void {
+    writeProfileFile(this.#file, `${JSON.stringify({ ...doc, version: 1 }, null, 2)}\n`)
   }
 
-  has(botId: string): boolean { return this.#read()[botId] !== undefined }
+  has(botId: string): boolean { return Object.hasOwn(this.#read().keys, botId) }
 
-  hasPlazaBindings(): boolean { return Object.keys(this.#read()).some(key => key.startsWith("pzone:")) }
+  hasPlazaBindings(): boolean { return Object.keys(this.#read().keys).some(key => key.startsWith("pzone:")) }
 
   /** Encrypts and stores. Throws `KeyStoreError("unavailable")` (and stores nothing) when secure storage cannot be used. */
   set(botId: string, key: string): void {
     if (!this.available()) throw new KeyStoreError("unavailable", KEY_STORAGE_UNAVAILABLE)
+    const doc = this.#read(true)
     let cipher: Buffer
     try { cipher = this.#safe.encryptString(key) } catch { throw new KeyStoreError("unavailable", KEY_STORAGE_UNAVAILABLE) }
-    this.#write({ ...this.#read(), [botId]: cipher.toString("base64") })
+    this.#write({ ...doc, keys: { ...doc.keys, [botId]: cipher.toString("base64") } })
   }
 
   /** The stored key, or undefined when there is none. Throws `KeyStoreError("unreadable")` when it cannot be decrypted. */
   get(botId: string): string | undefined {
-    const stored = this.#read()[botId]
+    const keys = this.#read().keys
+    const stored = Object.hasOwn(keys, botId) ? keys[botId] : undefined
     if (stored === undefined) return undefined
     try { return this.#safe.decryptString(Buffer.from(stored, "base64")) } catch {
       throw new KeyStoreError("unreadable", "The stored key for this bot cannot be read any more (the system's secure storage changed). Remove the bot and add it again with its key.")
@@ -66,9 +74,9 @@ export class BotKeyStore {
   }
 
   remove(botId: string): void {
-    const keys = this.#read()
-    if (keys[botId] === undefined) return
-    delete keys[botId]
-    this.#write(keys)
+    const doc = this.#read(true)
+    if (!Object.hasOwn(doc.keys, botId)) return
+    delete doc.keys[botId]
+    this.#write(doc)
   }
 }

@@ -10,7 +10,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react"
 import type { A2aBot } from "./a2a-model.ts"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
 import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
-import { canSend, latestSessionOf, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
+import { canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
 
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
 import type { QcaGateway } from "./gateway.ts"
@@ -116,7 +116,11 @@ function A2aQuestionCard({ question, busy, onAnswer }: { question: string; busy:
           onChange={event => setAnswer(event.target.value)}
           onKeyDown={event => { if (event.key === "Enter" && ready) { onAnswer(answer); setAnswer("") } }}
         />
-        <button type="button" className="qbtn accent" disabled={!ready} onClick={() => { onAnswer(answer); setAnswer("") }}>
+        <button
+          type="button" className="qbtn accent" disabled={!ready}
+          onPointerDown={event => { event.preventDefault(); if (ready) { onAnswer(answer); setAnswer("") } }}
+          onClick={() => { onAnswer(answer); setAnswer("") }}
+        >
           {busy ? "Sending…" : "Send answer"}
         </button>
       </div>
@@ -124,7 +128,7 @@ function A2aQuestionCard({ question, busy, onAnswer }: { question: string; busy:
   )
 }
 
-type TimelineItem = { kind: "message"; at: number; message: QcaMessage } | { kind: "step"; at: number; step: QcaStep }
+type TimelineItem = { kind: "message"; at: number; message: QcaMessage } | { kind: "step"; at: number; step: QcaStep } | { kind: "stage"; at: number; id: string; text: string }
 type TurnActivity = { id: string; prompt?: QcaMessage; activity: TimelineItem[] }
 
 function timelineTurns(items: readonly TimelineItem[]): TurnActivity[] {
@@ -136,7 +140,7 @@ function timelineTurns(items: readonly TimelineItem[]): TurnActivity[] {
       turns.push(turn)
     } else {
       if (!turn) {
-        turn = { id: item.kind === "message" ? item.message.id : item.step.eventId, activity: [] }
+        turn = { id: item.kind === "message" ? item.message.id : item.kind === "step" ? item.step.eventId : item.id, activity: [] }
         turns.push(turn)
       }
       turn.activity.push(item)
@@ -158,12 +162,13 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
 }) {
   const { activity, prompt } = turn
   const hasTools = activity.some(item => item.kind === "step")
+  const stages = activity.filter(item => item.kind === "stage")
   const last = activity.at(-1)
   const reply = hasTools && last?.kind === "message" ? last.message : undefined
   const approval = pending && activity.some(item => item.kind === "step" && item.step.tool.toolUseId === pending.toolUseId) ? pending : undefined
   const details = hasTools ? activity.filter(item => item.kind === "message"
     ? item.message !== reply
-    : item.step.tool.toolUseId !== approval?.toolUseId) : []
+    : item.kind === "step" ? item.step.tool.toolUseId !== approval?.toolUseId : true) : []
   const toolCount = details.filter(item => item.kind === "step").length
   return <>
     {prompt && <div className="msg user"><div className="bubble-user">{prompt.text}<MessageImages images={prompt.images} label="Attached image" /></div></div>}
@@ -176,9 +181,17 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
       <div className="step-body">
         {details.map(item => item.kind === "step"
           ? <StepDetails key={item.step.eventId} step={item.step} />
-          : <AgentMessage key={item.message.id} message={item.message} />)}
+          : item.kind === "stage"
+            ? <div className="stage-line" key={item.id}><time>{relativeTime(item.at)}</time><span>{item.text}</span></div>
+            : <AgentMessage key={item.message.id} message={item.message} />)}
       </div>
     </details>}
+    {/* An A2A turn has no tool calls to show; its honest trace is the peer's own stage lines, live. */}
+    {!hasTools && stages.length > 0 && (
+      <div className="stage-trace" role="log" aria-label="Progress">
+        {stages.map(item => <div className="stage-line" key={item.id}><time>{relativeTime(item.at)}</time><span>{item.text}</span></div>)}
+      </div>
+    )}
     {approval && <ApprovalCard tool={approval} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
     {reply && <AgentMessage message={reply} />}
     {!hasTools && activity.map(item => item.kind === "message" && <AgentMessage key={item.message.id} message={item.message} />)}
@@ -220,12 +233,13 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
     const merged: TimelineItem[] = [
       ...conversation.messages.map(message => ({ kind: "message" as const, at: message.at, message })),
       ...conversation.steps.map(step => ({ kind: "step" as const, at: step.at, step })),
+      ...(conversation.trace ?? []).map(line => ({ kind: "stage" as const, at: line.at, id: line.id, text: line.text })),
     ]
     // Preserve Forward event order when a timestamp is shared by a message and a tool call.
     let eventOrder: Map<string, number> | undefined
     const orderOf = (item: TimelineItem) => {
       eventOrder ??= new Map(Array.from(entry?.projection?.applied ?? [], (id, index) => [id, index]))
-      return eventOrder.get(item.kind === "message" ? item.message.id : item.step.eventId) ?? (item.kind === "message" && item.message.role === "user" ? -1 : Number.MAX_SAFE_INTEGER)
+      return eventOrder.get(item.kind === "message" ? item.message.id : item.kind === "step" ? item.step.eventId : item.id) ?? (item.kind === "message" && item.message.role === "user" ? -1 : Number.MAX_SAFE_INTEGER)
     }
     merged.sort((a, b) => a.at - b.at || orderOf(a) - orderOf(b))
     return merged
@@ -466,7 +480,14 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
                   }
                 }}
               />
-              <button type="button" className="send-btn" aria-label="Send" title="Send" disabled={!sendable} onClick={send}>
+              {/* Send fires on pointerdown: on a phone, waiting for click lets the textarea blur first,
+                  the keyboard dismisses, the composer moves with the viewport, and the tap never lands.
+                  preventDefault keeps the keyboard open; onClick remains for keyboard activation. */}
+              <button
+                type="button" className="send-btn" aria-label="Send" title="Send" disabled={!sendable}
+                onPointerDown={event => { event.preventDefault(); send() }}
+                onClick={send}
+              >
                 <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                   <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>

@@ -79,6 +79,17 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
   const dirWarning = dataDirWarning(dataDir, packaged)
   const sections: Record<SettingsTab, ReactNode> = {
     General: <>
+      {view.canCheckForUpdates && <section className="settings-row" aria-label="Flybots updates">
+        <button type="button" disabled={busy} onClick={async () => {
+          setBusy(true)
+          setMessage({ tone: "ok", text: "Checking the shared Flybots release directory…" })
+          try {
+            const result = await window.flybots.checkForUpdates()
+            setMessage(result.ok ? null : { tone: "warn", text: result.error.message })
+          } catch { setMessage({ tone: "warn", text: "Could not check for updates. Reopen Flybots and try again." }) }
+          finally { setBusy(false) }
+        }}>Check for updates…</button>
+      </section>}
       <AppearanceSection theme={view.theme} busy={busy} onChoose={theme => {
         void save({ theme }, theme === "system" ? "Following system appearance." : `${THEME_LABELS[theme]} theme applied.`)
       }} />

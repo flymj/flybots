@@ -135,6 +135,7 @@ export function stageLinuxFiles(dir: string, root: string, version: string): voi
   mkdirSync(dir, { recursive: true })
   const from = join(root, "packaging", "linux")
   for (const name of ["flybots", "install.sh", "uninstall.sh"]) { copyFileSync(join(from, name), join(dir, name)); chmodSync(join(dir, name), 0o755) }
+  for (const name of ["update.py", "install.py"]) copyFileSync(join(from, name), join(dir, name))
   copyFileSync(join(from, "flybots.desktop"), join(dir, "flybots.desktop"))
   copyFileSync(join(from, "README-linux.txt"), join(dir, "README.txt"))
   copyFileSync(join(root, "assets", "icons", "512x512.png"), join(dir, "flybots.png"))

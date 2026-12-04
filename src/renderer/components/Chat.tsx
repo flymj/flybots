@@ -209,7 +209,7 @@ function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConf
   const onViewArtifact = (artifact: RunArtifactView) => fileActions.view(artifactToAttachment(artifact))
   const showImagegenSetup = !interrupted && onConfigureImagegen !== undefined && isTerminalTurn(turn.status) && needsImagegenConfig(turn, blocks)
   const timeline = groupTimeline(timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status), interrupted)
-  const showPhase = !interrupted && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
+  const showPhase = !interrupted && turn.superseded !== true && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
   // A working run that sends nothing for a minute says so (presentation only; Stop is the composer's).
   const quiet = useQuiet(`${turn.lastReadSeq ?? 0}|${turn.phase ?? ""}|${turn.status}|${blocks.length}`, showPhase)
   const waitingText = turn.status === "starting" ? "Sending…" : turn.origin === "routine" ? "Running routine…" : `Waiting for ${agentName} to reply…`
@@ -275,6 +275,9 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
         ? <p className="note" role="status">{standingCreatedText(turn.run.standing.scope)}</p>
         : <p className="note warn" role="alert">{standingFailedText(turn.run.standing.message)}</p>)}
       {turn.status === "cancelled" && <p className="note">{turn.run?.resultText ? "Interrupted." : "Cancelled."}</p>}
+      {turn.superseded === true && (
+        <p className="note warn" role="status">This run stopped accepting messages before it finished, so your next message was sent as a new one. What it showed so far stays here.</p>
+      )}
       {failure !== null && (
         <div className="card failure" role="alert"><p className="card-text">{failure.title}</p>{failure.fix !== undefined && <pre className="command">{failure.fix}</pre>}</div>
       )}

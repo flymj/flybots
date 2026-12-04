@@ -1,7 +1,8 @@
 # Releasing Flybots
 
-Status: Linux x64 packages are produced and smoke-tested here; the macOS package is **unverified**. There is no auto-update, no
-code signing or notarization (macOS packages are signed ad hoc), and no Windows build. Every release is manual. The mobile
+Linux x64 packages are produced and smoke-tested here. Maintainers explicitly publish releases to the family share and
+users choose when to install them. The macOS package is **unverified** and signed ad hoc. No packages have release signing
+or notarization. There is no Windows build. The mobile
 (iOS) app builds its web workspace and syncs the Capacitor host here, but has **never been compiled or run** — see
 [Mobile / iOS](#mobile--ios-qca-workspace) below for the exact boundaries.
 
@@ -116,18 +117,53 @@ latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) 
    The script checks `version --json` for `a2a`, `group-memory-basic`, `outcome-memory`, and `personal-memory`.
    Pass `--allow-no-a2a` to bypass the feature check or `--no-voxloom` to omit the binary. It prints the bundled VoxLoom's version and sha256,
    and says loudly when none is bundled.
-6. **Verify the checksums.** `sha256sum -c release/Flybots-<version>-linux-x64.tar.gz.sha256`; compare the sha256 the script printed
+6. **Verify the checksums.** In the `release/` directory, run `sha256sum -c Flybots-<version>-linux-x64.tar.gz.sha256` with the actual version. Compare the sha256 the script printed
    for the VoxLoom binary with `resources/voxloom/manifest.json` inside the package and with the binary you built.
 7. **Smoke.** `bun run smoke:package` (Linux, needs node, xvfb): unpack, install into a temp HOME, start the installed app,
    bundled VoxLoom verified and used, launch at login, `--hidden`, tamper refusal, uninstall. On a real Linux desktop also
    start it from the menu and log out/in once with launch at login on. On macOS: open the `.app` (right-click, Open for an
    ad-hoc signature), check the status line says `VoxLoom (bundled <version>) is running`, the tray, the shortcut, a login item.
-8. **Publish** the archive(s) and their `.sha256` files where the family distributes desktop packages; state in the notes
-   whether a VoxLoom is bundled and which version.
+8. **Publish Linux x64** using the shared channel below. Include the bundled VoxLoom version in the release notes, or
+   state that the package omits it. Distribute macOS archives and their checksums separately.
+
+## Linux shared release channel
+
+After verifying the Linux package, run the publisher from the Flybots checkout on a machine with Python 3, enough
+temporary space to unpack the archive and write access to the mounted family share. Building and testing alone
+never change the share.
+
+```bash
+bun run publish:linux
+```
+
+The publisher reads `version` from `package.json`. It expects the corresponding archive and `.sha256` in `release/`.
+It verifies the digest, then unpacks the archive locally with the same layout, version and required-file checks as
+the client updater. It executes no files from the archive. It places the immutable package and checksum in
+`/ppusw/share/flymj_share/flyclaw-family/flybots/`, then replaces `manifest.json` atomically. The stable manifest
+uses `flyclaw.ota.v1` and a `linux-x64` artifact with a relative filename, SHA-256 and byte size. A client needs
+only read access to that directory. Restrict write access to release maintainers. The manifest and archive share a
+trust boundary, and SHA-256 verifies integrity without authenticating the publisher.
+
+Use a new stable `X.Y.Z` for changed package bytes. Publishing the same bytes again is safe. A conflicting rebuild
+under the same version or a downgrade is refused. Older versioned archives remain available. A concurrent publish
+reports a busy channel. After a killed publisher, verify no other publisher is running before clearing its reported
+`.publish-work` directory. The product publishes its own manifest and leaves the family catalog unchanged.
+
+For a staging channel, pass an **existing family root** to `bun run publish:linux --family-root PATH`. Point the
+client at the same root using `flybots update --check --family-root PATH`. Both commands also honor
+`FLYCLAW_FAMILY_ROOT`. The root is the directory containing `flybots/`.
+
+An older release without update support needs one manual installation from the new archive. Follow the
+[Linux install example](../README.md#install-linux) and relaunch from the menu or `~/.local/bin/flybots`.
+After that, users can check for updates in **Local agents → Settings → General** or **About Flybots** in the tray,
+then confirm **Install and restart**. The terminal commands are `flybots update --check` and `flybots update`.
+The latter leaves a running app on its current version until the user quits and reopens it. The installer adds a
+version directory and switches the launcher, menu entry and any existing Flybots autostart entry. It does not open,
+copy, reinitialize or migrate a desktop profile or VoxLoom database.
 
 ## Not done
 
-- Auto-update. A newer package is installed over the old one (`install.sh`).
+- Unattended background updates.
 - Code signing and notarization (Developer ID). macOS users must approve an ad-hoc signed app.
 - Windows.
 - Reproducible builds: the archive contains build times.

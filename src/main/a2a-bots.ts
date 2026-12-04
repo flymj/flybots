@@ -15,6 +15,7 @@ import type { BotTestResult, BotView } from "../shared/model.ts"
 import type { Bot, BackendRegistry } from "./backends.ts"
 import type { CollabGrants } from "./collab-grants.ts"
 import { BotKeyStore, KEY_STORAGE_UNAVAILABLE, KeyStoreError } from "./key-store.ts"
+import { ProfileSyncError } from "./profile-file.ts"
 import { redact } from "./origin.ts"
 import type { Runs } from "./runs.ts"
 import { MAX_BOTS, type BotRecord, type SettingsStore } from "./settings.ts"
@@ -332,7 +333,11 @@ export class BotsService {
           if (record.qcaHasOrdinaryHistory) item.qcaHasOrdinaryHistory = true
         }
       })
-    } catch (error) { if (!savedKey) keys.remove(existing.id); throw error }
+    } catch (error) {
+      if (error instanceof ProfileSyncError) bot.updateQca(record, !savedKey)
+      else if (!savedKey) keys.remove(existing.id)
+      throw error
+    }
     bot.updateQca(record, !savedKey)
     return bot.summary()
   }
@@ -347,12 +352,21 @@ export class BotsService {
     const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.managedQca ? { managedQca: true } : {}), ...(input.qcaGroupOnly ? { qcaGroupOnly: true } : {}), ...(input.pin === undefined ? {} : { pin: input.pin }) }
     if (input.key !== undefined) {
       try { keys.set(record.id, input.key) } catch (error) {
+        // The new id belongs to this attempt alone. Drop a visible key if its sync failed before saving the bot.
+        if (error instanceof ProfileSyncError) keys.remove(record.id)
         if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)
         throw error
       }
     }
-    try { store.update((raw) => { raw.bots = [...(Array.isArray(raw.bots) ? raw.bots : []), record] }) } catch (error) { keys.remove(record.id); throw error }
     const bot = new A2aBot(record, this.#deps.bot)
+    try {
+      store.update((raw) => { raw.bots = [...(Array.isArray(raw.bots) ? raw.bots : []), record] })
+    } catch (error) {
+      // A failed directory sync happens after rename. The saved record and its key already belong together.
+      if (error instanceof ProfileSyncError) registry.add(bot)
+      else if (input.key !== undefined) keys.remove(record.id)
+      throw error
+    }
     registry.add(bot)
     return bot.summary()
   }
@@ -362,9 +376,7 @@ export class BotsService {
     const bot = registry.get(botId)
     if (bot === undefined) throw new AgentApiError("not_found", "No such bot.", 404)
     if (bot.kind !== "a2a") throw new AgentApiError("invalid_request", "The local VoxLoom cannot be removed.", 0)
-    registry.remove(botId)
-    runs.stopBot(botId)
-    keys.remove(botId)
+    // Keep the original credential and the live bot usable until its saved record has been removed successfully.
     store.update((raw) => {
       const current = store.read()
       if (Array.isArray(raw.bots)) raw.bots = raw.bots.filter(record => record?.id !== botId)
@@ -374,6 +386,9 @@ export class BotsService {
       raw.quickAsk = { selection: quick.selection?.botId === botId ? null : quick.selection, conversations }
       raw.agentIcons = Object.fromEntries(Object.entries(current.agentIcons).filter(([key]) => !key.startsWith(`${botId}|`)))
     })
+    keys.remove(botId)
+    registry.remove(botId)
+    runs.stopBot(botId)
   }
 
   async test(target: { agentUrl: string; key?: string; pin?: string } | { botId: string }): Promise<BotTestResult> {

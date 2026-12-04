@@ -66,6 +66,35 @@ describe("bot key store", () => {
     expect(store.get("b")).toBe("two")
   })
 
+  test("mutations preserve unreadable and unsupported key files byte-for-byte", () => {
+    const file = join(tempDir(), "bot-keys.json")
+    const store = new BotKeyStore(file, fakeSafeStorage())
+    for (const original of [
+      `{ "canary": "${SECRET}"`, "[]", '{"keys":[]}',
+      JSON.stringify({ version: 2, keys: { old: "cipher" } }),
+      JSON.stringify({ version: 1, keys: { old: "cipher", broken: { privateValue: SECRET } } }),
+    ]) {
+      writeFileSync(file, original)
+      for (const mutate of [() => store.set("next", SECRET), () => store.remove("old")]) {
+        let failure: unknown
+        try { mutate() } catch (error) { failure = error }
+        expect(failure).toBeInstanceOf(KeyStoreError)
+        expect((failure as KeyStoreError).code).toBe("unreadable")
+        expect((failure as KeyStoreError).message).not.toContain(SECRET)
+        expect(readFileSync(file, "utf8")).toBe(original)
+      }
+    }
+  })
+
+  test("a supported key file keeps other slots and unknown fields when changed", () => {
+    const file = join(tempDir(), "bot-keys.json")
+    writeFileSync(file, JSON.stringify({ keys: { old: "cipher" }, extra: { addedByAnotherBuild: true } }))
+    const store = new BotKeyStore(file, fakeSafeStorage())
+    store.set("new", SECRET)
+    store.remove("new")
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ version: 1, keys: { old: "cipher" }, extra: { addedByAnotherBuild: true } })
+  })
+
   test("a key that can no longer be decrypted says so without leaking it; a garbage file reads as empty", () => {
     const file = join(tempDir(), "k.json")
     const safe = fakeSafeStorage()

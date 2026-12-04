@@ -20,7 +20,7 @@ import { createHandlers } from "../src/main/ipc-handlers.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
 import { toAgentView } from "../src/main/project.ts"
 import { Runs } from "../src/main/runs.ts"
-import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
+import { memorySettingsIo, rememberA2aPort, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { KeyHolder } from "../src/main/voxloom-key.ts"
 import { sshPeerDescription } from "../src/main/ssh-agent-cards.ts"
@@ -642,4 +642,34 @@ test("A2A invite listing/revocation, legacy bot migration (with partial failures
     transfer.dispose()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("the bound A2A share port is remembered so an exported connection survives restarts", () => {
+  // No stored sharing section: the effective default (packaged: on) is recorded with the bound port,
+  // and unknown fields are preserved.
+  const io = memorySettingsIo(JSON.stringify({ theme: "nord", futureField: { keep: true } }))
+  const store = new SettingsStore(io)
+  rememberA2aPort(store, 53113, true)
+  const saved = store.read()
+  expect(saved.a2aSharing).toEqual({ enabled: true, port: 53113 })
+  expect(JSON.parse(io.read()!).futureField).toEqual({ keep: true })
+  expect(JSON.parse(io.read()!).theme).toBe("nord")
+
+  // A stored host and enabled intent are preserved when the fallback port changes again.
+  const io2 = memorySettingsIo(JSON.stringify({ a2aSharing: { enabled: true, host: "192.168.1.5", port: 53113 } }))
+  const store2 = new SettingsStore(io2)
+  rememberA2aPort(store2, 54000, true)
+  expect(store2.read().a2aSharing).toEqual({ enabled: true, host: "192.168.1.5", port: 54000 })
+
+  // The same port is not rewritten (a restart that keeps the port does not touch the profile).
+  let writes = 0
+  const counting = { read: () => io2.read(), write: (text: string) => { writes += 1; io2.write(text) } }
+  rememberA2aPort(new SettingsStore(counting), 54000, true)
+  expect(writes).toBe(0)
+
+  // A stored enabled:false is never flipped by remembering a port.
+  const io3 = memorySettingsIo(JSON.stringify({ a2aSharing: { enabled: false, port: 47822 } }))
+  const store3 = new SettingsStore(io3)
+  rememberA2aPort(store3, 54001, true)
+  expect(store3.read().a2aSharing).toEqual({ enabled: false, port: 54001 })
 })

@@ -15,8 +15,8 @@ the page switch, never the management channels (`CHANNEL_SURFACES` in `src/share
 
 Status: slices F1 (chat window), F2 (quick-ask window with a global shortcut, tray, A2A bots with encrypted keys, Bots and
 Settings views) and F3 (Linux package with a bundled VoxLoom, launch at login, Agent import/export). The macOS package is
-configured but **unverified** (it could only be written and partly validated on Linux); there is no auto-update, no code
-signing or notarization, and no Windows build. See `docs/release.md`.
+configured but **unverified**. Linux x64 users can update on demand from the family's shared directory. There is no
+Windows build or Developer ID signing and notarization. See [the release guide](docs/release.md).
 
 ## Prerequisites
 
@@ -30,9 +30,15 @@ signing or notarization, and no Windows build. See `docs/release.md`.
   the terminal way.
 - Bun 1.3.14 (`.bun-version`) for install, test and build; Node 22.6+ only for `bun run e2e`.
 
-The app's own files live in its user-data directory (`~/.config/Flybots` on Linux; `FLYBOTS_USER_DATA` moves it):
+The app's own files live in its user-data directory (`${XDG_CONFIG_HOME:-$HOME/.config}/flybots` by default on Linux;
+`FLYBOTS_USER_DATA` sets it explicitly). An existing `Flybots` profile is also recognized. If both directories contain a
+profile, Flybots keeps the active directory for that build and prints both paths at startup.
+The user-data directory contains
 `settings.json` (the Settings view writes it; you may also edit it) and `bot-keys.json` (encrypted bot keys, see Security).
 `settings.json` holds `voxloomBin`, `dataDir`, `bots` (`{id, name, agentUrl}`), `quickAskShortcut` and the quick-ask memory.
+On Linux, saving settings or encrypted keys flushes the new file, renames it, then flushes its parent directory.
+If Flybots cannot read an existing settings document, startup stops before launching VoxLoom. Restore a readable
+JSON object from backup in that profile and restart.
 `FLYBOTS_VOXLOOM_DATA_DIR` / `FLYBOTS_VOXLOOM_BIN` are used when the setting is absent. The VoxLoom binary is looked up as:
 setting, `FLYBOTS_VOXLOOM_BIN`, the bundled one (checksum verified), `voxloom` on `PATH`.
 
@@ -42,6 +48,10 @@ directory, unless a data directory is set) and leaves VoxLoom's default `~/.voxl
 kept them in `~/.voxloom`; to keep using those, set *Data directory* in Settings to `~/.voxloom` (nothing else may be
 running VoxLoom there). Only without a bundled VoxLoom (running from source, or with `voxloomBin` set) does the app
 attach to a VoxLoom that already runs on the data directory.
+
+After the bundled engine starts successfully, Flybots remembers its data directory in `last-engine-directory.json`
+in the desktop profile. If a later launch finds that registry missing, or finds Agent files left behind by a missing
+account registry, it stops and reports how to recover. Check the mount and selected directory before retrying.
 
 ## What it does
 
@@ -106,26 +116,48 @@ attach to a VoxLoom that already runs on the data directory.
 
 ## Install (Linux)
 
-The package is `Flybots-<version>-linux-x64.tar.gz` (x64, glibc; see `docs/release.md` for where it comes from).
+The standard Linux x64 (glibc) release is a single `Flybots-<version>-linux-x64.tar.gz` archive containing Electron,
+the app and VoxLoom. Installing or updating requires Python 3. If your existing launcher predates the updater, install
+a release containing it once. The example below uses 0.1.4 and requires that version to have been published.
 
 ```bash
-tar xzf Flybots-0.1.0-linux-x64.tar.gz
-cd Flybots-0.1.0-linux-x64
-./install.sh        # for your user only, no sudo
-flybots             # or from the application menu; ~/.local/bin must be on PATH
-./uninstall.sh      # in the unpacked directory or in ~/.local/share/flybots/<version>/
+share="${FLYCLAW_FAMILY_ROOT:-/ppusw/share/flymj_share/flyclaw-family}/flybots"
+pkg=Flybots-0.1.4-linux-x64
+work=$(mktemp -d) &&
+  (cd "$share" && sha256sum -c "$pkg.tar.gz.sha256" && tar xzf "$pkg.tar.gz" -C "$work") &&
+  "$work/$pkg/install.sh"
 ```
+
+Quit the old app, including its tray icon, and start **Flybots** from the application menu or `~/.local/bin/flybots`.
+Once the installed version opens, you can remove the temporary extraction directory (`$work`).
+For subsequent releases open **Local agents → Settings → General → Check for updates…**, or choose
+**About Flybots → Check for updates…** from the tray. When a newer version is available, finish active tasks and
+confirm **Install and restart** in the native dialog. You can also check and install from a terminal.
+
+```bash
+~/.local/bin/flybots update --check  # show availability, leave the install unchanged
+~/.local/bin/flybots update          # install the newer package, then quit and reopen Flybots yourself
+```
+
+The channel defaults to `/ppusw/share/flymj_share/flyclaw-family/flybots/manifest.json`. To use another mount, set
+`FLYCLAW_FAMILY_ROOT` before launching Flybots or pass `--family-root PATH` to the update command. Give the parent
+directory containing `flybots/`. The updater checks the archive size and SHA-256, installs the new version alongside the
+old one and updates the launcher and menu entry. It leaves the desktop profile and VoxLoom data directories in place.
+You do not need to set `FLYBOTS_USER_DATA`, copy a database or uninstall the old version to upgrade.
 
 `install.sh` puts the app in `~/.local/share/flybots/<version>` (`$XDG_DATA_HOME` is honoured), a link to its launcher in
 `~/.local/bin/flybots` and a menu entry in `~/.local/share/applications/flybots.desktop`. It refuses to replace a
 `~/.local/bin/flybots` that is not its own link, and installing another version keeps the first. `uninstall.sh` removes
-exactly those, for that version, and never touches `~/.voxloom` or the app's own data (`~/.config/Flybots`: settings, bot
-keys, logs). Start it through the launcher (`flybots`), not `flybots-bin`: the launcher turns the Chromium sandbox on
+exactly those, for that version. Keep Flybots data outside the extracted or installed version directory when setting
+`FLYBOTS_USER_DATA` or a custom VoxLoom data directory. Start it through the launcher (`flybots`): it turns the Chromium sandbox on
 wherever the system allows it and adds `--no-sandbox` only where it cannot be enabled (root, unprivileged user namespaces
 disabled or restricted by AppArmor), says so on stderr and in `~/.config/Flybots/desktop.log`; `FLYBOTS_NO_SANDBOX=1`
 forces it (containers). If the package bundles a VoxLoom, Flybots checks its sha256 against `resources/voxloom/manifest.json`
 before it ever starts it and refuses one that does not match (the status line says so); the status line reads
 `VoxLoom (bundled <version>) is running`. A `FLYBOTS_VOXLOOM_BIN` or `voxloomBin` setting overrides the bundled one.
+
+If a legacy package was run directly from a different extraction directory and registered at login, open the newly
+installed app once and enable **Start Flybots when I log in** in Settings. This replaces the old login entry.
 
 ## Build a package
 
@@ -283,6 +315,7 @@ bun run accept:a2a              # opt-in REAL A2A acceptance (skips without FLYB
 bun scripts/make-tray-icons.ts  # regenerates assets/tray-*.png, assets/icons/*.png and assets/icon.icns (a test checks the committed files equal its output)
 bun run package:linux           # release/Flybots-<version>-linux-x64.tar.gz (see "Build a package")
 bun run smoke:package           # installs that archive into a temp HOME and drives the installed app (node, xvfb)
+bun run publish:linux           # release maintainers only, explicitly publish the checked Linux archive to the family share
 bun run sync:agent-client       # re-vendor the SDK from ../voxloom (commit the result)
 ```
 
@@ -406,7 +439,8 @@ store decides, as for any CA-signed address).
 
 ## Not there yet
 
-No auto-update, no code signing or notarization (the macOS package is signed ad hoc), no Windows support. The macOS package,
+There are no unattended background updates. Packages have no release signing or notarization (the macOS app is signed ad hoc),
+and there is no Windows support. The macOS package,
 the tray, the global shortcut, launch at login and `safeStorage` on macOS are written to the platform's documented behaviour
 but were only exercised on Linux (launch at login on Linux was exercised against the XDG entry, not by a real desktop session
 logging in).

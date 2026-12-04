@@ -119,11 +119,23 @@ export function a2aSessionOfRun(base: QcaSession, run: RunView): QcaSession {
   }
 }
 
+/** The peer's stage codes in the workspace's words; an unknown code is shown as itself, never guessed. */
+export function a2aStageText(code: string): string {
+  switch (code) {
+    case "run_started": return "Started"
+    case "tool_batch": return "Running tools"
+    case "tool_batch_done": return "Tools returned"
+    case "reply_started": return "Writing the reply"
+    default: return code
+  }
+}
+
 /**
  * One vendored logged event as normalized chat events. Committed bodies keep a
  * stable id per run + output, so a replayed stream folds once; terminals carry
- * the peer's own reason. Questions travel beside the events (the card), stages
- * and unknown kinds establish nothing.
+ * the peer's own reason. Questions travel beside the events (the card). Stages
+ * become the turn's live trace, and body deltas stream into the same body id
+ * the commit finalizes; unknown kinds establish nothing.
  */
 export function a2aEventsOf(sessionId: string, runId: string, logged: LoggedRunEvent): QcaEvent[] {
   const event = logged.event
@@ -131,6 +143,13 @@ export function a2aEventsOf(sessionId: string, runId: string, logged: LoggedRunE
   switch (event.kind) {
     case "body.commit":
       return [{ ...base, id: `a2a:${runId}:body:${String(event.outputId)}`, type: "agent.message", text: String(event.text ?? "") }]
+    case "body.delta":
+      return [{
+        ...base, id: `a2a:${runId}:delta:${logged.readSeq}`, type: "event_delta",
+        delta: { eventId: `a2a:${runId}:body:${String(event.outputId)}`, text: String(event.delta ?? "") },
+      }]
+    case "stage":
+      return [{ ...base, id: `a2a:${runId}:stage:${logged.readSeq}`, type: "session.stage", text: a2aStageText(String(event.code)) }]
     case "status": {
       const code = String(event.code)
       if (code === "running" || code === "queued") return [{ ...base, id: `a2a:${runId}:${logged.readSeq}`, type: "session.status_running" }]

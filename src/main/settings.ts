@@ -1,8 +1,10 @@
 // The app's settings file (`settings.json` in the user-data directory) and how it combines with the environment.
-// Anything malformed is ignored rather than trusted. The file never holds a key: bot keys live in `bot-keys.json`,
-// encrypted (src/main/key-store.ts). Writes keep keys this version does not know and go through a temp file + rename.
+// Refuse unreadable documents and validate individual preferences. Encrypted bot keys live in bot-keys.json.
+// A settings update preserves unknown fields and uses the durable profile writer.
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute } from "node:path"
+import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { readProfileFile, writeProfileFile } from "./profile-file.ts"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
@@ -256,10 +258,23 @@ function parseA2aSharing(value: unknown): A2aSharingSettings | undefined {
   }
 }
 
+function settingsRecord(text: string | null): Record<string, unknown> {
+  if (text === null) return {}
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch { /* never echo the file contents in a parse error */ }
+  if (!isRecord(value)) throw new AgentApiError("unavailable", "settings.json is damaged or has an unexpected format. Restore a valid copy in the Flybots profile, then reopen Flybots.", 0)
+  // This field selects the database. Falling back to the default could start an empty engine over a different directory.
+  const path = value.dataDir
+  if (path != null && path !== "" && !(typeof path === "string" && isAbsolute(path) && path.length <= MAX && !path.includes("\0"))) {
+    throw new AgentApiError("unavailable", "The dataDir in settings.json is invalid. Restore the absolute path of your VoxLoom data directory and reopen Flybots.", 0)
+  }
+  return value
+}
+
 export function parseSettings(text: string | null): Settings {
-  let raw: unknown
-  try { raw = text === null ? null : JSON.parse(text) } catch { raw = null }
-  const record = isRecord(raw) ? raw : {}
+  const record = settingsRecord(text)
   const sshAgentCards: Record<string, SshAgentCard> = Object.create(null)
   if (isRecord(record.sshAgentCards)) {
     for (const [key, card] of Object.entries(record.sshAgentCards)) {
@@ -288,7 +303,7 @@ export function parseSettings(text: string | null): Settings {
   const collabGrantAt = parseCollabGrant(record.collabGrantAt)
   if (collabGrantAt !== undefined) out.collabGrantAt = collabGrantAt
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
-  if (typeof record.dataDir === "string" && isAbsolute(record.dataDir) && record.dataDir.length <= MAX && !record.dataDir.includes("\0")) out.dataDir = record.dataDir
+  if (typeof record.dataDir === "string" && record.dataDir !== "") out.dataDir = record.dataDir
   if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut
   const proxy = parseProxy(record.proxy)
   if (proxy !== undefined) out.proxy = proxy
@@ -302,7 +317,7 @@ export function parseSettings(text: string | null): Settings {
 }
 
 export function readSettings(file: string): Settings {
-  try { return parseSettings(readFileSync(file, "utf8")) } catch { return parseSettings(null) }
+  return parseSettings(readProfileFile(file))
 }
 
 /** Setting first, then the environment variable (empty values do not count). */
@@ -320,6 +335,11 @@ export const effectiveShortcut = (settings: Pick<Settings, "quickAskShortcut">):
 export interface SettingsIo { read(): string | null; write(text: string): void }
 
 export function fileSettingsIo(file: string): SettingsIo {
+  return { read: () => readProfileFile(file), write: text => writeProfileFile(file, text) }
+}
+
+/** QCA projections are written during streaming. Keep their existing atomic cache writes off the durable settings path. */
+export function fileCacheIo(file: string): SettingsIo {
   return {
     read() { try { return readFileSync(file, "utf8") } catch { return null } },
     write(text) {
@@ -345,11 +365,23 @@ export class SettingsStore {
 
   /** Applies `change` to the stored JSON object (keys this version does not know are kept) and writes it back. */
   update(change: (raw: Record<string, unknown>) => void): Settings {
-    let raw: unknown
-    try { const text = this.#io.read(); raw = text === null ? {} : JSON.parse(text) } catch { raw = {} }
-    const record: Record<string, unknown> = isRecord(raw) ? raw : {}
+    const record = settingsRecord(this.#io.read())
     change(record)
-    this.#io.write(`${JSON.stringify(record, null, 2)}\n`)
-    return this.read()
+    const text = `${JSON.stringify(record, null, 2)}\n`
+    const saved = parseSettings(text)
+    this.#io.write(text)
+    return saved
   }
+}
+
+/** Remember the port the A2A share listener actually bound, so a connection string exported to a phone stays
+ * valid across restarts: the preferred port may be held by another engine on this machine, and the OS-assigned
+ * fallback would otherwise change on every launch. Keeps any stored `enabled` intent; when none was stored,
+ * records the effective default that made sharing run. Unknown fields and the host choice are preserved. */
+export function rememberA2aPort(store: SettingsStore, port: number, enabled: boolean): void {
+  if (store.read().a2aSharing?.port === port) return
+  store.update(raw => {
+    const sharing = isRecord(raw.a2aSharing) ? raw.a2aSharing : {}
+    raw.a2aSharing = { ...sharing, enabled: typeof sharing.enabled === "boolean" ? sharing.enabled : enabled, port }
+  })
 }

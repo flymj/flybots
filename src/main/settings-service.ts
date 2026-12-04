@@ -52,6 +52,7 @@ export class SettingsService {
     const live = this.#desktop.shortcut()
     const a2a = settings.a2aSharing
     return {
+      ...(this.#desktop.checkForUpdates ? { canCheckForUpdates: true as const } : {}),
       shortcut: live.state === "off" && live.accelerator === "" ? { accelerator: effectiveShortcut(settings) ?? "", state: "off" } : live,
       defaultShortcut: DEFAULT_SHORTCUT,
       voxloomBin: settings.voxloomBin ?? null,

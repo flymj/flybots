@@ -3,7 +3,7 @@
 import "./runtime-crypto.ts"
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
@@ -25,9 +25,11 @@ import type { BundleFiles } from "./bundles.ts"
 import { bundledChecker } from "./bundled-voxloom.ts"
 import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
+import { linuxUpdateAction, runPackageUpdate } from "./linux-update.ts"
 import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
-import { appPaths } from "./paths.ts"
+import { appPaths, LAST_ENGINE_DIRECTORY_FILE, linuxUserData } from "./paths.ts"
+import { EngineDataGuard } from "./engine-data.ts"
 import { clampQuickHeight, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds } from "./quick-window.ts"
 import type { GroupSink } from "./groups.ts"
 import type { RunSink } from "./runs.ts"
@@ -35,13 +37,22 @@ import type { GroupStreamView } from "../shared/groups.ts"
 import type { RunStreamMessage } from "../shared/model.ts"
 import { denyNavigation, secureWebPreferences } from "./secure-window.ts"
 import { DEFAULT_THEME, nativeThemeSource, themeArgument, themeBackground, type Theme, type ThemeSurface } from "../shared/theme.ts"
-import { effectiveShortcut, fileSettingsIo, readSettings, resolveDataDir } from "./settings.ts"
+import { effectiveShortcut, fileCacheIo, fileSettingsIo, readSettings, rememberA2aPort, resolveDataDir, SettingsStore } from "./settings.ts"
 import { ShortcutManager } from "./shortcut.ts"
 import { closeDecision, trayMenuModel, trayTooltip, unreadHint, type TrayAction } from "./tray-model.ts"
 import { withUnreadDot } from "./unread-dot.ts"
 
-// A test or a second profile can point the app at its own user-data directory.
-if (process.env.FLYBOTS_USER_DATA !== undefined && process.env.FLYBOTS_USER_DATA !== "") app.setPath("userData", process.env.FLYBOTS_USER_DATA)
+// Resolve the profile before Electron takes its single-instance lock or loads any application state.
+const profileOverride = process.env.FLYBOTS_USER_DATA
+if (profileOverride !== undefined && profileOverride !== "") app.setPath("userData", profileOverride)
+else if (process.platform === "linux" && !app.commandLine.hasSwitch("user-data-dir")) {
+  const profile = linuxUserData(app.getPath("appData"), app.getPath("userData"))
+  mkdirSync(profile.path, { recursive: true, mode: 0o700 })
+  app.setPath("userData", profile.path)
+  if (profile.otherProfile !== undefined) {
+    console.warn(`[flybots] Using profile ${profile.path}. A second profile exists at ${profile.otherProfile}. To open it, quit Flybots and set FLYBOTS_USER_DATA to that directory.`)
+  }
+}
 
 // The image protocol (phase G4): registered before the app is ready, served by `serveBlob` (src/main/blob-handles.ts), allowed only in the chat window's CSP `img-src`.
 protocol.registerSchemesAsPrivileged([{ scheme: BLOB_SCHEME, privileges: { secure: true } }])
@@ -52,6 +63,7 @@ if (!singleInstance) app.quit()
 
 const paths = appPaths(app.getAppPath())
 const userData = app.getPath("userData")
+if (singleInstance && process.platform === "linux") console.info(`[flybots] User data: ${userData}`)
 let mainWindow: BrowserWindow | null = null
 let quickWindow: BrowserWindow | null = null
 let secureWindow: BrowserWindow | null = null
@@ -59,7 +71,16 @@ let tray: Tray | null = null
 let quitting = false
 
 const settingsFile = paths.settingsFile(userData)
-const settings = readSettings(settingsFile)
+// Resolve saved engine routing before constructing a sidecar. A broken profile requires recovery, not a fresh engine.
+const settings = (() => {
+  try { return readSettings(settingsFile) } catch (error) {
+    dialog.showErrorBox("Flybots could not load its settings", `${error instanceof Error ? error.message : "Check the Flybots profile and restart."}\n\n${settingsFile}`)
+    process.exit(1)
+  }
+})()
+
+/** The durable profile, for main-process facts the page never writes (the bound A2A share port). */
+const settingsStore = new SettingsStore(fileSettingsIo(settingsFile))
 
 // ---------------------------------------------------------------- colour theme
 // `nativeTheme.themeSource` makes every `prefers-color-scheme` rule, scrollbar and form control follow the choice; the named
@@ -118,6 +139,11 @@ async function prepareRuntimeEnv(): Promise<void> {
     try {
       const port = await resolveA2aPort(currentSettings.a2aSharing?.port ?? A2A_PORT)
       if (quitting) return
+      // The bound port is persisted so an exported connection string survives restarts even when the
+      // preferred port is held by another engine and the OS assigned a fallback.
+      try { rememberA2aPort(settingsStore, port, a2aEnabled) } catch (error) {
+        console.error("[flybots] Could not remember the A2A share port.", error)
+      }
       const host = process.env.FLYBOTS_A2A_HOST || currentSettings.a2aSharing?.host
       a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), host, port)
     } catch {
@@ -155,6 +181,30 @@ const openExternal = (url: string): void => { void shell.openExternal(url) }
 const bundledVoxloom = app.isPackaged ? bundledChecker(join(process.resourcesPath, "voxloom")) : undefined
 
 const dialogParent = (): BrowserWindow | undefined => (mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined)
+
+const checkForUpdates = app.isPackaged && process.platform === "linux" && process.arch === "x64" ? linuxUpdateAction({
+  runningVersion: app.getVersion(),
+  run: (expected) => runPackageUpdate(join(dirname(process.execPath), "flybots"), expected),
+  async notice({ message, detail, action }) {
+    if (quitting) return false
+    const parent = dialogParent()
+    const options = { title: "Flybots updates", message, detail, buttons: action ? [action, "Cancel"] : ["OK"], defaultId: action ? 1 : 0, cancelId: action ? 1 : 0 }
+    const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+    return !quitting && action !== undefined && result.response === 0
+  },
+  restart(version) {
+    if (quitting) return
+    const launcher = realpathSync(join(app.getPath("home"), ".local", "bin", "flybots"))
+    if (readFileSync(join(dirname(launcher), "FLYBOTS_VERSION"), "utf8").trim() !== version) {
+      throw new Error("The installed launcher changed. Check for updates again.")
+    }
+    accessSync(launcher, constants.X_OK)
+    // Keep the user's profile, keyring, display and other launch options. A manual restart opens the window.
+    const args = process.argv.slice(1).filter(arg => arg !== HIDDEN_FLAG)
+    app.relaunch({ execPath: launcher, args })
+    app.quit()
+  },
+}) : undefined
 
 function makeTransferFiles(spec: { saveTitle: string; openTitle: string; filterName: string; saveExtensions: string[]; openExtensions: string[]; suffix: string }): BundleFiles {
   return {
@@ -265,6 +315,7 @@ const shortcuts = new ShortcutManager(
 )
 
 const desktop: DesktopHooks = {
+  ...(checkForUpdates && { checkForUpdates }),
   showPlazaNotice(handle, type, open) {
     if (!Notification.isSupported()) return
     const notification = new Notification({ title: "PZone · @" + handle, body: type === "reply" ? "有人回复了你的帖子。点击查看讨论。" : "有人在讨论中提到了你。点击查看。" })
@@ -368,6 +419,10 @@ const desktop: DesktopHooks = {
 let activeCore: Core | null = null
 const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
+  sidecarDeps: { engineDataGuard: new EngineDataGuard({
+    file: join(userData, LAST_ENGINE_DIRECTORY_FILE),
+    reportWriteFailure: message => dialog.showErrorBox("Flybots engine directory", message),
+  }) },
   bundleFiles,
   secureFiles,
   attachmentFiles,
@@ -377,8 +432,8 @@ const core: Core = createCore({
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
-  qcaHistory: fileSettingsIo(join(userData, "managed-qca-history.json")),
-  qcaShellIo: fileSettingsIo(join(userData, "qca-shell.json")),
+  qcaHistory: fileCacheIo(join(userData, "managed-qca-history.json")),
+  qcaShellIo: fileCacheIo(join(userData, "qca-shell.json")),
   marketplaceCacheDir: join(userData, "vivarium-marketplace"),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
   clipboard: { readText: () => clipboard.readText(), writeText: (text: string) => clipboard.writeText(text) },
@@ -589,9 +644,10 @@ function aboutContent(): ReturnType<typeof aboutText> {
 
 function showAbout(): void {
   const about = aboutContent()
-  const options = { type: "info" as const, title: about.title, message: about.message, detail: about.detail, buttons: ["OK"] }
+  const options = { type: "info" as const, title: about.title, message: about.message, detail: about.detail, buttons: checkForUpdates ? ["OK", "Check for updates…"] : ["OK"], defaultId: 0, cancelId: 0 }
   const parent = dialogParent()
-  if (parent === undefined) void dialog.showMessageBox(options); else void dialog.showMessageBox(parent, options)
+  void (parent === undefined ? dialog.showMessageBox(options) : dialog.showMessageBox(parent, options))
+    .then(({ response }) => { if (response === 1) return checkForUpdates?.() })
 }
 
 function refreshTray(): void {

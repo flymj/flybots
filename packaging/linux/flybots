@@ -4,6 +4,11 @@
 set -eu
 SELF=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
 DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+if [ "${1:-}" = "update" ]; then
+  shift
+  command -v python3 >/dev/null 2>&1 || { echo "flybots update: install Python 3 to use the shared release channel." >&2; exit 1; }
+  exec python3 -I "$DIR/update.py" "$@"
+fi
 LOG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Flybots"
 mkdir -p "$LOG_DIR"
 log() { printf '%s %s\n' "$(date -Iseconds)" "$*" >> "$LOG_DIR/desktop.log"; }

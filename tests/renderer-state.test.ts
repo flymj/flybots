@@ -187,6 +187,40 @@ describe("chat reducer", () => {
     expect(chatGate(s).reason).toContain("answer")
   })
 
+  test("steering: a refused message on a run that never settles stops blocking the next one", () => {
+    // The engine said it did not take the message and the run never reached a final state: the turn steps aside.
+    const refused = chatReducer(started(), { type: "superseded", runId: "r1" })
+    expect(activeTurn(refused)).toBeNull()
+    expect(composerGate(refused).enabled).toBe(true)
+    expect(runsToFollow(refused)).toEqual([])
+    expect(refused.turns[0]).toMatchObject({ status: "running", superseded: true, streamEnded: true })
+    // The message then goes out as a new run, which becomes the active turn.
+    const sent = run([{ type: "sending", key: "k2", input: "again" }, { type: "started", key: "k2", run: view({ runId: "r2" }) }], refused)
+    expect(activeTurn(sent)?.runId).toBe("r2")
+    // The engine may still own the old run: its events cannot make the old turn block sending again.
+    const late = chatReducer(sent, { type: "event", runId: "r1", event: ev(9, { kind: "stage", code: "reply_started" }) })
+    expect(activeTurn(late)?.runId).toBe("r2")
+    expect(late.turns[0]).toMatchObject({ status: "running", superseded: true })
+    // A reload that still reports the old run as running keeps it stepped aside.
+    const reloaded = chatReducer(late, { type: "history", turns: [{ input: "hi", run: view({ runId: "r1", status: "running", revision: 2 }) }, { input: "again", run: view({ runId: "r2", status: "running" }) }] })
+    expect(activeTurn(reloaded)?.runId).toBe("r2")
+    expect(reloaded.turns[0]).toMatchObject({ superseded: true })
+    // When the engine reports the old run's final state, the turn takes it and is no longer marked.
+    const settled = chatReducer(reloaded, { type: "settled", runId: "r1", run: view({ runId: "r1", status: "completed", revision: 3, resultText: "Done." }) })
+    expect(settled.turns[0]).toMatchObject({ status: "completed" })
+    expect(settled.turns[0]?.superseded).toBeUndefined()
+    expect(text(settled.turns[0]!.answer)).toEqual(["answer:Done."])
+    // A run that is not final never clears the mark.
+    const stillRunning = chatReducer(reloaded, { type: "settled", runId: "r1", run: view({ runId: "r1", status: "running", revision: 3 }) })
+    expect(stillRunning.turns[0]).toMatchObject({ superseded: true })
+  })
+
+  test("steering: a finished turn is never marked as stepped aside", () => {
+    const done = chatReducer(started(), { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
+    expect(chatReducer(done, { type: "superseded", runId: "r1" }).turns[0]?.superseded).toBeUndefined()
+    expect(chatReducer(done, { type: "superseded", runId: "r1" })).toBe(done)
+  })
+
   test("a stale history response cannot resurrect a recovered run or drop its steer", () => {
     const current = run([
       { type: "steered", runId: "r1", id: "s1", input: "focus on fabric", at: 10 },
@@ -429,6 +463,22 @@ describe("app state", () => {
     const unexpected = () => { throw new Error("This receipt must never trigger a retry") }
     expect(await finishedAfterRejection({ ok: true, value: "accepted" }, unexpected)).toBeNull()
     expect(await finishedAfterRejection({ ok: false, error: { code: "unavailable", message: "Connection lost" } }, unexpected)).toBeNull()
+  })
+
+  test("a refused steer that never settles is sent as a new message; an unconfirmed one is never sent again", async () => {
+    const { steerRecovery } = await import("../src/renderer/state/run-input.ts")
+    const read = async (status: RunViewModel["status"]) => ({ ok: true as const, value: view({ status }) })
+    const unexpected = () => { throw new Error("This receipt must never trigger a retry") }
+    // The run finished after all: the caller applies its final view and sends the message anew.
+    expect(await steerRecovery({ ok: true, value: "deferred" }, () => read("completed"))).toEqual({ kind: "reconciled", run: view({ status: "completed" }) })
+    // The engine did not take the message and the run never reached a final state: send it as a new run.
+    expect(await steerRecovery({ ok: true, value: "deferred" }, () => read("running"))).toEqual({ kind: "superseded" })
+    expect(await steerRecovery({ ok: true, value: "unsupported" }, () => read("running"))).toEqual({ kind: "superseded" })
+    // The run cannot be read any more (the engine no longer knows it): nothing was delivered, so it is still superseded.
+    expect(await steerRecovery({ ok: true, value: "deferred" }, async () => ({ ok: false as const, error: { code: "not_found", message: "No such run" } }))).toEqual({ kind: "superseded" })
+    // Delivery could not be confirmed: it may already have been delivered, so it is never sent again from here.
+    expect(await steerRecovery({ ok: false, error: { code: "unavailable", message: "Connection lost" } }, unexpected)).toEqual({ kind: "unknown" })
+    expect(await steerRecovery({ ok: true, value: "accepted" }, unexpected)).toEqual({ kind: "unknown" })
   })
 
   test("a late import refresh changes only its source bot and a later Bot choice wins", () => {

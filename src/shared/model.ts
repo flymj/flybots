@@ -223,6 +223,7 @@ export interface A2aSharingView {
 }
 
 export interface SettingsView {
+  canCheckForUpdates?: true
   shortcut: ShortcutStatus
   /** The shortcut in use when none is configured. */
   defaultShortcut: string

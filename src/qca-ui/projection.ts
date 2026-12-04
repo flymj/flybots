@@ -292,7 +292,10 @@ type Draft = {
 
 function beginDraft(state: QcaProjectionState): Draft {
   return {
-    conversation: { ...state.conversation, messages: [...state.conversation.messages], steps: [...state.conversation.steps] },
+    conversation: {
+      ...state.conversation, messages: [...state.conversation.messages], steps: [...state.conversation.steps],
+      ...(state.conversation.trace !== undefined ? { trace: [...state.conversation.trace] } : {}),
+    },
     applied: state.applied,
     frames: state.frames,
     finalized: state.finalized,
@@ -306,6 +309,7 @@ function finish(draft: Draft): QcaProjectionState {
   const view = draft.conversation
   Object.freeze(view.messages)
   Object.freeze(view.steps)
+  if (view.trace !== undefined) Object.freeze(view.trace)
   Object.freeze(view)
   return Object.freeze({
     conversation: view,
@@ -455,6 +459,7 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       view.outcome = "running"
       draft.interrupted = false
       delete view.error
+      delete view.trace
       break
     }
     case "agent.message": {
@@ -489,6 +494,16 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
             tool: { ...step.tool, status: resolution.status, ...(resolution.result !== undefined ? { result: resolution.result } : {}) },
           }
         }
+      }
+      break
+    }
+    case "session.stage": {
+      // One honest progress line from the peer (A2A stages); bounded so a long turn cannot grow without limit.
+      const text = event.text ?? ""
+      if (text !== "") {
+        const trace = view.trace ?? []
+        trace.push({ id: event.id, at: event.at, text })
+        view.trace = trace.length > 100 ? trace.slice(trace.length - 100) : trace
       }
       break
     }

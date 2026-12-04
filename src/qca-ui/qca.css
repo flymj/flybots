@@ -194,6 +194,18 @@ html, body { margin: 0; height: 100%; }
 .bot-row time { font-size: 11px; color: var(--qmuted); font-variant-numeric: tabular-nums; flex: none; }
 .bot-row-preview { font-size: 12.5px; color: var(--qmuted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-row .qdot { margin-left: 2px; }
+/* Swipe-to-delete on imported A2A rows: the row slides with the finger (either direction),
+   revealing a red Delete action underneath; vertical drags still scroll the list. */
+.bot-row-swipe { position: relative; overflow: hidden; border-radius: 11px; touch-action: pan-y; }
+.bot-row-slide { position: relative; z-index: 1; background: var(--qbg); transition: transform .18s ease; }
+.bot-row-swipe[data-dragging] .bot-row-slide { transition: none; }
+.bot-row-delete {
+  position: absolute; top: 0; bottom: 0; width: 96px; z-index: 0;
+  display: flex; align-items: center; justify-content: center;
+  border: none; background: var(--qbad); color: #fff; font: 600 13px var(--qfont); cursor: pointer;
+}
+.bot-row-delete[data-side="left"] { left: 0; }
+.bot-row-delete[data-side="right"] { right: 0; }
 .botlist-note { padding: 14px 18px; color: var(--qmuted); font-size: 13px; }
 .botlist-empty { padding: 26px 20px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .botlist-empty p { margin: 0; color: var(--qmuted); font-size: 13px; }
@@ -288,6 +300,15 @@ html, body { margin: 0; height: 100%; }
 .step-body .step-label { font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--qmuted); }
 .step.state-failed > summary .step-state { color: var(--qbad); }
 .step.state-done > summary .step-state { color: var(--qok); }
+/* The live progress trace of an A2A turn: the peer's own stage lines, newest last. */
+.stage-trace {
+  margin: 2px 0 6px; padding: 7px 11px; border: 1px solid var(--qline); border-radius: 11px;
+  background: var(--qsurface); display: flex; flex-direction: column; gap: 3px;
+}
+.stage-line { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: var(--qmuted); }
+.stage-line time { flex: none; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+.stage-line span { min-width: 0; }
+.stage-trace .stage-line:last-child span { color: var(--qink); }
 .step.state-running > summary .step-state { color: var(--qbusy); }
 
 /* inline approval */

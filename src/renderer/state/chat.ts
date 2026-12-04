@@ -58,6 +58,12 @@ export interface Turn {
   lastReadSeq?: number
   /** Stream sequence of the latest `waiting_approval` status event, so the card re-fetches if a second approval arrives while mounted. */
   approvalSignal?: number
+  /**
+   * The engine refused a message on this run and the run never reached a final state, so the page stopped waiting on it
+   * and sent the message as a new run. The turn keeps what it showed and stops being the active one; later events of the
+   * run still land on it (the engine may own it elsewhere), but cannot make it block the next message again.
+   */
+  superseded?: boolean
 }
 
 export interface ChatState {
@@ -93,6 +99,13 @@ export type ChatAction =
   /** The runtime accepted a message on the existing run. */
   | { type: "steered"; runId: string; id: string; input: string; at: number }
   | { type: "continued"; previous: RunViewModel; run: RunViewModel; input: string }
+  /**
+   * The engine refused a message on this run and the run never reached a final state, so the page sends the message as
+   * a new run instead. This turn stops being the active one (it is not being followed any more); what it showed stays.
+   */
+  | { type: "superseded"; runId: string }
+  /** The engine later gave the final state of a run this page had stopped waiting on. */
+  | { type: "settled"; runId: string; run: RunViewModel }
 
 const PHASES: Record<string, string> = {
   waiting_account: "Waiting for sign-in…",
@@ -164,7 +177,7 @@ export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
   const event = logged.event as Record<string, unknown> & { kind: string }
   // A run view fetched early can already say "failed" or "completed" while its events are still on the way: the events
   // still count (they carry the reason and the text), they just cannot move a finished turn back to working.
-  const live = !isTerminalTurn(turn.status)
+  const live = !isTerminalTurn(turn.status) && turn.superseded !== true
   switch (event.kind) {
     case "user.steer":
       return typeof event.inputId === "string" && typeof event.text === "string" && typeof logged.at === "number"
@@ -216,6 +229,14 @@ function settledAnswer(answer: AnswerState, run: RunViewModel, lastSteer?: Steer
   const body = answer.pending.find(item => item.text !== "" && result.startsWith(item.text))
   const base = { commits, blocks: visibleCommits(commits), pending: body ? [body] : [] }
   return applyCommit(base, body?.outputId ?? "result", result, false, run.completedAt)
+}
+
+/** A turn the page stopped waiting on takes the engine's final state; a run that is not final leaves it as it is. */
+function settleSuperseded(turn: Turn, run: RunViewModel): Turn {
+  if (turn.superseded !== true || !isTerminalStatus(run.status)) return turn
+  const { superseded: _gone, ...rest } = turn
+  const final = applyView({ ...rest, phase: null, question: null, streamEnded: true, streamError: null }, run, true)
+  return { ...final, answer: { ...final.answer, pending: [] } }
 }
 
 function applyView(turn: Turn, run: RunViewModel, reconcile = false): Turn {
@@ -287,6 +308,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ? { ...view.run, approvals: prior.run.approvals } : view.run
         const peerReplies = mergePeerReplies(prior.peerReplies, turn.peerReplies)
         const terminal = isTerminalTurn(turn.status)
+        // A turn the page stopped waiting on stays that way while the engine has not settled it; once the engine reports
+        // a final state, the turn takes it and the mark goes.
+        const superseded = prior.superseded === true && !terminal
         const followTail = terminal && !prior.streamEnded && run.resultText === null && run.outcomeKind !== "silent"
         if (terminal && run.outcomeKind === "silent") answer = emptyAnswer
         else if (terminal && run.resultText !== null) answer = settledAnswer(answer, run, steers.at(-1))
@@ -302,6 +326,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           question,
           streamEnded: turn.streamEnded && !followTail,
           run, failure, answer, activity: prior.activity,
+          ...(superseded ? { superseded: true } : {}),
           ...(prior.lastReadSeq === undefined ? {} : { lastReadSeq: prior.lastReadSeq }),
           ...(steers.length ? { steers } : {}),
         }
@@ -320,11 +345,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "event": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => applyEvent(turn, action.event))
     case "end": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {
       if (turn.streamEnded && isTerminalTurn(turn.status)) return turn
+      // A turn the page stopped waiting on takes the engine's final state when the stream ends with one; it never goes back to working.
+      if (turn.superseded === true) return action.run === null ? turn : settleSuperseded(turn, action.run)
       const base: Turn = { ...turn, streamEnded: true, streamError: action.error }
       return action.run === null ? base : applyView(base, action.run)
     })
     case "reconciled": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => {
       if (!isTerminalStatus(action.run.status) || (turn.streamEnded && isTerminalTurn(turn.status) && (action.run.status !== "cancelled" || action.run.resultText === null))) return turn
+      if (turn.superseded === true) return settleSuperseded(turn, action.run)
       const final = applyView({ ...turn, phase: null, streamEnded: true, streamError: null }, action.run, true)
       return { ...final, answer: { ...final.answer, pending: [] } }
     })
@@ -337,6 +365,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "notice": return { ...state, notice: action.error }
     case "dismiss_notice": return state.notice === null ? state : { ...state, notice: null }
     case "steered": return mapTurn({ ...state, notice: null }, turn => turn.runId === action.runId, turn => recordSteer(turn, { id: action.id, input: action.input, at: action.at }))
+    case "superseded": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {
+      if (isTerminalTurn(turn.status) || turn.superseded === true) return turn
+      // What the turn showed is kept; it is no longer the turn that blocks the next message.
+      return { ...turn, superseded: true, phase: null, question: null, streamEnded: true, answer: { ...turn.answer, pending: [] } }
+    })
+    case "settled": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => settleSuperseded(turn, action.run))
   }
 }
 
@@ -354,7 +388,7 @@ export const isSilentTurn = (turn: Turn): boolean =>
 export const visibleTurns = (state: ChatState): Turn[] => state.turns.filter((turn) => !isSilentTurn(turn))
 
 /** The interactive turn that is still in progress, if any (background routine runs do not block chatting). */
-export const activeTurn = (state: ChatState): Turn | null => state.turns.find((turn) => turn.origin !== "routine" && !isTerminalTurn(turn.status)) ?? null
+export const activeTurn = (state: ChatState): Turn | null => state.turns.find((turn) => turn.origin !== "routine" && !isTerminalTurn(turn.status) && turn.superseded !== true) ?? null
 
 /** Runs whose stream the renderer should be listening to: until the stream ends (a finished run still delivers its last message). */
 export const runsToFollow = (state: ChatState): string[] => state.turns.flatMap((turn) => (turn.runId !== null && !turn.streamEnded ? [turn.runId] : []))

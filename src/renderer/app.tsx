@@ -69,7 +69,7 @@ import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
 import { agentThreadId } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, emptyChat, visibleTurns, type ChatAction } from "./state/chat.ts"
-import { finishedAfterRejection } from "./state/run-input.ts"
+import { steerRecovery } from "./state/run-input.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
@@ -642,12 +642,19 @@ export function App() {
       return true
     }
     if (!result.ok || result.value !== "accepted") {
-      const finished = await finishedAfterRejection(result, () => window.flybots.getRun(botId, runId))
-      if (finished !== null) {
+      const recovery = await steerRecovery(result, () => window.flybots.getRun(botId, runId))
+      if (recovery.kind === "reconciled") {
         const current = latest.current.chats[conversationId] ?? emptyChat
-        const reconciled = { type: "reconciled", run: finished } as const
+        const reconciled = { type: "reconciled", run: recovery.run } as const
         chatDispatch(reconciled)
         if (activeTurn(chatReducer(current, reconciled)) === null) return startMessage(text, { botId, conversationId, agent })
+      }
+      // The engine did not take the message and the run is still not final (it is closing, belongs to another process, or
+      // this page lost its stream). Stop waiting on it and send the message as a new run; if the engine still considers
+      // the conversation busy, `startMessage` says so and the draft stays.
+      if (recovery.kind === "superseded") {
+        chatDispatch({ type: "superseded", runId })
+        return startMessage(text, { botId, conversationId, agent })
       }
       const message = !result.ok ? "Could not confirm delivery to this run. Check the conversation before sending again."
         : result.value === "unsupported" ? "This bot cannot accept messages during a run. Your draft is ready to send when it finishes."

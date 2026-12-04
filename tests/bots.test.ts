@@ -7,6 +7,7 @@ import { A2aBot, BotsService, guardedFetch, testAgent, type FetchLike } from "..
 import { BackendRegistry, LocalVoxloomBot } from "../src/main/backends.ts"
 import { createCore } from "../src/main/core.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
+import { ProfileSyncError } from "../src/main/profile-file.ts"
 import { memorySettingsIo, fileSettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { Runs } from "../src/main/runs.ts"
 import { CHANNELS } from "../src/shared/ipc.ts"
@@ -96,6 +97,28 @@ describe("adding and removing bots", () => {
     expect(() => s.service.add({ name: "Again", agentUrl: URL1 })).toThrow(/already added as "Peer"/u)
     for (let i = 0; i < 19; i += 1) s.service.add({ name: `b${i}`, agentUrl: `https://peer.example/a/${i}` })
     expect(() => s.service.add({ name: "one too many", agentUrl: "https://peer.example/a/last" })).toThrow(/At most 20/u)
+  })
+
+  test("a settings sync failure after rename keeps the visible bot and its credential together", () => {
+    const s = setup()
+    const update = s.store.update.bind(s.store)
+    spyOn(s.store, "update").mockImplementationOnce(change => { update(change); throw new ProfileSyncError() })
+    expect(() => s.service.add({ name: "Peer", agentUrl: URL1, key: KEY })).toThrow(ProfileSyncError)
+    const saved = s.store.read().bots[0]!
+    expect(s.registry.has(saved.id)).toBe(true)
+    expect(s.keys.get(saved.id)).toBe(KEY)
+  })
+
+  test("a failed settings write leaves a bot and its key in place for a removal retry", () => {
+    const s = setup()
+    const bot = s.service.add({ name: "Peer", agentUrl: URL1, key: KEY })
+    spyOn(s.store, "update").mockImplementationOnce(() => { throw new Error("volume unavailable") })
+    expect(() => s.service.remove(bot.id)).toThrow("volume unavailable")
+    expect(s.registry.has(bot.id)).toBe(true)
+    expect(s.store.read().bots[0]?.id).toBe(bot.id)
+    expect(s.keys.get(bot.id)).toBe(KEY)
+    s.service.remove(bot.id)
+    expect(s.keys.has(bot.id)).toBe(false)
   })
 
   test("removing a bot removes its key, its settings entry and its quick-ask memory", () => {

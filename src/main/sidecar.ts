@@ -15,6 +15,7 @@ import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:c
 import { accessSync, chmodSync, constants, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { delimiter, isAbsolute, join } from "node:path"
 import { engineShimScript, packagedEngineEnv } from "./host-env.ts"
+import { EngineDataGuard } from "./engine-data.ts"
 import { readEndpoint as sdkReadEndpoint, type Endpoint } from "../../vendor/voxloom-agent-client/src/node.ts"
 import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
@@ -89,6 +90,7 @@ export interface SidecarConfig {
 }
 
 export interface SidecarDeps {
+  engineDataGuard?: EngineDataGuard
   spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess
   readEndpoint?: (options: { dataDir?: string }) => Endpoint | null
   clock?: Clock
@@ -186,6 +188,7 @@ export class SidecarManager {
   #failures = 0
   #origin: string | null = null
   #binary: string | null = null
+  readonly #dataGuard: EngineDataGuard
   /** Set while the binary in use is the packaged one: every view then says so. */
   #bundled: { version: string | null } | null = null
   readonly #freePort: () => Promise<number>
@@ -212,6 +215,7 @@ export class SidecarManager {
 
   constructor(config: SidecarConfig, deps: SidecarDeps = {}) {
     this.#config = config
+    this.#dataGuard = deps.engineDataGuard ?? new EngineDataGuard()
     this.#spawn = deps.spawn ?? ((command, args, options) => nodeSpawn(command, args, options))
     this.#readEndpoint = deps.readEndpoint ?? sdkReadEndpoint
     this.#clock = deps.clock ?? systemClock
@@ -415,6 +419,14 @@ export class SidecarManager {
     if (this.#bundled === null) {
       const endpoint = this.#endpoint()
       if (endpoint !== null) { this.#attach(generation, endpoint); return }
+    } else if (this.dataDir !== undefined) {
+      const problem = this.#dataGuard.problem(this.dataDir, this.#config.dataDir === undefined)
+      if (problem !== null) {
+        this.#binary = null
+        this.#shim = null
+        this.#set({ state: "failed", reason: problem })
+        return
+      }
     }
     this.#spawnChild(generation, resolved.path)
   }
@@ -513,6 +525,7 @@ export class SidecarManager {
       const parsed = parseReady(event, remote?.expectOrigin)
       if (parsed === null) return
       ready = true
+      if (remote === undefined && this.#bundled !== null && dataDir !== undefined) this.#dataGuard.markReady(dataDir)
       this.#cancel(readyTimer)
       this.#origin = parsed.origin
       this.#set({ state: "running", ready: parsed.ready })

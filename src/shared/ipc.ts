@@ -151,6 +151,7 @@ export const CHANNELS = {
   a2aInvitesRevoke: "flybots:a2a.invitesRevoke",
   a2aMigrateLegacy: "flybots:a2a.migrateLegacy",
   settingsGet: "flybots:settings.get",
+  checkForUpdates: "flybots:app.checkForUpdates",
   settingsUpdate: "flybots:settings.update",
   quickLoad: "flybots:quick.load",
   quickSave: "flybots:quick.save",
@@ -522,6 +523,7 @@ export interface Payloads {
   [CHANNELS.a2aInvitesRevoke]: { botId: string; tokenId: string }
   [CHANNELS.a2aMigrateLegacy]: { botId: string }
   [CHANNELS.settingsGet]: undefined
+  [CHANNELS.checkForUpdates]: undefined
   [CHANNELS.settingsUpdate]: SettingsPatch
   [CHANNELS.quickLoad]: undefined
   [CHANNELS.quickSave]: QuickPrefs
@@ -766,6 +768,7 @@ export interface Responses {
   [CHANNELS.a2aInvitesRevoke]: null
   [CHANNELS.a2aMigrateLegacy]: A2aMigrateOutcome
   [CHANNELS.settingsGet]: SettingsView
+  [CHANNELS.checkForUpdates]: null
   [CHANNELS.settingsUpdate]: SettingsView
   [CHANNELS.quickLoad]: QuickPrefs
   [CHANNELS.quickSave]: null
@@ -957,6 +960,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
   [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
@@ -1504,6 +1508,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { agentUrl: agentUrl(r.agentUrl), ...(key === undefined ? {} : { key }) }
   },
   [CHANNELS.settingsGet]: nothing,
+  [CHANNELS.checkForUpdates]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
     const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "stripImageMetadata", "appearOffline", "theme"])
     const out: SettingsPatch = {}
@@ -2349,6 +2354,7 @@ export interface FlybotsApi {
   revokeCollabGrant(botId: string): Promise<Result<null>>
   testBot(target: BotTestPayload): Promise<Result<BotTestResult>>
   getSettings(): Promise<Result<SettingsView>>
+  checkForUpdates(): Promise<Result<null>>
   updateSettings(patch: SettingsPatch): Promise<Result<SettingsView>>
   quickLoad(): Promise<Result<QuickPrefs>>
   quickSave(prefs: QuickPrefs): Promise<Result<null>>

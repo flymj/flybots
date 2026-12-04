@@ -700,3 +700,18 @@ test("batch folding and single-event folding agree on mixed histories", () => {
   for (const event of events) folded = applyEvent(folded, event)
   expect(batched.conversation).toEqual(folded.conversation)
 })
+
+test("session.stage lines form a deduped, bounded trace that a new user turn clears", () => {
+  const stage = (id: string, text: string, at: number): QcaEvent => ({ id, sessionId, type: "session.stage", at, text })
+  let state = applyEvents(initProjection(session()), [stage("s1", "Started", 1), stage("s2", "Running tools", 2)])
+  // A redelivery of the same stage id folds once.
+  state = applyEvent(state, stage("s1", "Started", 1))
+  expect(state.conversation.trace?.map(line => line.text)).toEqual(["Started", "Running tools"])
+  // The trace is bounded.
+  for (let index = 0; index < 120; index += 1) state = applyEvent(state, stage(`b${index}`, `step ${index}`, 10 + index))
+  expect(state.conversation.trace).toHaveLength(100)
+  expect(state.conversation.trace?.at(-1)?.text).toBe("step 119")
+  // A new user message clears it.
+  state = applyEvent(state, { id: "u2", sessionId, type: "user.message", at: 200, text: "again" })
+  expect(state.conversation.trace).toBeUndefined()
+})

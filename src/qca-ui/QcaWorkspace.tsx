@@ -218,6 +218,7 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
           onRetry={api.refreshCatalog}
           {...(onOpenLocal !== undefined ? { onOpenLocal } : {})}
           {...(state.a2a !== undefined ? { onImportA2a: () => dispatch({ type: "a2aImport", open: true }) } : {})}
+          {...(api.a2aRemove !== undefined ? { onDeleteA2a: api.a2aRemove } : {})}
         />
       )}
       {showChat && (bot

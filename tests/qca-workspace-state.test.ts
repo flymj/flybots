@@ -809,6 +809,30 @@ describe("a2a conversation: send, stream, reconcile, question", () => {
     expect(state.conversations["a2a-sess"]?.a2a?.lastSeq).toBe(3)
     expect(canSend(state, "a2a-sess")).toBe(true)
   })
+  test("stages become the live trace and body deltas stream into the committed answer", () => {
+    let state = a2aSent()
+    for (const frame of [
+      logged(1, { kind: "status", code: "running" }),
+      logged(2, { kind: "stage", code: "run_started" }),
+      logged(3, { kind: "stage", code: "tool_batch" }),
+      logged(4, { kind: "body.delta", outputId: "out1", delta: "the " }),
+      logged(5, { kind: "body.delta", outputId: "out1", delta: "answer" }),
+    ]) state = run(state, { type: "a2aEvents", sessionId: "a2a-sess", events: a2aEventsOf("a2a-sess", "task-1", frame), seq: frame.readSeq })
+    let conversation = state.conversations["a2a-sess"]?.projection?.conversation
+    expect(conversation?.trace?.map(line => line.text)).toEqual(["Started", "Running tools"])
+    const streaming = conversation?.messages.at(-1)
+    expect(streaming?.text).toBe("the answer")
+    expect(streaming?.streaming).toBe(true)
+    // The commit finalizes the same body id once; the trace survives until the next turn.
+    state = run(state, { type: "a2aEvents", sessionId: "a2a-sess", events: a2aEventsOf("a2a-sess", "task-1", logged(6, { kind: "body.commit", outputId: "out1", text: "the answer" })), seq: 6 })
+    conversation = state.conversations["a2a-sess"]?.projection?.conversation
+    expect(conversation?.messages.at(-1)?.streaming).toBe(false)
+    expect(conversation?.messages.filter(message => message.text === "the answer")).toHaveLength(1)
+    expect(conversation?.trace).toHaveLength(2)
+    // A new turn clears the previous trace.
+    state = run(state, { type: "a2aEvents", sessionId: "a2a-sess", events: [{ id: "a2a:task-2:user", sessionId: "a2a-sess", type: "user.message", at: 7_000, text: "again" }] })
+    expect(state.conversations["a2a-sess"]?.projection?.conversation.trace).toBeUndefined()
+  })
   test("reopen reconcile appends the terminal artifact exactly once (taskId + index dedup)", () => {
     const completed = runView({ status: "completed", revision: 3, result: { text: "the answer", completedAt: 9_000 } })
     let state = a2aSent()

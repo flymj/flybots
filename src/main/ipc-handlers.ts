@@ -715,6 +715,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aInvitesRevoke]: handler(CHANNELS.a2aInvitesRevoke, ({ botId, tokenId }) => a2aTransfer.revokeInvite(botId, tokenId)),
     [CHANNELS.a2aMigrateLegacy]: handler(CHANNELS.a2aMigrateLegacy, ({ botId }) => a2aTransfer.migrateLegacyBots(botId)),
     [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => deps.settings.view()),
+    [CHANNELS.checkForUpdates]: handler(CHANNELS.checkForUpdates, async () => {
+      if (!desktop.checkForUpdates) throw new AgentApiError("unsupported", "Shared-directory updates require the packaged Linux x64 app.", 0)
+      await desktop.checkForUpdates()
+      return null
+    }),
     [CHANNELS.settingsUpdate]: handler(CHANNELS.settingsUpdate, (patch) => deps.settings.update(patch)),
     [CHANNELS.quickLoad]: handler(CHANNELS.quickLoad, async () => deps.store.read().quickAsk),
     [CHANNELS.quickSave]: handler(CHANNELS.quickSave, async (prefs) => {
