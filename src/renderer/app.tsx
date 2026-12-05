@@ -6,6 +6,7 @@ import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
 import { AddImagegenDialog } from "./components/AddImagegenDialog.tsx"
+import { dingTalkDutyRequest } from "./state/dingtalk-duty-request.ts"
 import { qoderSetupRequest } from "./state/qoder-setup.ts"
 import { QcaSetupForm } from "./components/QcaSetup.tsx"
 import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
@@ -97,6 +98,9 @@ export function App() {
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [dutyRequest, setDutyRequest] = useState<{ key: string; query: string; queries?: string[]; nonce: number } | null>(null)
+  const [dutyRefreshKey, setDutyRefreshKey] = useState(0)
+  const clearDutyRequest = useCallback((nonce: number) => setDutyRequest(current => current?.nonce === nonce ? null : current), [])
   const sharingInProgress = useRef(false)
   const [state, rawDispatch] = useReducer(appReducer, initialState)
   const navigation = useRef(0)
@@ -539,6 +543,7 @@ export function App() {
       // What a run changed about its Agent (a new name, a skill) may be written as the run closes, and a rename the Agent makes itself leaves
       // no Change to learn it from: read the list now and once more shortly after.
       if (target !== null) { void readAgents(target, false, true); setTimeout(() => { void readAgents(target, false, true) }, AGENTS_REREAD_MS) }
+      if (id === latest.current.selectedConversation) setDutyRefreshKey(key => key + 1)
       void refreshConversations(); void refreshSchedules(); void refreshWatchesRef.current(); if (run !== null && run.changes.length > 0) void changes.refresh()
     },
     // A managing run reports what its model proposed on the run view: look when a batch of tools finished, not on a timer.
@@ -619,6 +624,21 @@ export function App() {
   const send = async (text: string, images: readonly StagedView[] = []): Promise<boolean> => {
     if (agent === null || conversationId === null || botId === null) return false
     const active = activeTurn(latest.current.chats[conversationId] ?? emptyChat)
+    const dutyCommand = /^\/(?:值守|duty)(?=\s|$)/iu.test(text.trimStart())
+    const duty = images.length === 0 && (active === null || dutyCommand) ? dingTalkDutyRequest(text) : null
+    if (duty !== null && bot?.kind === "voxloom" && agent.owned && agent.kind === "local") {
+      setDutyRequest({ key: JSON.stringify([botId, agent.ownerAccountId, agent.agentId]), ...duty, nonce: ++counter.current })
+      setSidebarOpen(true)
+      return true
+    }
+    // An explicit local command (including an invalid one) is never sent to the model or to another backend.
+    if (dutyCommand) {
+      chatDispatch({ type: "notice", error: { code: "duty_picker_unavailable", message: images.length
+        ? "群值守命令不接受附件。移除附件后再试。"
+        : duty === null ? "请输入 /值守 和单行群名，每个群名最多 512 个字符。"
+        : "请在自己拥有的 VoxLoom Agent 对话中使用群值守命令。" } })
+      return false
+    }
     if (active === null) {
       const request = bot?.kind === "voxloom" && botId === "voxloom" && agent.kind !== "a2a" && images.length === 0 ? qoderSetupRequest(text) : null
       if (request !== null) { setQoderError(null); setQoderRequest(request); return true }
@@ -827,6 +847,8 @@ export function App() {
               <ConversationSidebar agentName={agent.name} agentRef={agent.ref} icon={agent.icon} onClose={() => setSidebarOpen(false)}
                 skills={agent.skills} mcpServers={agent.mcpServers} workspaceCount={agent.workspaceCount}
                 schedules={activeSchedules?.rows ?? []} schedulesSupported={schedulesSupported} schedulesError={activeSchedules?.error ?? null}
+                dutyPanel={botId !== null && agent.kind === "local" ? { botId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, refreshKey: dutyRefreshKey,
+                  request: dutyRequest?.key === JSON.stringify([botId, agent.ownerAccountId, agent.agentId]) ? dutyRequest : undefined, onRequestHandled: clearDutyRequest } : undefined}
                 scheduleTarget={activeSchedules?.canManage === true && botId !== null ? { botId, agentId: agent.agentId, onChanged: refreshSchedules } : undefined}
                 onQuickFill={gate.enabled ? (prompt) => setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) : undefined}
                 {...(mcpOAuthSupported ? {

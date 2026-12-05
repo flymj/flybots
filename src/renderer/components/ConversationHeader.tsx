@@ -7,6 +7,7 @@ import type { PersonalMemoryApi } from "../hooks/use-personal-memory.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { DingTalkDutiesPanel, type DutyPanelProps } from "./DingTalkDutiesPanel.tsx"
 import { SchedulesPanel, type ScheduleTarget } from "./SchedulesPanel.tsx"
 import { PersonalMemoryDrawer } from "./PersonalMemoryDrawer.tsx"
 
@@ -33,6 +34,7 @@ export interface ConversationSidebarProps {
   schedulesSupported: boolean
   schedulesError: string | null
   scheduleTarget?: ScheduleTarget | undefined
+  dutyPanel?: DutyPanelProps | undefined
   onQuickFill?: ((prompt: string) => void) | undefined
   oauthServers?: Array<{ serverId: string; entry?: McpOAuthEntry | undefined }> | undefined
   onAuthorizeOAuth?: ((serverId: string) => void) | undefined
@@ -159,7 +161,8 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
 
 export function ConversationSidebar(capabilities: ConversationSidebarProps) {
   const [tab, setTab] = useState<"details" | "library">("details")
-  useEffect(() => { setTab("details") }, [capabilities.agentRef, capabilities.scheduleTarget?.agentId])
+  useEffect(() => { setTab("details") }, [capabilities.agentRef, capabilities.scheduleTarget?.agentId, capabilities.dutyPanel?.botId, capabilities.dutyPanel?.ownerAccountId])
+  useEffect(() => { if (capabilities.dutyPanel?.request) setTab("details") }, [capabilities.dutyPanel?.request?.nonce])
   const hasHero = capabilities.agentName !== undefined && capabilities.agentName !== null
   const shown = builtinAgentIcon(capabilities.icon, capabilities.agentRef ?? capabilities.agentName ?? "")
   const skillList = capabilities.skills
@@ -338,6 +341,8 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
           )}
         </div>
       )}
+      {tab === "details" && capabilities.dutyPanel && <DingTalkDutiesPanel {...capabilities.dutyPanel}
+        onConnectDws={capabilities.onQuickFill ? () => capabilities.onQuickFill?.("请帮我检查并连接当前 VoxLoom 的钉钉 DWS 账号，用于这个 Agent 的群值守。如果需要我本人登录或扫码，请告诉我在哪里完成，不要让我在聊天里发送密码、令牌或验证码。") : undefined} />}
     </aside>
   )
 }

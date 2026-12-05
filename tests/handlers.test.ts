@@ -32,6 +32,26 @@ function setup(options?: { dataDir?: string; servers?: ServersService }) {
 }
 
 describe("IPC handlers", () => {
+  test("DingTalk duties are confined to the main window and the owning Agent on its selected engine", async () => {
+    const servers = { engine: (id: string) => id === "srv-a" ? { keys: { current: () => ({ account: { accountId: "remote-owner" } }) }, sidecar: { view: { state: "running" } } } : undefined } as unknown as ServersService
+    const { call, registry, backend } = setup({ servers })
+    const remote = new FakeBackend()
+    remote.metaValue.capabilities.dingTalkDuties = true
+    const rows: unknown[] = []
+    Object.assign(remote, {
+      agents: async () => [{ ownerAccountId: "remote-owner", agentId: "sla", kind: "local" }],
+      dingTalkDuties: async (ref: unknown, action: unknown) => { rows.push({ ref, action }); return { kind: "changed" } },
+    })
+    registry.add(new FakeBot("srv-a", remote))
+    const target = { botId: "srv-a", ownerAccountId: "remote-owner", agentId: "sla", action: { kind: "create" } }
+    expect(await call(CHANNELS.dingTalkDuties, target, "quick")).toMatchObject({ ok: false, error: { code: "not_granted" } })
+    expect(await call(CHANNELS.dingTalkDuties, { ...target, ownerAccountId: "o" })).toMatchObject({ ok: false, error: { code: "account_changed" } })
+    expect(await call(CHANNELS.dingTalkDuties, target)).toEqual({ ok: true, value: { kind: "changed" } })
+    expect(rows).toEqual([{ ref: { ownerAccountId: "remote-owner", agentId: "sla" }, action: { kind: "create" } }])
+    expect(backend.calls).toEqual([])
+  })
+
+
   test("exchanges come from the selected engine and never return after its signed-in owner changes", async () => {
     let owner = "remote-owner"
     const keys = { current: () => ({ account: { accountId: owner } }) }

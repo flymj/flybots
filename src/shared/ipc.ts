@@ -3,6 +3,7 @@
 // pass through the matching `parse*` function here. This module must stay free of Node and DOM APIs (it is bundled
 // into the preload script and the renderer too).
 import type { MarketplaceApplyView, MarketplaceSearchInput, MarketplaceSearchView, MarketplaceSelection, MarketplaceTarget } from "./marketplace.ts"
+import { readDutyAction, type DutyRequest, type DutyResult } from "./dingtalk-duties.ts"
 import { checkAccelerator } from "./accelerator.ts"
 import {
   QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MCP_ID, QCA_SETTINGS_MODEL_ID,
@@ -202,6 +203,7 @@ export const CHANNELS = {
   imagegenSetDefault: "flybots:imagegen.setDefault",
   schedulesList: "flybots:schedules.list",
   schedule: "flybots:schedules.manage",
+  dingTalkDuties: "flybots:dingtalk.duties",
   watchesList: "flybots:watches.list",
   watchesCheck: "flybots:watches.check",
   watchesCancel: "flybots:watches.cancel",
@@ -585,6 +587,7 @@ export interface Payloads {
   [CHANNELS.imagegenRemove]: { botId: string; providerId: string; revision?: number }
   [CHANNELS.imagegenSetDefault]: { botId: string; providerId?: string; model?: string }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
+  [CHANNELS.dingTalkDuties]: DutyRequest
   [CHANNELS.schedule]: import("./model.ts").ScheduleRequest
   [CHANNELS.watchesList]: { botId: string; agentId?: string; status?: "active" | "all" }
   [CHANNELS.watchesCheck]: { botId: string; watchId: string }
@@ -818,6 +821,7 @@ export interface Responses {
   [CHANNELS.imagegenRemove]: ImagegenProvidersListOutcome
   [CHANNELS.imagegenSetDefault]: ImagegenProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
+  [CHANNELS.dingTalkDuties]: DutyResult
   [CHANNELS.schedule]: import("./model.ts").ScheduleDetailView | null
   [CHANNELS.watchesList]: WatchesListOutcome
   [CHANNELS.watchesCheck]: WatchViewModel
@@ -975,7 +979,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.imagegenList]: MAIN, [CHANNELS.imagegenAdd]: MAIN, [CHANNELS.imagegenUpdate]: MAIN, [CHANNELS.imagegenRotateKey]: MAIN, [CHANNELS.imagegenRemove]: MAIN, [CHANNELS.imagegenSetDefault]: MAIN, [CHANNELS.schedulesList]: MAIN,
-  [CHANNELS.schedule]: MAIN,
+  [CHANNELS.schedule]: MAIN, [CHANNELS.dingTalkDuties]: MAIN,
   [CHANNELS.watchesList]: MAIN, [CHANNELS.watchesCheck]: MAIN, [CHANNELS.watchesCancel]: MAIN,
   [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
@@ -1887,6 +1891,13 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "watches.cancel", ["botId", "watchId"])
     return { botId: opaque(r.botId, "botId"), watchId: opaque(r.watchId, "watchId") }
   },
+  [CHANNELS.dingTalkDuties]: (raw) => {
+    const r = record(raw, "dingTalk.duties", ["botId", "ownerAccountId", "agentId", "action"])
+    const botId = opaque(r.botId, "botId"), ownerAccountId = opaque(r.ownerAccountId, "ownerAccountId"), agentId = opaque(r.agentId, "agentId")
+    if ([ownerAccountId, agentId].some(id => id === "." || id === "..")) throw new IpcValidationError("Invalid Agent reference.")
+    try { return { botId, ownerAccountId, agentId, action: readDutyAction(r.action) } }
+    catch (error) { throw new IpcValidationError(error instanceof Error ? error.message : "Invalid group duty action.") }
+  },
   [CHANNELS.schedule]: (raw) => {
     const r = record(raw, "schedules.manage", ["botId", "agentId", "operation", "scheduleId", "revision", "enabled", "idempotencyKey", "message", "schedule"])
     const target = { botId: opaque(r.botId, "botId"), agentId: opaque(r.agentId, "agentId") }
@@ -2434,6 +2445,7 @@ export interface FlybotsApi {
   removeImagegenProvider(botId: string, providerId: string, revision?: number): Promise<Result<ImagegenProvidersListOutcome>>
   setDefaultImagegen(botId: string, providerId?: string, model?: string): Promise<Result<ImagegenProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
+  dingTalkDuties(request: DutyRequest): Promise<Result<DutyResult>>
   schedule(request: import("./model.ts").ScheduleRequest): Promise<Result<import("./model.ts").ScheduleDetailView | null>>
   listWatches(botId: string, options?: { agentId?: string; status?: "active" | "all" }): Promise<Result<WatchesListOutcome>>
   checkWatch(botId: string, watchId: string): Promise<Result<WatchViewModel>>

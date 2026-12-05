@@ -899,3 +899,21 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
   .settings-toggle input::before { content: none; }
   .app-settings .theme-choice:has(:checked), .app-settings-tabs button[aria-selected="true"] { outline: 2px solid Highlight; }
 }
+
+/* The desktop Agent inspector's DingTalk bindings. A group and its twin have separate enable switches. */
+.duty-section-head, .duty-candidate, .duty-twin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.duty-section-head .quiet, .duty-editor .quiet, .duty-candidate .quiet { padding: 2px 5px; font-size: 12px; }
+.duty-hint { margin: -3px 2px 2px; font-size: 11.5px; color: var(--muted); }
+.duty-hint code { color: var(--text); font-size: inherit; }
+.duty-twin-head { padding: 10px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--user) 26%, transparent); }
+.duty-twin-head strong, .duty-candidate strong { font-size: 13px; }
+.duty-search { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 5px; }
+.duty-search button { padding: 5px 8px; font-size: 12.5px; }
+.duty-option { display: flex; align-items: flex-start; gap: 5px; font-size: 12.5px; }
+.duty-option input { margin: 2px 0 0; flex: none; }
+.duty-editor summary { font-size: 12.5px; cursor: pointer; }
+.duty-editor details[open] > * + * { margin-top: 7px; }
+.duty-query-options { display: flex; flex-wrap: wrap; gap: 4px; }
+.duty-query-options button { max-width: 100%; overflow-wrap: anywhere; padding: 2px 7px; border-radius: 10px; font-size: 12px; }
+.duty-query-options button[aria-pressed="true"] { background: var(--user); color: var(--text); border-color: var(--accent); }
+.duty-warning { margin: 0; padding-bottom: 0; color: var(--warn); font-size: 12px; }

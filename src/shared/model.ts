@@ -123,6 +123,8 @@ export interface BotCapabilities {
   providers?: boolean
   /** The server exposes Agent routine/schedule listing (`supportsSchedules`). */
   schedules?: boolean
+  /** Owned Agent management of external DingTalk group duties. */
+  dingTalkDuties?: boolean
   /** The server supports generic background async monitors (`supportsWatches`). */
   watches?: boolean
   /** The server can preview/import first-class `kind: "a2a"` Agents (`supportsA2aImport`). */

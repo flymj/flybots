@@ -1,3 +1,4 @@
+import { manageDingTalkDuty } from "./dingtalk-duties.ts"
 import { VivariumMarketplace } from "./marketplace.ts"
 import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
@@ -895,6 +896,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         throw error
       }
     }),
+    [CHANNELS.dingTalkDuties]: handler(CHANNELS.dingTalkDuties, input => manageDingTalkDuty(registry, input,
+      () => (input.botId === LOCAL_VOXLOOM_ID ? deps.keys : deps.servers?.engine(input.botId)?.keys)?.current()?.account.accountId ?? null)),
     [CHANNELS.schedule]: handler(CHANNELS.schedule, ({ botId, ...command }) => registry.call(botId, async (backend) => {
       if (isA2a(botId) || backend.schedule === undefined || (await backend.meta()).capabilities.scheduleManagement !== true) {
         throw new AgentApiError("unsupported", "Schedule management requires a newer VoxLoom engine.", 0)
