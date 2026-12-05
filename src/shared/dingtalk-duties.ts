@@ -64,9 +64,15 @@ export function readDutyAction(raw: unknown): DutyAction {
   if (!object(raw)) throw new Error("A group duty action is required.")
   const kind = raw.kind
   switch (kind) {
-    case "list": case "create":
+    case "list":
       only(raw, "kind")
       return { kind }
+    case "create": {
+      only(raw, "kind", "profileId")
+      if (raw.profileId === undefined) return { kind }
+      if (typeof raw.profileId !== "string" || !(raw.profileId.startsWith("dws-") && uuid.test(raw.profileId.slice(4)))) throw new Error("Select a DingTalk account from this engine and try again.")
+      return { kind, profileId: raw.profileId }
+    }
     case "search": {
       only(raw, "kind", "twinId", "query")
       if (typeof raw.query !== "string" || !raw.query.trim() || raw.query.length > 512 || /[\u0000-\u001F\u007F-\u009F]/u.test(raw.query) || unpairedSurrogate.test(raw.query)) throw new Error("Enter a group name on one line, up to 512 characters.")

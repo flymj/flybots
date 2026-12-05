@@ -27,7 +27,7 @@ export function dutySummary(group: DutyGroup): string {
     role !== "monitor" && group.monitorEnabled && "内容监测"].filter(Boolean).join(" · ")
 }
 
-export function DingTalkDutyEditor({ group, stale, busy, onSave, onClose }: { group: DutyGroup; stale: boolean; busy: boolean; onSave(patch: Patch): void; onClose(): void }) {
+export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, onClose }: { group: DutyGroup; profileLabel: string; stale: boolean; busy: boolean; onSave(patch: Patch): void; onClose(): void }) {
   const form = useRef<HTMLFormElement>(null)
   useEffect(() => { form.current?.scrollIntoView?.({ block: "nearest" }) }, [])
   const originalRole = groupRole(group)
@@ -72,6 +72,7 @@ export function DingTalkDutyEditor({ group, stale, busy, onSave, onClose }: { gr
     if (Object.keys(patch).length) onSave(patch)
   }} onInput={() => setValidation("")}>
     <div className="routine-form-head"><strong>{group.name}</strong><button type="button" className="quiet" disabled={busy} onClick={onClose}>关闭</button></div>
+    <p className="routine-detail-meta">钉钉账号 · {profileLabel}</p>
     <label className="field"><span>参与方式</span><select value={role} onChange={e => changeRole(e.target.value as Role)}>
       {(Object.keys(labels) as Role[]).map(value => <option key={value} value={value}>{labels[value]}</option>)}
     </select></label>

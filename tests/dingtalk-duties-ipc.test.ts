@@ -13,7 +13,7 @@ const edit = (patch: unknown) => ({ kind: "configure", twinId: twin, groupId: gr
 
 test("DingTalk duties accept bounded window input and preserve omission, explicit empty arrays and inheritance", () => {
   expect(CHANNEL_SURFACES[CHANNELS.dingTalkDuties]).toEqual(["main"])
-  for (const action of [{ kind: "list" }, { kind: "create" }, { kind: "bind", twinId: twin, candidateId: group },
+  for (const action of [{ kind: "list" }, { kind: "create" }, { kind: "create", profileId: "dws-" + twin }, { kind: "bind", twinId: twin, candidateId: group },
     { kind: "toggleTwin", twinId: twin, expectedRevision: 3, enabled: false }, edit({ enabled: false }), edit({ aliasOverride: null }),
     edit({ defaultReceiver: false, aliasOverride: [], monitorEnabled: false }), edit({ aliasOverride: ["发布助手", "a-b_2"], instructions: "🟢\n处理发布", replyMode: "approval", monitorAction: "owner", selfTriggerEnabled: false, hostExecutionAuthorized: false })]) expect<unknown>(parse(action)).toEqual(action)
   expect(parse({ kind: "search", twinId: twin, query: " 周报 " })).toEqual({ kind: "search", twinId: twin, query: "周报" })
@@ -22,7 +22,7 @@ test("DingTalk duties accept bounded window input and preserve omission, explici
 test("rejects omitted ownership, arbitrary routes, sparse aliases and extra mutation fields", () => {
   expect(() => parsers[CHANNELS.dingTalkDuties]({ botId: "b", agentId: "a", action: {kind:"create"} })).toThrow(IpcValidationError)
   for (const key of ["agentId", "ownerAccountId"]) expect(() => parsers[CHANNELS.dingTalkDuties]({ ...target, [key]: "..", action: { kind: "list" } })).toThrow(IpcValidationError)
-  const actions = [{ kind: "list", origin: "https://evil.invalid" }, { kind: "create", agentId: "peer" }, { kind: "listAll" },
+  const actions = [{ kind: "list", origin: "https://evil.invalid" }, { kind: "create", agentId: "peer" }, { kind: "listAll" }, { kind: "create", profileId: "dws" }, { kind: "create", profileId: "../default" }, { kind: "create", profileId: twin }, { kind: "create", profileId: 1 },
     { kind: "search", twinId: "../x", query: "test" }, { kind: "search", twinId: twin, query: "\r" }, {kind:"search",twinId:twin,query:"a".repeat(513)},
     { kind: "bind", twinId: twin, candidateId: "raw-dingtalk-id" }, { kind: "toggleTwin", twinId: twin, expectedRevision: 0, enabled: false },
     edit({}), edit({ foo: "bar" }), edit({ enabled: 0 }), edit({ aliasOverride: new Array(2) }), edit({ aliasOverride: ["@user"] }),
@@ -83,7 +83,18 @@ test("stale owner after account refresh or async dispatch never writes across ac
 test("DWS recovery uses safe messages and an expired group selection requests a fresh search", async () => {
   const { backend, call } = setup()
   backend.failures.duty = [new AgentApiError("unavailable","token-or-origin",503,"twin_dws_not_connected"),
-    new AgentApiError("revision_conflict","sensitive",409)]
-  await expect(call({kind:"create"})).rejects.toMatchObject({code:"dws_identity_unavailable",message:expect.stringContaining("检查 DWS 连接")})
+    new AgentApiError("revision_conflict","sensitive",409), new AgentApiError("conflict","sensitive",409)]
+  await expect(call({kind:"create"})).rejects.toMatchObject({code:"dws_identity_unavailable",message:expect.stringContaining("个人资源 → 工作帐号 → 钉钉 DWS")})
   await expect(call({ kind:"bind",twinId:twin,candidateId:group })).rejects.toMatchObject({code:"revision_conflict",message:expect.stringContaining("重新搜索")})
+  await expect(call({kind:"create"})).rejects.toMatchObject({code:"conflict",message:expect.stringContaining("请刷新账号列表并重新选择")})
+})
+
+test("an explicit profile never falls back to a legacy engine's default DingTalk account", async () => {
+  const { backend, call } = setup(), action: DutyAction = { kind:"create", profileId:"dws-" + twin }
+  await expect(call(action)).rejects.toMatchObject({code:"duty_profiles_unsupported"})
+  expect(backend.actions).toHaveLength(0)
+  backend.metaValue.capabilities.dingTalkDutyProfiles = true
+  expect(await call(action)).toEqual({kind:"changed"})
+  expect(backend.actions[0]?.[1]).toEqual(action)
+  await expect(call({ kind:"list" })).rejects.toMatchObject({code:"duty_profile_catalog_invalid"})
 })

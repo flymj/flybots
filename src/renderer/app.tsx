@@ -6,7 +6,7 @@ import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
 import { AddImagegenDialog } from "./components/AddImagegenDialog.tsx"
-import { dingTalkDutyRequest } from "./state/dingtalk-duty-request.ts"
+import { dingTalkDutyRequest, type DutySearch } from "./state/dingtalk-duty-request.ts"
 import { qoderSetupRequest } from "./state/qoder-setup.ts"
 import { QcaSetupForm } from "./components/QcaSetup.tsx"
 import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
@@ -98,7 +98,7 @@ export function App() {
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
-  const [dutyRequest, setDutyRequest] = useState<{ key: string; query: string; queries?: string[]; nonce: number } | null>(null)
+  const [dutyRequest, setDutyRequest] = useState<(DutySearch & { key: string; nonce: number }) | null>(null)
   const [dutyRefreshKey, setDutyRefreshKey] = useState(0)
   const clearDutyRequest = useCallback((nonce: number) => setDutyRequest(current => current?.nonce === nonce ? null : current), [])
   const sharingInProgress = useRef(false)

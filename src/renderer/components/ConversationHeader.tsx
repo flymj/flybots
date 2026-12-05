@@ -342,7 +342,7 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
         </div>
       )}
       {tab === "details" && capabilities.dutyPanel && <DingTalkDutiesPanel {...capabilities.dutyPanel}
-        onConnectDws={capabilities.onQuickFill ? () => capabilities.onQuickFill?.("请帮我检查并连接当前 VoxLoom 的钉钉 DWS 账号，用于这个 Agent 的群值守。如果需要我本人登录或扫码，请告诉我在哪里完成，不要让我在聊天里发送密码、令牌或验证码。") : undefined} />}
+        onConnectDws={capabilities.onQuickFill ? () => capabilities.onQuickFill?.("请检查此 Agent 所在 VoxLoom 引擎用于群值守的托管 DWS 连接。请根据该引擎的账号状态判断；本机 CLI 已登录不能证明这个连接已就绪。如果需要我本人登录，请引导我到该引擎控制台的个人资源 → 工作帐号 → 钉钉 DWS。不要让我在聊天里发送密码、令牌或验证码。") : undefined} />}
     </aside>
   )
 }

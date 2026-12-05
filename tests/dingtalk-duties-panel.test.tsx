@@ -31,6 +31,21 @@ async function withDuties(scenario: (page: Page) => Promise<void>) {
           window.calls.push(structuredClone(request))
           const ok = value => ({ok:true,value:structuredClone(value)})
           if (window.accountChanged) return { ok:false, error:{code:"account_changed",message:"账号已变更，请重新打开 Agent。"} }
+          if (agentId === "profiles") {
+            const profiles = [{id:"slot-a",label:"阿里钉"},{id:window.rotateProfile ? "slot-b-next" : "slot-b",label:"平芯钉 · 张三",aliases:["平芯钉"]}]
+            const instances = profiles.filter(p => p.id !== "slot-b-next" && (p.id !== "slot-b" || !window.newProfile)).map(p => ({
+              ...twin, id:p.id+"-twin", profileId:p.id, profileLabel:p.label, groups:[{...group,name:"同名业务群"}]
+            }))
+            if (action.kind === "list") return ok({ kind:"list", profiles, twins:instances })
+            if (action.kind === "create") { if (action.profileId !== "slot-b") throw Error("Wrong profile for new twin"); window.newProfile=false; return ok({kind:"changed"}) }
+            if (action.kind === "search") {
+              const reply = ok({ kind:"search", complete:true,candidates:[{id:"from-"+action.twinId,name:"同名业务群",hint:"已选账号",expiresAt:Date.now()+60000}] })
+              if (window.delaySearch) return new Promise(resolve => { window.releaseSearch = () => resolve(reply) })
+              return reply
+            }
+            if (action.kind === "bind") return ok({kind:"changed"})
+            throw Error("Unexpected profile action")
+          }
           if (agentId === "new" && action.kind === "list") return ok({kind:"list",twins:[]})
           if (agentId === "unsupported") return { ok:false, error:{code:"unsupported",message:"升级当前 VoxLoom 后再试。"} }
           if (action.kind === "list") return ok({ kind:"list", twins:[agentId === "alice" ? twin : bobTwin] })
@@ -212,3 +227,65 @@ browserTest("a new Agent can inspect the DWS connection without creating a twin 
     await button(page, "创建值守分身").waitFor()
   })
 }, 15000)
+
+browserTest("identically named DingTalk groups search and bind only through the explicitly named DWS profile", async () => {
+  await withDuties(async page => {
+    await page.evaluate("window.openAgent('profiles',{query:'同名业务群',nonce:1})")
+    expect(await page.getByLabel("钉钉账号", {exact:true}).inputValue()).toBe("")
+    expect(await actions(page)).toEqual([])
+    await page.evaluate("window.openAgent('profiles',{query:'同名业务群',profileHint:'平芯钉',nonce:2})")
+    await button(page,"添加 同名业务群").click()
+    expect(await actions(page)).toEqual([
+      {botId:"engine",ownerAccountId:"owner",agentId:"profiles",action:{kind:"search",twinId:"slot-b-twin",query:"同名业务群"}},
+      {botId:"engine",ownerAccountId:"owner",agentId:"profiles",action:{kind:"bind",twinId:"slot-b-twin",candidateId:"from-slot-b-twin"}}
+    ])
+  })
+},15000)
+browserTest("profile choice can create a new twin without changing other profiles or using an unverified identity", async () => {
+  await withDuties(async page => {
+    await page.evaluate("window.newProfile=true;window.openAgent('profiles',{query:'同名业务群',profileHint:'未知账号',nonce:1})")
+    expect(await page.getByLabel("钉钉账号",{exact:true}).inputValue()).toBe("")
+    expect(await button(page,"创建值守分身").count()).toBe(0)
+    await page.getByLabel("钉钉账号",{exact:true}).selectOption("slot-b")
+    await button(page,"创建值守分身").click()
+    await button(page,"搜索群").waitFor()
+    expect(await actions(page)).toEqual([{botId:"engine",ownerAccountId:"owner",agentId:"profiles",action:{kind:"create",profileId:"slot-b"}}])
+  })
+},15000)
+browserTest("a refreshed DWS generation drops old candidates and does not automatically choose the replacement", async () => {
+  await withDuties(async page => {
+    await page.evaluate("window.delaySearch=true;window.openAgent('profiles',{query:'私有群名',profileHint:'平芯钉',nonce:1})")
+    await page.waitForFunction("typeof window.releaseSearch==='function'")
+    await page.evaluate("window.rotateProfile=true;window.openAgent('profiles',undefined,1)")
+    await page.waitForFunction("document.body.textContent.includes('账号已变化')")
+    await page.evaluate("window.releaseSearch()")
+    expect(await page.getByLabel("钉钉账号",{exact:true}).inputValue()).toBe("")
+    expect(await button(page,"添加 同名业务群").count()).toBe(0)
+    expect(await actions(page)).toHaveLength(1)
+  })
+},15000)
+browserTest("legacy single-account duties never run a lookup claiming to use a named profile", async () => {
+  await withDuties(async page => {
+    await page.evaluate("window.openAgent('alice',{query:'同名业务群',profileHint:'平芯钉',nonce:1})")
+    await page.waitForFunction("document.body.textContent.includes('无法核实')")
+    expect(await button(page,"搜索群").count()).toBe(0)
+    expect(await actions(page)).toEqual([])
+  })
+},15000)
+
+browserTest("cross-profile chat chips fence late candidates, even for two groups with the same name", async () => {
+  await withDuties(async page => {
+    await page.evaluate("window.delaySearch=true;window.openAgent('profiles',{query:'同名业务群',profileHint:'阿里钉',nonce:1,targets:[{query:'同名业务群',profileHint:'阿里钉'},{query:'同名业务群',profileHint:'平芯钉'}]})")
+    await page.waitForFunction("typeof window.releaseSearch==='function'")
+    await page.evaluate("window.delaySearch=false")
+    await button(page,"平芯钉 · 同名业务群").click()
+    await button(page,"添加 同名业务群").waitFor()
+    await page.evaluate("window.releaseSearch()")
+    await button(page,"添加 同名业务群").click()
+    expect((await actions(page) as Array<{action:unknown}>).map(r=>r.action)).toEqual([
+      {kind:"search",twinId:"slot-a-twin",query:"同名业务群"},
+      {kind:"search",twinId:"slot-b-twin",query:"同名业务群"},
+      {kind:"bind",twinId:"slot-b-twin",candidateId:"from-slot-b-twin"}
+    ])
+  })
+},15000)

@@ -1,32 +1,64 @@
-/** Open a group picker for an explicit request in this Agent's own conversation.
- * The text is a search term only. The owner still chooses the actual DWS group. */
-interface DutySearch { query: string; queries?: string[] }
+/** Search requests are read-only hints. Only a candidate returned for the selected account can be bound. */
+export interface DutySearchTerm { query: string; profileHint?: string }
+export interface DutySearch extends DutySearchTerm { queries?: string[]; targets?: DutySearchTerm[] }
 
-function groupNames(text: string): string[] {
-  // Keep “和” inside a group name intact. It is a separator only between quoted names.
-  const parts = text.split(/、|(?<=」)\s*(?:和|与|及)\s*(?=「)|(?<=”)\s*(?:和|与|及)\s*(?=“)/u)
-  return [...new Set(parts.map(s => s.trim().replace(/^(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)")$/u,
-    (_m, a, b, c) => a ?? b ?? c)))]
+/** The qualifier is a label to resolve against this engine, never a CLI selector. */
+function scope(term: string): { group: string; hint?: string | null } {
+  const explicit = /^\[([^\[\]]{1,256})\]\s+(.+)$/u.exec(term)
+  if (explicit && explicit[1]!.trim()) return { hint: explicit[1]!.trim(), group: explicit[2]!.trim() }
+  const qualified = /^([^「」“”"\[\]、]{1,64}?钉(?:钉)?|钉钉)(?:上|里)?的\s*(.+)$/u.exec(term)
+  if (qualified) {
+    const label = qualified[1]!.trim()
+    return { hint: label === "钉钉" ? null : label, group: qualified[2]!.trim() }
+  }
+  return { group: term }
 }
-function result(queries: string[]): DutySearch | null {
-  if (queries.some(q => !q || q.length > 512)) return null
-  return queries.length === 1 ? { query: queries[0]! } : { query: queries[0]!, queries }
+
+function splitTerms(text: string): string[] {
+  const parts: string[] = []
+  const endOfQuote: Record<string,string> = { "「":"」", "“":"”", '"':'"', "[":"]" }
+  let end = "", start = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (end) { if (c === end) end = ""; continue }
+    if (endOfQuote[c]) { end = endOfQuote[c]!; continue }
+    if (c === "、" || (/[和与及]/u.test(c) && /(?:[」”"]|群)\s*$/u.test(text.slice(start,i)) &&
+      /^\s*(?:[「“"\[]|[^「」“”"\[\]、和与及]{1,64}钉(?:钉)?(?:上|里)?的)/u.test(text.slice(i+1)))) {
+      parts.push(text.slice(start,i)); start = i+1
+    }
+  }
+  parts.push(text.slice(start))
+  return parts
 }
+
+function searchRequest(text: string, requireGroupSuffix: boolean): DutySearch | null {
+  let hint: string | undefined
+  const terms: DutySearchTerm[] = []
+  const seen = new Set<string>()
+  for (const raw of splitTerms(text)) {
+    const part = scope(raw.trim())
+    // A qualifier applies to subsequent names until another explicit account (or generic 钉钉) is named.
+    if (part.hint !== undefined) hint = part.hint ?? undefined
+    const query = part.group.replace(/^(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)")$/u, (_m,a,b,c) => a ?? b ?? c).trim()
+    if (!query || query.length > 512 || (requireGroupSuffix && !query.endsWith("群"))) return null
+    const key = JSON.stringify([query, hint])
+    if (!seen.has(key)) { seen.add(key); terms.push({ query, ...(hint ? { profileHint: hint } : {}) }) }
+  }
+  const first = terms[0]
+  if (!first) return null
+  if (terms.length === 1) return first
+  return terms.every(t => t.profileHint === first.profileHint)
+    ? {...first, queries: terms.map(t => t.query)} : {...first, targets: terms}
+}
+
 export function dingTalkDutyRequest(input: string): DutySearch | null {
   const text = input.trim()
   if (/[\x00-\x1f\x7f-\x9f]/u.test(text)) return null
   const command = /^\/(?:值守|duty)(?:\s+(.+))?$/iu.exec(text)
-  if (command) {
-    const query = (command[1] ?? "").trim()
-    return query ? result(groupNames(query)) : { query: "" }
-  }
-  // Stay out of questions, negations, requests about someone else and compound instructions.
+  if (command) return command[1]?.trim() ? searchRequest(command[1].trim(), false) : {query:""}
   const request = text.replace(/^(?:请|麻烦)?\s*(?:帮我|替我)?\s*(?:你\s*)?/u, "").replace(/[。！!]$/u, "").trim()
   if (/[?？。！!，,；;\n]|不要|不想|别去|是否|能否|可以吗/u.test(request)) return null
-  const group = /^(?:开始)?(?:值守|驻守|观察)\s*(?:(?:平芯钉|钉钉)(?:上|里)?的?\s*)?(.+)$/u.exec(request)?.[1]
-    ?? /^(?:去|在)\s*(?:(?:平芯钉|钉钉)(?:上|里)?的?\s*)?(.+?)\s*(?:里|中)?(?:值守|驻群|(?:担任|担当|当)(?:数字员工|观察员|观察者))$/u.exec(request)?.[1]
-  if (!group) return null
-  const names = groupNames(group)
-  // A bare imperative to “observe …” is also common in ordinary analysis requests.
-  return names.every(name => /群$/u.test(name)) ? result(names) : null
+  const group = /^(?:开始)?(?:值守|驻守|观察)\s*(.+)$/u.exec(request)?.[1]
+    ?? /^(?:去|在)\s*(.+?)\s*(?:里|中)?(?:值守|驻群|(?:担任|担当|当)(?:数字员工|观察员|观察者))$/u.exec(request)?.[1]
+  return group ? searchRequest(group, true) : null
 }
