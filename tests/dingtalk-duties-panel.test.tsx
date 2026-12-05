@@ -37,7 +37,7 @@ async function withDuties(scenario: (page: Page) => Promise<void>) {
             const instances = profiles.filter(p => p.id !== "slot-b-next" && (p.id !== "slot-b" || !window.newProfile)).map(p => ({
               ...twin, name:"张三的分身", id:p.id+"-twin", profileId:p.id, profileLabel:p.label, groups:[{...group,name:"同名业务群"}]
             }))
-            if (action.kind === "list") return ok({ kind:"list", organizationDirectory:"native", ...((window.partialCatalog || window.emptyPartial) ? {organizationCatalogIncomplete:true} : {}), profiles, twins:instances })
+            if (action.kind === "list") return ok({ kind:"list", organizationDirectory:"native", ...(window.orgFailures ? {unavailableOrganizations:window.orgFailures} : {}), ...((window.partialCatalog || window.emptyPartial) ? {organizationCatalogIncomplete:true} : {}), profiles, twins:instances })
             if (action.kind === "create") { if (action.profileId !== "slot-b") throw Error("Wrong profile for new twin"); window.newProfile=false; return ok({kind:"changed"}) }
             if (action.kind === "search") {
               if (window.searchOutcome==="denied") return {ok:false,error:{code:"unavailable",message:"钉钉本次搜索失败，请检查所选组织的群搜索权限。"}}
@@ -343,5 +343,28 @@ browserTest("historical unnamed organization is excluded from the chooser while 
     expect(await actions(page)).toEqual([])
     await button(page,"同名业务群").click()
     await page.getByLabel("群内职责").waitFor()
+  })
+},15000)
+
+browserTest("two locally listed organizations remain visible with per-organization offline and CLI response diagnostics",async()=>{
+  await withDuties(async page=>{
+    await page.evaluate("window.emptyPartial=true;window.orgFailures=[{label:'平头哥半导体',reason:'network'},{label:'阿里巴巴',reason:'unexpected_response'}];window.openAgent('profiles',{nonce:1,profileHint:'平头哥半导体',query:'同名业务群'})")
+    const diag=page.getByRole("group",{name:"暂不可搜索的钉钉组织"})
+    await diag.waitFor()
+    expect(await page.evaluate("Array.from(document.querySelectorAll('.duty-organization-status li'),li=>li.textContent)")).toEqual([expect.stringContaining("平头哥半导体未能连接钉钉服务"),expect.stringContaining("阿里巴巴DWS 返回了无法识别的身份信息")])
+    expect(await page.evaluate("Array.from(document.querySelectorAll('optgroup[disabled] option'),o=>[o.textContent,o.disabled])")).toEqual([["平头哥半导体",true],["阿里巴巴",true]])
+    expect(await page.evaluate("document.body.textContent.includes('重新登录')")).toBe(false)
+    expect(await button(page,"创建值守分身").count()).toBe(0)
+    expect(await button(page,"搜索群").count()).toBe(0)
+    expect(await actions(page)).toEqual([])
+  })
+},15000)
+
+browserTest("one confirmed expired login provides targeted recovery while the other local organization remains searchable",async()=>{
+  await withDuties(async page=>{
+    await page.evaluate("window.partialCatalog=true;window.orgFailures=[{label:'平头哥半导体',reason:'session_expired'}];window.openAgent('profiles',{nonce:1,profileHint:'阿里巴巴',query:'同名业务群'})")
+    await button(page,"添加 同名业务群").waitFor()
+    expect(await page.evaluate("document.querySelector('.duty-organization-status li').textContent")).toContain("平头哥半导体DWS 已确认这个组织的登录已过期")
+    expect((await actions(page) as Array<{action:unknown}>).map(c=>c.action)).toEqual([{kind:"search",twinId:"slot-a-twin",query:"同名业务群"}])
   })
 },15000)

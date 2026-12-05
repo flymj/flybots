@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { DutyAction, DutyGroup, DutyResult, DutyTwin } from "../../shared/dingtalk-duties.ts"
 import { dutyProfileLabel, hasDutyOrganizationName, resolveDutyProfile, scopeDutyTwins, DWS_CONNECTION_HELP } from "../state/dingtalk-duty-profiles.ts"
 import type { DutySearch, DutySearchTerm } from "../state/dingtalk-duty-request.ts"
+import { DingTalkOrganizationStatus } from "./DingTalkOrganizationStatus.tsx"
 import { DingTalkDutyEditor, dutySummary, needsDutyAccess } from "./DingTalkDutyEditor.tsx"
 
 export interface DutyPanelProps {
@@ -36,7 +37,9 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
   const catalog = native ? listing.profiles : undefined
   const profiles = useMemo(() => catalog?.filter(hasDutyOrganizationName), [catalog])
   const unnamed = catalog?.some(entry => !hasDutyOrganizationName(entry)) ?? false
-  const partial = native && listing.organizationCatalogIncomplete === true
+  const unavailable = native ? listing.unavailableOrganizations : undefined
+  const unavailableLabels = useMemo(() => [...new Set(unavailable?.map(p => p.label) ?? [])], [unavailable])
+  const partial = native && (listing.organizationCatalogIncomplete === true || !!unavailable?.length)
   const incomplete = partial || unnamed
   const [profileChoice, setProfileChoice] = useState<string | null>(null)
   const [scopeWarning, setScopeWarning] = useState("")
@@ -100,7 +103,7 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
       const result = await call({ kind: "list" })
       if (result.kind !== "list") throw Error("引擎未返回群列表，请刷新。")
       if (!alive.current || seq !== reading.current) return
-      const nextScope = JSON.stringify([result.organizationDirectory, result.organizationCatalogIncomplete === true, result.profiles?.map(p => [p.id, p.label]).sort(([a], [b]) => a!.localeCompare(b!)) ?? null])
+      const nextScope = JSON.stringify([result.organizationDirectory, result.organizationCatalogIncomplete === true, [...new Set(result.unavailableOrganizations?.map(p => p.label) ?? [])].sort(), result.profiles?.map(p => [p.id, p.label]).sort(([a], [b]) => a!.localeCompare(b!)) ?? null])
       if (profileScope.current !== undefined && profileScope.current !== nextScope) {
         // Re-auth and profile removal invalidate search handles, active editors, and all in-flight UI replies.
         ++authority.current; ++searchSeq.current
@@ -146,11 +149,11 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
   }, [lastSearch])
   const chooseScopedTerm = useCallback((term: DutySearchTerm) => {
     clearSearch(); setQuery(term.query); setError(""); setNotice("")
-    const scope = resolveDutyProfile(profiles, term.profileHint, incomplete)
+    const scope = resolveDutyProfile(profiles, term.profileHint, incomplete, unavailable)
     setProfileChoice(scope.choice); setScopeWarning(scope.warning); setTwinChoice("")
     const matches = scopeDutyTwins(twins ?? [], profiles, scope.choice, incomplete)
     if (term.query.trim() && matches.length === 1) void search(matches[0]!.id, term.query)
-  }, [twins, profiles, incomplete, search])
+  }, [twins, profiles, incomplete, unavailable, search])
   const handled = useRef<number | null>(null)
   useEffect(() => {
     if (!request || handled.current === request.nonce || twins === null) return
@@ -195,8 +198,9 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
       {[readError, error].filter(Boolean).join(" ")} {onConnectDws && /DWS|钉钉.*(连接|登录|授权)/iu.test(readError + error) && <button type="button" className="quiet" onClick={onConnectDws}>在对话中检查钉钉连接</button>} <button type="button" className="quiet" disabled={loading || busy} onClick={() => { setError(""); void read() }}>刷新群列表</button>
     </div>}
     {notice && <p className="sidebar-status muted" role="status">{notice}</p>}
-    {incomplete && <div className="note warn" role="status">{partial
-      ? profiles?.length ? "部分 DWS 组织未能验证，请重试刷新。已显示的组织仍可使用。" : "本次未能验证任何钉钉组织，无法按组织搜索。请检查 DWS 授权后刷新。"
+    {!!unavailable?.length && <DingTalkOrganizationStatus entries={unavailable} hasUsable={!!profiles?.length} disabled={locked} showRefresh={!add} onRefresh={() => void read()} />}
+    {incomplete && !unavailable?.length && <div className="note warn" role="status">{partial
+      ? profiles?.length ? "部分 DWS 组织未能验证。此引擎未返回具体原因。已显示的组织仍可使用。" : "本次未能验证任何钉钉组织。此引擎未返回具体原因。可核对本机 DWS 组织列表后刷新。"
       : "部分历史连接没有已验证的组织名。已有群可继续管理，请检查 DWS 组织授权后刷新。"}{!add && <button type="button" className="quiet" disabled={locked} onClick={() => void read()}>刷新组织</button>}</div>}
     {twins?.length === 0 && !add && !incomplete && <div className="inspector-card sidebar-empty muted">尚未值守钉钉群。添加群后，可为此 Agent 分别设置职责和响应方式。</div>}
     {add && <div className="inspector-card routine-form">
@@ -205,11 +209,13 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
           clearSearch(); if (selectedProfile && selectedProfile.id !== e.target.value) { setQuery(""); setQueryChoices([]) }
           setProfileChoice(e.target.value); setScopeWarning(""); setTwinChoice(""); setEditor(null); setError(""); setNotice("")
         }}>
-          <option value="">{profiles.length ? "选择钉钉组织…" : incomplete ? "暂未能验证组织" : "未发现已授权的钉钉组织"}</option>
+          <option value="">{profiles.length ? "选择钉钉组织…" : incomplete ? "暂未能验证组织" : "本机未列出可选的钉钉组织"}</option>
           {profiles.map(p => <option key={p.id} value={p.id} disabled={profiles.some(other => other.id !== p.id && other.label === p.label)}>{dutyProfileLabel(p)}</option>)}
+          {!!unavailableLabels.length && <optgroup label="本机已记录，暂不可搜索" disabled>{unavailableLabels.map(label => <option key={label} disabled value="">{label}</option>)}</optgroup>}
         </select></label>
+        {!!profiles.length && <p className="routine-detail-meta">搜索只使用所选组织的 DWS 连接。钉钉服务会在搜索时检查群访问权限。</p>}
         {profiles.some((p, i) => profiles.findIndex(other => other.label === p.label) !== i) && <p className="note warn">发现同名组织，无法核实这些选项。请检查 DWS 的组织授权后刷新。</p>}
-        <div className="routine-actions"><button type="button" className="quiet" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>查看组织授权说明</button>
+        <div className="routine-actions"><button type="button" className="quiet" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>查看组织连接说明</button>
           <button type="button" className="quiet" disabled={locked} onClick={() => void read()}>刷新组织</button></div>
         {(showHelp || !profiles.length) && <p className="routine-detail-meta">{DWS_CONNECTION_HELP}</p>}
       </> : <p className="routine-detail-meta">此引擎无法核实钉钉组织名。仍可管理已有分身并搜索其已连接的群。请更新此引擎后再选择组织或创建分身。</p>}

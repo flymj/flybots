@@ -31,3 +31,10 @@ test("a partial organization catalog never treats its one visible organization a
   expect(scopeDutyTwins(twins,[a],a.id,true)).toEqual([twins[0]!])
   expect(resolveDutyProfile([a],b.label,true)).toMatchObject({choice:"",warning:expect.stringContaining("部分组织")})
 })
+
+test("a recorded but unavailable organization can never capture or redirect a named search",()=>{
+  const unavailable=[{label:"阿里巴巴"}]
+  expect(resolveDutyProfile([b],"阿里巴巴",true,unavailable)).toMatchObject({choice:"",warning:expect.stringContaining("DWS 在本机列出")})
+  expect(resolveDutyProfile([a,b],"阿里巴巴",true,unavailable)).toMatchObject({choice:"",warning:expect.stringContaining("同名组织")})
+  expect(resolveDutyProfile([a,b],"平头哥半导体",true,unavailable).choice).toBe(b.id)
+})

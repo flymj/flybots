@@ -916,4 +916,9 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .duty-query-options { display: flex; flex-wrap: wrap; gap: 4px; }
 .duty-query-options button { max-width: 100%; overflow-wrap: anywhere; padding: 2px 7px; border-radius: 10px; font-size: 12px; }
 .duty-query-options button[aria-pressed="true"] { background: var(--user); color: var(--text); border-color: var(--accent); }
+.duty-organization-status { padding: 10px 12px; }
+.duty-organization-status ul { list-style: none; padding: 0; margin: 6px 0; max-height: 18rem; overflow: auto; }
+.duty-organization-status li + li { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.duty-organization-status li strong, .duty-organization-status li span { display: block; overflow-wrap: anywhere; }
+.duty-organization-status li span { color: var(--muted); font-size: 12px; }
 .duty-warning { margin: 0; padding-bottom: 0; color: var(--warn); font-size: 12px; }

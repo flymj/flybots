@@ -131,3 +131,20 @@ test("native-only owner notification explains that the change was not saved",asy
   backend.failures.duty=[new AgentApiError("invalid_request","private-diagnostic",409,"twin_native_owner_notify_unavailable")]
   await expect(call({kind:"configure",twinId:twin,groupId:group,expectedRevision:1,patch:{monitorEnabled:true,monitorAction:"owner"}})).rejects.toMatchObject({message:expect.stringContaining("设置未保存")})
 })
+
+test("a selected organization's actual search rejection is distinct from network failure and never leaks CLI credentials",async()=>{
+  const {backend,call}=setup(),search: DutyAction={kind:"search",twinId:twin,query:"项目群"}
+  for (const [toolCode,phrase] of [["twin_dws_search_auth_rejected","拒绝了所选组织的群搜索授权"],["twin_dws_search_network_unavailable","未能连接钉钉服务"]] as const) {
+    backend.failures.duty=[new AgentApiError("unavailable","raw-cli-auth-code-secret",503,toolCode)]
+    try { await call(search); throw Error("expected DWS rejection") }
+    catch(e) { expect((e as Error).message).toContain(phrase); expect((e as Error).message).not.toMatch(/raw-cli|重新登录/) }
+  }
+})
+
+test("offline organization diagnostics cross IPC as names and public reasons only, without a selectable handle",async()=>{
+  const {backend,call}=setup()
+  backend.metaValue.capabilities.dingTalkDutyProfiles=true; backend.metaValue.capabilities.dingTalkDutyOrganizations=true
+  const raw={label:"平头哥半导体",reason:"network" as const,rawProfileId:"private-selector",userName:"private-name"}
+  backend.listing={kind:"list",twins:[],profiles:[],organizationCatalogIncomplete:true,unavailableOrganizations:[raw]}
+  expect(await call({kind:"list"})).toEqual({kind:"list",organizationDirectory:"native",twins:[],profiles:[],organizationCatalogIncomplete:true,unavailableOrganizations:[{label:"平头哥半导体",reason:"network"}]})
+})

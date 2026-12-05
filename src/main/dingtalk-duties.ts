@@ -21,11 +21,15 @@ function userError(error: unknown, action: DutyAction): never {
     case "twin_native_owner_notify_unavailable":
       message = "此本机钉钉身份暂不支持确认私聊送达，设置未保存。可选「只观察」，或将「监测命中后」改为「在群里回应」并设置发送前审批。"; break
     case "twin_native_dws_profiles_unavailable":
-      throw new AgentApiError("dws_organization_discovery_failed", "无法读取 DWS 组织列表。请在运行此 Agent 的机器上用 dws profile list 核对已登录的组织，然后刷新。若使用 VoxLoom 托管连接，可在「个人资源 → 工作帐号 → 钉钉 DWS」检查。", error.status)
+      throw new AgentApiError("dws_organization_discovery_failed", "无法读取 DWS 组织列表。请在运行此 Agent 的机器上用 dws profile list 核对本机记录的组织，然后刷新。若使用 VoxLoom 托管连接，可在「个人资源 → 工作帐号 → 钉钉 DWS」检查。", error.status)
     case "twin_dws_not_connected": case "twin_dws_authority_invalid":
       throw new AgentApiError("dws_identity_unavailable", "当前无法验证所选组织。请在运行此 Agent 的机器上用 dws profile list 核对组织，再刷新选择。若使用托管连接，请检查「个人资源 → 工作帐号 → 钉钉 DWS」。", error.status)
     case "twin_dws_not_ready": case "twin_contract_unavailable":
       message = action.kind === "search" ? "当前引擎的 DWS 群搜索尚未就绪。请在该引擎检查 DWS 插件版本和组织授权，再重新搜索。":"钉钉连接尚未就绪。请检查此引擎的 DWS 插件、版本和连接状态，再刷新群列表。"; break
+    case "twin_dws_search_auth_rejected":
+      message = "钉钉服务拒绝了所选组织的群搜索授权。临时授权码可能已失效。请在运行此 Agent 的机器上检查该组织的 DWS 登录状态，然后重试。"; break
+    case "twin_dws_search_network_unavailable":
+      message = "所选组织的群搜索未能连接钉钉服务。请检查运行此 Agent 的机器的网络，再重新搜索。"; break
     case "twin_dws_busy": case "twin_dws_command_failed":
       message = action.kind === "search" ? "钉钉本次群搜索失败。请检查此引擎的 DWS 连接和所选组织的群搜索权限，再重新搜索。":"钉钉连接未能完成请求。请检查此引擎的 DWS 连接，刷新群列表后重试。"; break
     case "twin_configuration_committed_unrefreshed":
@@ -33,7 +37,7 @@ function userError(error: unknown, action: DutyAction): never {
     case "twin_group_limit": message = "此分身的绑定群数已达上限。请使用其他分身，或管理现有群。"; break
     case "conflict": case "revision_conflict":
       if (action.kind === "list") throw new AgentApiError("dws_profile_catalog_changed", "读取期间钉钉组织或值守配置已变化，请刷新群列表重新核对。", error.status)
-      message = action.kind === "create" ? "所选钉钉组织的授权可能已变化。请刷新组织列表并重新选择。"
+      message = action.kind === "create" ? "所选钉钉组织的记录已变化。请刷新组织列表并重新选择。"
         : action.kind === "bind" ? "搜索结果可能已过期，或群值守已变更。请重新搜索并选择目标群。"
         : "引擎未接受本次修改。请刷新群列表，核对当前设置、触发名和工作环境授权后再试。"; break
     case "invalid_request": message = "引擎未接受这些群设置。请核对选项并刷新群列表后重试。"; break
@@ -65,7 +69,9 @@ export async function manageDingTalkDuty(registry: Pick<BackendRegistry, "get" |
       if (result.kind === "list") {
         if (!result.profiles && (supportsDingTalkDutyOrganizations(meta) || supportsDingTalkDutyProfiles(meta))) throw new AgentApiError("duty_profile_catalog_invalid", "引擎未返回钉钉组织列表。请更新引擎后刷新。", 0)
         if (supportsDingTalkDutyOrganizations(meta) && result.profiles) {
-          return { ...result, organizationDirectory: "native", profiles: result.profiles.map(({id,label}) => ({id,label})) }
+          return { kind: "list", twins: result.twins, organizationDirectory: "native", profiles: result.profiles.map(({id,label}) => ({id,label})),
+            ...(result.organizationCatalogIncomplete ? {organizationCatalogIncomplete:true} : {}),
+            ...(result.unavailableOrganizations?.length ? {unavailableOrganizations:result.unavailableOrganizations.map(({label,reason}) => ({label,reason}))} : {}) }
         }
         // Older profile labels can contain the person's name. Never return them to the page.
         return { kind: "list", organizationDirectory: "legacy", twins: result.twins.map(({name,profileLabel,...t}, i) => ({
