@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { DutyAction, DutyGroup, DutyResult, DutyTwin } from "../../shared/dingtalk-duties.ts"
-import { dutyProfileLabel, resolveDutyProfile, scopeDutyTwins, DWS_CONNECTION_HELP } from "../state/dingtalk-duty-profiles.ts"
+import { dutyProfileLabel, hasDutyOrganizationName, resolveDutyProfile, scopeDutyTwins, DWS_CONNECTION_HELP } from "../state/dingtalk-duty-profiles.ts"
 import type { DutySearch, DutySearchTerm } from "../state/dingtalk-duty-request.ts"
 import { DingTalkDutyEditor, dutySummary, needsDutyAccess } from "./DingTalkDutyEditor.tsx"
 
@@ -15,8 +15,8 @@ export interface DutyPanelProps {
 }
 
 class DutyAccessError extends Error {}
-const accessFailure = new Set(["account_changed", "dws_profile_catalog_changed", "duty_profile_catalog_invalid", "duty_profiles_unsupported", "dws_identity_unavailable", "unauthorized", "forbidden", "scope_required", "not_granted", "management_required"])
-const states: Readonly<Record<string, string>> = { stopped: "已停止", connecting: "连接中", ready: "账号订阅就绪", degraded: "连接异常", held: "等待恢复" }
+const accessFailure = new Set(["account_changed", "dws_profile_catalog_changed", "duty_profile_catalog_invalid", "duty_profiles_unsupported", "dws_identity_unavailable", "dws_organization_discovery_failed", "unauthorized", "forbidden", "scope_required", "not_granted", "management_required"])
+const states: Readonly<Record<string, string>> = { stopped: "已停止", connecting: "连接中", ready: "群消息订阅就绪", degraded: "连接异常", held: "等待恢复" }
 type Listing = Extract<DutyResult, { kind: "list" }>
 type Found = Extract<DutyResult, { kind: "search" }> & { twinId: string; query: string }
 
@@ -32,7 +32,12 @@ export function DingTalkDutiesPanel(props: DutyPanelProps) {
 function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequestHandled, onConnectDws }: DutyPanelProps) {
   const [listing, setListing] = useState<Listing | null>(null)
   const twins = listing?.twins ?? null
-  const profiles = listing?.profiles
+  const native = listing?.organizationDirectory === "native"
+  const catalog = native ? listing.profiles : undefined
+  const profiles = useMemo(() => catalog?.filter(hasDutyOrganizationName), [catalog])
+  const unnamed = catalog?.some(entry => !hasDutyOrganizationName(entry)) ?? false
+  const partial = native && listing.organizationCatalogIncomplete === true
+  const incomplete = partial || unnamed
   const [profileChoice, setProfileChoice] = useState<string | null>(null)
   const [scopeWarning, setScopeWarning] = useState("")
   const [showHelp, setShowHelp] = useState(false)
@@ -52,13 +57,17 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
   const [editor, setEditor] = useState<{ twinId: string; group: DutyGroup } | null>(null)
   const authority = useRef(0)
   const reading = useRef(0), searchSeq = useRef(0), writing = useRef(false), alive = useRef(true)
-  const selectedProfile = profiles?.find(p => p.id === profileChoice) ?? (profileChoice === null && profiles?.length === 1 ? profiles[0] : undefined)
-  const availableTwins = scopeDutyTwins(twins ?? [], profiles, profileChoice)
+  const selectedProfile = profiles?.find(p => p.id === profileChoice) ?? (profileChoice === null && !incomplete && profiles?.length === 1 ? profiles[0] : undefined)
+  const availableTwins = scopeDutyTwins(twins ?? [], profiles, profileChoice, incomplete)
   const selectedTwin = availableTwins.find(t => t.id === twinChoice) ?? (availableTwins.length === 1 ? availableTwins[0] : undefined)
-  const canPickGroup = selectedProfile !== undefined || (profiles === undefined && profileChoice === null)
-  const accountLabel = (twin: DutyTwin) => {
+  const canPickGroup = selectedProfile !== undefined || (!native && !!twins?.length && profileChoice === null)
+  const organizationLabel = (twin: DutyTwin) => {
     const profile = profiles?.find(p => p.id === twin.profileId)
-    return profile && profiles ? dutyProfileLabel(profile, profiles) : "当前钉钉账号（旧版引擎）"
+    return profile ? dutyProfileLabel(profile) : native ? "组织名未验证" : "组织未验证（旧版引擎）"
+  }
+  const twinLabel = (twin: DutyTwin) => {
+    const peers = native ? (twins ?? []).filter(t => t.profileId === twin.profileId) : (twins ?? [])
+    return peers.length > 1 ? `值守分身 ${peers.findIndex(t => t.id === twin.id) + 1}` : "值守分身"
   }
   const found = lastSearch && lastSearch.twinId === selectedTwin?.id && lastSearch.query === query.trim() ? lastSearch : null
   const editorTwin = twins?.find(t => t.id === editor?.twinId)
@@ -91,12 +100,12 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
       const result = await call({ kind: "list" })
       if (result.kind !== "list") throw Error("引擎未返回群列表，请刷新。")
       if (!alive.current || seq !== reading.current) return
-      const nextScope = JSON.stringify(result.profiles?.map(p => ({ id: p.id, label: p.label, aliases: [...(p.aliases ?? [])].sort() })).sort((a, b) => a.id.localeCompare(b.id)) ?? null)
+      const nextScope = JSON.stringify([result.organizationDirectory, result.organizationCatalogIncomplete === true, result.profiles?.map(p => [p.id, p.label]).sort(([a], [b]) => a!.localeCompare(b!)) ?? null])
       if (profileScope.current !== undefined && profileScope.current !== nextScope) {
         // Re-auth and profile removal invalidate search handles, active editors, and all in-flight UI replies.
         ++authority.current; ++searchSeq.current
         setProfileChoice(""); setTwinChoice(""); setEditor(null); setFound(null); setQueryChoices([]); setQuery(""); setSearching(false); setError(""); setNotice("")
-        setScopeWarning("此引擎的钉钉账号已变化，请重新核对并选择。")
+        setScopeWarning("此引擎的钉钉组织或其授权已变化，请重新核对并选择。")
       }
       profileScope.current = nextScope
       setListing(result); setReadError("")
@@ -137,11 +146,11 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
   }, [lastSearch])
   const chooseScopedTerm = useCallback((term: DutySearchTerm) => {
     clearSearch(); setQuery(term.query); setError(""); setNotice("")
-    const scope = resolveDutyProfile(profiles, term.profileHint)
+    const scope = resolveDutyProfile(profiles, term.profileHint, incomplete)
     setProfileChoice(scope.choice); setScopeWarning(scope.warning); setTwinChoice("")
-    const matches = scopeDutyTwins(twins ?? [], profiles, scope.choice)
+    const matches = scopeDutyTwins(twins ?? [], profiles, scope.choice, incomplete)
     if (term.query.trim() && matches.length === 1) void search(matches[0]!.id, term.query)
-  }, [twins, profiles, search])
+  }, [twins, profiles, incomplete, search])
   const handled = useRef<number | null>(null)
   useEffect(() => {
     if (!request || handled.current === request.nonce || twins === null) return
@@ -172,7 +181,7 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
     }
   }
   const locked = busy || loading || !!readError
-  const mixedAccounts = queryChoices.some(t => t.profileHint !== undefined)
+  const mixedOrganizations = queryChoices.some(t => t.profileHint !== undefined)
   return <section ref={panelElement} className="sidebar-section duty-panel" aria-label="钉钉群值守">
     <div className="duty-section-head">
       <h3 className="sidebar-section-title">钉钉群值守</h3>
@@ -180,64 +189,68 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
         clearSearch(); setQueryChoices([]); setEditor(null); setAdd(!add); setError(""); setNotice(""); setScopeWarning(""); setShowHelp(false); setProfileChoice(null); setTwinChoice(""); setQuery("")
       }}>{add ? "收起" : "添加群"}</button>}
     </div>
-    <p className="duty-hint">也可在对话里输入 <code>/值守 群名</code>{profiles && profiles.length > 1 ? <>，或用 <code>/值守 [账号名] 群名</code> 指定账号。</> : " 搜索群。"}</p>
+    <p className="duty-hint">也可在对话里输入 <code>/值守 群名</code>{profiles && profiles.length > 1 ? <>，或用 <code>/值守 [组织名] 群名</code> 指定组织。</> : " 搜索群。"}</p>
     {loading && <span className="sidebar-status muted" role="status">正在读取群列表…</span>}
     {(readError || error) && <div className="sidebar-alert note warn" role="alert">
       {[readError, error].filter(Boolean).join(" ")} {onConnectDws && /DWS|钉钉.*(连接|登录|授权)/iu.test(readError + error) && <button type="button" className="quiet" onClick={onConnectDws}>在对话中检查钉钉连接</button>} <button type="button" className="quiet" disabled={loading || busy} onClick={() => { setError(""); void read() }}>刷新群列表</button>
     </div>}
     {notice && <p className="sidebar-status muted" role="status">{notice}</p>}
-    {twins?.length === 0 && !add && <div className="inspector-card sidebar-empty muted">尚未值守钉钉群。添加群后，可为此 Agent 分别设置职责和响应方式。</div>}
+    {incomplete && <div className="note warn" role="status">{partial
+      ? profiles?.length ? "部分 DWS 组织未能验证，请重试刷新。已显示的组织仍可使用。" : "本次未能验证任何钉钉组织，无法按组织搜索。请检查 DWS 授权后刷新。"
+      : "部分历史连接没有已验证的组织名。已有群可继续管理，请检查 DWS 组织授权后刷新。"}{!add && <button type="button" className="quiet" disabled={locked} onClick={() => void read()}>刷新组织</button>}</div>}
+    {twins?.length === 0 && !add && !incomplete && <div className="inspector-card sidebar-empty muted">尚未值守钉钉群。添加群后，可为此 Agent 分别设置职责和响应方式。</div>}
     {add && <div className="inspector-card routine-form">
       {profiles !== undefined ? <>
-        <label className="field"><span>钉钉账号</span><select value={selectedProfile?.id ?? ""} disabled={locked} onChange={e => {
+        <label className="field"><span>钉钉组织</span><select value={selectedProfile?.id ?? ""} disabled={locked} onChange={e => {
           clearSearch(); if (selectedProfile && selectedProfile.id !== e.target.value) { setQuery(""); setQueryChoices([]) }
           setProfileChoice(e.target.value); setScopeWarning(""); setTwinChoice(""); setEditor(null); setError(""); setNotice("")
         }}>
-          <option value="">{profiles.length ? "选择钉钉账号…" : "尚无已连接的账号"}</option>
-          {profiles.map(p => <option key={p.id} value={p.id}>{dutyProfileLabel(p, profiles)}</option>)}
+          <option value="">{profiles.length ? "选择钉钉组织…" : incomplete ? "暂未能验证组织" : "未发现已授权的钉钉组织"}</option>
+          {profiles.map(p => <option key={p.id} value={p.id} disabled={profiles.some(other => other.id !== p.id && other.label === p.label)}>{dutyProfileLabel(p)}</option>)}
         </select></label>
-        <div className="routine-actions"><button type="button" className="quiet" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>连接另一个钉钉账号</button>
-          <button type="button" className="quiet" disabled={locked} onClick={() => void read()}>刷新账号</button></div>
+        {profiles.some((p, i) => profiles.findIndex(other => other.label === p.label) !== i) && <p className="note warn">发现同名组织，无法核实这些选项。请检查 DWS 的组织授权后刷新。</p>}
+        <div className="routine-actions"><button type="button" className="quiet" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>查看组织授权说明</button>
+          <button type="button" className="quiet" disabled={locked} onClick={() => void read()}>刷新组织</button></div>
         {(showHelp || !profiles.length) && <p className="routine-detail-meta">{DWS_CONNECTION_HELP}</p>}
-      </> : <p className="routine-detail-meta">当前引擎仅提供单账号值守，更新 VoxLoom 后可按钉钉账号选择。</p>}
+      </> : <p className="routine-detail-meta">此引擎无法核实钉钉组织名。仍可管理已有分身并搜索其已连接的群。请更新此引擎后再选择组织或创建分身。</p>}
       {scopeWarning && <p className="note warn" role="status">{scopeWarning}</p>}
       {queryChoices.length > 1 && <div className="duty-query-options" role="group" aria-label="对话中提到的群">
         {queryChoices.map(term => {
-          return <button type="button" key={JSON.stringify([term.profileHint, term.query])} disabled={locked || (!mixedAccounts && !selectedTwin)}
+          return <button type="button" key={JSON.stringify([term.profileHint, term.query])} disabled={locked || (!mixedOrganizations && !selectedTwin)}
             onClick={() => {
-              if (mixedAccounts) chooseScopedTerm(term)
+              if (mixedOrganizations) chooseScopedTerm(term)
               else if (selectedTwin) { setQuery(term.query); void search(selectedTwin.id, term.query) }
-            }}>{term.profileHint ? term.profileHint + " · " : ""}{term.query}</button>
+            }}>{term.profileHint ? (profiles?.some(p => p.label === term.profileHint) ? term.profileHint : "组织未确认") + " · " : ""}{term.query}</button>
         })}
       </div>}
       {canPickGroup && (availableTwins.length === 0 ? <>
         <strong>为此 Agent 创建值守分身</strong>
-        <p className="routine-detail-meta">使用此 Agent 和{selectedProfile ? "「" + dutyProfileLabel(selectedProfile, profiles!) + "」" : "当前钉钉账号"}。创建后分身保持关闭，可先选群和设置职责。</p>
+        <p className="routine-detail-meta">使用此 Agent，值守组织为{selectedProfile ? "「" + dutyProfileLabel(selectedProfile) + "」" : "当前钉钉连接"}。创建后分身保持关闭，可先选群和设置职责。</p>
         <div className="routine-actions"><button type="button" disabled={locked} onClick={() => void change({ kind: "create", ...(selectedProfile ? { profileId: selectedProfile.id } : {}) }, "已创建分身，可以搜索要值守的群。")}>创建值守分身</button>{onConnectDws && <button type="button" className="quiet" onClick={onConnectDws}>在对话中检查钉钉连接</button>}</div>
       </> : <>
         {availableTwins.length > 1 && <label className="field"><span>选择值守分身</span><select value={selectedTwin?.id ?? ""} onChange={e => { clearSearch(); if (selectedTwin) setQueryChoices([]); setTwinChoice(e.target.value) }}>
-          <option value="">选择分身…</option>{availableTwins.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          <option value="">选择分身…</option>{availableTwins.map(t => <option key={t.id} value={t.id}>{twinLabel(t)} · {t.groups.length} 个群</option>)}
         </select></label>}
         <form className="duty-search" onSubmit={e => { e.preventDefault(); if (!locked && !searching && selectedTwin && query.trim()) void search(selectedTwin.id, query) }}>
-          <label className="field"><span>群名</span><input value={query} maxLength={512} onChange={e => { clearSearch(); setQuery(e.target.value) }} placeholder="搜索已连接账号中的钉钉群" /></label>
+          <label className="field"><span>群名</span><input value={query} maxLength={512} onChange={e => { clearSearch(); setQuery(e.target.value) }} placeholder="输入钉钉群名或关键词" /></label>
           <button type="submit" disabled={!selectedTwin || !query.trim() || locked || searching}>搜索群</button>
         </form>
         {searching && <p className="routine-detail-meta" role="status">正在搜索…</p>}
         {found && <>
-          {!found.candidates.length && <p className="routine-detail-meta">没有匹配的群，请更换关键词。</p>}
+          {found.complete && !found.candidates.length && <p className="routine-detail-meta" role="status">搜索完成，没有匹配的群。请核对组织或更换关键词。</p>}
           {!!found.candidates.length && <p className="routine-detail-meta">选择群后，新增的群默认暂停。</p>}
           {found.candidates.map(c => <div className="duty-candidate" key={c.id}><div><strong>{c.name}</strong>{c.hint && <p className="routine-detail-meta">{c.hint}</p>}</div>
             <button type="button" className="quiet" disabled={locked || !selectedTwin} aria-label={`添加 ${c.name}`} onClick={() => {
               if (selectedTwin) void change({ kind: "bind", twinId: selectedTwin.id, candidateId: c.id }, `已将「${c.name}」加入值守列表。`, clearSearch)
             }}>添加</button></div>)}
-          {!found.complete && <p className="routine-detail-meta">搜索结果可能不全，可输入更完整的群名。</p>}
+          {!found.complete && <p className="note warn" role="status">{found.candidates.length ? "仅显示部分结果。" : "本次搜索未完成，无法确定是否有匹配的群。"} 请重试或输入更完整的群名。</p>}
         </>}
       </>)}
     </div>}
-    {twins?.map(twin => <div className="inspector-card" role="group" aria-label={accountLabel(twin) + " · " + twin.name} key={twin.id}>
-      <div className="duty-twin-head"><div className="routine-row-main"><strong>{twin.name}</strong><span className="routine-row-sub">{accountLabel(twin)}</span><span className="routine-row-sub" title="分身总开关；关闭后，该分身的所有群停止值守。">
+    {twins?.map(twin => <div className="inspector-card" role="group" aria-label={organizationLabel(twin) + " · " + twinLabel(twin)} key={twin.id}>
+      <div className="duty-twin-head"><div className="routine-row-main"><strong>{organizationLabel(twin)}</strong><span className="routine-row-sub">{twinLabel(twin)}</span><span className="routine-row-sub" title="分身总开关；关闭后，该分身的所有群停止值守。">
         {twin.enabled ? states[twin.state ?? ""] ?? "已启用，订阅状态未知" : "分身已暂停"} · {twin.groups.length} 个群
-      </span></div><DutySwitch enabled={twin.enabled} disabled={locked} label={`${twin.enabled ? "暂停分身" : "启用分身"} ${twin.name}`} onClick={() => void change({
+      </span></div><DutySwitch enabled={twin.enabled} disabled={locked} label={`${twin.enabled ? "暂停分身" : "启用分身"} ${organizationLabel(twin)} · ${twinLabel(twin)}`} onClick={() => void change({
         kind: "toggleTwin", twinId: twin.id, expectedRevision: twin.revision, enabled: !twin.enabled,
       }, twin.enabled ? "已暂停此分身的所有群，群设置已保留。" : "已启用分身，将按各群的开关值守。")} /></div>
       {!twin.enabled && twin.groups.some(g => g.enabled && needsDutyAccess(g)) && <p className="sidebar-empty duty-warning">启用分身前，请检查 {twin.groups.filter(g => g.enabled && needsDutyAccess(g)).slice(0, 3).map(g => "「" + g.name + "」").join("、")} 等群的工作环境授权，或将其设为只观察。</p>}
@@ -251,7 +264,7 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
         }, group.enabled ? `已暂停「${group.name}」，配置已保留。` : `已开启「${group.name}」${twin.enabled ? "。" : "；启用分身后开始值守。"}`)} />
       </li>)}</ul>
     </div>)}
-    {editor && editorTwin && <DingTalkDutyEditor profileLabel={accountLabel(editorTwin)} key={JSON.stringify([editor.twinId, editor.group.id, editor.group.revision])} group={editor.group}
+    {editor && editorTwin && <DingTalkDutyEditor profileLabel={organizationLabel(editorTwin)} key={JSON.stringify([editor.twinId, editor.group.id, editor.group.revision])} group={editor.group}
       stale={currentGroup?.revision !== editor.group.revision || !!readError} busy={busy || loading} onClose={() => setEditor(null)} onSave={patch => {
         void change({ kind: "configure", twinId: editor.twinId, groupId: editor.group.id, expectedRevision: editor.group.revision, patch },
           `已保存「${editor.group.name}」的群设置。`, () => setEditor(null))

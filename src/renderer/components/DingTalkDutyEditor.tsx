@@ -72,18 +72,18 @@ export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, o
     if (Object.keys(patch).length) onSave(patch)
   }} onInput={() => setValidation("")}>
     <div className="routine-form-head"><strong>{group.name}</strong><button type="button" className="quiet" disabled={busy} onClick={onClose}>关闭</button></div>
-    <p className="routine-detail-meta">钉钉账号 · {profileLabel}</p>
+    <p className="routine-detail-meta">钉钉组织 · {profileLabel}</p>
     <label className="field"><span>参与方式</span><select value={role} onChange={e => changeRole(e.target.value as Role)}>
       {(Object.keys(labels) as Role[]).map(value => <option key={value} value={value}>{labels[value]}</option>)}
     </select></label>
-    {acceptsMention && !group.defaultReceiver && <p className="note warn">保存后，此分身会接替同一钉钉账号在本群原先接收 @ 的分身。</p>}
+    {acceptsMention && !group.defaultReceiver && <p className="note warn">保存后，此分身会接替同一组织内此钉钉身份在本群原先接收 @ 的分身。</p>}
     {role === "observe" && <p className="routine-detail-meta">保留群聊上下文，不因 @、触发词或内容监测启动任务。</p>}
     {named && <>
       <label className="duty-option"><input type="checkbox" checked={inherit} onChange={e => setInherit(e.target.checked)} />沿用分身默认触发词</label>
       {inherit && group.aliasOverride === null && !group.triggerAliases.length && <p className="routine-detail-meta">当前没有默认触发词。以后分身新增触发词时，本群会随之更新。选“只观察”可固定为不触发。</p>}
       {!inherit && <label className="field"><span>触发词</span><input value={aliases} onChange={e => setAliases(e.target.value)} placeholder="例如 小飞、值班员" /></label>}
     </>}
-    <p className="routine-detail-meta">职责只在这个群生效。群里看到的发言账号仍是已授权的钉钉账号。</p>
+    <p className="routine-detail-meta">职责只在这个群生效。群消息使用此组织内已授权的钉钉身份发送。</p>
     <label className="field"><span>群内职责</span><textarea rows={3} maxLength={4000} value={instructions} onChange={e => setInstructions(e.target.value)} placeholder="例如：值班工程师。跟踪阻塞问题，记录负责人和下一步。" /></label>
     {role !== "observe" && <>
       <label className="field"><span>群消息发送</span><select value={reply} onChange={e => setReply(e.target.value as DutyGroup["replyMode"])}>

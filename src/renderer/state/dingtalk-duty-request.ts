@@ -6,6 +6,9 @@ export interface DutySearch extends DutySearchTerm { queries?: string[]; targets
 function scope(term: string): { group: string; hint?: string | null } {
   const explicit = /^\[([^\[\]]{1,256})\]\s+(.+)$/u.exec(term)
   if (explicit && explicit[1]!.trim()) return { hint: explicit[1]!.trim(), group: explicit[2]!.trim() }
+  // Quoted group names make an arbitrary organization qualifier unambiguous.
+  const quoted = /^([^「」“”"\[\]、]{1,256}?)(?:上|里)?的\s*([「“"].+)$/u.exec(term)
+  if (quoted) return {hint: quoted[1]!.trim() === "钉钉" ? null : quoted[1]!.trim(), group: quoted[2]!.trim()}
   const qualified = /^([^「」“”"\[\]、]{1,64}?钉(?:钉)?|钉钉)(?:上|里)?的\s*(.+)$/u.exec(term)
   if (qualified) {
     const label = qualified[1]!.trim()
@@ -23,7 +26,7 @@ function splitTerms(text: string): string[] {
     if (end) { if (c === end) end = ""; continue }
     if (endOfQuote[c]) { end = endOfQuote[c]!; continue }
     if (c === "、" || (/[和与及]/u.test(c) && /(?:[」”"]|群)\s*$/u.test(text.slice(start,i)) &&
-      /^\s*(?:[「“"\[]|[^「」“”"\[\]、和与及]{1,64}钉(?:钉)?(?:上|里)?的)/u.test(text.slice(i+1)))) {
+      /^\s*(?:[「“"\[]|[^「」“”"\[\]、和与及]{1,256}?(?:钉(?:钉)?(?:上|里)?的|(?:上|里)?的\s*[「“"]))/u.test(text.slice(i+1)))) {
       parts.push(text.slice(start,i)); start = i+1
     }
   }
@@ -37,7 +40,7 @@ function searchRequest(text: string, requireGroupSuffix: boolean): DutySearch | 
   const seen = new Set<string>()
   for (const raw of splitTerms(text)) {
     const part = scope(raw.trim())
-    // A qualifier applies to subsequent names until another explicit account (or generic 钉钉) is named.
+    // A qualifier applies to subsequent names until another explicit organization (or generic 钉钉) is named.
     if (part.hint !== undefined) hint = part.hint ?? undefined
     const query = part.group.replace(/^(?:「([^「」]+)」|“([^“”]+)”|"([^"]+)")$/u, (_m,a,b,c) => a ?? b ?? c).trim()
     if (!query || query.length > 512 || (requireGroupSuffix && !query.endsWith("群"))) return null

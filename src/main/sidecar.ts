@@ -490,7 +490,7 @@ export class SidecarManager {
   #spawnChild(generation: number, binary: string, remoteArgs?: string[], remote?: { host: string; expectOrigin: string }): void {
     // `--data-dir` is a global option of voxloom and comes before the subcommand.
     const dataDir = this.dataDir
-    const args = remoteArgs ?? [...(dataDir === undefined ? [] : ["--data-dir", dataDir]), "up", "--exit-with-parent", "--json", "--port", "0"]
+    const args = remoteArgs ?? [...(dataDir === undefined ? [] : ["--data-dir", dataDir]), "up", "--exit-with-parent", "--json", "--port", "0", ...(this.#bundled !== null ? ["--native-dws-profiles"] : [])]
     if (remote === undefined) this.#prepareShim(binary)
     let child: ChildProcess
     try {

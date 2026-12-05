@@ -1,5 +1,5 @@
 // DingTalk memberships use the selected VoxLoom engine and that engine's signed-in account, including after a key refresh.
-import { AgentApiError, supportsDingTalkDuties, supportsDingTalkDutyProfiles } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, supportsDingTalkDuties, supportsDingTalkDutyOrganizations, supportsDingTalkDutyProfiles } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { DutyAction, DutyRequest, DutyResult } from "../shared/dingtalk-duties.ts"
 import type { BackendRegistry } from "./backends.ts"
 
@@ -11,25 +11,29 @@ function userError(error: unknown, action: DutyAction): never {
   let message: string
   switch (code) {
     case "account_changed": throw new AgentApiError("account_changed", "引擎账号已变更。请重新打开目标 Agent 并刷新。", error.status)
-    case "duty_profiles_unsupported": throw new AgentApiError("duty_profiles_unsupported", "请更新此 VoxLoom 引擎以便按钉钉账号设置值守。未创建分身。", 0)
-    case "duty_profile_catalog_invalid": throw new AgentApiError("duty_profile_catalog_invalid", "引擎未返回钉钉账号列表。请更新引擎后刷新。", 0)
+    case "duty_profiles_unsupported": throw new AgentApiError("duty_profiles_unsupported", "请更新此 VoxLoom 引擎以便按钉钉组织设置值守。未创建分身。", 0)
+    case "duty_profile_catalog_invalid": throw new AgentApiError("duty_profile_catalog_invalid", "引擎未返回钉钉组织列表。请更新引擎后刷新。", 0)
     case "forbidden": case "scope_required": case "management_required":
       message = "当前连接没有群值守管理权限。请使用拥有管理权限的 VoxLoom 连接，打开自己的 Agent。"; break
     case "unsupported": message = needUpdate; break
     case "unauthorized": message = "引擎登录已失效。请重新连接 VoxLoom，再打开这个 Agent。"; break
     case "not_found": message = "此 Agent 或群值守已不可用。请刷新 Agent 详情，重新选择。"; break
+    case "twin_native_owner_notify_unavailable":
+      message = "此本机钉钉身份暂不支持确认私聊送达，设置未保存。可选「只观察」，或将「监测命中后」改为「在群里回应」并设置发送前审批。"; break
+    case "twin_native_dws_profiles_unavailable":
+      throw new AgentApiError("dws_organization_discovery_failed", "无法读取 DWS 组织列表。请在运行此 Agent 的机器上用 dws profile list 核对已登录的组织，然后刷新。若使用 VoxLoom 托管连接，可在「个人资源 → 工作帐号 → 钉钉 DWS」检查。", error.status)
     case "twin_dws_not_connected": case "twin_dws_authority_invalid":
-      throw new AgentApiError("dws_identity_unavailable", "请打开此 Agent 所在引擎的 VoxLoom Console，在「个人资源 → 工作帐号 → 钉钉 DWS」中连接或重新授权目标账号，再刷新群列表。", error.status)
+      throw new AgentApiError("dws_identity_unavailable", "当前无法验证所选组织。请在运行此 Agent 的机器上用 dws profile list 核对组织，再刷新选择。若使用托管连接，请检查「个人资源 → 工作帐号 → 钉钉 DWS」。", error.status)
     case "twin_dws_not_ready": case "twin_contract_unavailable":
-      message = "钉钉连接尚未就绪。请在当前 Agent 对话中检查此引擎的 DWS 插件、版本和连接状态，再刷新群列表。"; break
+      message = action.kind === "search" ? "当前引擎的 DWS 群搜索尚未就绪。请在该引擎检查 DWS 插件版本和组织授权，再重新搜索。":"钉钉连接尚未就绪。请检查此引擎的 DWS 插件、版本和连接状态，再刷新群列表。"; break
     case "twin_dws_busy": case "twin_dws_command_failed":
-      message = "钉钉连接未能完成请求。请检查此引擎的 DWS 连接，刷新群列表后重试。"; break
+      message = action.kind === "search" ? "钉钉本次群搜索失败。请检查此引擎的 DWS 连接和所选组织的群搜索权限，再重新搜索。":"钉钉连接未能完成请求。请检查此引擎的 DWS 连接，刷新群列表后重试。"; break
     case "twin_configuration_committed_unrefreshed":
       message = "配置已保存，但监听器刷新失败。请检查钉钉连接并刷新群列表，再决定是否修改。"; break
     case "twin_group_limit": message = "此分身的绑定群数已达上限。请使用其他分身，或管理现有群。"; break
     case "conflict": case "revision_conflict":
-      if (action.kind === "list") throw new AgentApiError("dws_profile_catalog_changed", "读取期间钉钉账号或值守配置已变化，请刷新群列表重新核对。", error.status)
-      message = action.kind === "create" ? "所选钉钉账号可能已重新授权。请刷新账号列表并重新选择。"
+      if (action.kind === "list") throw new AgentApiError("dws_profile_catalog_changed", "读取期间钉钉组织或值守配置已变化，请刷新群列表重新核对。", error.status)
+      message = action.kind === "create" ? "所选钉钉组织的授权可能已变化。请刷新组织列表并重新选择。"
         : action.kind === "bind" ? "搜索结果可能已过期，或群值守已变更。请重新搜索并选择目标群。"
         : "引擎未接受本次修改。请刷新群列表，核对当前设置、触发名和工作环境授权后再试。"; break
     case "invalid_request": message = "引擎未接受这些群设置。请核对选项并刷新群列表后重试。"; break
@@ -51,14 +55,23 @@ export async function manageDingTalkDuty(registry: Pick<BackendRegistry, "get" |
       assertOwner()
       const meta = await backend.meta()
       if (!backend.dingTalkDuties || !supportsDingTalkDuties(meta)) throw new AgentApiError("unsupported", needUpdate, 0)
-      if (action.kind === "create" && action.profileId !== undefined && !supportsDingTalkDutyProfiles(meta)) throw new AgentApiError("duty_profiles_unsupported", "请更新此 VoxLoom 引擎以便按钉钉账号设置值守。未创建分身。", 0)
+      if (action.kind === "create" && action.profileId !== undefined && !supportsDingTalkDutyOrganizations(meta)) throw new AgentApiError("duty_profiles_unsupported", "请更新此 VoxLoom 引擎以便按钉钉组织设置值守。未创建分身。", 0)
       const owned = (await backend.agents()).some(agent => agent.ownerAccountId === ownerAccountId && agent.agentId === agentId && agent.kind === "local")
       if (!owned) throw new AgentApiError("forbidden", "此 Agent 不支持群值守。", 403)
       assertOwner()
       // The SDK validates and projects the response to public fields. The server verifies the management scope and ownership on every operation.
       const result = await backend.dingTalkDuties({ ownerAccountId, agentId }, action)
       assertOwner()
-      if (result.kind === "list" && supportsDingTalkDutyProfiles(meta) && !result.profiles) throw new AgentApiError("duty_profile_catalog_invalid", "引擎未返回钉钉账号列表。请更新引擎后刷新。", 0)
+      if (result.kind === "list") {
+        if (!result.profiles && (supportsDingTalkDutyOrganizations(meta) || supportsDingTalkDutyProfiles(meta))) throw new AgentApiError("duty_profile_catalog_invalid", "引擎未返回钉钉组织列表。请更新引擎后刷新。", 0)
+        if (supportsDingTalkDutyOrganizations(meta) && result.profiles) {
+          return { ...result, organizationDirectory: "native", profiles: result.profiles.map(({id,label}) => ({id,label})) }
+        }
+        // Older profile labels can contain the person's name. Never return them to the page.
+        return { kind: "list", organizationDirectory: "legacy", twins: result.twins.map(({name,profileLabel,...t}, i) => ({
+          ...t, name: `值守分身 ${i + 1}`, ...(t.profileId ? {profileLabel:"组织未验证"} : {})
+        })), ...(result.profiles ? {profiles:result.profiles.map(({id}) => ({id,label:"组织未验证"}))} : {}) }
+      }
       return result
     })
   } catch (error) { return userError(error, action) }

@@ -80,8 +80,8 @@ account registry, it stops and reports how to recover. Check the mount and selec
 - **Chat window (local app).** Reached via *Local agents*; **← QCA workspace** returns. Bots on the left (the local VoxLoom
   and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
   The rail's *Chat / Bots / Settings* switch the view.
-- **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. When several DingTalk accounts are connected, choose one from the picker or name it directly with `/值守 [平芯钉] 群名`.
-  Choose a business group from the connected DWS account. Each group has its own instructions, triggers, reply policy and pause switch.
+- **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. Choose the DingTalk organization, or name it directly with `/值守 [平头哥半导体] 群名`. DWS can return several organizations for one login.
+  Choose a business group within that organization. Each group has its own instructions, triggers, reply policy and pause switch.
   See [how to assign a group and choose its role](docs/design/2026-12-05-dingtalk-group-duties.md).
 - **Steps of an answer.** With a VoxLoom that reports them (Agent API capability `activity`, SDK 1.4.4), each answer has its
   steps above it: the model's thinking, each tool it used (open a row for the input and the result), what the Agent wrote

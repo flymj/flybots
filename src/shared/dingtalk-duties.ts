@@ -1,6 +1,10 @@
 // The SDK owns the duty wire types and validates engine replies. This file checks the untrusted chat-window action before IPC dispatch.
-import type { DutyAction, DutyPatch } from "../../vendor/voxloom-agent-client/src/index.ts"
-export type { DutyAction, DutyGroup, DutyPatch, DutyResult, DutyTwin } from "../../vendor/voxloom-agent-client/src/index.ts"
+import type { DutyAction, DutyPatch, DutyResult as EngineDutyResult } from "../../vendor/voxloom-agent-client/src/index.ts"
+export type { DutyAction, DutyGroup, DutyPatch, DutyTwin } from "../../vendor/voxloom-agent-client/src/index.ts"
+
+/** Main attaches source capability after verifying metadata. Legacy labels can contain a personal name. */
+export type DutyResult = Exclude<EngineDutyResult, {kind: "list"}> |
+  (Extract<EngineDutyResult, {kind: "list"}> & { organizationDirectory?: "native" | "legacy" })
 
 export interface DutyRequest {
   botId: string
@@ -70,7 +74,7 @@ export function readDutyAction(raw: unknown): DutyAction {
     case "create": {
       only(raw, "kind", "profileId")
       if (raw.profileId === undefined) return { kind }
-      if (typeof raw.profileId !== "string" || !(raw.profileId.startsWith("dws-") && uuid.test(raw.profileId.slice(4)))) throw new Error("Select a DingTalk account from this engine and try again.")
+      if (typeof raw.profileId !== "string" || !(raw.profileId.startsWith("dws-") && uuid.test(raw.profileId.slice(4)))) throw new Error("Select a DingTalk organization from this engine and try again.")
       return { kind, profileId: raw.profileId }
     }
     case "search": {

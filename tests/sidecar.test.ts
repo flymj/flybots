@@ -93,14 +93,14 @@ describe("SidecarManager", () => {
       expect(view).toMatchObject({ state: "running", bundled: { version: "1.2.3" } })
       expect(m.origin).toBe("http://127.0.0.1:4321")
       expect(m.dataDir).toBe(join(dir, "own"))
-      expect(readFileSync(args, "utf8").trim()).toBe(`--data-dir ${join(dir, "own")} up --exit-with-parent --json --port 0`)
+      expect(readFileSync(args, "utf8").trim()).toBe(`--data-dir ${join(dir, "own")} up --exit-with-parent --json --port 0 --native-dws-profiles`)
       expect(m.cliCommand(["endpoint"])).toEqual({ file: bin, args: ["--data-dir", join(dir, "own"), "endpoint"] })
       await m.stop()
       expect(alive(foreign.pid!)).toBe(true)
       // A data directory the user chose wins over Flybots' own.
       const chosen = manager(dir, undefined, { bundled, ownDataDir: join(dir, "own"), dataDir: join(dir, "chosen") })
       await chosen.start()
-      expect(readFileSync(args, "utf8").trim()).toBe(`--data-dir ${join(dir, "chosen")} up --exit-with-parent --json --port 0`)
+      expect(readFileSync(args, "utf8").trim()).toBe(`--data-dir ${join(dir, "chosen")} up --exit-with-parent --json --port 0 --native-dws-profiles`)
       await chosen.stop()
     } finally { foreign.kill("SIGKILL") }
   })

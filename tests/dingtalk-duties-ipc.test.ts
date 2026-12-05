@@ -35,13 +35,14 @@ class DutyBackend extends FakeBackend {
   directory: AgentInfo[] = [ { ref:"o/sla", ownerAccountId:"o",agentId:"sla",name:"SLA",revision:1,kind:"local",enabled:true,
     access:"owner",serviceProfile:"local",callable:{submitTask:true,getTask:true,update:true} } ]
   actions: Array<[AgentRef, DutyAction]> = []
+  listing: Extract<DutyResult,{kind:"list"}> = {kind:"list",twins:[]}
   beforeAgents?: () => void
   beforeDone?: () => void
   constructor() { super(); this.metaValue.capabilities.dingTalkDuties = true }
   override async agents(): Promise<AgentInfo[]> { this.beforeAgents?.(); return this.directory }
   async dingTalkDuties(ref: AgentRef, action: DutyAction): Promise<DutyResult> {
     this.fail("duty"); this.actions.push([ref, action]); this.beforeDone?.()
-    return action.kind === "list" ? { kind:"list",twins:[] } : { kind:"changed" }
+    return action.kind === "list" ? this.listing : { kind:"changed" }
   }
 }
 function setup() {
@@ -86,7 +87,7 @@ test("DWS recovery uses safe messages and an expired group selection requests a 
     new AgentApiError("revision_conflict","sensitive",409), new AgentApiError("conflict","sensitive",409)]
   await expect(call({kind:"create"})).rejects.toMatchObject({code:"dws_identity_unavailable",message:expect.stringContaining("个人资源 → 工作帐号 → 钉钉 DWS")})
   await expect(call({ kind:"bind",twinId:twin,candidateId:group })).rejects.toMatchObject({code:"revision_conflict",message:expect.stringContaining("重新搜索")})
-  await expect(call({kind:"create"})).rejects.toMatchObject({code:"conflict",message:expect.stringContaining("请刷新账号列表并重新选择")})
+  await expect(call({kind:"create"})).rejects.toMatchObject({code:"conflict",message:expect.stringContaining("请刷新组织列表并重新选择")})
 })
 
 test("an explicit profile never falls back to a legacy engine's default DingTalk account", async () => {
@@ -94,7 +95,39 @@ test("an explicit profile never falls back to a legacy engine's default DingTalk
   await expect(call(action)).rejects.toMatchObject({code:"duty_profiles_unsupported"})
   expect(backend.actions).toHaveLength(0)
   backend.metaValue.capabilities.dingTalkDutyProfiles = true
+  await expect(call(action)).rejects.toMatchObject({code:"duty_profiles_unsupported"})
+  backend.metaValue.capabilities.dingTalkDutyOrganizations = true
   expect(await call(action)).toEqual({kind:"changed"})
   expect(backend.actions[0]?.[1]).toEqual(action)
   await expect(call({ kind:"list" })).rejects.toMatchObject({code:"duty_profile_catalog_invalid"})
+})
+
+
+test("legacy identity labels are never sent to the organization picker; native catalog names are preserved", async () => {
+  const {backend,call}=setup()
+  const t={id:twin,name:"张三的分身",enabled:true,revision:1,state:null,groups:[],profileId:"dws-"+group,profileLabel:"平头哥半导体 · 张三"}
+  backend.metaValue.capabilities.dingTalkDutyProfiles=true
+  backend.listing={kind:"list",profiles:[{id:t.profileId,label:t.profileLabel,aliases:["张三"]}],twins:[t]}
+  const old=await call({kind:"list"})
+  expect(JSON.stringify(old)).not.toContain("张三")
+  expect(old).toMatchObject({organizationDirectory:"legacy",twins:[{id:twin}]})
+  backend.metaValue.capabilities.dingTalkDutyOrganizations=true
+  const labels=["平头哥半导体","阿里巴巴"]
+  backend.listing={kind:"list",profiles:labels.map((label,i)=>({id:"dws-"+(i ? twin : group),label,aliases:["张三"]})),twins:[]}
+  const native=await call({kind:"list"})
+  expect(native).toMatchObject({organizationDirectory:"native",profiles:labels.map(label=>({label}))})
+  expect(JSON.stringify(native)).not.toContain("张三")
+})
+
+test("total native organization discovery failure is actionable and cannot look like an empty catalog",async()=>{
+  const {backend,call}=setup()
+  backend.failures.duty=[new AgentApiError("unavailable","private-diagnostic",503,"twin_native_dws_profiles_unavailable")]
+  await expect(call({kind:"list"})).rejects.toMatchObject({code:"dws_organization_discovery_failed",message:expect.stringContaining("个人资源 → 工作帐号 → 钉钉 DWS")})
+})
+
+
+test("native-only owner notification explains that the change was not saved",async()=>{
+  const {backend,call}=setup()
+  backend.failures.duty=[new AgentApiError("invalid_request","private-diagnostic",409,"twin_native_owner_notify_unavailable")]
+  await expect(call({kind:"configure",twinId:twin,groupId:group,expectedRevision:1,patch:{monitorEnabled:true,monitorAction:"owner"}})).rejects.toMatchObject({message:expect.stringContaining("设置未保存")})
 })

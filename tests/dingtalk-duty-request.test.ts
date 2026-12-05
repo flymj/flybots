@@ -8,6 +8,10 @@ test("chat commands open a picker with a query only, including for non-Chinese g
   for (const text of ["请帮我值守平芯钉的「Holmes 问题支持群」", "在平芯钉里的 Holmes 问题支持群值守", "/值守 [平芯钉] Holmes 问题支持群"]) {
     expect(dingTalkDutyRequest(text)).toEqual({ query: "Holmes 问题支持群", profileHint:"平芯钉" })
   }
+  expect(dingTalkDutyRequest("值守阿里巴巴的「同名群」和平头哥半导体的「同名群」")).toEqual({
+    query:"同名群",profileHint:"阿里巴巴",targets:[{query:"同名群",profileHint:"阿里巴巴"},{query:"同名群",profileHint:"平头哥半导体"}]
+  })
+  expect(dingTalkDutyRequest("/值守 [平头哥半导体] 研发群")).toEqual({query:"研发群",profileHint:"平头哥半导体"})
   expect(dingTalkDutyRequest("/duty [Office DWS] Release")).toEqual({ query:"Release",profileHint:"Office DWS" })
   expect(dingTalkDutyRequest("值守钉钉研发群")).toEqual({query:"钉钉研发群"})
   expect(dingTalkDutyRequest("/duty Project Operations")).toEqual({ query: "Project Operations" })
