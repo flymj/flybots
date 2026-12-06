@@ -23,7 +23,7 @@ import { VoxAgentSettings } from "./components/VoxAgentSettings.tsx"
 import { AgentSettingsDialog } from "./components/AgentSettingsDialog.tsx"
 import { PZoneSettings } from "./components/PZoneSettings.tsx"
 import { ConversationHeader, ConversationSidebar, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
-import { Composer } from "./components/Composer.tsx"
+import { Composer, type ComposerHandle } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { GroupRail } from "./components/GroupRail.tsx"
 import { GroupView } from "./components/GroupView.tsx"
@@ -326,7 +326,12 @@ export function App() {
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
   const [scheduleList, setScheduleList] = useState<{ key: string; rows: ScheduleView[]; error: string | null; canManage: boolean } | null>(null)
   const latestScheduleRefresh = useRef(0)
-  const [composerPrefill, setComposerPrefill] = useState<{ nonce: number; text: string } | undefined>(undefined)
+  const composerRef = useRef<ComposerHandle>(null)
+  // The composer is remounted per conversation, so its draft lives here: switching to another Agent and back keeps what was typed,
+  // and no conversation ever sees another's draft.
+  const composerKey = JSON.stringify([botId, agent?.ref, conversationId])
+  const drafts = useRef(new Map<string, string>())
+  const onDraft = useCallback((value: string) => { drafts.current.set(composerKey, value) }, [composerKey])
   const schedulesSupported = bot?.kind === "voxloom" && bot.capabilities?.schedules === true
   const scheduleKey = botId === null || agent === null ? null : JSON.stringify([botId, agent.agentId])
   const activeSchedules = scheduleList?.key === scheduleKey ? scheduleList : null
@@ -703,6 +708,7 @@ export function App() {
   const firstRun = welcome(status, bot, { canAddModel: openAddModel !== undefined, hasConfiguredModels: modelsConfigured })
   const showingWelcome = showWelcome(firstRun, { conversationId, earlier, turnsCount: visibleTurns(chat).length, agent, modelsLoading: agentModel.loading })
   const showingComposer = showingConversation && conversationId !== null && !showingWelcome
+  const quickFill = showingComposer && gate.enabled ? (text: string) => composerRef.current?.fill(text) : undefined
   const [pictureNote, setPictureNote] = useState<{ scope: string; text: string } | null>(null)
   const dropScope = showingConversation ? `run:${conversationId}` : `${state.view}:${state.groups.selected ?? ""}`
   const canDropAttachments = showingComposer && imagesOk && gate.enabled
@@ -841,7 +847,7 @@ export function App() {
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               {dropNotice}
-              <Composer key={conversationId} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} prefill={composerPrefill} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
+              <Composer key={composerKey} ref={composerRef} draft={drafts.current.get(composerKey) ?? ""} onDraft={onDraft} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </div>
             {sidebarOpen && bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (
               <ConversationSidebar agentName={agent.name} agentRef={agent.ref} icon={agent.icon} onClose={() => setSidebarOpen(false)}
@@ -850,7 +856,7 @@ export function App() {
                 dutyPanel={botId !== null && agent.kind === "local" ? { botId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, refreshKey: dutyRefreshKey,
                   request: dutyRequest?.key === JSON.stringify([botId, agent.ownerAccountId, agent.agentId]) ? dutyRequest : undefined, onRequestHandled: clearDutyRequest } : undefined}
                 scheduleTarget={activeSchedules?.canManage === true && botId !== null ? { botId, agentId: agent.agentId, onChanged: refreshSchedules } : undefined}
-                onQuickFill={gate.enabled ? (prompt) => setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) : undefined}
+                onQuickFill={quickFill}
                 {...(mcpOAuthSupported ? {
                   oauthServers: [...new Set([...(agent.mcpServers ?? []).filter((id) => oauthServerIds.includes(id)), ...oauthServerIds])]
                     .map((serverId) => ({ serverId, entry: mcpOAuth.entries[serverId] })),
@@ -869,7 +875,7 @@ export function App() {
           <VoxAgentSettings agent={agent} botId={botId} model={headerModel} effort={headerEffort}
             modelNote={settingsModelNote} canAttach={bot?.capabilities?.changes === true} canListLibrary={bot?.capabilities?.librarySkills === true}
             onRefreshAgents={refreshAgents}
-            onQuickFill={gate.enabled && conversationId !== null && !showingWelcome ? (prompt) => { setSettingsTarget(null); setComposerPrefill({ nonce: (counter.current += 1), text: prompt }) } : undefined}
+            onQuickFill={quickFill === undefined ? undefined : (prompt) => { setSettingsTarget(null); quickFill(prompt) }}
             oauthServers={mcpOAuthSupported ? oauthServerIds.map(serverId => ({ serverId, entry: mcpOAuth.entries[serverId] })) : []}
             onAuthorizeOAuth={serverId => { void mcpOAuth.authorize(serverId) }} />
         </AgentSettingsDialog>}

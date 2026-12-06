@@ -6,7 +6,8 @@ import type { ModelListOutcome } from "../../shared/model.ts"
 export const MODEL_LOADING_TEXT = "VoxLoom is loading the new model…"
 export const MODEL_LOADING_DETAIL = "A model you just added or chose is listed already, but VoxLoom's executor starts using it when it has finished what it is running. A message sent now may wait, or be refused with a request to send again."
 /** A run the engine refused with the retryable reason `executor_model_pending`. */
-export const MODEL_PENDING_TEXT = "The engine is still loading the new model. Send again in a moment."
+export const MODEL_PENDING_TEXT = "VoxLoom's executor has not read the new model yet: it switches once the work it is running has finished. Nothing was sent and your message is still here."
+export const MODEL_PENDING_FIX = "Send the same message again once the status line stops saying VoxLoom is loading the new model. If it keeps saying so, another run is holding the executor: wait for it to finish, or stop it."
 export const MODEL_PENDING_CODE = "executor_model_pending"
 
 /** True only when the engine said the executor is behind (`false`); an engine that cannot say, or one that is current, is not loading. */

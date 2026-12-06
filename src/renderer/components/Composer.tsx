@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react"
 import type { ComposerGate } from "../state/chat.ts"
 import { shouldSend } from "../state/composer.ts"
 import type { StagedView } from "../../shared/attachments.ts"
 import type { Staging } from "../hooks/use-staging.ts"
 import { StagedChips } from "./Attachments.tsx"
 
+export interface ComposerHandle {
+  fill(text: string): void
+}
+
 interface Props {
+  ref?: Ref<ComposerHandle> | undefined
   gate: ComposerGate
   agentName: string | null
   /** Resolves true when the message was accepted (the draft is then cleared). */
@@ -16,19 +21,25 @@ interface Props {
   onCancel(): void
   notice: string | null
   onDismissNotice?(): void
-  prefill?: { nonce: number; text: string } | undefined
+  /** What this conversation had typed when it was left. The composer is remounted per conversation, so this is where its draft comes back from. */
+  draft?: string
+  /** Reports every change of the draft; the caller keeps it per conversation. */
+  onDraft?(text: string): void
 }
 
-export function Composer({ gate, agentName, onSend, onCancel, notice, onDismissNotice, prefill, staging, imagesReason = null }: Props) {
-  const [text, setText] = useState("")
+export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDismissNotice, staging, imagesReason = null, draft = "", onDraft }: Props) {
+  const [text, setText] = useState(draft)
   const [sending, setSending] = useState(false)
   const inFlight = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => {
-    if (prefill === undefined) return
-    setText(prefill.text)
-    textareaRef.current?.focus()
-  }, [prefill])
+  useEffect(() => { onDraft?.(text) }, [text, onDraft])
+  useImperativeHandle(ref, () => ({
+    fill(text) {
+      setText(text)
+      // Agent settings can close in the same click. Focus once the modal has closed.
+      requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+  }), [])
   const enabled = gate.enabled && agentName !== null
   const send = async (): Promise<void> => {
     const value = text.trim()

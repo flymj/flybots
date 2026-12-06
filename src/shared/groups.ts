@@ -382,7 +382,7 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "chain_runs": return "was not asked: this reply chain reached its limit of runs."
     case "chain_agent_runs": return "was not asked again: it reached its limit of runs in this reply chain."
     case "conversation_busy": return "is still busy with an earlier turn in this group. Try again in a moment."
-    case "executor_model_pending": return "could not start: the engine is still loading the new model. Ask again in a moment."
+    case "executor_model_pending": return "could not start: VoxLoom's executor has not read the new model yet; it switches once its running work has finished. Nothing was sent. Ask again in a moment."
     case "executor_unavailable": return "cannot run right now: VoxLoom's model is not ready. Check Models, then ask again."
     case "agent_unavailable": return "is not available (it may be disabled or deleted)."
     case "engine_offline": return "is on a machine that is not connected to this group right now (its Flybots is closed, or the connection is down). Start Flybots there or reconnect that machine, then mention it again."

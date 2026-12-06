@@ -8,7 +8,7 @@ import { ModelCatalog } from "../src/main/model-catalog.ts"
 import { StatusLine } from "../src/renderer/components/StatusLine.tsx"
 import { describeFailure } from "../src/renderer/state/failure.ts"
 import { withManualModel } from "../src/renderer/components/ModelsPage.tsx"
-import { MODEL_LOADING_TEXT, MODEL_PENDING_CODE, MODEL_PENDING_TEXT, modelsLoading } from "../src/renderer/state/models-loading.ts"
+import { MODEL_LOADING_TEXT, MODEL_PENDING_CODE, MODEL_PENDING_FIX, MODEL_PENDING_TEXT, modelsLoading } from "../src/renderer/state/models-loading.ts"
 import { readsForHint } from "../src/renderer/state/account-refresh.ts"
 import { turnOutcomeText } from "../src/shared/groups.ts"
 import type { AppStatus } from "../src/shared/model.ts"
@@ -63,12 +63,15 @@ describe("what the page says", () => {
     expect(readsForHint({ botId: "voxloom", kind: "models" }, "voxloom")).toMatchObject({ models: true })
     expect(readsForHint({ botId: "srv", kind: "models" }, "voxloom")).toMatchObject({ models: false })
   })
-  test("a run refused with executor_model_pending says to send again, not a generic failure; the group turn says it too", () => {
-    expect(MODEL_PENDING_TEXT).toBe("The engine is still loading the new model. Send again in a moment.")
-    expect(describeFailure({ code: "failed", reasonCode: MODEL_PENDING_CODE }, null)).toEqual({ title: "The engine is still loading the new model. Send again in a moment." })
+  test("a run refused with executor_model_pending says why and what to do, not a generic failure; the group turn says it too", () => {
+    // The reason is the point: the executor switches models only after its running work has finished, and nothing was sent.
+    expect(MODEL_PENDING_TEXT).toContain("has not read the new model yet")
+    expect(MODEL_PENDING_TEXT).toContain("Nothing was sent")
+    expect(MODEL_PENDING_FIX).toContain("Send the same message again")
+    expect(describeFailure({ code: "failed", reasonCode: MODEL_PENDING_CODE }, null)).toEqual({ title: MODEL_PENDING_TEXT, fix: MODEL_PENDING_FIX })
     expect(describeFailure({ code: "failed", reasonCode: MODEL_PENDING_CODE }, null, "bundled").title).toBe(MODEL_PENDING_TEXT)
     expect(describeFailure({ code: "failed", reasonCode: "something_else" }, null).title).toContain("did not finish")
-    expect(turnOutcomeText("Builder", "failed", "executor_model_pending")).toBe("Builder could not start: the engine is still loading the new model. Ask again in a moment.")
+    expect(turnOutcomeText("Builder", "failed", "executor_model_pending")).toBe("Builder could not start: VoxLoom's executor has not read the new model yet; it switches once its running work has finished. Nothing was sent. Ask again in a moment.")
     expect(turnOutcomeText("Builder", "failed", "executor_run_failed")).toContain("executor stopped the run")
   })
   test("a refused run names the provider's safety review and says what to do", () => {

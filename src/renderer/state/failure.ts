@@ -1,7 +1,7 @@
 // Plain-words explanations of why a run did not finish, each with what the user can do.
 import type { Failure } from "./chat.ts"
 import type { EngineKind } from "../../shared/engine-words.ts"
-import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./models-loading.ts"
+import { MODEL_PENDING_CODE, MODEL_PENDING_FIX, MODEL_PENDING_TEXT } from "./models-loading.ts"
 
 /** The model fix command, in the wording `voxloom up` itself prints. */
 export function modelFixCommand(dataDir: string | null): string {
@@ -21,7 +21,7 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
       return { title: "VoxLoom's executor is not connected.", fix: "Wait a moment and send again; if it persists, restart this app." }
     // The executor has not read the new model configuration yet and its running work has not finished: nothing started, nothing is lost.
     case MODEL_PENDING_CODE:
-      return { title: MODEL_PENDING_TEXT }
+      return { title: MODEL_PENDING_TEXT, fix: MODEL_PENDING_FIX }
     case "model_refusal":
       return {
         title: "The model refused this request (the provider's safety review blocked it).",

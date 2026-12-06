@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react"
+import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import type { ScheduleDetailView, ScheduleTiming, ScheduleView } from "../../shared/model.ts"
 
 export interface ScheduleTarget { botId: string; agentId: string; onChanged(): void }
@@ -7,6 +7,17 @@ type ScheduleRequest = Parameters<typeof window.flybots.schedule>[0]
 type RoutineFields = { message: string; schedule: ScheduleTiming }
 
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+/** Whether this machine can read the zone at all. A machine without the zone's data cannot render or convert its wall-clock times. */
+function zoneUsable(timezone: string): boolean {
+  try { new Intl.DateTimeFormat("en", { timeZone: timezone }); return true } catch { return false }
+}
+
+/** The zones to offer: the one in use, this machine's own, then every zone it knows. A zone it does not know stays listed so it can be seen and replaced. */
+function zoneOptions(current: string): string[] {
+  const supported = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : []
+  return [...new Set([current, Intl.DateTimeFormat().resolvedOptions().timeZone, ...supported])].filter((zone) => zone !== "")
+}
 
 function localDateTime(value: string, timeZone?: string) {
   const date = new Date(value)
@@ -29,7 +40,9 @@ function timingLabel(schedule: ScheduleTiming) {
   }
 }
 
+/** The instant as the wall clock of `timeZone`, for a `datetime-local` field. Empty when this machine cannot read the zone. */
 function dateInput(value: string, timeZone: string) {
+  if (!zoneUsable(timeZone)) return ""
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   }).formatToParts(new Date(value))
@@ -37,17 +50,20 @@ function dateInput(value: string, timeZone: string) {
   return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}:${part("second")}`
 }
 
-// Electron's Chromium provides Temporal. Reject ambiguous or skipped wall-clock times at DST changes.
+// Electron's Chromium provides Temporal. Reject ambiguous or skipped wall-clock times at DST changes, and say which problem it is:
+// a zone this machine cannot read is a different thing from a time the clocks make ambiguous.
 function instantFor(value: string, timezone: string, original?: string) {
+  if (!zoneUsable(timezone)) throw new Error(`This machine has no time zone called ${timezone}. Choose another time zone.`)
   if (original !== undefined && new Date(`${value}Z`).getTime() === new Date(`${dateInput(original, timezone)}Z`).getTime()) return original
   const { Temporal } = globalThis as typeof globalThis & {
-    Temporal: { ZonedDateTime: { from(value: string, options: { disambiguation: "reject" }): { toInstant(): { toString(): string } } } }
+    Temporal?: { ZonedDateTime: { from(value: string, options: { disambiguation: "reject" }): { toInstant(): { toString(): string } } } }
   }
+  if (Temporal?.ZonedDateTime === undefined) throw new Error("This version of Flybots cannot convert local times. Update Flybots, then try again.")
   try {
     return Temporal.ZonedDateTime.from(`${value}[${timezone}]`, { disambiguation: "reject" }).toInstant().toString()
   } catch (cause) {
     if (!(cause instanceof RangeError)) throw cause
-    throw new Error(`Choose a date and time that occurs exactly once in ${timezone}.`)
+    throw new Error(`The clocks change in ${timezone} at that time, so it happens twice or not at all. Choose a date and time that occurs exactly once.`)
   }
 }
 
@@ -55,10 +71,13 @@ function ScheduleForm({ detail, busy, stale = false, onSave, onCancel }: {
   detail?: ScheduleDetailView; busy: boolean; stale?: boolean; onSave(fields: RoutineFields): void; onCancel(): void
 }) {
   const initial = detail?.schedule
-  const timezone = initial?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+  const [timezone, setTimezone] = useState(initial?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
+  const zones = useMemo(() => zoneOptions(timezone), [timezone])
+  const usable = zoneUsable(timezone)
   const [kind, setKind] = useState<ScheduleTiming["kind"]>(initial?.kind ?? "daily")
   const [validation, setValidation] = useState<string | null>(null)
   const messageId = useId()
+  const timezoneId = useId()
   const validationRef = useRef<HTMLSpanElement>(null)
   useLayoutEffect(() => { if (validation !== null) validationRef.current?.focus() }, [validation])
 
@@ -72,6 +91,8 @@ function ScheduleForm({ detail, busy, stale = false, onSave, onCancel }: {
     let schedule: ScheduleTiming
     try {
       if (message === "") throw new Error("Enter a message for this routine.")
+      // Daily and weekly never convert a wall-clock time here, so the zone is checked before anything is built.
+      if (!usable) throw new Error(`This machine has no time zone called ${timezone}. Choose another time zone.`)
       switch (kind) {
         case "once": {
           if (date === "") throw new Error("Choose a run date and time.")
@@ -123,7 +144,15 @@ function ScheduleForm({ detail, busy, stale = false, onSave, onCancel }: {
       <option value="once">Once</option><option value="interval">At an interval</option>
       <option value="daily">Daily</option><option value="weekly">Weekly</option>
     </select></label>
-    <div className="routine-tz muted">Time zone: {timezone}</div>
+    <label className="field" htmlFor={timezoneId}>Time zone
+      <select id={timezoneId} name="timezone" value={timezone} disabled={busy} onChange={(event) => {
+        setTimezone(event.currentTarget.value)
+        setValidation(null)
+      }}>
+        {zones.map((zone) => <option key={zone} value={zone}>{zone}</option>)}
+      </select>
+    </label>
+    {!usable && <p className="note warn" role="alert">This machine has no time zone called {timezone}, so its times cannot be shown or converted. Choose another time zone.</p>}
     {kind === "interval" && <label className="field">Repeat every (minutes)
       <input name="minutes" type="number" min={15} step="any" required defaultValue={initial?.kind === "interval" ? initial.everySeconds / 60 : 15} disabled={busy} />
     </label>}

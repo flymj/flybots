@@ -156,6 +156,53 @@ browserTest("a one-time routine converts the local wall-clock time to UTC", asyn
   })
 }, 15000)
 
+browserTest("the routine's time zone can be chosen, and the choice is what is saved", async () => {
+  await withRoutines(async (page) => {
+    await page.getByRole("button", { name: "Create routine" }).click()
+    await page.getByLabel("Message", { exact: true }).fill("Check the queue")
+    await page.getByLabel("Frequency").selectOption("daily")
+    await page.getByLabel("Time zone").selectOption("Asia/Shanghai")
+    await page.getByLabel("Run time").fill("09:00")
+    await page.evaluate("window.respond = () => ({ ok: true, value: null })")
+    await page.getByRole("button", { name: "Save routine" }).click()
+    expect((await page.evaluate("window.calls") as unknown[])[0]).toMatchObject({ operation: "create",
+      schedule: { kind: "daily", time: "09:00", timezone: "Asia/Shanghai" } })
+  })
+}, 15000)
+
+browserTest("a wall-clock time the clocks make ambiguous says so, instead of blaming the time zone", async () => {
+  await withRoutines(async (page) => {
+    await page.getByRole("button", { name: "Create routine" }).click()
+    await page.getByLabel("Message", { exact: true }).fill("Review the report")
+    await page.getByLabel("Frequency").selectOption("once")
+    // The clocks go back in America/Los_Angeles on 2026-11-01, so 01:30 happens twice.
+    await page.getByLabel("Run at").fill("2026-11-01T01:30")
+    await page.getByRole("button", { name: "Save routine" }).click()
+    await page.getByRole("alert").filter({ hasText: "The clocks change in America/Los_Angeles" }).waitFor()
+    expect(await page.evaluate("window.calls")).toEqual([])
+  })
+}, 15000)
+
+browserTest("a routine whose time zone this machine cannot read says that, and cannot be saved until another is chosen", async () => {
+  await withRoutines(async (page) => {
+    await page.evaluate(`window.respond = (request) => request.operation === "get"
+      ? { ok: true, value: { scheduleId: "s1", agentId: "a1", revision: 4, summary: "Morning report", enabled: true, nextRunAt: null,
+          lastDeliveryOutcome: "", message: "Summarize my inbox", schedule: { kind: "daily", time: "10:30", timezone: "Not/AZone" } } }
+      : { ok: true, value: null }`)
+    await page.getByRole("button", { name: "Morning report", exact: true }).click({ timeout: 2000 })
+    await page.getByRole("button", { name: "Edit routine" }).click()
+    await page.getByRole("alert").filter({ hasText: "cannot be shown or converted" }).waitFor()
+    await page.getByRole("button", { name: "Save routine" }).click()
+    expect(await page.evaluate("window.calls.filter(c => c.operation === 'update').length")).toBe(0)
+    // Choosing a zone this machine does know makes it saveable again.
+    await page.getByLabel("Time zone").selectOption("Asia/Shanghai")
+    await page.getByRole("button", { name: "Save routine" }).click()
+    expect(await page.evaluate("window.calls.filter(c => c.operation === 'update')")).toMatchObject([
+      { operation: "update", scheduleId: "s1", schedule: { kind: "daily", time: "10:30", timezone: "Asia/Shanghai" } },
+    ])
+  })
+}, 15000)
+
 browserTest("sidebar shows routine titles with paused/active subtitles, Library tab, and close action", async () => {
   const result = await Bun.build({
     entrypoints: [import.meta.path],
