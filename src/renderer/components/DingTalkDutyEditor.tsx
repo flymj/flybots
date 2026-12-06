@@ -89,7 +89,7 @@ export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, o
       <label className="field"><span>群消息发送</span><select value={reply} onChange={e => setReply(e.target.value as DutyGroup["replyMode"])}>
         <option value="approval">发送前审批</option><option value="automatic">自动发送</option>
       </select></label>
-      {reply === "approval" && <p className="routine-detail-meta">前往 VoxLoom 控制台 → 数字分身 → 待审批回复，确认后才会发到群里。</p>}
+      {reply === "approval" && <p className="routine-detail-meta">每次回复先生成草稿，直接在 Flybots 待审批卡片或“变更”页批准、修改或拒绝后才会发到群里（且 dws 直接发消息会被物理门禁拦截）。</p>}
       {role !== "monitor" && <label className="duty-option"><input type="checkbox" checked={monitor} onChange={e => setMonitor(e.target.checked)} />监测符合职责的普通群消息</label>}
       {monitoring && <label className="field"><span>监测命中后</span><select value={monitorAction} onChange={e => setMonitorAction(e.target.value as DutyGroup["monitorAction"])}>
         <option value="owner">私下提醒我</option><option value="group">在群里回应</option><option value="prompt">按群内职责判断</option>

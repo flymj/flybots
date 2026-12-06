@@ -6,7 +6,7 @@ import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
 import type { GroupPeople } from "./group-people.ts"
 import { isIPv4, isIPv6 } from "node:net"
-import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsTwinDrafts, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
@@ -919,6 +919,41 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }),
     [CHANNELS.dingTalkDuties]: handler(CHANNELS.dingTalkDuties, input => manageDingTalkDuty(registry, input,
       () => (input.botId === LOCAL_VOXLOOM_ID ? deps.keys : deps.servers?.engine(input.botId)?.keys)?.current()?.account.accountId ?? null)),
+    [CHANNELS.twinDraftsList]: handler(CHANNELS.twinDraftsList, async ({ botId, status }) => {
+      if (isA2a(botId)) return { status: "unsupported", reason: "数字分身待审批回复仅在 VoxLoom 引擎上可用。" }
+      try {
+        return await registry.call(botId, async (backend) => {
+          const meta = await backend.meta()
+          if (!supportsTwinDrafts(meta) || backend.listTwinDrafts === undefined) {
+            return { status: "unsupported", reason: "当前 VoxLoom 版本尚不支持在 Flybots 内直接审批数字分身回复，请升级引擎。" }
+          }
+          const rows = await backend.listTwinDrafts(status === undefined ? undefined : { status })
+          return { status: "ok", drafts: rows.map(row => ({
+            id: row.id, kind: row.kind, taskId: row.taskId, twinId: row.twinId, twinName: row.twinName,
+            agentId: row.agentId, agentName: row.agentName, groupId: row.groupId, groupName: row.groupName,
+            text: row.text, digest: row.digest, revision: row.revision, status: row.status,
+            createdAt: row.createdAt, updatedAt: row.updatedAt, expiresAt: row.expiresAt,
+          })) }
+        })
+      } catch (error) {
+        if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.code === "unavailable" || error.status === 403)) {
+          return { status: "unsupported", reason: error.message }
+        }
+        throw error
+      }
+    }),
+    [CHANNELS.twinDraftsDecide]: handler(CHANNELS.twinDraftsDecide, ({ botId, draftId, revision, digest, decision, text }) => registry.call(botId, async (backend) => {
+      if (isA2a(botId) || backend.decideTwinDraft === undefined || !supportsTwinDrafts(await backend.meta())) {
+        throw new AgentApiError("unsupported", "当前 VoxLoom 版本不支持在 Flybots 内审批数字分身回复。", 0)
+      }
+      const row = await backend.decideTwinDraft(draftId, { revision, digest, decision, ...(text === undefined ? {} : { text }) })
+      return {
+        id: row.id, kind: row.kind, taskId: row.taskId, twinId: row.twinId, twinName: row.twinName,
+        agentId: row.agentId, agentName: row.agentName, groupId: row.groupId, groupName: row.groupName,
+        text: row.text, digest: row.digest, revision: row.revision, status: row.status,
+        createdAt: row.createdAt, updatedAt: row.updatedAt, expiresAt: row.expiresAt,
+      }
+    })),
     [CHANNELS.schedule]: handler(CHANNELS.schedule, ({ botId, ...command }) => registry.call(botId, async (backend) => {
       if (isA2a(botId) || backend.schedule === undefined || (await backend.meta()).capabilities.scheduleManagement !== true) {
         throw new AgentApiError("unsupported", "Schedule management requires a newer VoxLoom engine.", 0)

@@ -1,20 +1,43 @@
+import type { TwinDraftViewModel } from "../../shared/model.ts"
+import type { TwinDraftFeedback } from "../hooks/use-twin-drafts.ts"
 import type { ChatState, Turn } from "../state/chat.ts"
 import { pendingAsks, type ChangesState } from "../state/changes.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, type ChangeCardActions } from "./ChangeCard.tsx"
 import type { TurnActions } from "./Chat.tsx"
+import { TwinDraftCard } from "./TwinDraftCard.tsx"
+
+export interface DockTwinDrafts {
+  drafts: TwinDraftViewModel[]
+  busyIds: ReadonlySet<string>
+  feedbackById: Readonly<Record<string, TwinDraftFeedback>>
+  onDecide(draft: TwinDraftViewModel, decision: "approve" | "reject", editedText?: string): Promise<void>
+}
 
 /**
  * What waits for the reader in this conversation, docked above the composer: one line and the buttons each, the particulars
  * behind "Details". The conversation itself keeps only a quiet line where the request was made and the trace of how it was
  * settled, so a long history is not a wall of cards. Nothing here is drawn from an Agent's message text (design D9).
  */
-export function ApprovalDock({ chat, now, busyKeys, turnActions, changes, decidesApprovals = true, agentName }: { agentName?: string | undefined; chat: ChatState; now: number; busyKeys: ReadonlySet<string>; turnActions: TurnActions; changes?: { state: ChangesState; actions: ChangeCardActions } | undefined; /** False for a bot whose approvals are given on its own side (A2A): Flybots cannot decide them, so the dock does not offer to. */ decidesApprovals?: boolean }) {
+export function ApprovalDock({ chat, now, busyKeys, turnActions, changes, twinDrafts, decidesApprovals = true, agentName }: { agentName?: string | undefined; chat: ChatState; now: number; busyKeys: ReadonlySet<string>; turnActions: TurnActions; changes?: { state: ChangesState; actions: ChangeCardActions } | undefined; twinDrafts?: DockTwinDrafts | undefined; /** False for a bot whose approvals are given on its own side (A2A): Flybots cannot decide them, so the dock does not offer to. */ decidesApprovals?: boolean }) {
   const asks = pendingAsks(chat, changes?.state ?? null, now).filter((ask) => decidesApprovals || ask.kind !== "approval")
-  if (asks.length === 0) return null
+  const drafts = twinDrafts?.drafts ?? []
+  const total = asks.length + drafts.length
+  if (total === 0) return null
   return (
-    <section className="approval-dock" aria-label={`Waiting for you (${asks.length})`}>
-      {asks.length > 1 && <p className="approval-dock-count muted">{asks.length} things are waiting for you</p>}
+    <section className="approval-dock" aria-label={`Waiting for you (${total})`}>
+      {total > 1 && <p className="approval-dock-count muted">{total} things are waiting for you</p>}
+      {drafts.map((draft) => (
+        <TwinDraftCard
+          key={`twin-draft:${draft.id}`}
+          compact
+          draft={draft}
+          now={now}
+          busy={twinDrafts!.busyIds.has(draft.id)}
+          feedback={twinDrafts!.feedbackById[draft.id]}
+          onDecide={twinDrafts!.onDecide}
+        />
+      ))}
       {asks.map((ask) => ask.kind === "approval"
         ? <ApprovalCard key={`approval:${ask.turn.key}`} compact run={ask.turn.run} busy={busyKeys.has(ask.turn.key)} refreshKey={ask.turn.approvalSignal}
             onNeedView={() => turnActions.loadApprovals(ask.turn as Turn)} onDecide={(id, decision, where) => turnActions.decide(ask.turn as Turn, id, decision, where)} agentName={agentName} />

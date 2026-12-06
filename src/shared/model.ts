@@ -125,6 +125,8 @@ export interface BotCapabilities {
   schedules?: boolean
   /** Owned Agent management of external DingTalk group duties. */
   dingTalkDuties?: boolean
+  /** Owner-scoped Digital Twin pending reply draft approvals (`GET /twin-drafts`). */
+  twinDrafts?: boolean
   /** The server supports generic background async monitors (`supportsWatches`). */
   watches?: boolean
   /** The server can preview/import first-class `kind: "a2a"` Agents (`supportsA2aImport`). */
@@ -990,3 +992,28 @@ export interface WatchTriggeredNotice {
   agentId: string
   conversationId: string | null
 }
+
+export type TwinDraftStatusView = "pending" | "awaiting_approval" | "sending" | "accepted" | "sent" | "rejected" | "cancelled" | "expired" | "failed" | "unknown"
+
+export interface TwinDraftViewModel {
+  id: string
+  kind: "task" | "resource_notice"
+  taskId: string | null
+  twinId: string | null
+  twinName: string
+  agentId: string
+  agentName: string
+  groupId: string
+  groupName: string
+  text: string
+  digest: string
+  revision: number
+  status: TwinDraftStatusView
+  createdAt: number
+  updatedAt: number
+  expiresAt: number
+}
+
+export type TwinDraftsListOutcome =
+  | { status: "ok"; drafts: TwinDraftViewModel[] }
+  | { status: "unsupported"; reason: string }

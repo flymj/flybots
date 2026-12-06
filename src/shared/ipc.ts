@@ -36,7 +36,7 @@ import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -227,6 +227,8 @@ export const CHANNELS = {
   schedulesList: "flybots:schedules.list",
   schedule: "flybots:schedules.manage",
   dingTalkDuties: "flybots:dingtalk.duties",
+  twinDraftsList: "flybots:twinDrafts.list",
+  twinDraftsDecide: "flybots:twinDrafts.decide",
   watchesList: "flybots:watches.list",
   watchesCheck: "flybots:watches.check",
   watchesCancel: "flybots:watches.cancel",
@@ -414,7 +416,7 @@ export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
@@ -628,6 +630,8 @@ export interface Payloads {
   [CHANNELS.imagegenSetDefault]: { botId: string; providerId?: string; model?: string }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
   [CHANNELS.dingTalkDuties]: DutyRequest
+  [CHANNELS.twinDraftsList]: { botId: string; status?: TwinDraftStatusView }
+  [CHANNELS.twinDraftsDecide]: { botId: string; draftId: string; revision: number; digest: string; decision: "approve" | "reject"; text?: string }
   [CHANNELS.schedule]: import("./model.ts").ScheduleRequest
   [CHANNELS.watchesList]: { botId: string; agentId?: string; status?: "active" | "all" }
   [CHANNELS.watchesCheck]: { botId: string; watchId: string }
@@ -879,6 +883,8 @@ export interface Responses {
   [CHANNELS.imagegenSetDefault]: ImagegenProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
   [CHANNELS.dingTalkDuties]: DutyResult
+  [CHANNELS.twinDraftsList]: TwinDraftsListOutcome
+  [CHANNELS.twinDraftsDecide]: TwinDraftViewModel
   [CHANNELS.schedule]: import("./model.ts").ScheduleDetailView | null
   [CHANNELS.watchesList]: WatchesListOutcome
   [CHANNELS.watchesCheck]: WatchViewModel
@@ -1039,7 +1045,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.imagegenList]: MAIN, [CHANNELS.imagegenAdd]: MAIN, [CHANNELS.imagegenUpdate]: MAIN, [CHANNELS.imagegenRotateKey]: MAIN, [CHANNELS.imagegenRemove]: MAIN, [CHANNELS.imagegenSetDefault]: MAIN, [CHANNELS.schedulesList]: MAIN,
-  [CHANNELS.schedule]: MAIN, [CHANNELS.dingTalkDuties]: MAIN,
+  [CHANNELS.schedule]: MAIN, [CHANNELS.dingTalkDuties]: MAIN, [CHANNELS.twinDraftsList]: MAIN, [CHANNELS.twinDraftsDecide]: MAIN,
   [CHANNELS.watchesList]: MAIN, [CHANNELS.watchesCheck]: MAIN, [CHANNELS.watchesCancel]: MAIN,
   [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
@@ -2171,6 +2177,30 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     try { return { botId, ownerAccountId, agentId, action: readDutyAction(r.action) } }
     catch (error) { throw new IpcValidationError(error instanceof Error ? error.message : "Invalid group duty action.") }
   },
+  [CHANNELS.twinDraftsList]: (raw) => {
+    const r = record(raw, "twinDrafts.list", ["botId", "status"])
+    const VALID = new Set(["pending", "awaiting_approval", "sending", "accepted", "sent", "rejected", "cancelled", "expired", "failed", "unknown"])
+    let status: TwinDraftStatusView | undefined
+    if (r.status !== undefined) {
+      if (typeof r.status !== "string" || !VALID.has(r.status)) throw new IpcValidationError("Invalid twin draft status.")
+      status = r.status as TwinDraftStatusView
+    }
+    return { botId: opaque(r.botId, "botId"), ...(status === undefined ? {} : { status }) }
+  },
+  [CHANNELS.twinDraftsDecide]: (raw) => {
+    const r = record(raw, "twinDrafts.decide", ["botId", "draftId", "revision", "digest", "decision", "text"])
+    const botId = opaque(r.botId, "botId")
+    const draftId = opaque(r.draftId, "draftId")
+    const rev = revision(r.revision)
+    if (typeof r.digest !== "string" || !/^[a-f0-9]{64}$/u.test(r.digest)) throw new IpcValidationError("Invalid draft digest.")
+    if (r.decision !== "approve" && r.decision !== "reject") throw new IpcValidationError("decision must be approve or reject.")
+    let editedText: string | undefined
+    if (r.text !== undefined) {
+      if (typeof r.text !== "string" || r.text.trim() === "" || r.text.length > 40_000) throw new IpcValidationError("Edited draft text must be 1..40000 non-blank characters.")
+      editedText = r.text
+    }
+    return { botId, draftId, revision: rev, digest: r.digest, decision: r.decision, ...(editedText === undefined ? {} : { text: editedText }) }
+  },
   [CHANNELS.schedule]: (raw) => {
     const r = record(raw, "schedules.manage", ["botId", "agentId", "operation", "scheduleId", "revision", "enabled", "idempotencyKey", "message", "schedule"])
     const target = { botId: opaque(r.botId, "botId"), agentId: opaque(r.agentId, "agentId") }
@@ -2736,6 +2766,8 @@ export interface FlybotsApi {
   setDefaultImagegen(botId: string, providerId?: string, model?: string): Promise<Result<ImagegenProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
   dingTalkDuties(request: DutyRequest): Promise<Result<DutyResult>>
+  listTwinDrafts(botId: string, options?: { status?: TwinDraftStatusView }): Promise<Result<TwinDraftsListOutcome>>
+  decideTwinDraft(input: { botId: string; draftId: string; revision: number; digest: string; decision: "approve" | "reject"; text?: string }): Promise<Result<TwinDraftViewModel>>
   schedule(request: import("./model.ts").ScheduleRequest): Promise<Result<import("./model.ts").ScheduleDetailView | null>>
   listWatches(botId: string, options?: { agentId?: string; status?: "active" | "all" }): Promise<Result<WatchesListOutcome>>
   checkWatch(botId: string, watchId: string): Promise<Result<WatchViewModel>>

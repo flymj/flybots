@@ -191,6 +191,15 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .ask-details > summary { cursor: pointer; color: var(--muted); width: fit-content; }
 .ask-details[open] { max-height: 28vh; overflow-y: auto; }
 .ask .note { margin: 4px 0 0; }
+.twin-draft-card .twin-draft-meta { font-size: 12px; white-space: nowrap; }
+.twin-draft-sub { margin: 2px 0 6px; font-size: 12.5px; }
+.twin-draft-body { margin: 6px 0 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; max-height: 22vh; overflow-y: auto; }
+.twin-draft-editor { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.twin-draft-editor textarea { width: 100%; resize: vertical; font: inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--accent); background: var(--bg); color: var(--text); }
+.twin-drafts-section { margin: 12px 0 16px; display: flex; flex-direction: column; gap: 10px; }
+.twin-drafts-section h3 { margin: 0; font-size: 14px; }
+.twin-drafts-history { margin-top: 16px; }
+.twin-drafts-history > summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 .dream-card { border-color: var(--line); }
 .dream-group + .dream-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
 .dream-headline { white-space: normal; flex: 1 1 260px; }

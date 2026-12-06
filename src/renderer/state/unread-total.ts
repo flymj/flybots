@@ -9,10 +9,12 @@ export interface UnreadFacts {
   selectedGroupId: string | null
   /** Held drafts by group id. */
   held: Readonly<Record<string, number>>
+  /** Pending Digital Twin reply drafts waiting for owner confirmation. */
+  pendingTwinDrafts?: number
 }
 
-export function unreadTotal({ unreadByBot, groups, selectedGroupId, held }: UnreadFacts): number {
-  let total = 0
+export function unreadTotal({ unreadByBot, groups, selectedGroupId, held, pendingTwinDrafts = 0 }: UnreadFacts): number {
+  let total = Math.max(0, pendingTwinDrafts)
   for (const refs of Object.values(unreadByBot)) total += new Set(refs).size
   for (const row of groups) {
     total += unreadShown(row, selectedGroupId)

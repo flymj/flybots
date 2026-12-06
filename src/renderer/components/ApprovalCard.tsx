@@ -26,6 +26,10 @@ interface Props {
 const LEVEL: Record<"write" | "high", string> = { write: "Changes data", high: "High impact" }
 const WHY: Record<"destructive" | "external_send", string> = { destructive: "it can destroy data", external_send: "it sends something outside" }
 
+function isDwsGateApproval(server: string): boolean {
+  return server === "dws"
+}
+
 /** What is being approved, from the server's typed fields: text only. */
 function Detail({ detail }: { detail: ApprovalDetail }) {
   if (detail.kind === "mcp_tool") {
@@ -36,6 +40,15 @@ function Detail({ detail }: { detail: ApprovalDetail }) {
         <div className="approval-detail share-approval">
           <p className="card-text">{share.headline}</p>
           <p className="muted">{share.group === null ? "Everyone in the group can then see it." : `Everyone in “${share.group}” can then see it.`} It is a copy: the Agent keeps its own file. {LEVEL[detail.level]}.</p>
+        </div>
+      )
+    }
+    if (isDwsGateApproval(detail.server)) {
+      return (
+        <div className="approval-detail dws-gate-approval">
+          <p className="card-text">「{detail.agentName === "" ? "Agent" : detail.agentName}」请求通过本机 <code>dws</code> 执行外部发送或高风险操作（<code>{detail.tool}</code>）。</p>
+          {detail.args !== "" && <p className="twin-draft-body">{detail.args}</p>}
+          <p className="muted">DWS 物理发送门禁 · 每次均需你亲自批准后才会真正发出（不会自动放行）。</p>
         </div>
       )
     }
@@ -65,6 +78,10 @@ function headline(item: ApprovalView): string {
   if (item.target !== undefined) return item.target
   const detail = item.detail
   if (detail?.kind === "mcp_tool" && isShareApproval(detail.server, detail.tool)) { const share = shareApprovalText(detail.agentName, detail.args); if (share !== null) return share.headline }
+  if (detail?.kind === "mcp_tool" && isDwsGateApproval(detail.server)) {
+    const who = detail.agentName === "" ? "Agent" : detail.agentName
+    return detail.args !== "" ? `${who} · dws ${detail.tool}（${detail.args}）` : `${who} 请求执行 dws ${detail.tool}`
+  }
   if (detail?.kind === "mcp_tool") return `${detail.agentName === "" ? "The Agent" : detail.agentName} wants to run ${detail.tool} on ${detail.server}`
   if (detail !== undefined && detail.items.length > 0) return detail.items.map((row) => row.label).join(", ")
   return item.effect ?? "An approval"
@@ -92,19 +109,23 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide, refreshKey, comp
           const choice = placementChoice(item.placement)
           const standing = choice === null && !noStanding ? approvalStandingOffer(item) : null
           const more = item.effect !== undefined || item.detail !== undefined || standing !== null
+          const isDws = item.detail?.kind === "mcp_tool" && isDwsGateApproval(item.detail.server)
           return (
             <div className="approval-item" key={item.approvalId}>
               <div className="ask-line">
-                <span className="ask-title">Needs your approval</span>
+                <span className="ask-title">{isDws ? "DWS 发送门禁" : "Needs your approval"}</span>
                 <span className="ask-summary" title={headline(item)}>{headline(item)}</span>
                 <span className="ask-actions">
                   {choice === null
-                    ? <button className="primary" disabled={busy} onClick={() => { void decide(item.approvalId, "approve") }}>Approve</button>
+                    ? <button className="primary" disabled={busy} onClick={() => { void decide(item.approvalId, "approve") }}>{isDws ? "批准发送" : "Approve"}</button>
                     : <PlacementButtons choice={choice} busy={busy} decide={(where) => { void decide(item.approvalId, "approve", where) }} />}
-                  <button disabled={busy} onClick={() => { void decide(item.approvalId, "reject") }}>Reject</button>
+                  <button disabled={busy} onClick={() => { void decide(item.approvalId, "reject") }}>{isDws ? "拒绝" : "Reject"}</button>
                   {standing !== null && <button className="quiet" disabled={busy} title={`批准并以后同类自动批准 · Always allow ${standing.toolClass} (${standing.label}) for ${standing.agentName ?? standing.agentId} only. Revoke any time in Settings → Standing approvals.`} onClick={() => { void decide(item.approvalId, "approve_always") }}>Always allow</button>}
                 </span>
               </div>
+              {isDws && item.detail?.kind === "mcp_tool" && item.detail.args !== "" && (
+                <div className="twin-draft-body">{item.detail.args}</div>
+              )}
               {choice !== null && <PlacementLine placement={item.placement} agentName={agentName} />}
               {more && (
                 <details className="ask-details">

@@ -53,6 +53,7 @@ import { MODEL_PENDING_CODE, MODEL_PENDING_TEXT } from "./state/models-loading.t
 import { useQcaGroupTargets } from "./hooks/use-qca-group-targets.ts"
 import { useNewAgent } from "./hooks/use-new-agent.ts"
 import { useNow } from "./hooks/use-now.ts"
+import { isTwinDraftPending, useTwinDrafts } from "./hooks/use-twin-drafts.ts"
 import { useStaging } from "./hooks/use-staging.ts"
 import { useDropZone } from "./hooks/use-drop-zone.ts"
 import { NO_RUN_IMAGES, type StagedView } from "../shared/attachments.ts"
@@ -124,11 +125,14 @@ export function App() {
   // The local VoxLoom needs its sidecar; an A2A bot is reachable on its own.
   const ready = bot === null ? sidecarReady : bot.kind === "voxloom" ? sidecarReady : true
   const hasList = listsConversations(bot)
+  const now = useNow()
+  const twinDrafts = useTwinDrafts({ botId, enabled: ready && bot?.kind === "voxloom" && bot.capabilities?.twinDrafts === true })
+  const pendingTwinDrafts = twinDrafts.drafts.filter((draft) => isTwinDraftPending(draft, now))
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
   const heldDrafts = useHeldDrafts(state.groups.list.rows.map((row) => `${row.groupId}:${row.headSeq}`).join(","), state.bots.some((bot) => bot.capabilities?.groupInvitations === true))
   const readingGroup = !state.settingsOpen && showsGroup(state)
   const groups = useGroups({ state, status: state.status, dispatch, watching: readingGroup })
-  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: state.settingsOpen ? null : state.groups.selected, held: heldDrafts }))
+  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: state.settingsOpen ? null : state.groups.selected, held: heldDrafts, pendingTwinDrafts: pendingTwinDrafts.length }))
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [joining, setJoining] = useState(false)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
@@ -443,7 +447,6 @@ export function App() {
         },
       }
     : changes.actions
-  const now = useNow()
 
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0)
   const [extensionsRefreshKey, setExtensionsRefreshKey] = useState(0)
@@ -514,6 +517,7 @@ export function App() {
       if (currentConv !== null) void loadHistory(currentConv)
     }
     if (hint.kind === "wake") onWakeHint(hint)
+    twinDrafts.onHint(hint)
     groups.onHint(hint)
     dream.onHint(hint)
   }
@@ -743,6 +747,21 @@ export function App() {
     dispatch({ type: "show_view", view })
   }
   const settingsBot = bot?.kind === "voxloom" ? bot : (state.bots.find((candidate) => candidate.id === "voxloom") ?? state.bots.find((candidate) => candidate.kind === "voxloom") ?? null)
+  const unreadByBotWithDrafts = (() => {
+    if (botId === null || pendingTwinDrafts.length === 0) return state.unreadByBot
+    const pendingAgentIds = new Set(pendingTwinDrafts.map((d) => d.agentId))
+    const current = new Set(state.unreadByBot[botId] ?? [])
+    for (const candidate of state.agents) {
+      if (candidate.owned && pendingAgentIds.has(candidate.agentId) && !viewingAgentThread(state, botId, candidate)) {
+        current.add(candidate.ref)
+      }
+    }
+    return { ...state.unreadByBot, [botId]: [...current] }
+  })()
+  const agentTwinDrafts = agent !== null && agent.owned
+    ? pendingTwinDrafts.filter((draft) => draft.agentId === agent.agentId)
+    : []
+  const totalChangesBadge = pendingCount(state.changes, now) + pendingTwinDrafts.length
   return (
     <div className="app">
       <aside className="sidebar">
@@ -752,7 +771,7 @@ export function App() {
           </button>
           <ExitFullscreen api={window.flybots} />
         </div>
-        <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={state.unreadByBot}
+        <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
           onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={host => {
@@ -776,10 +795,10 @@ export function App() {
           onNew={() => openNewGroup(defaultGroupHost(state.bots))} />
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
-          <summary aria-label="Navigation">⋯{pendingCount(state.changes, now) > 0 && <span className="badge">{pendingCount(state.changes, now)}</span>}</summary>
+          <summary aria-label="Navigation">⋯{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}</summary>
           <nav className="views" aria-label="Views">
           {(["chat", "changes", "models", "extensions", "network", "settings"] as const).filter((view) => (view !== "changes" && view !== "models" && view !== "extensions") || bot?.kind === "voxloom").map((view) => {
-            const waiting = view === "changes" ? pendingCount(state.changes, now) : 0
+            const waiting = view === "changes" ? totalChangesBadge : 0
             const label = view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "models" ? "Models" : view === "extensions" ? "Skills & MCP" : view === "network" ? "Network" : "Settings"
             return (
               <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} aria-haspopup={view === "settings" ? "dialog" : undefined} onClick={() => show(view)}>
@@ -795,7 +814,7 @@ export function App() {
         {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{canDropAttachments ? "Drop to attach to your message" : "Files cannot be attached here"}</span></div>}
         {!showingComposer && dropNotice}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
-        {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
+        {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
         {state.view === "network" && <NetworkPage status={state.status} bots={state.bots} readBots={readBots} onAgentsChanged={() => { void refreshAgents() }} />}
@@ -851,7 +870,7 @@ export function App() {
                 onRefresh={() => { void refreshWatches() }}
                 onDismiss={(watchId) => watches.dismiss(botId, watchAgentId, watchId)}
               />}
-              <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} />
+              <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} twinDrafts={bot?.kind === "voxloom" && agentTwinDrafts.length > 0 ? { drafts: agentTwinDrafts, busyIds: twinDrafts.busyIds, feedbackById: twinDrafts.feedbackById, onDecide: twinDrafts.decide } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               {dropNotice}
               <Composer key={composerKey} ref={composerRef} draft={drafts.current.get(composerKey) ?? ""} onDraft={onDraft} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />

@@ -163,6 +163,8 @@ const api: FlybotsApi = {
   setDefaultImagegen: (botId, providerId, model) => call(CHANNELS.imagegenSetDefault, { botId, ...(providerId === undefined ? {} : { providerId }), ...(model === undefined ? {} : { model }) }),
   listSchedules: (botId, agentId) => call(CHANNELS.schedulesList, { botId, ...(agentId === undefined ? {} : { agentId }) }),
   dingTalkDuties: (request) => call(CHANNELS.dingTalkDuties, request),
+  listTwinDrafts: (botId, options) => call(CHANNELS.twinDraftsList, { botId, ...(options?.status === undefined ? {} : { status: options.status }) }),
+  decideTwinDraft: (input) => call(CHANNELS.twinDraftsDecide, input),
   schedule: (request) => call(CHANNELS.schedule, request),
   listWatches: (botId, options) => call(CHANNELS.watchesList, { botId, ...(options?.agentId === undefined ? {} : { agentId: options.agentId }), ...(options?.status === undefined ? {} : { status: options.status }) }),
   checkWatch: (botId, watchId) => call(CHANNELS.watchesCheck, { botId, watchId }),
