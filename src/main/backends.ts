@@ -8,7 +8,7 @@ import type { KeyHolder } from "./voxloom-key.ts"
 
 export interface Bot {
   readonly id: string
-  readonly kind: "voxloom" | "a2a"
+  readonly kind: "voxloom" | "a2a" | "acp"
   readonly name: string
   /** A usable backend, or an AgentApiError that says why not (not installed, not logged in, not running). */
   backend(): Promise<AgentBackend>
@@ -59,7 +59,7 @@ export class BackendRegistry {
   has(id: string): boolean { return this.#bots.has(id) }
   /** Every bot, described in parallel: a bot that cannot be reached shows a `problem`, it does not hold the others up. */
   describeAll(activeBotId?: string): Promise<BotView[]> {
-    return Promise.all(this.list().map(bot => bot.describe(bot.kind === "a2a" && activeBotId !== undefined && bot.id !== activeBotId)))
+    return Promise.all(this.list().map(bot => bot.describe(bot.kind !== "voxloom" && activeBotId !== undefined && bot.id !== activeBotId)))
   }
 
   /**

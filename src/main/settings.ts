@@ -12,10 +12,14 @@ import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
 import { isTheme, type Theme } from "../shared/theme.ts"
 import { parseRemoteHost } from "../shared/remote-host.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/network-settings.ts"
+import { isAcpPresetId, checkAcpCommand, type AcpPresetId } from "./acp.ts"
 import type { A2aSharingSettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
 
 /** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
 export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string; managedQca?: true; qcaGroupOnly?: true; qcaHasOrdinaryHistory?: true; qcaLocalEpoch?: string }
+
+/** A coding CLI on this machine speaking ACP. The preset fixes the arguments; `command` only overrides the program path. */
+export interface AcpBotRecord { id: string; name: string; preset: AcpPresetId; command?: string }
 
 /** A server the user added: bots created there run there (src/main/servers.ts). `host` is an ssh destination. */
 import type { QcaPeerGrant } from "./qca-peers.ts"
@@ -68,6 +72,7 @@ export interface Settings {
   /** Data directory handed to `voxloom --data-dir`. Absolute. */
   dataDir?: string
   bots: BotRecord[]
+  acpBots: AcpBotRecord[]
   /** The quick-ask accelerator; the empty string turns the global shortcut off. Absent: the default. */
   quickAskShortcut?: string
   quickAsk: QuickPrefs
@@ -109,6 +114,22 @@ export const MAX_RUN_IMAGE_RUNS = 300
 export const emptyQuickPrefs = (): QuickPrefs => ({ selection: null, conversations: {} })
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+
+function parseAcpBots(value: unknown, takenIds: ReadonlySet<string>): AcpBotRecord[] {
+  if (!Array.isArray(value)) return []
+  const out: AcpBotRecord[] = []
+  const taken = new Set(takenIds)
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.id !== "string" || !OPAQUE_ID.test(item.id) || taken.has(item.id)) continue
+    if (typeof item.name !== "string" || item.name.trim() === "" || item.name.length > 80) continue
+    if (!isAcpPresetId(item.preset)) continue
+    const command = checkAcpCommand(item.command)
+    if (!command.ok) continue // a doctored entry is dropped, not repaired
+    taken.add(item.id)
+    out.push({ id: item.id, name: item.name.trim(), preset: item.preset, ...(command.value === undefined ? {} : { command: command.value }) })
+  }
+  return out.slice(0, MAX_BOTS)
+}
 
 function parseBots(value: unknown): BotRecord[] {
   if (!Array.isArray(value)) return []
@@ -285,7 +306,8 @@ export function parseSettings(text: string | null): Settings {
     }
   }
   const servers = parseServers(record.servers)
-  const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots: parseBots(record.bots), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
+  const bots = parseBots(record.bots)
+  const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots, acpBots: parseAcpBots(record.acpBots, new Set(bots.map(bot => bot.id))), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
   if (Array.isArray(record.qcaPeerGrants)) {
     const grants: QcaPeerGrant[] = []
     for (const row of record.qcaPeerGrants) {

@@ -18,7 +18,8 @@ import { BotKeyStore, KEY_STORAGE_UNAVAILABLE, KeyStoreError } from "./key-store
 import { ProfileSyncError } from "./profile-file.ts"
 import { redact } from "./origin.ts"
 import type { Runs } from "./runs.ts"
-import { MAX_BOTS, type BotRecord, type SettingsStore } from "./settings.ts"
+import { MAX_BOTS, type AcpBotRecord, type BotRecord, type SettingsStore } from "./settings.ts"
+import { AcpBot, presetOf, testAcpAgent, type AcpBotDeps, type AcpTestOptions, type AcpPresetId } from "./acp.ts"
 import { pinnedFetch } from "./a2a-connection.ts"
 
 export type A2aBackendFactory = (options: A2aBackendOptions) => AgentBackend
@@ -267,8 +268,10 @@ export interface BotsServiceDeps {
   registry: BackendRegistry
   runs: Pick<Runs, "stopBot">
   bot: A2aBotDeps
+  acp?: AcpBotDeps
   /** For `bots.test`; defaults to the bot deps' factory and fetch. */
   test?: Pick<TestOptions, "createBackend" | "fetch" | "timeoutMs">
+  acpTest?: Pick<AcpTestOptions, "connect" | "spawn" | "timeoutMs">
 }
 
 export class BotsService {
@@ -277,6 +280,7 @@ export class BotsService {
     this.#deps = deps
     // Bots saved earlier come back as backends (lazily: nothing is contacted until a call needs it).
     for (const record of deps.store.read().bots) deps.registry.add(new A2aBot(record, deps.bot))
+    for (const record of deps.store.read().acpBots) deps.registry.add(new AcpBot(record, deps.acp ?? {}))
   }
 
   keyStorageAvailable(): boolean { return this.#deps.keys.available() }
@@ -371,15 +375,30 @@ export class BotsService {
     return bot.summary()
   }
 
+  addAcp(input: { name: string; preset: AcpPresetId; command?: string }): BotView {
+    const { store, registry } = this.#deps
+    const settings = store.read()
+    if (settings.bots.length + settings.acpBots.length >= MAX_BOTS) throw new AgentApiError("invalid_request", `At most ${MAX_BOTS} bots can be added. Remove one first.`, 0)
+    const command = input.command ?? presetOf(input.preset).command
+    const existing = settings.acpBots.find(bot => bot.preset === input.preset && (bot.command ?? presetOf(bot.preset).command) === command)
+    if (existing !== undefined) throw new AgentApiError("invalid_request", `This agent is already added as "${existing.name}".`, 0)
+    const record: AcpBotRecord = { id: `acp-${crypto.randomUUID()}`, name: input.name, preset: input.preset, ...(input.command === undefined ? {} : { command: input.command }) }
+    const bot = new AcpBot(record, this.#deps.acp ?? {})
+    store.update((raw) => { raw.acpBots = [...(Array.isArray(raw.acpBots) ? raw.acpBots : []), record] })
+    registry.add(bot)
+    return bot.summary()
+  }
+
   remove(botId: string): void {
     const { store, keys, registry, runs } = this.#deps
     const bot = registry.get(botId)
     if (bot === undefined) throw new AgentApiError("not_found", "No such bot.", 404)
-    if (bot.kind !== "a2a") throw new AgentApiError("invalid_request", "The local VoxLoom cannot be removed.", 0)
+    if (bot.kind !== "a2a" && bot.kind !== "acp") throw new AgentApiError("invalid_request", "The local VoxLoom cannot be removed.", 0)
     // Keep the original credential and the live bot usable until its saved record has been removed successfully.
     store.update((raw) => {
       const current = store.read()
       if (Array.isArray(raw.bots)) raw.bots = raw.bots.filter(record => record?.id !== botId)
+      if (Array.isArray(raw.acpBots)) raw.acpBots = raw.acpBots.filter(record => record?.id !== botId)
       if (Array.isArray(raw.qcaPeerGrants)) raw.qcaPeerGrants = raw.qcaPeerGrants.filter(grant => grant?.botId !== botId)
       const quick = current.quickAsk
       const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))
@@ -388,16 +407,19 @@ export class BotsService {
     })
     keys.remove(botId)
     registry.remove(botId)
+    if (bot instanceof AcpBot) bot.close()
     runs.stopBot(botId)
   }
 
-  async test(target: { agentUrl: string; key?: string; pin?: string } | { botId: string }): Promise<BotTestResult> {
+  async test(target: { agentUrl: string; key?: string; pin?: string } | { botId: string } | { acp: { preset: AcpPresetId; command?: string } }): Promise<BotTestResult> {
     const createBackend = this.#deps.test?.createBackend ?? this.#deps.bot.createBackend
     const fetchImpl = this.#deps.test?.fetch ?? this.#deps.bot.fetch
     const timeoutMs = this.#deps.test?.timeoutMs
     const options = { ...(createBackend === undefined ? {} : { createBackend }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), ...(timeoutMs === undefined ? {} : { timeoutMs }) }
+    if ("acp" in target) return await testAcpAgent({ ...this.#deps.acpTest, ...target.acp })
     if ("botId" in target) {
       const bot = this.#deps.registry.get(target.botId)
+      if (bot instanceof AcpBot) return await testAcpAgent({ ...this.#deps.acpTest, preset: bot.preset, ...(bot.command === undefined ? {} : { command: bot.command }) })
       if (!(bot instanceof A2aBot)) return { ok: false, code: "invalid_request", message: "Only an added bot can be tested here." }
       let key: string | undefined
       try { key = this.#deps.keys.get(bot.id) } catch (error) { return { ok: false, code: "unauthorized", message: isKeyStoreError(error) ? error.message : "The stored key could not be read." } }

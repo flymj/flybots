@@ -671,7 +671,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (deps.imeAssets === undefined) throw new Error("This build has no built-in input method assets.")
       return deps.imeAssets.read(name)
     }),
-    [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => deps.bots.add(input)),
+    [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => "acp" in input ? deps.bots.addAcp({ name: input.name, ...input.acp }) : deps.bots.add(input)),
     [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => {
       if (deps.servers?.has(botId)) await deps.servers.remove(botId)
       else { deps.bots.remove(botId); deps.qcaPeerAccess?.removedBot(botId) }

@@ -1,6 +1,7 @@
 // Pure helpers of the Bots view: form validation with the same address rule the main process applies, and the plain-words
 // description of what a bot can do (from its capability flags, so the UI promises nothing the bot cannot do).
 import { checkAgentUrl } from "../../shared/agent-url.ts"
+import { checkAcpCommand, isAcpPresetId, type AcpPresetId } from "../../shared/acp.ts"
 import type { BotTestResult, BotView } from "../../shared/model.ts"
 
 export type BotFormCheck = { ok: true; name: string; agentUrl: string } | { ok: false; message: string }
@@ -12,6 +13,18 @@ export function checkBotForm(form: { name: string; agentUrl: string }): BotFormC
   const url = checkAgentUrl(form.agentUrl)
   if (!url.ok) return { ok: false, message: url.message }
   return { ok: true, name, agentUrl: url.url }
+}
+
+export type AcpFormCheck = { ok: true; name: string; preset: AcpPresetId; command?: string } | { ok: false; message: string }
+
+export function checkAcpForm(form: { name: string; preset: string; command: string }): AcpFormCheck {
+  const name = form.name.trim()
+  if (name === "") return { ok: false, message: "Give the bot a name." }
+  if (name.length > 80) return { ok: false, message: "The name is too long (at most 80 characters)." }
+  if (!isAcpPresetId(form.preset)) return { ok: false, message: "Choose which CLI to connect." }
+  const command = checkAcpCommand(form.command.trim() === "" ? undefined : form.command)
+  if (!command.ok) return { ok: false, message: command.message }
+  return { ok: true, name, preset: form.preset, ...(command.value === undefined ? {} : { command: command.value }) }
 }
 
 /** What the bot offers, from `meta()` capabilities: nothing is claimed for a bot whose card could not be read. */

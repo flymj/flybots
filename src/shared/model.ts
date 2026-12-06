@@ -179,7 +179,7 @@ export interface HostEnvironmentView {
 export interface BotView {
   qcaGroupOnly?: true
   id: string
-  kind: "voxloom" | "a2a"
+  kind: "voxloom" | "a2a" | "acp"
   name: string
   /** Null until the backend could be asked (sidecar not ready, not logged in). */
   capabilities: BotCapabilities | null

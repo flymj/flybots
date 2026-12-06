@@ -10,6 +10,7 @@ import type {
   SkillPickLocalOutcome, SkillSourceHostsOutcome,
 } from "./extensions.ts"
 import { readDutyAction, type DutyRequest, type DutyResult } from "./dingtalk-duties.ts"
+import { checkAcpCommand, isAcpPresetId, type AcpPresetId } from "./acp.ts"
 import { checkAccelerator } from "./accelerator.ts"
 import {
   QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MCP_ID, QCA_SETTINGS_MODEL_ID,
@@ -464,7 +465,19 @@ export function parseAccountHint(raw: unknown): AccountHint | null {
 }
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
-export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string }
+export type BotTestPayload = { agentUrl: string; key?: string } | { botId: string } | { acp: AcpTargetPayload }
+export interface AcpTargetPayload { preset: AcpPresetId; command?: string }
+const acpTarget = (raw: unknown): AcpTargetPayload => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new IpcValidationError("acp must name a preset")
+  const r = raw as Record<string, unknown>
+  const keys = Object.keys(r)
+  if (!keys.includes("preset") || keys.some(key => key !== "preset" && key !== "command")) throw new IpcValidationError("acp accepts preset and command only")
+  if (!isAcpPresetId(r.preset)) throw new IpcValidationError("Unknown ACP preset.")
+  const command = checkAcpCommand(r.command)
+  if (!command.ok) throw new IpcValidationError(command.message)
+  return { preset: r.preset, ...(command.value === undefined ? {} : { command: command.value }) }
+}
+export type AddBotPayload = { name: string; agentUrl: string; key?: string } | { name: string; acp: AcpTargetPayload }
 export interface A2aSharingPatch { enabled?: boolean; host?: string | null; port?: number | null }
 export interface SettingsPatch {
   shortcut?: string
@@ -529,7 +542,7 @@ export interface Payloads {
   [CHANNELS.peersSetPair]: { firstBotId: string; secondBotId: string; enabled: boolean }
   [CHANNELS.peersSetQcaHost]: { botId: string; serverId: string | null }
   [CHANNELS.serversAdd]: { host: string; name?: string }
-  [CHANNELS.botsAdd]: { name: string; agentUrl: string; key?: string }
+  [CHANNELS.botsAdd]: AddBotPayload
   [CHANNELS.qcaCatalog]: QcaRegionInput | undefined
   [CHANNELS.qcaCredential]: QcaRegionInput
   [CHANNELS.qcaSetup]: QcaSetup
@@ -1694,6 +1707,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { host, ...(r.name === undefined ? {} : { name: botName(r.name) }) }
   },
   [CHANNELS.botsAdd]: (raw) => {
+    if (typeof raw === "object" && raw !== null && "acp" in raw) {
+      const r = record(raw, "bots.add", ["name", "acp"])
+      return { name: botName(r.name), acp: acpTarget(r.acp) }
+    }
     const r = record(raw, "bots.add", ["name", "agentUrl", "key"])
     const key = optionalKey(r.key)
     return { name: botName(r.name), agentUrl: agentUrl(r.agentUrl), ...(key === undefined ? {} : { key }) }
@@ -1702,6 +1719,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.botsRevokeCollab]: (raw) => ({ botId: opaque(record(raw, "bots.revokeCollab", ["botId"]).botId, "botId") }),
   [CHANNELS.botsTest]: (raw) => {
     if (typeof raw === "object" && raw !== null && "botId" in raw) return { botId: opaque(record(raw, "bots.test", ["botId"]).botId, "botId") }
+    if (typeof raw === "object" && raw !== null && "acp" in raw) return { acp: acpTarget(record(raw, "bots.test", ["acp"]).acp) }
     const r = record(raw, "bots.test", ["agentUrl", "key"])
     const key = optionalKey(r.key)
     return { agentUrl: agentUrl(r.agentUrl), ...(key === undefined ? {} : { key }) }
@@ -2660,7 +2678,7 @@ export interface FlybotsApi {
   setServerPeerPair(input: { firstBotId: string; secondBotId: string; enabled: boolean }): Promise<Result<null>>
   setQcaPeerHost(input: { botId: string; serverId: string | null }): Promise<Result<null>>
   addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
-  addBot(input: { name: string; agentUrl: string; key?: string }): Promise<Result<BotView>>
+  addBot(input: AddBotPayload): Promise<Result<BotView>>
   qcaCatalog(input?: QcaRegionInput): Promise<Result<QcaCatalog & { region: QcaRegion }>>
   qcaCredential(input: QcaRegionInput): Promise<Result<SecureOpenOutcome>>
   setupQca(input: QcaSetup): Promise<Result<BotView>>
