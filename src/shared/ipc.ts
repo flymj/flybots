@@ -3,6 +3,12 @@
 // pass through the matching `parse*` function here. This module must stay free of Node and DOM APIs (it is bundled
 // into the preload script and the renderer too).
 import type { MarketplaceApplyView, MarketplaceSearchInput, MarketplaceSearchView, MarketplaceSelection, MarketplaceTarget } from "./marketplace.ts"
+import type {
+  AgentSkillsOutcome, McpAddInput, McpAddOutcome, McpListOutcome, McpMountResult,
+  McpRotateCredentialsOutcome, McpTestOutcome, McpUpdateInput, McpUpdateOutcome,
+  SkillInspectOutcome, SkillInstallInput, SkillInstallOutcome, SkillInstallTarget,
+  SkillPickLocalOutcome, SkillSourceHostsOutcome,
+} from "./extensions.ts"
 import { readDutyAction, type DutyRequest, type DutyResult } from "./dingtalk-duties.ts"
 import { checkAccelerator } from "./accelerator.ts"
 import {
@@ -178,6 +184,23 @@ export const CHANNELS = {
   agentsSetModel: "flybots:agents.setModel",
   agentsSetEffort: "flybots:agents.setEffort",
   skillsList: "flybots:skills.list",
+  skillsInspect: "flybots:skills.inspect",
+  skillsAgentList: "flybots:skills.agentList",
+  skillsInstall: "flybots:skills.install",
+  skillsPickLocal: "flybots:skills.pickLocal",
+  skillsUpdate: "flybots:skills.update",
+  skillsRemove: "flybots:skills.remove",
+  skillsDetach: "flybots:skills.detach",
+  skillsRemoveFromAgent: "flybots:skills.removeFromAgent",
+  skillsSourceHosts: "flybots:skills.sourceHosts",
+  skillsSetSourceHosts: "flybots:skills.setSourceHosts",
+  mcpList: "flybots:mcp.list",
+  mcpTest: "flybots:mcp.test",
+  mcpAdd: "flybots:mcp.add",
+  mcpUpdate: "flybots:mcp.update",
+  mcpRotateCredentials: "flybots:mcp.rotateCredentials",
+  mcpRemove: "flybots:mcp.remove",
+  mcpSetMounts: "flybots:mcp.setMounts",
   marketplaceSearch: "flybots:marketplace.search",
   marketplaceApply: "flybots:marketplace.apply",
   onboardingList: "flybots:onboarding.list",
@@ -559,6 +582,23 @@ export interface Payloads {
   /** `effort`: a level the Agent's model offers, `auto`, or null for the model default. The pick is the owner's confirmation of that one change. */
   [CHANNELS.agentsSetEffort]: { botId: string; ref: string; effort: string | null }
   [CHANNELS.skillsList]: { botId: string }
+  [CHANNELS.skillsInspect]: { botId: string; name: string }
+  [CHANNELS.skillsAgentList]: { botId: string; agent: AgentTarget }
+  [CHANNELS.skillsInstall]: SkillInstallInput
+  [CHANNELS.skillsPickLocal]: { botId: string; target: SkillInstallTarget; force?: boolean }
+  [CHANNELS.skillsUpdate]: { botId: string; name: string }
+  [CHANNELS.skillsRemove]: { botId: string; name: string }
+  [CHANNELS.skillsDetach]: { botId: string; ref: string; skills: string[] }
+  [CHANNELS.skillsRemoveFromAgent]: { botId: string; ref: string; name: string }
+  [CHANNELS.skillsSourceHosts]: { botId: string }
+  [CHANNELS.skillsSetSourceHosts]: { botId: string; hosts: string[] }
+  [CHANNELS.mcpList]: { botId: string }
+  [CHANNELS.mcpTest]: { botId: string; serverId: string }
+  [CHANNELS.mcpAdd]: McpAddInput
+  [CHANNELS.mcpUpdate]: McpUpdateInput
+  [CHANNELS.mcpRotateCredentials]: { botId: string; serverId: string }
+  [CHANNELS.mcpRemove]: { botId: string; serverId: string }
+  [CHANNELS.mcpSetMounts]: { botId: string; serverId: string; agentRefs: string[] }
   [CHANNELS.marketplaceSearch]: MarketplaceSearchInput
   [CHANNELS.marketplaceApply]: MarketplaceSelection
   [CHANNELS.onboardingList]: undefined
@@ -797,6 +837,23 @@ export interface Responses {
   [CHANNELS.agentsSetModel]: AgentModelOutcome
   [CHANNELS.agentsSetEffort]: AgentEffortOutcome
   [CHANNELS.skillsList]: SkillsListOutcome
+  [CHANNELS.skillsInspect]: SkillInspectOutcome
+  [CHANNELS.skillsAgentList]: AgentSkillsOutcome
+  [CHANNELS.skillsInstall]: SkillInstallOutcome
+  [CHANNELS.skillsPickLocal]: SkillPickLocalOutcome
+  [CHANNELS.skillsUpdate]: SkillInstallOutcome
+  [CHANNELS.skillsRemove]: null
+  [CHANNELS.skillsDetach]: null
+  [CHANNELS.skillsRemoveFromAgent]: null
+  [CHANNELS.skillsSourceHosts]: SkillSourceHostsOutcome
+  [CHANNELS.skillsSetSourceHosts]: SkillSourceHostsOutcome
+  [CHANNELS.mcpList]: McpListOutcome
+  [CHANNELS.mcpTest]: McpTestOutcome
+  [CHANNELS.mcpAdd]: McpAddOutcome
+  [CHANNELS.mcpUpdate]: McpUpdateOutcome
+  [CHANNELS.mcpRotateCredentials]: McpRotateCredentialsOutcome
+  [CHANNELS.mcpRemove]: null
+  [CHANNELS.mcpSetMounts]: McpMountResult
   [CHANNELS.marketplaceSearch]: MarketplaceSearchView
   [CHANNELS.marketplaceApply]: MarketplaceApplyView
   [CHANNELS.onboardingList]: OnboardingState
@@ -974,7 +1031,10 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.standingList]: MAIN, [CHANNELS.standingRevoke]: MAIN, [CHANNELS.standingSetTtl]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
   [CHANNELS.marketplaceSearch]: WORKSPACE, [CHANNELS.marketplaceApply]: WORKSPACE,
-  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN, [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN,
+  [CHANNELS.skillsInspect]: MAIN, [CHANNELS.skillsAgentList]: MAIN, [CHANNELS.skillsInstall]: MAIN, [CHANNELS.skillsPickLocal]: MAIN, [CHANNELS.skillsUpdate]: MAIN, [CHANNELS.skillsRemove]: MAIN, [CHANNELS.skillsDetach]: MAIN, [CHANNELS.skillsRemoveFromAgent]: MAIN, [CHANNELS.skillsSourceHosts]: MAIN, [CHANNELS.skillsSetSourceHosts]: MAIN,
+  [CHANNELS.mcpList]: MAIN, [CHANNELS.mcpTest]: MAIN, [CHANNELS.mcpAdd]: MAIN, [CHANNELS.mcpUpdate]: MAIN, [CHANNELS.mcpRotateCredentials]: MAIN, [CHANNELS.mcpRemove]: MAIN, [CHANNELS.mcpSetMounts]: MAIN,
+  [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
   // Add a model and the request to open the secure window belong to the chat window. The secure window reads its one request, submits and cancels, and nothing
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
@@ -1239,6 +1299,135 @@ function qcaSettingsMutation(raw: unknown): AgentSettingsMutation {
     }
   }
   throw new IpcValidationError("Choose a supported Qoder settings change.")
+}
+
+function boundedInt(value: unknown, field: string, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new IpcValidationError(`${field} must be an integer between ${min} and ${max}`)
+  }
+  return value
+}
+
+function parseSkillInstallTarget(raw: unknown): SkillInstallTarget {
+  const r = record(raw, "target", ["scope", "agentRef", "enable"])
+  if (r.scope === "library") {
+    if (r.agentRef !== undefined || r.enable !== undefined) throw new IpcValidationError("library target takes no agentRef or enable")
+    return { scope: "library" }
+  }
+  if (r.scope === "agent") {
+    if (r.enable !== undefined && typeof r.enable !== "boolean") throw new IpcValidationError("enable must be true or false")
+    return { scope: "agent", agentRef: pattern(r.agentRef, "agentRef", AGENT_REF), ...(r.enable === undefined ? {} : { enable: r.enable }) }
+  }
+  throw new IpcValidationError("target.scope must be library or agent")
+}
+
+function parseSkillInstallInput(raw: unknown): SkillInstallInput {
+  const r = record(raw, "skills.install", ["botId", "target", "force", "kind", "source", "gitRef", "subdirectory", "fromAgent", "librarySkill"])
+  const botId = opaque(r.botId, "botId")
+  const target = parseSkillInstallTarget(r.target)
+  if (r.force !== undefined && typeof r.force !== "boolean") throw new IpcValidationError("force must be true or false")
+  const base = { botId, target, ...(r.force === undefined ? {} : { force: r.force }) }
+  if (r.kind === "source") {
+    const source = text(r.source, "source", 2048).trim()
+    const gitRef = r.gitRef === undefined ? undefined : text(r.gitRef, "gitRef", 512, { empty: true }).trim()
+    const subdirectory = r.subdirectory === undefined ? undefined : text(r.subdirectory, "subdirectory", 1024, { empty: true }).trim()
+    return { ...base, kind: "source", source, ...(gitRef ? { gitRef } : {}), ...(subdirectory ? { subdirectory } : {}) }
+  }
+  if (r.kind === "fromAgent") {
+    const from = record(r.fromAgent, "fromAgent", ["ref", "skill"])
+    return { ...base, kind: "fromAgent", fromAgent: { ref: pattern(from.ref, "fromAgent.ref", AGENT_REF), skill: pattern(from.skill, "fromAgent.skill", SKILL_NAME) } }
+  }
+  if (r.kind === "librarySkill") {
+    return { ...base, kind: "librarySkill", librarySkill: pattern(r.librarySkill, "librarySkill", SKILL_NAME) }
+  }
+  throw new IpcValidationError("kind must be source, fromAgent, or librarySkill")
+}
+
+function stringMap(raw: unknown, field: string, maxEntries: number, maxKey: number, maxVal: number): Record<string, string> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new IpcValidationError(`${field} must be an object`)
+  const entries = Object.entries(raw as Rec)
+  if (entries.length > maxEntries) throw new IpcValidationError(`${field}: at most ${maxEntries} entries`)
+  const out: Record<string, string> = {}
+  for (const [k, v] of entries) {
+    const key = text(k, `${field} key`, maxKey).trim()
+    const val = text(v, `${field}[${key}]`, maxVal, { empty: true })
+    Object.defineProperty(out, key, { value: val, enumerable: true, writable: true, configurable: true })
+  }
+  return out
+}
+
+function parseMcpAddInput(raw: unknown): McpAddInput {
+  const r = record(raw, "mcp.add", [
+    "botId", "serverId", "label", "readOnly", "timeoutMs", "transport",
+    "url", "allowPrivate", "authKind", "headers", "secretHeaderNames",
+    "clientId", "scopes", "resource", "authorizationServer",
+    "command", "args", "cwd", "env", "secretEnvNames", "secretFiles",
+  ])
+  const botId = opaque(r.botId, "botId")
+  const serverId = pattern(r.serverId, "serverId", MCP_SERVER_ID)
+  const label = text(r.label, "label", 200).trim()
+  if (typeof r.readOnly !== "boolean") throw new IpcValidationError("readOnly must be true or false")
+  const timeoutMs = r.timeoutMs === undefined ? undefined : boundedInt(r.timeoutMs, "timeoutMs", 1_000, 300_000)
+  const common = { botId, serverId, label, readOnly: r.readOnly, ...(timeoutMs === undefined ? {} : { timeoutMs }) }
+  if (r.transport === "stdio") {
+    const command = text(r.command, "command", 1024).trim()
+    const args = r.args === undefined ? undefined : (Array.isArray(r.args) && r.args.length <= 64
+      ? r.args.map(item => text(item, "args[]", 4096, { empty: true }))
+      : (() => { throw new IpcValidationError("args must be an array of at most 64 strings") })())
+    const cwd = r.cwd === undefined ? undefined : text(r.cwd, "cwd", 2048, { empty: true }).trim()
+    const env = r.env === undefined ? undefined : stringMap(r.env, "env", 32, 64, 4096)
+    const secretEnvNames = r.secretEnvNames === undefined ? undefined : (Array.isArray(r.secretEnvNames) && r.secretEnvNames.length <= 8
+      ? r.secretEnvNames.map(item => pattern(item, "secretEnvNames[]", /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u))
+      : (() => { throw new IpcValidationError("secretEnvNames must have at most 8 env var names") })())
+    const secretFiles = r.secretFiles === undefined ? undefined : (Array.isArray(r.secretFiles) && r.secretFiles.length <= 8
+      ? r.secretFiles.map(item => {
+        const f = record(item, "secretFiles[]", ["name", "env"])
+        return { name: pattern(f.name, "secretFiles[].name", /^[A-Za-z0-9._-]{1,64}$/u), env: pattern(f.env, "secretFiles[].env", /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u) }
+      })
+      : (() => { throw new IpcValidationError("secretFiles must have at most 8 entries") })())
+    return {
+      ...common, transport: "stdio", command,
+      ...(args ? { args } : {}),
+      ...(cwd ? { cwd } : {}),
+      ...(env ? { env } : {}),
+      ...(secretEnvNames ? { secretEnvNames } : {}),
+      ...(secretFiles ? { secretFiles } : {}),
+    }
+  }
+  if (r.transport !== "streamable-http") throw new IpcValidationError("transport must be streamable-http or stdio")
+  const url = text(r.url, "url", 2048).trim()
+  let parsedUrl: URL
+  try { parsedUrl = new URL(url) } catch { throw new IpcValidationError("url must be a valid http or https URL") }
+  if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username !== "" || parsedUrl.password !== "" || parsedUrl.search !== "" || parsedUrl.hash !== "") {
+    throw new IpcValidationError("url must be http or https without credentials, query, or fragment")
+  }
+  if (r.allowPrivate !== undefined && typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
+  const httpCommon = { ...common, transport: "streamable-http" as const, url: parsedUrl.toString(), ...(r.allowPrivate === undefined ? {} : { allowPrivate: r.allowPrivate }) }
+  if (r.authKind === "none" || r.authKind === "bearer") return { ...httpCommon, authKind: r.authKind }
+  if (r.authKind === "headers") {
+    const headers = r.headers === undefined ? undefined : stringMap(r.headers, "headers", 16, 64, 2048)
+    if (!Array.isArray(r.secretHeaderNames) || r.secretHeaderNames.length < 1 || r.secretHeaderNames.length > 8) {
+      throw new IpcValidationError("secretHeaderNames must list 1 to 8 header names")
+    }
+    const secretHeaderNames = r.secretHeaderNames.map(item => pattern(item, "secretHeaderNames[]", /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/u))
+    return { ...httpCommon, authKind: "headers", ...(headers ? { headers } : {}), secretHeaderNames }
+  }
+  if (r.authKind === "oauth") {
+    const clientId = r.clientId === undefined ? undefined : text(r.clientId, "clientId", 256, { empty: true }).trim()
+    const scopes = r.scopes === undefined ? undefined : (Array.isArray(r.scopes) && r.scopes.length <= 32
+      ? r.scopes.map(item => text(item, "scopes[]", 128).trim())
+      : (() => { throw new IpcValidationError("scopes must have at most 32 entries") })())
+    const resource = r.resource === undefined ? undefined : text(r.resource, "resource", 2048, { empty: true }).trim()
+    const authorizationServer = r.authorizationServer === undefined ? undefined : text(r.authorizationServer, "authorizationServer", 2048, { empty: true }).trim()
+    return {
+      ...httpCommon, authKind: "oauth",
+      ...(clientId ? { clientId } : {}),
+      ...(scopes && scopes.length > 0 ? { scopes } : {}),
+      ...(resource ? { resource } : {}),
+      ...(authorizationServer ? { authorizationServer } : {}),
+    }
+  }
+  throw new IpcValidationError("authKind must be none, bearer, headers, or oauth")
 }
 
 /** The non-secret arguments of Add a model: names from the schema, each a bounded string or a bounded list of strings. */
@@ -1700,6 +1889,90 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       packageId: text(input.packageId, "packageId", 180), entryId: text(input.entryId, "entryId", 180) }
   },
   [CHANNELS.skillsList]: (raw) => ({ botId: opaque(record(raw, "skills.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.skillsInspect]: (raw) => {
+    const r = record(raw, "skills.inspect", ["botId", "name"])
+    return { botId: opaque(r.botId, "botId"), name: pattern(r.name, "name", SKILL_NAME) }
+  },
+  [CHANNELS.skillsAgentList]: (raw) => {
+    const r = record(raw, "skills.agentList", ["botId", "agent"])
+    return { botId: opaque(r.botId, "botId"), agent: agentRefOf(r.agent, "agent") }
+  },
+  [CHANNELS.skillsInstall]: (raw) => parseSkillInstallInput(raw),
+  [CHANNELS.skillsPickLocal]: (raw) => {
+    const r = record(raw, "skills.pickLocal", ["botId", "target", "force"])
+    if (r.force !== undefined && typeof r.force !== "boolean") throw new IpcValidationError("force must be true or false")
+    return { botId: opaque(r.botId, "botId"), target: parseSkillInstallTarget(r.target), ...(r.force === undefined ? {} : { force: r.force }) }
+  },
+  [CHANNELS.skillsUpdate]: (raw) => {
+    const r = record(raw, "skills.update", ["botId", "name"])
+    return { botId: opaque(r.botId, "botId"), name: pattern(r.name, "name", SKILL_NAME) }
+  },
+  [CHANNELS.skillsRemove]: (raw) => {
+    const r = record(raw, "skills.remove", ["botId", "name"])
+    return { botId: opaque(r.botId, "botId"), name: pattern(r.name, "name", SKILL_NAME) }
+  },
+  [CHANNELS.skillsDetach]: (raw) => {
+    const r = record(raw, "skills.detach", ["botId", "ref", "skills"])
+    const skills = skillNames(r.skills)
+    if (skills.length === 0) throw new IpcValidationError("skills must list at least one skill")
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), skills }
+  },
+  [CHANNELS.skillsRemoveFromAgent]: (raw) => {
+    const r = record(raw, "skills.removeFromAgent", ["botId", "ref", "name"])
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF), name: pattern(r.name, "name", SKILL_NAME) }
+  },
+  [CHANNELS.skillsSourceHosts]: (raw) => ({ botId: opaque(record(raw, "skills.sourceHosts", ["botId"]).botId, "botId") }),
+  [CHANNELS.skillsSetSourceHosts]: (raw) => {
+    const r = record(raw, "skills.setSourceHosts", ["botId", "hosts"])
+    if (!Array.isArray(r.hosts) || r.hosts.length > 32) throw new IpcValidationError("hosts must be a list of at most 32 hostnames")
+    const hosts = r.hosts.map((item) => {
+      const h = text(item, "hosts[]", 253).trim().toLowerCase()
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/u.test(h)) {
+        throw new IpcValidationError(`Invalid hostname: ${h}`)
+      }
+      return h
+    })
+    return { botId: opaque(r.botId, "botId"), hosts: [...new Set(hosts)] }
+  },
+  [CHANNELS.mcpList]: (raw) => ({ botId: opaque(record(raw, "mcp.list", ["botId"]).botId, "botId") }),
+  [CHANNELS.mcpTest]: (raw) => {
+    const r = record(raw, "mcp.test", ["botId", "serverId"])
+    return { botId: opaque(r.botId, "botId"), serverId: pattern(r.serverId, "serverId", MCP_SERVER_ID) }
+  },
+  [CHANNELS.mcpAdd]: (raw) => parseMcpAddInput(raw),
+  [CHANNELS.mcpUpdate]: (raw) => {
+    const r = record(raw, "mcp.update", ["botId", "serverId", "label", "readOnly", "allowPrivate", "timeoutMs"])
+    const botId = opaque(r.botId, "botId")
+    const serverId = pattern(r.serverId, "serverId", MCP_SERVER_ID)
+    const label = r.label === undefined ? undefined : text(r.label, "label", 200).trim()
+    if (r.readOnly !== undefined && typeof r.readOnly !== "boolean") throw new IpcValidationError("readOnly must be true or false")
+    if (r.allowPrivate !== undefined && typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
+    const timeoutMs = r.timeoutMs === undefined ? undefined : boundedInt(r.timeoutMs, "timeoutMs", 1_000, 300_000)
+    return {
+      botId, serverId,
+      ...(label === undefined ? {} : { label }),
+      ...(r.readOnly === undefined ? {} : { readOnly: r.readOnly }),
+      ...(r.allowPrivate === undefined ? {} : { allowPrivate: r.allowPrivate }),
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    }
+  },
+  [CHANNELS.mcpRotateCredentials]: (raw) => {
+    const r = record(raw, "mcp.rotateCredentials", ["botId", "serverId"])
+    return { botId: opaque(r.botId, "botId"), serverId: pattern(r.serverId, "serverId", MCP_SERVER_ID) }
+  },
+  [CHANNELS.mcpRemove]: (raw) => {
+    const r = record(raw, "mcp.remove", ["botId", "serverId"])
+    return { botId: opaque(r.botId, "botId"), serverId: pattern(r.serverId, "serverId", MCP_SERVER_ID) }
+  },
+  [CHANNELS.mcpSetMounts]: (raw) => {
+    const r = record(raw, "mcp.setMounts", ["botId", "serverId", "agentRefs"])
+    if (!Array.isArray(r.agentRefs) || r.agentRefs.length > 200) throw new IpcValidationError("agentRefs must be a list of Agent references")
+    return {
+      botId: opaque(r.botId, "botId"),
+      serverId: pattern(r.serverId, "serverId", MCP_SERVER_ID),
+      agentRefs: [...new Set(r.agentRefs.map(item => pattern(item, "agentRefs[]", AGENT_REF)))],
+    }
+  },
   [CHANNELS.onboardingList]: nothing,
   [CHANNELS.onboardingSet]: (raw) => {
     const r = record(raw, "onboarding.set", ["conversationId", "on"])
@@ -2418,6 +2691,23 @@ export interface FlybotsApi {
   setAgentEffort(botId: string, ref: string, effort: string | null): Promise<Result<AgentEffortOutcome>>
   /** The owner's installed library skills (name, description, access level). */
   librarySkills(botId: string): Promise<Result<SkillsListOutcome>>
+  inspectLibrarySkill(botId: string, name: string): Promise<Result<SkillInspectOutcome>>
+  listAgentSkills(botId: string, agent: AgentTarget): Promise<Result<AgentSkillsOutcome>>
+  installSkill(input: SkillInstallInput): Promise<Result<SkillInstallOutcome>>
+  pickLocalSkillFolder(botId: string, target: SkillInstallTarget, force?: boolean): Promise<Result<SkillPickLocalOutcome>>
+  updateLibrarySkill(botId: string, name: string): Promise<Result<SkillInstallOutcome>>
+  removeLibrarySkill(botId: string, name: string): Promise<Result<null>>
+  detachAgentSkills(botId: string, ref: string, skills: string[]): Promise<Result<null>>
+  removeAgentSkill(botId: string, ref: string, name: string): Promise<Result<null>>
+  listSkillSourceHosts(botId: string): Promise<Result<SkillSourceHostsOutcome>>
+  setSkillSourceHosts(botId: string, hosts: string[]): Promise<Result<SkillSourceHostsOutcome>>
+  listMcpServers(botId: string): Promise<Result<McpListOutcome>>
+  testMcpServer(botId: string, serverId: string): Promise<Result<McpTestOutcome>>
+  addMcpServer(input: McpAddInput): Promise<Result<McpAddOutcome>>
+  updateMcpServer(input: McpUpdateInput): Promise<Result<McpUpdateOutcome>>
+  rotateMcpCredentials(botId: string, serverId: string): Promise<Result<McpRotateCredentialsOutcome>>
+  removeMcpServer(botId: string, serverId: string): Promise<Result<null>>
+  setMcpAgentMounts(botId: string, serverId: string, agentRefs: string[]): Promise<Result<McpMountResult>>
   marketplaceSearch(input: MarketplaceSearchInput): Promise<Result<MarketplaceSearchView>>
   marketplaceApply(input: MarketplaceSelection): Promise<Result<MarketplaceApplyView>>
   /** Which conversations are in setup mode (kept by the main process, which attaches the interview note to their runs). */

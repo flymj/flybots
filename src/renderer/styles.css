@@ -922,3 +922,20 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .duty-organization-status li strong, .duty-organization-status li span { display: block; overflow-wrap: anywhere; }
 .duty-organization-status li span { color: var(--muted); font-size: 12px; }
 .duty-warning { margin: 0; padding-bottom: 0; color: var(--warn); font-size: 12px; }
+
+/* App-level Skills & MCP page */
+.ext-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.ext-header h1 { margin: 0; }
+.ext-row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ext-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.ext-tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.ext-change-items { margin: 6px 0 8px; }
+.ext-change-items li { font-size: 12.5px; padding: 2px 0; }
+.ext-code-preview { max-height: 22rem; overflow: auto; }
+.ext-host-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; margin-left: 0; }
+.ext-host-remove { padding: 0 2px; font-size: 13px; text-decoration: none; color: var(--muted); line-height: 1; }
+.ext-host-remove:hover:not(:disabled) { color: var(--bad); }
+.ext-tool-list { margin-top: 6px; font-size: 12.5px; }
+.ext-tool-list summary { cursor: pointer; color: var(--muted); }
+.ext-tool-list ul { margin: 4px 0 0; padding-left: 18px; max-height: 14rem; overflow: auto; }
+.ext-tool-list li { padding: 1px 0; font-family: var(--mono); font-size: 12px; }

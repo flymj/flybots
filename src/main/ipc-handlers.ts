@@ -23,6 +23,7 @@ import type { ServersService } from "./servers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
 import { PersonalMemoryService } from "./personal-memory.ts"
+import { ExtensionsService } from "./extensions.ts"
 import { PlazaService } from "./pzone.ts"
 import type { Attachments } from "./attachments.ts"
 import { NO_VISION } from "../shared/attachments.ts"
@@ -119,6 +120,8 @@ export interface HandlerDeps {
   groupMemory?: GroupMemoryService
   /** Personal memory inspection & management for owned local VoxLoom Agents (defaults to a registry-backed instance). */
   personalMemory?: PersonalMemoryService
+  /** App-level Skills & MCP management service (defaults to a registry+secure-backed instance). */
+  extensions?: ExtensionsService
   /** Groups with other people: invitations, joining, people, controls, drafts (absent in tests that have none). */
   groupPeople?: GroupPeople
   /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
@@ -441,6 +444,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     return deps.groupMemory
   }
   const personalMemory = deps.personalMemory ?? new PersonalMemoryService({ registry })
+  const extensions = deps.extensions ?? new ExtensionsService({ registry, secure: deps.secure })
   const attach = (): Attachments => {
     if (deps.attachments === undefined) throw new AgentApiError("unavailable", "Attaching files needs the desktop app.", 0)
     return deps.attachments
@@ -836,6 +840,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
       return await creation.listSkills(botId)
     }),
+    [CHANNELS.skillsInspect]: handler(CHANNELS.skillsInspect, ({ botId, name }) => extensions.inspectLibrarySkill(botId, name)),
+    [CHANNELS.skillsAgentList]: handler(CHANNELS.skillsAgentList, ({ botId, agent }) => extensions.listAgentSkills(botId, agent)),
+    [CHANNELS.skillsInstall]: handler(CHANNELS.skillsInstall, (input) => extensions.installSkill(input)),
+    [CHANNELS.skillsPickLocal]: handler(CHANNELS.skillsPickLocal, ({ botId, target, force }) => extensions.pickLocalSkillFolder(botId, target, force === true)),
+    [CHANNELS.skillsUpdate]: handler(CHANNELS.skillsUpdate, ({ botId, name }) => extensions.updateLibrarySkill(botId, name)),
+    [CHANNELS.skillsRemove]: handler(CHANNELS.skillsRemove, async ({ botId, name }) => { await extensions.removeLibrarySkill(botId, name); return null }),
+    [CHANNELS.skillsDetach]: handler(CHANNELS.skillsDetach, async ({ botId, ref, skills }) => { await extensions.detachAgentSkills(botId, ref, skills); return null }),
+    [CHANNELS.skillsRemoveFromAgent]: handler(CHANNELS.skillsRemoveFromAgent, async ({ botId, ref, name }) => { await extensions.removeAgentSkill(botId, ref, name); return null }),
+    [CHANNELS.skillsSourceHosts]: handler(CHANNELS.skillsSourceHosts, ({ botId }) => extensions.listSkillSourceHosts(botId)),
+    [CHANNELS.skillsSetSourceHosts]: handler(CHANNELS.skillsSetSourceHosts, ({ botId, hosts }) => extensions.setSkillSourceHosts(botId, hosts)),
+    [CHANNELS.mcpList]: handler(CHANNELS.mcpList, ({ botId }) => extensions.listMcpServers(botId)),
+    [CHANNELS.mcpTest]: handler(CHANNELS.mcpTest, ({ botId, serverId }) => extensions.testMcpServer(botId, serverId)),
+    [CHANNELS.mcpAdd]: handler(CHANNELS.mcpAdd, (input) => extensions.addMcpServer(input)),
+    [CHANNELS.mcpUpdate]: handler(CHANNELS.mcpUpdate, (input) => extensions.updateMcpServer(input)),
+    [CHANNELS.mcpRotateCredentials]: handler(CHANNELS.mcpRotateCredentials, ({ botId, serverId }) => extensions.rotateMcpCredentials(botId, serverId)),
+    [CHANNELS.mcpRemove]: handler(CHANNELS.mcpRemove, async ({ botId, serverId }) => { await extensions.removeMcpServer(botId, serverId); return null }),
+    [CHANNELS.mcpSetMounts]: handler(CHANNELS.mcpSetMounts, ({ botId, serverId, agentRefs }) => extensions.setMcpAgentMounts(botId, serverId, agentRefs)),
     [CHANNELS.onboardingList]: handler(CHANNELS.onboardingList, async () => ({ conversations: deps.store.read().onboarding })),
     [CHANNELS.onboardingSet]: handler(CHANNELS.onboardingSet, async ({ conversationId, on }) => setOnboarding(conversationId, on)),
     [CHANNELS.modelsSpec]: handler(CHANNELS.modelsSpec, ({ botId }) => {

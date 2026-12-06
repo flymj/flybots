@@ -227,19 +227,44 @@ export class VivariumMarketplace {
       }
     } else if (entries.length && this.registry.get(target.botId)?.kind === "voxloom") {
       let remote: MarketplaceSkillSearch | undefined
+      const fetchRemote = (doRefresh: boolean | undefined) => this.registry.call(target.botId, async backend => {
+        if (!backend.searchMarketplaceSkills || !supportsMarketplaceSkills(await backend.meta())) return undefined
+        return backend.searchMarketplaceSkills({ ref: target.ref, query, ...(doRefresh !== undefined && { refresh: doRefresh }) })
+      })
       try {
-        remote = await this.registry.call(target.botId, async backend => {
-          if (!backend.searchMarketplaceSkills || !supportsMarketplaceSkills(await backend.meta())) return undefined
-          return backend.searchMarketplaceSkills({ ref: target.ref, query, ...(refresh !== undefined && { refresh }) })
-        })
+        remote = await fetchRemote(refresh)
       } catch {
         targetWarning = targetUnavailable
       }
+      // If Flybots' and VoxLoom's independent Vivarium clones are on different commits, auto-sync both once instead of locking out every package.
+      if (remote !== undefined && remote.revision !== revision && !remote.stale) {
+        try {
+          const [freshLocal, freshRemote] = await Promise.all([
+            this.#load(true).catch(() => snapshot),
+            fetchRemote(true).catch(() => remote),
+          ])
+          if (freshLocal.revision === freshRemote?.revision) {
+            snapshot = freshLocal
+            remote = freshRemote
+            const resyncedEntries = searchCatalogEntries(snapshot.catalog, query).flatMap(({ pkg, entry }): MarketplaceEntryView[] =>
+              entry.kind === "skill" && pkg.version !== null ? [{
+                packageId: pkg.packageId, entryId: entry.entryId, kind: pkg.kind, version: pkg.version,
+                description: entry.description, components: pkg.components,
+                ...(pkg.source?.revision && { upstreamRevision: pkg.source.revision }),
+                ...(pkg.entries.length > 1 && { packageEntries: pkg.entries.filter(item => item.kind === "skill").map(item => item.entryId) }),
+              }] : [],
+            ).slice(0, 30)
+            entries.splice(0, entries.length, ...resyncedEntries)
+          }
+        } catch { /* fall through to warning below */ }
+      }
       if (remote?.stale) targetWarning = "This VoxLoom target could not refresh Vivarium. Its catalog may be stale."
+      const activeRevision = snapshot.revision
+      const isLibrary = target.ref === "library"
       const states = new Map(remote?.packages.map(pkg => [pkg.packageId, pkg]))
       for (const entry of entries) {
         const state = states.get(entry.packageId)
-        if (remote?.revision !== revision || !state || state.version !== entry.version) {
+        if (remote?.revision !== activeRevision || !state || state.version !== entry.version) {
           entry.reason = targetWarning ?? (remote ? "This VoxLoom target has a different Vivarium revision. Refresh and check its marketplace source." : "This VoxLoom target does not expose the Vivarium marketplace. Check the engine version and configuration.")
           continue
         }
@@ -248,12 +273,12 @@ export class VivariumMarketplace {
         entry.enabled = state.enabled
         if (!state.installable) {
           entry.reason = state.reason ?? "This package cannot be installed on this VoxLoom target."
-        } else if (!state.installedVersion) entry.action = "Install and enable package"
+        } else if (!state.installedVersion) entry.action = isLibrary ? "Install to skill library" : "Install and enable package"
         else if (state.updateAvailable === true) entry.action = "Update package"
-        else if (state.installedVersion === entry.version && !state.enabled) entry.action = "Enable for this Agent"
+        else if (state.installedVersion === entry.version && !state.enabled && !isLibrary) entry.action = "Enable for this Agent"
       }
     }
-    return { revision, entries, ...(this.#readAt && { readAt: this.#readAt }),
+    return { revision: snapshot.revision, entries, ...(this.#readAt && { readAt: this.#readAt }),
       ...(this.#syncWarning && { syncWarning: this.#syncWarning }), ...(targetWarning && { targetWarning }) }
   }
 
@@ -279,6 +304,9 @@ export class VivariumMarketplace {
     return this.registry.call(target.botId, async backend => {
       if (!backend.installMarketplaceSkill || !supportsMarketplaceSkills(await backend.meta())) throw failure("unsupported", "This VoxLoom target cannot install Vivarium packages. Check its engine version and configuration.")
       const result = await backend.installMarketplaceSkill({ ref: target.ref, packageId, revision, enable })
+      if (target.ref === "library") {
+        return { message: `VoxLoom installed package version ${result.installedVersion} into your skill library (active on all your Agents).` }
+      }
       return { message: result.bindingError
         ? `VoxLoom reports package version ${result.installedVersion} installed. The Agent binding needs attention. Refresh and retry enabling it.`
         : `VoxLoom reports package version ${result.installedVersion} installed${result.enabled ? " and enabled for this Agent" : ""}.` }

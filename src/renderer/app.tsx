@@ -32,6 +32,7 @@ import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
+import { ExtensionsPage } from "./components/ExtensionsPage.tsx"
 import { NetworkPage } from "./components/NetworkPage.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
@@ -445,6 +446,7 @@ export function App() {
   const now = useNow()
 
   const [modelsRefreshKey, setModelsRefreshKey] = useState(0)
+  const [extensionsRefreshKey, setExtensionsRefreshKey] = useState(0)
   // VoxLoom applies a provider or default change to its catalog a moment after it answers (it reconciles, and may swap its executor), so one read
   // right away can still show the old list: the lists are read now and again a few times while it settles. A newer change replaces the schedule.
   const modelSettle = useRef<Array<ReturnType<typeof setTimeout>>>([])
@@ -479,7 +481,10 @@ export function App() {
     const handled = addModel.secureEnded(ended)
     if (!handled && ended.status === "applied") {
       if (ended.model !== undefined) reloadAfterModelRef.current()
-      else if (ended.botId === botId) void refreshAgents()
+      else if (ended.botId === botId) {
+        void refreshAgents()
+        setExtensionsRefreshKey(k => k + 1)
+      }
     }
     void (async () => {
       const r = await unwrap(window.flybots.change(ended.botId, ended.changeId))
@@ -535,6 +540,7 @@ export function App() {
     if (fresh.length === 0 || botId === null) return
     for (const id of fresh) accounted.current.add(id)
     void refreshAgents()
+    setExtensionsRefreshKey(k => k + 1)
     if (fresh.some((key) => state.changes.entries[key.split(":undo:")[0]!]?.change.affects === "models")) reloadAfterModelRef.current()
   }, [state.changes.entries, botId, refreshAgents])
 
@@ -772,9 +778,9 @@ export function App() {
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation">⋯{pendingCount(state.changes, now) > 0 && <span className="badge">{pendingCount(state.changes, now)}</span>}</summary>
           <nav className="views" aria-label="Views">
-          {(["chat", "changes", "models", "network", "settings"] as const).filter((view) => (view !== "changes" && view !== "models") || bot?.kind === "voxloom").map((view) => {
+          {(["chat", "changes", "models", "extensions", "network", "settings"] as const).filter((view) => (view !== "changes" && view !== "models" && view !== "extensions") || bot?.kind === "voxloom").map((view) => {
             const waiting = view === "changes" ? pendingCount(state.changes, now) : 0
-            const label = view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "models" ? "Models" : view === "network" ? "Network" : "Settings"
+            const label = view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "models" ? "Models" : view === "extensions" ? "Skills & MCP" : view === "network" ? "Network" : "Settings"
             return (
               <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} aria-haspopup={view === "settings" ? "dialog" : undefined} onClick={() => show(view)}>
                 {label}
@@ -791,6 +797,7 @@ export function App() {
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} onRefresh={() => { void changes.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
+        {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
         {state.view === "network" && <NetworkPage status={state.status} bots={state.bots} readBots={readBots} onAgentsChanged={() => { void refreshAgents() }} />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
@@ -875,6 +882,7 @@ export function App() {
           <VoxAgentSettings agent={agent} botId={botId} model={headerModel} effort={headerEffort}
             modelNote={settingsModelNote} canAttach={bot?.capabilities?.changes === true} canListLibrary={bot?.capabilities?.librarySkills === true}
             onRefreshAgents={refreshAgents}
+            onOpenExtensions={bot?.kind === "voxloom" ? () => { setSettingsTarget(null); show("extensions") } : undefined}
             onQuickFill={quickFill === undefined ? undefined : (prompt) => { setSettingsTarget(null); quickFill(prompt) }}
             oauthServers={mcpOAuthSupported ? oauthServerIds.map(serverId => ({ serverId, entry: mcpOAuth.entries[serverId] })) : []}
             onAuthorizeOAuth={serverId => { void mcpOAuth.authorize(serverId) }} />

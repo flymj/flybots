@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import type { MarketplaceApplyView, MarketplaceEntryView, MarketplaceSearchView } from "../shared/marketplace.ts"
 
 export interface MarketplaceSettings {
@@ -6,7 +6,7 @@ export interface MarketplaceSettings {
   apply(revision: string, packageId: string, entryId: string, enable: boolean, importIntoQca?: boolean): Promise<MarketplaceApplyView>
 }
 
-export function MarketplaceSkills({ market, onChanged }: { market: MarketplaceSettings; onChanged(): void | Promise<void> }) {
+export function MarketplaceSkills({ market, onChanged, autoLoad = true }: { market: MarketplaceSettings; onChanged(): void | Promise<void>; autoLoad?: boolean }) {
   const [query, setQuery] = useState("")
   const [view, setView] = useState<MarketplaceSearchView | null>(null)
   const [searchedQuery, setSearchedQuery] = useState("")
@@ -15,7 +15,14 @@ export function MarketplaceSkills({ market, onChanged }: { market: MarketplaceSe
   const [message, setMessage] = useState<string | null>(null)
   const current = useRef(0)
   const pending = useRef(false)
+  const loadedOnce = useRef(false)
   useLayoutEffect(() => () => { current.current++ }, [])
+
+  useEffect(() => {
+    if (!autoLoad || loadedOnce.current) return
+    loadedOnce.current = true
+    void search(false)
+  }, [autoLoad])
 
   async function search(refresh: boolean) {
     if (pending.current) return

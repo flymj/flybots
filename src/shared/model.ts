@@ -133,6 +133,14 @@ export interface BotCapabilities {
   a2aInvites?: boolean
   /** The server supports personal MCP OAuth browser loopback authorization (`supportsMcpOAuth`). */
   mcpOAuth?: boolean
+  /** The server supports inspecting individual skills in the library (`supportsSkillInspect`). */
+  skillInspect?: boolean
+  /** The server supports inspecting an owned Agent's private & inherited skills (`supportsAgentSkills`). */
+  agentSkills?: boolean
+  /** The server supports listing and testing account MCP servers (`supportsMcpManagement`). */
+  mcpManagement?: boolean
+  /** The server supports listing/managing allowed skill source hostnames (`supportsSkillSourceHosts`). */
+  skillSourceHosts?: boolean
   /** The server pushes account change hints (`supportsAccountEvents`): the page then reads on a hint and polls only as a slow safety net. */
   accountEvents?: boolean
   /** The server keeps group learning apart from the Agent's memory and offers pins and the Dream report's group sections (`supportsGroupMemory`). */

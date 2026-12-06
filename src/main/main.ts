@@ -425,6 +425,12 @@ const core: Core = createCore({
   }) },
   bundleFiles,
   secureFiles,
+  async chooseSkillFolder() {
+    const options = { title: "Choose a skill folder", buttonLabel: "Preview & Install", properties: ["openDirectory" as const] }
+    const parent = dialogParent()
+    const answer = parent === undefined ? await dialog.showOpenDialog(options) : await dialog.showOpenDialog(parent, options)
+    return answer.canceled || answer.filePaths[0] === undefined ? null : answer.filePaths[0]
+  },
   attachmentFiles,
   imageCodec,
   attachmentsTempDir: join(app.getPath("temp"), `flybots-open-${process.getuid?.() ?? "user"}`),

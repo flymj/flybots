@@ -1,4 +1,5 @@
 import { MarketplaceSkills } from "../../agent-settings/MarketplaceSkills.tsx"
+import type { McpServerView } from "../../shared/extensions.ts"
 import type { Result } from "../../shared/model.ts"
 import { useEffect, useRef, useState } from "react"
 import { AgentSettingsPanel, type SettingsCommand, type SettingsItem, type SettingsSection, type SettingsSelect } from "../../agent-settings/AgentSettingsPanel.tsx"
@@ -14,7 +15,7 @@ async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
 
 type Library = { state: SettingsSection["state"]; skills: LibrarySkillView[]; reason?: string }
 
-export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAttach, canListLibrary, onRefreshAgents, onQuickFill, oauthServers, onAuthorizeOAuth }: {
+export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAttach, canListLibrary, onRefreshAgents, onQuickFill, onOpenExtensions, oauthServers, onAuthorizeOAuth }: {
   agent: AgentView
   botId: string
   model?: SettingsSelect | undefined
@@ -24,15 +25,18 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
   canListLibrary: boolean
   onRefreshAgents(): Promise<void>
   onQuickFill?: ((prompt: string) => void) | undefined
+  onOpenExtensions?: (() => void) | undefined
   oauthServers: ReadonlyArray<{ serverId: string; entry?: McpOAuthEntry | undefined }>
   onAuthorizeOAuth(serverId: string): void
 }) {
   const [library, setLibrary] = useState<Library>({ state: "loading", skills: [] })
+  const [accountMcp, setAccountMcp] = useState<McpServerView[] | null>(null)
   const [revision, setRevision] = useState(0)
-  const [attachError, setAttachError] = useState<string | null>(null)
-  const [attaching, setAttaching] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionProgress, setActionProgress] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const active = useRef(false)
-  const attachPending = useRef(false)
+  const opPending = useRef(false)
   const libraryUnavailable = engineWords("This engine does not report its skill library. Update the engine (voxloom update), or ask the Agent about available skills.")
 
   useEffect(() => {
@@ -57,40 +61,99 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
     return () => { current = false }
   }, [botId, canListLibrary, libraryUnavailable, revision])
 
-  async function attach(name: string) {
-    if (attachPending.current) return
-    attachPending.current = true
-    setAttaching(true)
-    setAttachError(null)
-    const failure = "Could not confirm that the skill was attached. Check the refreshed bindings before trying again."
+  useEffect(() => {
+    if (typeof window.flybots.listMcpServers !== "function") {
+      setAccountMcp(null)
+      return
+    }
+    let current = true
+    void window.flybots.listMcpServers(botId).then(result => {
+      if (!current) return
+      if (result.ok && result.value.status === "ok") setAccountMcp(result.value.servers)
+      else setAccountMcp(null)
+    }, () => {
+      if (current) setAccountMcp(null)
+    })
+    return () => { current = false }
+  }, [botId, revision])
+
+  async function runExclusive(progressText: string, failureText: string, work: () => Promise<string | null>) {
+    if (opPending.current) return
+    opPending.current = true
+    setBusy(true)
+    setActionProgress(progressText)
+    setActionError(null)
     try {
-      const result = await window.flybots.attachSkills(botId, agent.ref, [name])
-      if (active.current) {
-        if (!result.ok) setAttachError(failure)
-        else if (result.value.status === "half") {
-          setAttachError(result.value.reason === "list_changed"
-            ? "The owner’s library or the skill proposal changed. Review the refreshed list before attaching."
-            : failure)
-        }
-      }
-    } catch {
-      if (active.current) setAttachError(failure)
+      const err = await work()
+      if (active.current && err !== null) setActionError(err)
+    } catch (error) {
+      if (active.current) setActionError(error instanceof Error ? error.message : failureText)
     } finally {
       try { await onRefreshAgents() } catch {
-        if (active.current) setAttachError(failure)
+        if (active.current) setActionError(failureText)
       } finally {
         if (active.current) {
           setRevision(value => value + 1)
-          setAttaching(false)
+          setBusy(false)
+          setActionProgress(null)
         }
-        attachPending.current = false
+        opPending.current = false
       }
     }
+  }
+
+  async function attach(name: string) {
+    const failure = "Could not confirm that the skill was attached. Check the refreshed bindings before trying again."
+    await runExclusive("Attaching skill…", failure, async () => {
+      const result = await window.flybots.attachSkills(botId, agent.ref, [name])
+      if (!result.ok) return failure
+      if (result.value.status === "half") {
+        return result.value.reason === "list_changed"
+          ? "The owner’s library or the skill proposal changed. Review the refreshed list before attaching."
+          : failure
+      }
+      return null
+    })
+  }
+
+  async function detach(name: string) {
+    const failure = `Could not detach “${name}”. Refresh and try again.`
+    await runExclusive(`Detaching ${name}…`, failure, async () => {
+      const result = await window.flybots.detachAgentSkills(botId, agent.ref, [name])
+      return result.ok ? null : result.error.message
+    })
+  }
+
+  async function toggleMcpMount(server: McpServerView, mount: boolean) {
+    const failure = `Could not ${mount ? "mount" : "unmount"} “${server.label}”.`
+    await runExclusive(`${mount ? "Mounting" : "Unmounting"} ${server.label}…`, failure, async () => {
+      const next = mount
+        ? [...new Set([...server.mountedAgents, agent.ref])]
+        : server.mountedAgents.filter(ref => ref !== agent.ref)
+      const result = await window.flybots.setMcpAgentMounts(botId, server.serverId, next)
+      if (!result.ok) return result.error.message
+      if (result.value.failed.length > 0) return result.value.failed[0]!.message
+      return null
+    })
+  }
+
+  async function rotateMcp(serverId: string) {
+    const failure = `Could not open secure window for “${serverId}”.`
+    await runExclusive(`Opening credential rotation for ${serverId}…`, failure, async () => {
+      const result = await window.flybots.rotateMcpCredentials(botId, serverId)
+      if (!result.ok) return result.error.message
+      if (result.value.status === "busy") return result.value.message
+      return null
+    })
   }
 
   function ask(label: string, prompt: string): SettingsCommand[] {
     return onQuickFill === undefined ? [] : [{ label, run: () => onQuickFill(prompt) }]
   }
+
+  const canDetachDirect = typeof window.flybots.detachAgentSkills === "function"
+  const canManageMcpDirect = typeof window.flybots.setMcpAgentMounts === "function"
+  const canRotateMcpDirect = typeof window.flybots.rotateMcpCredentials === "function"
 
   const skillState = library.state === "reported" && agent.skills === undefined && library.skills.length === 0
     ? "unreported" : library.state
@@ -100,9 +163,11 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
     const bound = agent.skills?.includes(name)
     return {
       id: name, name, detail: skill?.description,
-      status: bound === undefined ? "Binding unreported" : bound ? "Attached" : "Available in owner’s library",
+      status: bound === undefined ? "Binding unreported" : bound ? "Attached" : "Active via owner’s library",
       actions: bound === true
-        ? ask(`Ask to detach ${name}`, `Propose detaching the skill “${name}” from this Agent. `)
+        ? (canDetachDirect
+          ? [{ label: `Detach ${name}`, run: () => { void detach(name) } }]
+          : ask(`Ask to detach ${name}`, `Propose detaching the skill “${name}” from this Agent. `))
         : bound === false && skill !== undefined && canAttach
           ? [{ label: `Attach ${name}`, run: () => { void attach(name) } }]
           : [],
@@ -127,10 +192,38 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
       disabled: entry?.busy === true || entry?.status?.status === "pending", run: () => onAuthorizeOAuth(serverId) }],
   }))
 
+  const mcpItems: SettingsItem[] = accountMcp !== null
+    ? accountMcp.map(server => {
+      const isMounted = mounted.includes(server.serverId)
+      const actions: SettingsCommand[] = []
+      if (canManageMcpDirect) {
+        actions.push({ label: isMounted ? `Unmount ${server.serverId}` : `Mount ${server.serverId}`, run: () => { void toggleMcpMount(server, !isMounted) } })
+      }
+      if (server.hasCredentials && server.authKind !== "oauth") {
+        actions.push(...(canRotateMcpDirect
+          ? [{ label: `Rotate credentials for ${server.serverId}`, run: () => { void rotateMcp(server.serverId) } }]
+          : ask(`Rotate credentials for ${server.serverId}`, `Rotate credentials for ${server.serverId}: `)))
+      }
+      return {
+        id: server.serverId,
+        name: server.label === server.serverId ? server.serverId : `${server.label} (${server.serverId})`,
+        status: `${isMounted ? "Mounted for this Agent" : "Not mounted"} · ${server.transport === "stdio" ? "Stdio" : "HTTP"} · ${server.readOnly ? "Read-only" : "Read & Write"}`,
+        actions,
+      }
+    })
+    : mounted.map(name => ({
+      id: name,
+      name,
+      status: "Mounted for this Agent",
+      actions: canRotateMcpDirect
+        ? [{ label: `Rotate credentials for ${name}`, run: () => { void rotateMcp(name) } }]
+        : ask(`Rotate credentials for ${name}`, `Rotate credentials for ${name}: `),
+    }))
+
   const availableSkills = library.skills.filter(skill => !agent.skills?.includes(skill.name)).length
   const skillCounts = [
     agent.skills && `${agent.skills.length} attached`,
-    library.state === "reported" && availableSkills > 0 && `${availableSkills} ${agent.skills ? "available" : "in library"}`,
+    library.state === "reported" && availableSkills > 0 && `${availableSkills} in library`,
   ].filter(Boolean).join(" · ")
   const authorization = { issues: 0, pending: 0, configured: 0, unknown: 0, needed: 0 }
   for (const { entry } of oauth) {
@@ -151,7 +244,7 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
 
   return <AgentSettingsPanel name={agent.name} backend="VoxLoom" showTitle={false} compact={botId === "voxloom" && agent.owned && agent.kind === "local"}
     model={model} effort={effort} modelNote={modelNote}
-    busy={attaching} progress={attaching ? "Attaching skill…" : undefined} message={attachError}
+    busy={busy} progress={actionProgress ?? undefined} message={actionError}
     skills={{
       state: skillState,
       summary: skillCounts,
@@ -169,17 +262,22 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
       reason: library.reason ?? (agent.skills === undefined ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine." : undefined),
       unavailable: agent.skills === undefined && skillNames.length > 0 ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine."
         : !canAttach ? "Direct attachment requires the engine’s Changes capability. Ask the Agent to propose the change from chat." : undefined,
-      actions: [...(canListLibrary ? [{ label: "Refresh skill library", run: () => setRevision(value => value + 1) }] : []),
-        ...ask("Install a skill…", "Install a skill for this Agent: ")],
+      actions: [
+        ...(onOpenExtensions !== undefined ? [{ label: "Manage Skills & MCP…", run: onOpenExtensions }] : []),
+        ...(canListLibrary ? [{ label: "Refresh skill library", run: () => setRevision(value => value + 1) }] : []),
+        ...ask("Install a skill via chat…", "Install a skill for this Agent: "),
+      ],
     }}
     mcp={{
-      state: agent.mcpServers === undefined ? "unreported" : "reported",
-      summary: agent.mcpServers && `${mounted.length} mounted`,
-      items: mounted.map(name => ({ id: name, name, status: "Mounted for this Agent",
-        actions: ask(`Rotate credentials for ${name}`, `Rotate credentials for ${name}: `) })),
+      state: agent.mcpServers === undefined && accountMcp === null ? "unreported" : "reported",
+      summary: agent.mcpServers && `${mounted.length} mounted${accountMcp !== null && accountMcp.length > mounted.length ? ` · ${accountMcp.length} configured` : ""}`,
+      items: mcpItems,
       reason: "This engine has not reported this Agent’s MCP servers. Check Settings → Engine.",
-      actions: ask("Add an MCP server…", "Add an MCP server for this Agent: "),
-      unavailable: onQuickFill === undefined ? "Open a conversation where this Agent can run to request an MCP change." : undefined,
+      actions: [
+        ...(onOpenExtensions !== undefined ? [{ label: "Manage MCP Servers…", run: onOpenExtensions }] : []),
+        ...ask("Add an MCP server via chat…", "Add an MCP server for this Agent: "),
+      ],
+      unavailable: onOpenExtensions === undefined && onQuickFill === undefined ? "Open a conversation where this Agent can run to request an MCP change." : undefined,
     }}
     webFetch={{
       state: "unreported", items: [],

@@ -21,6 +21,7 @@ import { Attachments, type AttachmentFiles, type ImageCodec } from "./attachment
 import { BlobCache, BlobHandles } from "./blob-handles.ts"
 import { GroupMemoryService } from "./group-memory.ts"
 import { PersonalMemoryService } from "./personal-memory.ts"
+import { ExtensionsService } from "./extensions.ts"
 import { GroupPeople } from "./group-people.ts"
 import { GroupLinks } from "./group-links.ts"
 import { PresenceService } from "./presence.ts"
@@ -69,6 +70,8 @@ export interface CoreOptions {
   desktop?: DesktopHooks
   /** The native open dialog (over the secure-input window) and bounded read for `file` fields; absent: such a field is filled by pasting only. */
   secureFiles?: Pick<BundleFiles, "chooseOpenPath" | "read">
+  /** Native OS directory picker for installing local skill folders (main window only). */
+  chooseSkillFolder?: () => Promise<string | null>
   /** The native dialogs, the clipboard image and the system's opener for files and pictures (phase G4); absent: nothing can be attached. */
   attachmentFiles?: AttachmentFiles
   /** The image codec (decode, scale, WebP, re-encode); absent: no thumbnails or previews, and a photo that must be re-encoded is refused. */
@@ -290,6 +293,11 @@ export function createCore(options: CoreOptions): Core {
     ...(desktop.confirmForget === undefined ? {} : { confirmForget: (input) => desktop.confirmForget!(input) }),
   })
   const personalMemory = new PersonalMemoryService({ registry })
+  const extensions = new ExtensionsService({
+    registry,
+    secure,
+    ...(options.chooseSkillFolder === undefined ? {} : { chooseSkillFolder: options.chooseSkillFolder }),
+  })
   const groupPeople = new GroupPeople({
     registry, groups, links, clipboard, localBotId: LOCAL_VOXLOOM_ID, sshReplicas: (botId) => sshReplicasOn(store.read(), botId, ownAccount(botId)),
     confirm: { ...(desktop.confirmRemovePerson === undefined ? {} : { removePerson: (input: { person: string; group: string; note: string }) => desktop.confirmRemovePerson!(input) }), ...(desktop.confirmLeaveGroup === undefined ? {} : { leaveGroup: (input: { group: string }) => desktop.confirmLeaveGroup!(input) }) },
@@ -319,7 +327,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, extensions, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
