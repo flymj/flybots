@@ -927,13 +927,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           if (!supportsTwinDrafts(meta) || backend.listTwinDrafts === undefined) {
             return { status: "unsupported", reason: "当前 VoxLoom 版本尚不支持在 Flybots 内直接审批数字分身回复，请升级引擎。" }
           }
-          const rows = await backend.listTwinDrafts(status === undefined ? undefined : { status })
-          return { status: "ok", drafts: rows.map(row => ({
-            id: row.id, kind: row.kind, taskId: row.taskId, twinId: row.twinId, twinName: row.twinName,
-            agentId: row.agentId, agentName: row.agentName, groupId: row.groupId, groupName: row.groupName,
-            text: row.text, digest: row.digest, revision: row.revision, status: row.status,
-            createdAt: row.createdAt, updatedAt: row.updatedAt, expiresAt: row.expiresAt,
-          })) }
+          const state = backend.listTwinState !== undefined
+            ? await backend.listTwinState(status === undefined ? undefined : { status })
+            : { drafts: await backend.listTwinDrafts(status === undefined ? undefined : { status }), active: [] }
+          return {
+            status: "ok",
+            drafts: state.drafts.map(row => ({
+              id: row.id, kind: row.kind, taskId: row.taskId, twinId: row.twinId, twinName: row.twinName,
+              agentId: row.agentId, agentName: row.agentName, groupId: row.groupId, groupName: row.groupName,
+              text: row.text, digest: row.digest, revision: row.revision, status: row.status,
+              createdAt: row.createdAt, updatedAt: row.updatedAt, expiresAt: row.expiresAt,
+            })),
+            active: state.active.map(row => ({
+              taskId: row.taskId, twinId: row.twinId, twinName: row.twinName,
+              agentId: row.agentId, agentName: row.agentName, groupId: row.groupId, groupName: row.groupName,
+              replyMode: row.replyMode, stage: row.stage, startedAt: row.startedAt,
+            })),
+          }
         })
       } catch (error) {
         if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.code === "unavailable" || error.status === 403)) {

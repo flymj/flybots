@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
+import { chromium } from "playwright-core"
 import { CHANNELS, parsers } from "../src/shared/ipc.ts"
 import type { ApprovalView, TwinDraftViewModel } from "../src/shared/model.ts"
 import { hintKindOf } from "../src/main/account-events.ts"
 import { ApprovalCard } from "../src/renderer/components/ApprovalCard.tsx"
 import { ApprovalDock } from "../src/renderer/components/ApprovalDock.tsx"
 import { TwinDraftCard } from "../src/renderer/components/TwinDraftCard.tsx"
-import { DingTalkDutyEditor } from "../src/renderer/components/DingTalkDutyEditor.tsx"
+import { DingTalkDutyEditor, dutySummary } from "../src/renderer/components/DingTalkDutyEditor.tsx"
 import { emptyChat } from "../src/renderer/state/chat.ts"
 import { unreadTotal } from "../src/renderer/state/unread-total.ts"
 
@@ -76,6 +78,36 @@ describe("TwinDraftCard & ApprovalDock native digital twin approval UI", () => {
     expect(html).toContain("approval-dock")
     expect(html).toContain("数字分身待审批")
     expect(html).toContain("BTV 1.5 Qwen掉卡问题")
+  })
+
+  test("renders a single quiet background-activity line in ApprovalDock while a digital twin is working in approval mode", () => {
+    const html = renderToStaticMarkup(createElement(ApprovalDock, {
+      chat: emptyChat,
+      now: NOW,
+      busyKeys: new Set<string>(),
+      turnActions: {} as never,
+      twinDrafts: {
+        drafts: [],
+        active: [{
+          taskId: "t-active-1",
+          twinId: "twin-1",
+          twinName: "SLA大屎",
+          agentId: "agent-sla",
+          agentName: "SLA大屎",
+          groupId: "g-1",
+          groupName: "flyclaw通信群",
+          replyMode: "approval",
+          stage: "正在查阅相关消息与资料…",
+          startedAt: NOW - 8_000,
+        }],
+        busyIds: new Set<string>(),
+        feedbackById: {},
+        onDecide: async () => {},
+      },
+    }))
+    expect(html).toContain("twin-active-line")
+    expect(html).toContain("数字分身正在后台处理「flyclaw通信群」的消息 · 正在查阅相关消息与资料…")
+    expect(html).not.toContain("Waiting for you")
   })
 
   test("omits approval actions once a draft has expired or settled", () => {
@@ -160,8 +192,145 @@ describe("IPC validators, account events, unread count, and duty editor copy", (
         selfTriggerEnabled: false, hostExecutionAuthorized: true,
       },
       onSave: () => {},
+      onClose: () => {},
     }))
     expect(html).toContain("Flybots")
     expect(html).not.toContain("前往 VoxLoom 控制台")
   })
+
+  test("DingTalkDutyEditor immediately exposes trigger-keyword input and host-execution authorization without hidden details when defaults are empty", () => {
+    const unauthorizedGroup = {
+      id: "g2", name: "flyclaw通信群", enabled: true, revision: 4, instructions: "负责对于SLA的情况做回答。",
+      aliasOverride: null, triggerAliases: [], defaultReceiver: true,
+      replyMode: "approval" as const, monitorEnabled: true, monitorAction: "prompt" as const,
+      selfTriggerEnabled: true, hostExecutionAuthorized: false,
+    }
+    const summary = dutySummary(unauthorizedGroup)
+    expect(summary).toContain("未授权工作环境（暂不响应）")
+
+    const html = renderToStaticMarkup(createElement(DingTalkDutyEditor, {
+      profileLabel: "Alibaba",
+      busy: false,
+      stale: false,
+      group: unauthorizedGroup,
+      onSave: () => {},
+      onClose: () => {},
+    }))
+    // Trigger keyword input must be visible immediately (not hidden behind an unchecked "沿用分身默认触发词" box).
+    expect(html).toContain("<span>触发词</span><input")
+    expect(html).not.toContain("沿用分身默认触发词")
+    // Host authorization checkbox must be visibly highlighted outside collapsed <details>.
+    expect(html).toContain("duty-auth-box is-required")
+    expect(html).toContain("允许访问此 Agent 的本地工作环境")
+    expect(html).not.toContain("<details>")
+
+    // Summary surfaces configured trigger aliases with @ prefix.
+    const configuredSummary = dutySummary({
+      ...unauthorizedGroup,
+      hostExecutionAuthorized: true,
+      aliasOverride: ["SLA", "SLA大屎"],
+      triggerAliases: ["SLA", "SLA大屎"],
+    })
+    expect(configuredSummary).not.toContain("未授权工作环境")
+    expect(configuredSummary).toContain("触发词：@SLA、@SLA大屎")
+
+    // When twin-level default aliases exist, the inherit checkbox shows them clearly.
+    const inheritedHtml = renderToStaticMarkup(createElement(DingTalkDutyEditor, {
+      profileLabel: "Alibaba",
+      busy: false,
+      stale: false,
+      group: {
+        ...unauthorizedGroup,
+        aliasOverride: null,
+        triggerAliases: ["小飞"],
+        hostExecutionAuthorized: true,
+      },
+      onSave: () => {},
+      onClose: () => {},
+    }))
+    expect(inheritedHtml).toContain("沿用分身默认触发词（当前：小飞）")
+  })
+})
+
+const chrome = process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"
+const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+  ?? (existsSync(chromium.executablePath()) ? chromium.executablePath() : chrome)
+const browserTest = existsSync(executablePath) ? test : test.skip
+
+describe("DingTalkDutyEditor interactive trigger-keyword and authorization workflow", () => {
+  browserTest("typing keywords (even with leading @) and authorizing host execution works in one step without hidden toggles", async () => {
+    const built = await Bun.build({
+      entrypoints: [import.meta.path],
+      plugins: [{
+        name: "duty-editor-interactive-test",
+        setup(build) {
+          build.onLoad({ filter: /twin-drafts-and-dws-gate\.test\.tsx$/ }, () => ({
+            loader: "tsx",
+            contents: `
+              import { createRoot } from "react-dom/client"
+              import { DingTalkDutyEditor } from "../src/renderer/components/DingTalkDutyEditor.tsx"
+              window.saved = []
+              const group = {
+                id: "g2", name: "flyclaw通信群", enabled: true, revision: 4,
+                instructions: "负责对于SLA的情况做回答。",
+                aliasOverride: null, triggerAliases: [], defaultReceiver: true,
+                replyMode: "approval", monitorEnabled: true, monitorAction: "prompt",
+                selfTriggerEnabled: true, hostExecutionAuthorized: false,
+              }
+              const root = createRoot(document.getElementById("root"))
+              window.mountGroup = g => root.render(<DingTalkDutyEditor key={g.id + ":" + g.revision} group={g} profileLabel="Alibaba" stale={false} busy={false}
+                onSave={patch => window.saved.push(patch)} onClose={() => {}} />)
+              window.mountGroup(group)
+            `,
+          }))
+        },
+      }],
+    })
+    if (!built.success) throw new Error(built.logs.map(String).join("\n"))
+    const browser = await chromium.launch({ executablePath })
+    try {
+      const page = await browser.newPage()
+      page.setDefaultTimeout(3000)
+      await page.setContent('<div id="root"></div>')
+      await page.addScriptTag({ content: await built.outputs[0]!.text() })
+
+      const aliasInput = page.getByLabel("触发词", { exact: true })
+      const hostBox = page.getByLabel("允许访问此 Agent 的本地工作环境", { exact: true })
+      const saveButton = page.getByRole("button", { name: "保存群设置", exact: true })
+
+      await aliasInput.waitFor({ state: "visible" })
+      await hostBox.waitFor({ state: "visible" })
+
+      // 1. Typing keywords with accidental leading @ strips @ and saves aliasOverride + hostExecutionAuthorized.
+      await aliasInput.fill("@SLA、SLA大屎")
+      await hostBox.check()
+      await saveButton.click()
+      expect(await page.evaluate("window.saved")).toEqual([{
+        hostExecutionAuthorized: true,
+        aliasOverride: ["SLA", "SLA大屎"],
+      }])
+
+      // 2. Clearing keywords back to empty on an originally inherited-empty group still saves unrelated changes cleanly.
+      await aliasInput.fill("")
+      await saveButton.click()
+      expect(await page.evaluate("window.saved")).toEqual([
+        { hostExecutionAuthorized: true, aliasOverride: ["SLA", "SLA大屎"] },
+        { hostExecutionAuthorized: true },
+      ])
+
+      // 3. Switching a freshly bound group to observe-only still explicitly opts out via aliasOverride: [].
+      await page.evaluate(`window.saved = []; window.mountGroup({
+        id: "g3", name: "新项目群", enabled: false, revision: 1, instructions: "",
+        aliasOverride: null, triggerAliases: [], defaultReceiver: false,
+        replyMode: "approval", monitorEnabled: false, monitorAction: "owner",
+        selfTriggerEnabled: false, hostExecutionAuthorized: false,
+      })`)
+      await page.getByRole("form", { name: "新项目群 群设置" }).waitFor()
+      await page.locator("select").first().selectOption("observe")
+      await saveButton.click()
+      expect(await page.evaluate("window.saved")).toEqual([{ aliasOverride: [] }])
+    } finally {
+      await browser.close()
+    }
+  }, 15000)
 })

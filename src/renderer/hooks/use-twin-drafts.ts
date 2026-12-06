@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { AccountHint } from "../../shared/ipc.ts"
-import type { TwinDraftViewModel } from "../../shared/model.ts"
+import type { TwinActiveRunViewModel, TwinDraftViewModel } from "../../shared/model.ts"
 
 export interface TwinDraftFeedback {
   message: string
@@ -9,6 +9,7 @@ export interface TwinDraftFeedback {
 
 export interface TwinDraftsController {
   drafts: TwinDraftViewModel[]
+  active: TwinActiveRunViewModel[]
   loading: boolean
   supported: boolean
   error: string | null
@@ -20,6 +21,7 @@ export interface TwinDraftsController {
 }
 
 const POLL_MS = 30_000
+const ACTIVE_POLL_MS = 4_000
 
 export function isTwinDraftPending(draft: TwinDraftViewModel, now: number): boolean {
   return draft.status === "awaiting_approval" && draft.expiresAt > now
@@ -27,6 +29,7 @@ export function isTwinDraftPending(draft: TwinDraftViewModel, now: number): bool
 
 export function useTwinDrafts({ botId, enabled }: { botId: string | null; enabled: boolean }): TwinDraftsController {
   const [drafts, setDrafts] = useState<TwinDraftViewModel[]>([])
+  const [active, setActive] = useState<TwinActiveRunViewModel[]>([])
   const [loading, setLoading] = useState(false)
   const [supported, setSupported] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -38,6 +41,7 @@ export function useTwinDrafts({ botId, enabled }: { botId: string | null; enable
     const req = ++seqRef.current
     if (!enabled || botId === null) {
       setDrafts([])
+      setActive([])
       setError(null)
       setLoading(false)
       return
@@ -53,24 +57,31 @@ export function useTwinDrafts({ botId, enabled }: { botId: string | null; enable
     if (r.value.status === "unsupported") {
       setSupported(false)
       setDrafts([])
+      setActive([])
       setError(null)
       return
     }
     setSupported(true)
     setError(null)
     setDrafts(r.value.drafts)
+    setActive(r.value.active ?? [])
   }, [botId, enabled])
 
   useEffect(() => {
     setDrafts([])
+    setActive([])
     setFeedbackById({})
     setError(null)
     setSupported(true)
     if (!enabled || botId === null) return
     void refresh()
-    const timer = setInterval(() => { void refresh() }, POLL_MS)
-    return () => { clearInterval(timer) }
   }, [botId, enabled, refresh])
+
+  useEffect(() => {
+    if (!enabled || botId === null || !supported) return
+    const timer = setInterval(() => { void refresh() }, active.length > 0 ? ACTIVE_POLL_MS : POLL_MS)
+    return () => { clearInterval(timer) }
+  }, [botId, enabled, supported, active.length, refresh])
 
   const decide = useCallback(async (draft: TwinDraftViewModel, decision: "approve" | "reject", editedText?: string) => {
     if (botId === null) return
@@ -129,5 +140,5 @@ export function useTwinDrafts({ botId, enabled }: { botId: string | null; enable
     }
   }, [botId, enabled, refresh])
 
-  return { drafts, loading, supported, error, busyIds, feedbackById, refresh, decide, onHint }
+  return { drafts, active, loading, supported, error, busyIds, feedbackById, refresh, decide, onHint }
 }

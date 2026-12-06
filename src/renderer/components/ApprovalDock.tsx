@@ -1,4 +1,4 @@
-import type { TwinDraftViewModel } from "../../shared/model.ts"
+import type { TwinActiveRunViewModel, TwinDraftViewModel } from "../../shared/model.ts"
 import type { TwinDraftFeedback } from "../hooks/use-twin-drafts.ts"
 import type { ChatState, Turn } from "../state/chat.ts"
 import { pendingAsks, type ChangesState } from "../state/changes.ts"
@@ -9,6 +9,7 @@ import { TwinDraftCard } from "./TwinDraftCard.tsx"
 
 export interface DockTwinDrafts {
   drafts: TwinDraftViewModel[]
+  active?: TwinActiveRunViewModel[] | undefined
   busyIds: ReadonlySet<string>
   feedbackById: Readonly<Record<string, TwinDraftFeedback>>
   onDecide(draft: TwinDraftViewModel, decision: "approve" | "reject", editedText?: string): Promise<void>
@@ -22,10 +23,17 @@ export interface DockTwinDrafts {
 export function ApprovalDock({ chat, now, busyKeys, turnActions, changes, twinDrafts, decidesApprovals = true, agentName }: { agentName?: string | undefined; chat: ChatState; now: number; busyKeys: ReadonlySet<string>; turnActions: TurnActions; changes?: { state: ChangesState; actions: ChangeCardActions } | undefined; twinDrafts?: DockTwinDrafts | undefined; /** False for a bot whose approvals are given on its own side (A2A): Flybots cannot decide them, so the dock does not offer to. */ decidesApprovals?: boolean }) {
   const asks = pendingAsks(chat, changes?.state ?? null, now).filter((ask) => decidesApprovals || ask.kind !== "approval")
   const drafts = twinDrafts?.drafts ?? []
+  const activeRuns = twinDrafts?.active ?? []
   const total = asks.length + drafts.length
-  if (total === 0) return null
+  if (total === 0 && activeRuns.length === 0) return null
   return (
-    <section className="approval-dock" aria-label={`Waiting for you (${total})`}>
+    <section className="approval-dock" aria-label={total > 0 ? `Waiting for you (${total})` : "数字分身后台处理中"}>
+      {activeRuns.map((run) => (
+        <div key={`twin-active:${run.taskId}`} className="twin-active-line" role="status">
+          <span className="twin-active-dot" aria-hidden="true" />
+          <span>数字分身正在后台处理「{run.groupName}」的消息 · {run.stage}</span>
+        </div>
+      ))}
       {total > 1 && <p className="approval-dock-count muted">{total} things are waiting for you</p>}
       {drafts.map((draft) => (
         <TwinDraftCard

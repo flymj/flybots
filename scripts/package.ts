@@ -113,7 +113,9 @@ if (platform === "linux") {
   console.log(`package: ${artifact}\npackage: sha256 ${hash}\npackage: ${manifest === null ? "WITHOUT a bundled VoxLoom" : `with the bundled VoxLoom ${manifest.version ?? "(version unknown)"}`}`)
 } else {
   rmSync(join(release, "mac-arm64"), { recursive: true, force: true })
-  run(builder, ["--config", "electron-builder.yml", "--mac", "dir", "--arm64", "--publish", "never"], { env: builderEnv })
+  // The Electron binary installed for `bun run start` is the right one for a macOS arm64 build: no second download.
+  const local = onMac && process.arch === "arm64" && existsSync(join(electronDist, "Electron.app"))
+  run(builder, ["--config", "electron-builder.yml", "--mac", "dir", "--arm64", "--publish", "never", ...(local ? [`-c.electronDist=${electronDist}`] : [])], { env: builderEnv })
   const app = join(release, "mac-arm64", "Flybots.app")
   if (!existsSync(app)) fail(`electron-builder did not produce ${app}`)
   if (!onMac) {

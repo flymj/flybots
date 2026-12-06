@@ -24,6 +24,7 @@ export function ChangesView({ bot, changes, actions, twinDrafts, onRefresh, onCl
   const gated = bot?.capabilities?.changes === false
   const ids = changes.inbox
   const drafts = twinDrafts?.drafts ?? []
+  const activeRuns = twinDrafts?.active ?? []
   const pendingDrafts = drafts.filter((d) => d.status === "awaiting_approval" && d.expiresAt > now)
   const recentDrafts = drafts.filter((d) => !(d.status === "awaiting_approval" && d.expiresAt > now)).slice(0, 10)
   const settledShown = ids.some((id) => changes.entries[id]?.change.state !== "pending")
@@ -39,6 +40,16 @@ export function ChangesView({ bot, changes, actions, twinDrafts, onRefresh, onCl
           </div>
           {twinDrafts?.error !== null && twinDrafts?.error !== undefined && (
             <p className="note warn" role="alert">读取数字分身待审批回复失败：{twinDrafts.error}</p>
+          )}
+          {activeRuns.length > 0 && (
+            <div className="twin-active-list">
+              {activeRuns.map((run) => (
+                <div key={run.taskId} className="twin-active-line" role="status">
+                  <span className="twin-active-dot" aria-hidden="true" />
+                  <span>{run.agentName} · 正在后台处理「{run.groupName}」的消息 · {run.stage}</span>
+                </div>
+              ))}
+            </div>
           )}
           {pendingDrafts.length > 0 && (
             <div className="twin-drafts-section">

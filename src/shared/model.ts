@@ -1014,6 +1014,19 @@ export interface TwinDraftViewModel {
   expiresAt: number
 }
 
+export interface TwinActiveRunViewModel {
+  taskId: string
+  twinId: string
+  twinName: string
+  agentId: string
+  agentName: string
+  groupId: string
+  groupName: string
+  replyMode: "approval" | "automatic"
+  stage: string
+  startedAt: number | null
+}
+
 export type TwinDraftsListOutcome =
-  | { status: "ok"; drafts: TwinDraftViewModel[] }
+  | { status: "ok"; drafts: TwinDraftViewModel[]; active: TwinActiveRunViewModel[] }
   | { status: "unsupported"; reason: string }

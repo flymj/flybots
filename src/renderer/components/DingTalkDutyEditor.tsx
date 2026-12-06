@@ -22,15 +22,25 @@ export function needsDutyAccess(group: DutyGroup): boolean {
 export function dutySummary(group: DutyGroup): string {
   const role = groupRole(group)
   const inheritedEmpty = group.aliasOverride === null && !group.triggerAliases.length
-  const behavior = inheritedEmpty ? (group.defaultReceiver ? "收到 @ 时响应" : group.monitorEnabled ? "按内容监测" : "当前只观察") + "（沿用默认触发词）" : labels[role]
-  return [needsDutyAccess(group) && "待授权执行", behavior, role !== "observe" && (!inheritedEmpty || group.monitorEnabled || group.defaultReceiver) && (group.replyMode === "approval" ? "发送前审批" : "自动发送"),
-    role !== "monitor" && group.monitorEnabled && "内容监测"].filter(Boolean).join(" · ")
+  const behavior = inheritedEmpty ? (group.defaultReceiver ? "收到 @ 时响应" : group.monitorEnabled ? "按内容监测" : "当前只观察（未设触发词）") : labels[role]
+  const aliasPreview = group.triggerAliases.length > 0
+    ? "触发词：" + group.triggerAliases.slice(0, 3).map(word => "@" + word).join("、") + (group.triggerAliases.length > 3 ? "…" : "")
+    : ""
+  return [
+    needsDutyAccess(group) && "未授权工作环境（暂不响应）",
+    behavior,
+    aliasPreview,
+    role !== "observe" && (!inheritedEmpty || group.monitorEnabled || group.defaultReceiver) && (group.replyMode === "approval" ? "发送前审批" : "自动发送"),
+    role !== "monitor" && group.monitorEnabled && "内容监测",
+  ].filter(Boolean).join(" · ")
 }
 
 export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, onClose }: { group: DutyGroup; profileLabel: string; stale: boolean; busy: boolean; onSave(patch: Patch): void; onClose(): void }) {
   const form = useRef<HTMLFormElement>(null)
   useEffect(() => { form.current?.scrollIntoView?.({ block: "nearest" }) }, [])
   const originalRole = groupRole(group)
+  const hasDefaultAliases = group.aliasOverride === null && group.triggerAliases.length > 0
+  const inheritedEmpty = group.aliasOverride === null && group.triggerAliases.length === 0
   const [role, setRole] = useState(originalRole)
   const [instructions, setInstructions] = useState(group.instructions)
   const [aliases, setAliases] = useState(group.triggerAliases.join("、"))
@@ -44,7 +54,8 @@ export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, o
   const named = role === "keyword" || role === "keywordOnly"
   const monitoring = role === "monitor" || (role !== "observe" && monitor)
   const acceptsMention = role === "mention" || role === "keyword"
-  const words = aliases.split(/[\s,，、]+/u).filter(Boolean)
+  const words = aliases.split(/[\s,，、]+/u).map(w => w.replace(/^@+/u, "")).filter(Boolean)
+  const needsHostAuth = acceptsMention || monitoring || (named && (inherit ? group.triggerAliases.length > 0 : words.length > 0))
   const patch: Patch = {}
   if (instructions !== group.instructions) patch.instructions = instructions
   if (reply !== group.replyMode) patch.replyMode = reply
@@ -62,11 +73,15 @@ export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, o
     setRole(value)
     if (value === "observe") setMonitor(false)
   }
+  const authFields = <>
+    <label className="duty-option"><input type="checkbox" checked={host} onChange={e => setHost(e.target.checked)} />允许访问此 Agent 的本地工作环境</label>
+    <p className="routine-detail-meta">开启后，本群任务可以本人在引擎机器上的身份运行，可能访问个人文件、已登录的工具及本地凭据。请仅授权信任的群。</p>
+  </>
   return <form ref={form} className="inspector-card routine-form duty-editor" aria-label={group.name + " 群设置"} onSubmit={event => {
     event.preventDefault()
     if (stale || busy) return
-    if (named && !inherit && (words.length === 0 || words.length > 8 || new Set(words).size !== words.length || words.some(w => !/^[\p{L}\p{N}_-]{1,32}$/u.test(w)))) {
-      setValidation("请输入 1 至 8 个不重复的触发词。每个最多 32 个字，只可含文字、数字、下划线和短横线。"); return
+    if (named && !inherit && (words.length === 0 || words.length > 8 || new Set(words.map(w => w.normalize("NFC").toLowerCase())).size !== words.length || words.some(w => !/^[\p{L}\p{N}_-]{1,32}$/u.test(w)))) {
+      setValidation("请输入 1 至 8 个不重复的触发词。每个最多 32 个字，只可含文字、数字、下划线和短横线（不需要带 @）。"); return
     }
     if (monitoring && !instructions.trim()) { setValidation("请在群内职责中写明要关注的消息和介入条件。"); return }
     if (Object.keys(patch).length) onSave(patch)
@@ -79,9 +94,21 @@ export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, o
     {acceptsMention && !group.defaultReceiver && <p className="note warn">保存后，此分身会接替同一组织内此钉钉身份在本群原先接收 @ 的分身。</p>}
     {role === "observe" && <p className="routine-detail-meta">保留群聊上下文，不因 @、触发词或内容监测启动任务。</p>}
     {named && <>
-      <label className="duty-option"><input type="checkbox" checked={inherit} onChange={e => setInherit(e.target.checked)} />沿用分身默认触发词</label>
-      {inherit && group.aliasOverride === null && !group.triggerAliases.length && <p className="routine-detail-meta">当前没有默认触发词。以后分身新增触发词时，本群会随之更新。选“只观察”可固定为不触发。</p>}
-      {!inherit && <label className="field"><span>触发词</span><input value={aliases} onChange={e => setAliases(e.target.value)} placeholder="例如 小飞、值班员" /></label>}
+      {hasDefaultAliases && <label className="duty-option"><input type="checkbox" checked={inherit} onChange={e => setInherit(e.target.checked)} />沿用分身默认触发词（当前：{group.triggerAliases.join("、")}）</label>}
+      {(!inherit || inheritedEmpty) && <label className="field"><span>触发词</span><input value={aliases} onChange={e => {
+        const next = e.target.value
+        setAliases(next)
+        if (inheritedEmpty) setInherit(!next.trim())
+      }} placeholder="例如 SLA、小飞（群里发 @SLA 触发）" /></label>}
+      <p className="routine-detail-meta">
+        {hasDefaultAliases && inherit
+          ? "取消勾选可为本群单独设定触发词。群里发 @触发词 即可响应。"
+          : inheritedEmpty && inherit
+            ? role === "keywordOnly"
+              ? "请填写本群触发词（用顿号、逗号或空格分隔，不用带 @），群里发 @触发词 即可响应；留空且未开启内容监测时不会触发。"
+              : "选填，用顿号、逗号或空格分隔（不用带 @）。群里发 @触发词（如 @SLA）即可响应；如需响应不带 @ 的普通消息，请开启下方内容监测。"
+            : "用顿号、逗号或空格分隔（不用带 @）。群里发 @触发词（如 @SLA）即可响应。"}
+      </p>
     </>}
     <p className="routine-detail-meta">职责只在这个群生效。群消息使用此组织内已授权的钉钉身份发送。</p>
     <label className="field"><span>群内职责</span><textarea rows={3} maxLength={4000} value={instructions} onChange={e => setInstructions(e.target.value)} placeholder="例如：值班工程师。跟踪阻塞问题，记录负责人和下一步。" /></label>
@@ -94,14 +121,15 @@ export function DingTalkDutyEditor({ group, profileLabel, stale, busy, onSave, o
       {monitoring && <label className="field"><span>监测命中后</span><select value={monitorAction} onChange={e => setMonitorAction(e.target.value as DutyGroup["monitorAction"])}>
         <option value="owner">私下提醒我</option><option value="group">在群里回应</option><option value="prompt">按群内职责判断</option>
       </select></label>}
-    </>}
-    {(acceptsMention || monitoring || (named && (inherit ? group.triggerAliases.length > 0 : words.length > 0))) && !host &&
-      <p className="note warn">此配置需要工作环境授权才能执行任务。可在高级设置核对权限，也可选“只观察”，保留上下文且无需此授权。</p>}
-    <details><summary>高级设置</summary>
       <label className="duty-option"><input type="checkbox" checked={self} onChange={e => setSelf(e.target.checked)} />允许自己发送的消息触发任务</label>
-      <label className="duty-option"><input type="checkbox" checked={host} onChange={e => setHost(e.target.checked)} />允许访问此 Agent 的本地工作环境</label>
-      <p className="routine-detail-meta">开启后，本群任务可以本人在引擎机器上的身份运行，可能访问个人文件、已登录的工具及本地凭据。请仅授权信任的群。</p>
-    </details>
+    </>}
+    {(role !== "observe" || needsHostAuth || host) ? <div className={needsHostAuth && !host ? "duty-auth-box is-required" : "duty-auth-box"}>
+      {needsHostAuth && !host && <p className="note warn">必须勾选下方授权，否则分身不会在此群响应任何消息（或将参与方式改为“只观察”）。</p>}
+      {authFields}
+    </div> : <details><summary>高级设置</summary>
+      <label className="duty-option"><input type="checkbox" checked={self} onChange={e => setSelf(e.target.checked)} />允许自己发送的消息触发任务</label>
+      {authFields}
+    </details>}
     {stale && <p className="note warn" role="alert">群设置已更新，请关闭后重新打开，再核对修改。</p>}
     {validation && <p className="note warn" role="alert">{validation}</p>}
     <div className="routine-actions"><button type="submit" className="primary" disabled={busy || stale || !Object.keys(patch).length}>保存群设置</button></div>

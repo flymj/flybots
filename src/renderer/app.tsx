@@ -761,6 +761,9 @@ export function App() {
   const agentTwinDrafts = agent !== null && agent.owned
     ? pendingTwinDrafts.filter((draft) => draft.agentId === agent.agentId)
     : []
+  const agentTwinActive = agent !== null && agent.owned
+    ? twinDrafts.active.filter((run) => run.agentId === agent.agentId)
+    : []
   const totalChangesBadge = pendingCount(state.changes, now) + pendingTwinDrafts.length
   return (
     <div className="app">
@@ -870,7 +873,7 @@ export function App() {
                 onRefresh={() => { void refreshWatches() }}
                 onDismiss={(watchId) => watches.dismiss(botId, watchAgentId, watchId)}
               />}
-              <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} twinDrafts={bot?.kind === "voxloom" && agentTwinDrafts.length > 0 ? { drafts: agentTwinDrafts, busyIds: twinDrafts.busyIds, feedbackById: twinDrafts.feedbackById, onDecide: twinDrafts.decide } : undefined} />
+              <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} twinDrafts={bot?.kind === "voxloom" && (agentTwinDrafts.length > 0 || agentTwinActive.length > 0) ? { drafts: agentTwinDrafts, active: agentTwinActive, busyIds: twinDrafts.busyIds, feedbackById: twinDrafts.feedbackById, onDecide: twinDrafts.decide } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               {dropNotice}
               <Composer key={composerKey} ref={composerRef} draft={drafts.current.get(composerKey) ?? ""} onDraft={onDraft} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />

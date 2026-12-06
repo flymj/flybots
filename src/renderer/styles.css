@@ -192,6 +192,10 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .ask-details[open] { max-height: 28vh; overflow-y: auto; }
 .ask .note { margin: 4px 0 0; }
 .twin-draft-card .twin-draft-meta { font-size: 12px; white-space: nowrap; }
+.twin-active-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.twin-active-line { display: flex; align-items: center; gap: 8px; padding: 6px 11px; border: 1px solid color-mix(in srgb, var(--busy) 35%, var(--line)); border-radius: 8px; background: color-mix(in srgb, var(--busy) 8%, var(--agent)); font-size: 12.5px; color: var(--text); }
+.twin-active-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--busy); flex: none; animation: twin-pulse 1.5s ease-in-out infinite; }
+@keyframes twin-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .twin-draft-sub { margin: 2px 0 6px; font-size: 12.5px; }
 .twin-draft-body { margin: 6px 0 4px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; max-height: 22vh; overflow-y: auto; }
 .twin-draft-editor { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
@@ -922,6 +926,10 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .duty-option input { margin: 2px 0 0; flex: none; }
 .duty-editor summary { font-size: 12.5px; cursor: pointer; }
 .duty-editor details[open] > * + * { margin-top: 7px; }
+.duty-auth-box { display: flex; flex-direction: column; gap: 6px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.duty-auth-box.is-required { border-color: color-mix(in srgb, var(--warn) 65%, var(--line)); background: color-mix(in srgb, var(--warn) 9%, var(--agent)); }
+.duty-auth-box .note.warn { margin: 0; font-size: 12px; font-weight: 550; }
+.duty-auth-box .routine-detail-meta { margin: 0; }
 .duty-query-options { display: flex; flex-wrap: wrap; gap: 4px; }
 .duty-query-options button { max-width: 100%; overflow-wrap: anywhere; padding: 2px 7px; border-radius: 10px; font-size: 12px; }
 .duty-query-options button[aria-pressed="true"] { background: var(--user); color: var(--text); border-color: var(--accent); }
