@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
 import type { IpcError, LoggedRunEvent, Result, RunViewModel } from "../../shared/model.ts"
 import { isTerminalStatus } from "../../shared/model.ts"
-import { isTerminalTurn, runsToFollow, type ChatAction, type ChatState } from "../state/chat.ts"
+import { isTerminalTurn, runsAwaitingOutcome, runsToFollow, type ChatAction, type ChatState } from "../state/chat.ts"
 
 const STATUS_CHECK_MS = 5_000
 
@@ -60,6 +60,18 @@ export function useRunFollower(options: {
       } catch { /* A status read failing leaves the stream and next check available. */ }
       finally { checking.delete(runId) }
     }
+    const settle = async (conversationId: string, botId: string, runId: string) => {
+      checking.add(runId)
+      try {
+        const reply = await window.flybots.getRun(botId, runId)
+        if (closed || !reply.ok || !isTerminalStatus(reply.value.status)) return
+        const current = latest.current.chats[conversationId]?.turns.find(turn => turn.runId === runId)
+        if (current === undefined || current.superseded !== true) return
+        latest.current.dispatchChat(conversationId, { type: "settled", runId, run: reply.value })
+        latest.current.onEnd?.(conversationId, reply.value)
+      } catch { /* A status read failing leaves the next check available. */ }
+      finally { checking.delete(runId) }
+    }
     const tick = () => {
       const { chats, botIdFor } = latest.current
       const now = Date.now()
@@ -69,11 +81,18 @@ export function useRunFollower(options: {
         if (botId === null) continue
         for (const turn of chat.turns) {
           const runId = turn.runId
-          if (runId === null || (isTerminalTurn(turn.status) && turn.streamEnded)) continue
+          if (runId === null || turn.superseded === true || (isTerminalTurn(turn.status) && turn.streamEnded)) continue
           active.add(runId)
           if (checking.has(runId) || now - (lastSignal.current.get(runId) ?? 0) < STATUS_CHECK_MS) continue
           lastSignal.current.set(runId, now)
           void verify(conversationId, botId, runId)
+        }
+        // A turn the page stopped waiting on is not streamed any more: keep asking the engine for its final state.
+        for (const runId of runsAwaitingOutcome(chat)) {
+          active.add(runId)
+          if (checking.has(runId) || now - (lastSignal.current.get(runId) ?? 0) < STATUS_CHECK_MS) continue
+          lastSignal.current.set(runId, now)
+          void settle(conversationId, botId, runId)
         }
       }
       for (const runId of lastSignal.current.keys()) if (!active.has(runId)) lastSignal.current.delete(runId)

@@ -393,6 +393,9 @@ export const activeTurn = (state: ChatState): Turn | null => state.turns.find((t
 /** Runs whose stream the renderer should be listening to: until the stream ends (a finished run still delivers its last message). */
 export const runsToFollow = (state: ChatState): string[] => state.turns.flatMap((turn) => (turn.runId !== null && !turn.streamEnded ? [turn.runId] : []))
 
+/** Runs of turns the page stopped waiting on whose final state the engine has not given yet: keep asking until it settles. */
+export const runsAwaitingOutcome = (state: ChatState): string[] => state.turns.flatMap((turn) => (turn.runId !== null && turn.superseded === true ? [turn.runId] : []))
+
 export interface ComposerGate { enabled: boolean; reason: string | null; canCancel: boolean }
 
 /** Enabled unless a run of this conversation is in progress (the server would answer `conversation_busy`). */
