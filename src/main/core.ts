@@ -12,6 +12,7 @@ import { managedQcaBackend } from "./qca-collaboration.ts"
 // Assembles the Electron-free part of the main process: sidecar manager, key holder, backend registry, run streams and
 // IPC handlers. main.ts adds the window; integration tests build the same thing against a real `voxloom up`.
 import { A2aTransferService, noA2aFiles, type A2aFiles } from "./a2a-transfer.ts"
+import { migrateLegacyAcpBots } from "./acp-migrate.ts"
 import { A2aShellService } from "./a2a-shell.ts"
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
@@ -366,7 +367,25 @@ export function createCore(options: CoreOptions): Core {
   }
   const linkWatch = setInterval(() => { if (!links.settled() || links.readyBots().length > 1) linkSoon(true) }, 15_000)
   linkWatch.unref?.()
-  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); accountEvents.reconcile(); groups.reconcile(); linkSoon() }
+  let acpMigrateInFlight: Promise<void> | null = null
+  const migrateLegacyAcpSoon = (): void => {
+    if (store.read().acpBots.length === 0) return
+    const sidecarState = sidecar.view.state
+    if ((sidecarState !== "running" && sidecarState !== "attached") || keys.current() === null) return
+    if (acpMigrateInFlight !== null) return
+    acpMigrateInFlight = migrateLegacyAcpBots({ store, registry, bots, log: options.log })
+      .then((result) => {
+        if (result.migrated.length > 0) {
+          emit()
+          for (const listener of [...hintListeners]) {
+            listener({ botId: LOCAL_VOXLOOM_ID, kind: "agents" })
+          }
+        }
+      })
+      .catch((error) => options.log?.("legacy ACP migration failed", error))
+      .finally(() => { acpMigrateInFlight = null })
+  }
+  emit = (): void => { const current = status(); for (const listener of [...listeners]) listener(current); accountEvents.reconcile(); groups.reconcile(); linkSoon(); migrateLegacyAcpSoon() }
   // Once a server is reachable, learn the login state right away so the status line can say what to do about it.
   sidecar.onChange((view) => {
     emit()

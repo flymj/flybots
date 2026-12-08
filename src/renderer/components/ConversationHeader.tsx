@@ -1,5 +1,5 @@
 import { engineWords } from "../../shared/engine-words.ts"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { AgentA2aSummaryView, AgentView, ScheduleView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
@@ -27,6 +27,9 @@ export interface ConversationSidebarProps {
   agentRef?: string | undefined
   icon?: string | undefined
   onClose?: (() => void) | undefined
+  newGroup?: HeaderNewGroupProps | undefined
+  onOpenSettings?: (() => void) | undefined
+  publicProfile?: AgentView["publicProfile"] | undefined
   skills?: string[] | undefined
   mcpServers?: string[] | undefined
   workspaceCount?: number | undefined
@@ -48,42 +51,134 @@ export interface HeaderRemoteA2aProps {
   onRemove(): void
 }
 
+function compactModelSummary(model: HeaderModelProps): string {
+  const current = model.options.find((option) => option.value === model.value)
+  if (current === undefined) return model.value === "" ? "默认模型" : model.value
+  const match = /^Default \(now (.+)\)$/u.exec(current.label)
+  return match !== null ? match[1]! : current.label
+}
+
+function compactEffortSummary(effort: HeaderEffortProps): string | null {
+  const current = effort.options.find((option) => option.value === effort.value)
+  if (current === undefined) return null
+  if (current.value === "" || current.label === "Model default") return "默认思考"
+  if (current.value === "auto") return "Auto"
+  return current.label
+}
+
+function renderModelOptions(options: readonly ModelOption[]) {
+  const defaultOpt = options.find((option) => option.value === "")
+  const acpOpts = options.filter((option) => option.value.startsWith("acp:"))
+  const llmOpts = options.filter((option) => option.value !== "" && !option.value.startsWith("acp:"))
+  if (acpOpts.length === 0 || llmOpts.length === 0) {
+    return options.map((option) => (
+      <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>
+    ))
+  }
+  return (
+    <>
+      {defaultOpt !== undefined && (
+        <option key={defaultOpt.value} value={defaultOpt.value} disabled={defaultOpt.disabled === true}>{defaultOpt.label}</option>
+      )}
+      <optgroup label="LLM 模型">
+        {llmOpts.map((option) => (
+          <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>
+        ))}
+      </optgroup>
+      <optgroup label="ACP CLI">
+        {acpOpts.map((option) => (
+          <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>
+        ))}
+      </optgroup>
+    </>
+  )
+}
+
 export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { newGroup?: HeaderNewGroupProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
+  const [openRuntime, setOpenRuntime] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  useEffect(() => { setPicking(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
+  const runtimeRef = useRef<HTMLDivElement>(null)
+  useEffect(() => { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
+  useEffect(() => {
+    if (!openRuntime) return
+    const onPointerDown = (event: MouseEvent): void => {
+      if (runtimeRef.current !== null && !runtimeRef.current.contains(event.target as Node)) setOpenRuntime(false)
+    }
+    document.addEventListener("mousedown", onPointerDown)
+    return () => { document.removeEventListener("mousedown", onPointerDown) }
+  }, [openRuntime])
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
   const memoryCount = memory?.data?.supported === true ? memory.data.agent.length + memory.data.person.length : null
+  const hasRuntimeControl = model !== undefined || effort !== undefined
+  const runtimeBusy = model?.busy === true || effort?.busy === true
+  const runtimeModelText = model !== undefined ? compactModelSummary(model) : null
+  const runtimeEffortText = effort !== undefined ? compactEffortSummary(effort) : null
+  const isAcpSelected = model !== undefined && model.value.startsWith("acp:")
   return (
-    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) } }}>
+    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) } }}>
       {agentName !== null && (onIcon === undefined
         ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
-        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenMemory(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
+        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenRuntime(false); setOpenMemory(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
-      {model !== undefined && (
-        <label className="header-model" title="The model this Agent thinks with. Default follows your default model, also when you change it later.">
-          <span className="muted">Model</span>
-          <select aria-label="Model" value={model.value} disabled={model.busy} onChange={(event) => model.onPick(event.target.value)}>
-            {model.options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>)}
-          </select>
-          {model.busy && <span className="muted" role="status">Changing…</span>}
-        </label>
-      )}
-      {effort !== undefined && (
-        <label className="header-model" title={`How deeply this Agent thinks before answering. Default uses the model's own setting; Off turns thinking off where the model allows it.${effort.note === undefined ? "" : ` ${effort.note}`}`}>
-          <span className="muted">Thinking</span>
-          <select aria-label="Thinking effort" aria-description={effort.note} value={effort.value} disabled={effort.busy || effort.options.filter((option) => option.disabled !== true).length < 2 && effort.options.length < 2} onChange={(event) => effort.onPick(event.target.value)}>
-            {effort.options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>)}
-          </select>
-          {effort.busy && <span className="muted" role="status">Changing…</span>}
-        </label>
+      {hasRuntimeControl && (
+        <div className="header-runtime" ref={runtimeRef}>
+          <button
+            type="button"
+            className={`header-cap-toggle header-runtime-trigger${openRuntime ? " is-open" : ""}`}
+            aria-label="军机处"
+            aria-haspopup="dialog"
+            aria-expanded={openRuntime}
+            title="军机处：切换推理模型 / ACP CLI 与思考深度"
+            onClick={() => { setPicking(false); setOpenMemory(false); setOpenRemote(false); setOpenRuntime((open) => !open) }}
+          >
+            <span className="header-runtime-tag">军机处</span>
+            {runtimeModelText !== null && <span className="header-runtime-summary">{runtimeModelText}</span>}
+            {runtimeEffortText !== null && <span className="header-runtime-effort">· {runtimeEffortText}</span>}
+            {runtimeBusy && <span className="muted" role="status">切换中…</span>}
+            <svg className="header-runtime-caret" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          {openRuntime && (
+            <section className="header-runtime-popover card" role="dialog" aria-label="军机处">
+              <div className="header-runtime-head">
+                <strong>军机处</strong>
+                <span className="muted">模型、ACP CLI 与思考深度</span>
+              </div>
+              {model !== undefined && (
+                <label className="field header-runtime-field" title="The model or local ACP CLI this Agent runs on. Default follows your default model.">
+                  <span>推理引擎（Model / ACP）</span>
+                  <select aria-label="Model" value={model.value} disabled={model.busy} onChange={(event) => model.onPick(event.target.value)}>
+                    {renderModelOptions(model.options)}
+                  </select>
+                  {model.busy && <span className="muted" role="status">Changing…</span>}
+                </label>
+              )}
+              {effort !== undefined ? (
+                <label className="field header-runtime-field" title={`How deeply this Agent thinks before answering. Default uses the model's own setting; Off turns thinking off where the model allows it.${effort.note === undefined ? "" : ` ${effort.note}`}`}>
+                  <span>思考深度</span>
+                  <select aria-label="Thinking effort" aria-description={effort.note} value={effort.value} disabled={effort.busy || effort.options.filter((option) => option.disabled !== true).length < 2 && effort.options.length < 2} onChange={(event) => effort.onPick(event.target.value)}>
+                    {effort.options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled === true}>{option.label}</option>)}
+                  </select>
+                  {effort.busy && <span className="muted" role="status">Changing…</span>}
+                  {effort.note !== undefined && <span className="muted">{effort.note}</span>}
+                </label>
+              ) : isAcpSelected && (
+                <p className="muted header-runtime-hint">当前由本机 ACP CLI 负责推理与工具执行，可随时切回任意 LLM 模型或其他 ACP CLI。</p>
+              )}
+              {model?.error != null && <p className="note warn" role="alert">{model.error}</p>}
+              {effort?.error != null && <p className="note warn" role="alert">{effort.error}</p>}
+            </section>
+          )}
+        </div>
       )}
       {memory !== undefined && (
         <button type="button" className="header-cap-toggle" aria-expanded={openMemory} onClick={() => {
           const next = !openMemory
-          setPicking(false); setOpenRemote(false); setOpenMemory(next)
+          setPicking(false); setOpenRuntime(false); setOpenRemote(false); setOpenMemory(next)
           if (next) void memory.refresh()
         }}>
           记忆{memoryCount === null ? "" : ` ${memoryCount}`}
@@ -103,7 +198,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
         </div>
       </details>}
       {remoteA2a !== undefined && (
-        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenMemory(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
+        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
@@ -115,8 +210,8 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           Details
         </button>
       )}
-      {model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
-      {effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
+      {!openRuntime && model?.error != null && <p className="note warn header-model-error" role="alert">{model.error}</p>}
+      {!openRuntime && effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
       {openMemory && memory !== undefined && <PersonalMemoryDrawer api={memory} agentName={agentName ?? "本 Agent"} onClose={() => setOpenMemory(false)} />}
       {openRemote && remoteA2a !== undefined && (
@@ -189,10 +284,54 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
           <h2 className="sidebar-agent-name">{capabilities.agentName}</h2>
         </div>
       )}
+      {(capabilities.newGroup !== undefined || capabilities.onOpenSettings !== undefined) && (
+        <div className="sidebar-quick-actions">
+          {capabilities.newGroup !== undefined && (
+            <button
+              type="button"
+              className="sidebar-quick-btn"
+              aria-label={`New group with ${capabilities.newGroup.agentName}`}
+              disabled={capabilities.newGroup.disabled !== null}
+              title={capabilities.newGroup.disabled === null ? `Start a group with ${capabilities.newGroup.agentName} in it` : engineWords(capabilities.newGroup.disabled)}
+              onClick={capabilities.newGroup.onOpen}
+            >
+              New group…
+            </button>
+          )}
+          {capabilities.onOpenSettings !== undefined && (
+            <button type="button" className="sidebar-quick-btn" aria-haspopup="dialog" onClick={capabilities.onOpenSettings}>
+              Agent settings
+            </button>
+          )}
+        </div>
+      )}
       <div className="sidebar-tabs" role="tablist" aria-label="Agent panel sections">
         <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "details"} onClick={() => setTab("details")}>Details</button>
         <button type="button" role="tab" className="sidebar-tab" aria-selected={tab === "library"} onClick={() => setTab("library")}>Library</button>
       </div>
+
+      {tab === "details" && capabilities.publicProfile !== undefined && (
+        <section className="sidebar-section">
+          <details className="sidebar-public-profile" key={capabilities.agentRef}>
+            <summary className="sidebar-profile-summary">
+              <span>助手名片</span>
+              {chevron}
+            </summary>
+            <div className="inspector-card sidebar-profile-body">
+              {capabilities.publicProfile.description && <p>{capabilities.publicProfile.description}</p>}
+              {capabilities.publicProfile.skills.length === 0 && <p className="muted">暂无公开能力</p>}
+              {capabilities.publicProfile.skills.map((skill) => (
+                <section className="sidebar-profile-skill" key={skill.id}>
+                  <strong>{skill.name}</strong>
+                  <p>{skill.description}</p>
+                  {skill.tags.length > 0 && <p className="muted">{skill.tags.join(" · ")}</p>}
+                  {skill.examples.length > 0 && <ul>{skill.examples.map((example, index) => <li key={index}>{example}</li>)}</ul>}
+                </section>
+              ))}
+            </div>
+          </details>
+        </section>
+      )}
 
       {tab === "details" ? (
         capabilities.schedulesSupported && capabilities.scheduleTarget !== undefined ? (
@@ -341,8 +480,7 @@ export function ConversationSidebar(capabilities: ConversationSidebarProps) {
           )}
         </div>
       )}
-      {tab === "details" && capabilities.dutyPanel && <DingTalkDutiesPanel {...capabilities.dutyPanel}
-        onConnectDws={capabilities.onQuickFill ? () => capabilities.onQuickFill?.("请检查此 Agent 所在 VoxLoom 引擎用于群值守的托管 DWS 连接。请检查该引擎当前 DWS 登录可用的钉钉组织，并按组织名说明群搜索范围。如果需要我本人登录，请引导我到该引擎控制台的个人资源 → 工作帐号 → 钉钉 DWS。不要让我在聊天里发送密码、令牌或验证码。") : undefined} />}
+      {tab === "details" && capabilities.dutyPanel && <DingTalkDutiesPanel {...capabilities.dutyPanel} />}
     </aside>
   )
 }

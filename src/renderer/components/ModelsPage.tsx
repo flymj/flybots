@@ -348,31 +348,35 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
         {models !== null && models.length === 0 && unsupported === null && (
           <p className="muted">No models configured yet. Add a model provider or connect T-One above.</p>
         )}
-        {models !== null && models.length > 0 && !models.some((model) => model.isDefault) && (
+        {models !== null && models.length > 0 && models.some((model) => !model.id.startsWith("acp:")) && !models.some((model) => model.isDefault) && (
           <p className="note warn" role="status">
             No default model is set yet. Click “Set as default” on a model below so new Agents and Agents following the default use it automatically.
           </p>
         )}
         {models !== null && models.length > 0 && (
           <ul className="bot-list">
-            {models.map((model) => (
-              <li className="card" key={model.id}>
-                <p className="card-title">
-                  {model.label}
-                  {model.isDefault && <span className="chip">Default</span>}
-                  {model.capabilities?.imageInput && <span className="chip">Vision</span>}
-                  {model.capabilities?.pdfInput && <span className="chip">PDF</span>}
-                </p>
-                <p className="muted">{model.id}</p>
-                {!model.isDefault && (
-                  <div className="choices">
-                    <button disabled={busyId !== null} onClick={() => { void setDefault(model.id) }}>
-                      {busyId === model.id ? "Setting default…" : "Set as default"}
-                    </button>
-                  </div>
-                )}
-              </li>
-            ))}
+            {models.map((model) => {
+              const isAcp = model.id.startsWith("acp:")
+              return (
+                <li className="card" key={model.id}>
+                  <p className="card-title">
+                    {model.label}
+                    {isAcp && <span className="chip">ACP CLI</span>}
+                    {model.isDefault && <span className="chip">Default</span>}
+                    {model.capabilities?.imageInput && <span className="chip">Vision</span>}
+                    {model.capabilities?.pdfInput && <span className="chip">PDF</span>}
+                  </p>
+                  <p className="muted">{model.id}</p>
+                  {!isAcp && !model.isDefault && (
+                    <div className="choices">
+                      <button disabled={busyId !== null} onClick={() => { void setDefault(model.id) }}>
+                        {busyId === model.id ? "Setting default…" : "Set as default"}
+                      </button>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         )}
       </section>

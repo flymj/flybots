@@ -59,11 +59,24 @@ function ModelField({ dialog, onPick, onAddModel }: { dialog: Dialog; onPick(id:
     )
   }
   if (models.choices.length === 1) return <p className="muted">Model: {modelLabel(models.choices[0]!)}</p>
+  const acpChoices = models.choices.filter((choice) => choice.id.startsWith("acp:"))
+  const llmChoices = models.choices.filter((choice) => !choice.id.startsWith("acp:"))
   return (
     <label className="field">
-      <span>Model</span>
+      <span>军机处（模型 / ACP CLI）</span>
       <select value={models.selected ?? ""} disabled={dialog.phase !== "form"} onChange={(event) => onPick(event.target.value)}>
-        {models.choices.map((choice) => <option key={choice.id} value={choice.id}>{modelLabel(choice)}</option>)}
+        {acpChoices.length > 0 && llmChoices.length > 0 ? (
+          <>
+            <optgroup label="LLM 模型">
+              {llmChoices.map((choice) => <option key={choice.id} value={choice.id}>{modelLabel(choice)}</option>)}
+            </optgroup>
+            <optgroup label="ACP CLI">
+              {acpChoices.map((choice) => <option key={choice.id} value={choice.id}>{modelLabel(choice)}</option>)}
+            </optgroup>
+          </>
+        ) : (
+          models.choices.map((choice) => <option key={choice.id} value={choice.id}>{modelLabel(choice)}</option>)
+        )}
       </select>
     </label>
   )

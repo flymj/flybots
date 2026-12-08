@@ -3,8 +3,7 @@ import { useEffect, useId, useState } from "react"
 import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
-import { checkBotForm, checkAcpForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
-import { ACP_PRESET_IDS, ACP_PRESET_LABELS } from "../../shared/acp.ts"
+import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
 import { describeStatus } from "../state/status-text.ts"
 
 const CUSTOM_HOST = "__custom__"
@@ -49,9 +48,6 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
   const [migrateError, setMigrateError] = useState<string | null>(null)
   const [migrateResult, setMigrateResult] = useState<A2aMigrateOutcome | null>(null)
   const [form, setForm] = useState({ name: "", agentUrl: "", key: "" })
-  const [acpForm, setAcpForm] = useState({ name: "", preset: "qodercli", command: "" })
-  const [acpError, setAcpError] = useState<string | null>(null)
-  const [acpTest, setAcpTest] = useState<BotTestResult | null>(null)
   const [showKey, setShowKey] = useState(false)
   const keyInputId = useId()
   const [formError, setFormError] = useState<string | null>(null)
@@ -229,31 +225,6 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
     setTests((current) => ({ ...current, [id]: "running" }))
     const r = await window.flybots.testBot({ botId: id })
     setTests((current) => ({ ...current, [id]: r.ok ? r.value : { ok: false, code: r.error.code, message: r.error.message } }))
-  }
-
-  const acpTarget = (preset: string, command: string): { preset: (typeof ACP_PRESET_IDS)[number]; command?: string } | null => {
-    const checked = checkAcpForm({ name: acpForm.name || "x", preset, command })
-    if (!checked.ok) { setAcpError(checked.message); return null }
-    return { preset: checked.preset, ...(checked.command === undefined ? {} : { command: checked.command }) }
-  }
-
-  const addAcpBot = async (): Promise<void> => {
-    const checked = checkAcpForm(acpForm)
-    if (!checked.ok) { setAcpError(checked.message); return }
-    setBusy(true); setAcpError(null)
-    const r = await window.flybots.addBot({ name: checked.name, acp: { preset: checked.preset, ...(checked.command === undefined ? {} : { command: checked.command }) } })
-    setBusy(false)
-    if (r.ok) { setAcpForm({ name: "", preset: acpForm.preset, command: "" }); setAcpTest(null); await refreshBots() }
-    else setAcpError(r.error.message)
-  }
-
-  const testAcpForm = async (): Promise<void> => {
-    const target = acpTarget(acpForm.preset, acpForm.command)
-    if (target === null) return
-    setBusy(true); setAcpError(null); setAcpTest(null)
-    const r = await window.flybots.testBot({ acp: target })
-    setBusy(false)
-    if (r.ok) setAcpTest(r.value); else setAcpError(r.error.message)
   }
 
   const remove = async (id: string): Promise<void> => {
@@ -495,47 +466,32 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
         </ul>
       )}
 
-      <form className="card form" onSubmit={(event) => { event.preventDefault(); void addAcpBot() }} aria-label="Connect a local coding CLI over ACP">
-        <p className="card-title">Local coding CLIs (ACP)</p>
-        <p className="muted">Connect a coding CLI installed on this machine that speaks the Agent Client Protocol: Qoder CLI, Aerie, OpenCode or Codex. Its answers stream here and you decide its permission requests. Flybots refuses the CLI's own file and terminal requests.</p>
-        <label>CLI
-          <select value={acpForm.preset} disabled={busy} onChange={(event) => setAcpForm({ ...acpForm, preset: event.target.value })}>
-            {ACP_PRESET_IDS.map((id) => <option key={id} value={id}>{ACP_PRESET_LABELS[id]}</option>)}
-          </select>
-        </label>
-        <label>Name<input type="text" value={acpForm.name} maxLength={80} autoComplete="off" onChange={(event) => setAcpForm({ ...acpForm, name: event.target.value })} /></label>
-        <label>Command (optional)<input type="text" value={acpForm.command} placeholder="program name or full path, e.g. /usr/local/bin/qodercli" autoComplete="off" spellCheck={false} onChange={(event) => setAcpForm({ ...acpForm, command: event.target.value })} /></label>
-        <p className="muted">Leave the command empty to use the CLI from PATH. The CLI must already be signed in with its own account.</p>
-        {acpError !== null && <p className="note warn" role="alert">{acpError}</p>}
-        {acpTest !== null && <p className={`note ${acpTest.ok ? "" : "warn"}`} role="status">{describeTest(acpTest).text}</p>}
-        <div className="choices">
-          <button type="button" disabled={busy} onClick={() => void testAcpForm()}>Test</button>
-          <button type="submit" className="primary" disabled={busy}>Add bot</button>
-        </div>
-      </form>
-
       {acpBots.length > 0 && (
-        <ul className="bot-list" aria-label="Connected ACP agents">
-          {acpBots.map((bot) => {
-            const test = tests[bot.id]
-            const shown = test === undefined || test === "running" ? null : describeTest(test)
-            return (
-              <li className="card" key={bot.id}>
-                <p className="card-title">{bot.name} <span className="chip">ACP</span></p>
-                {bot.host !== undefined && <p className="muted">{bot.host} · runs on this machine</p>}
-                {describeCapabilities(bot) !== "" && <p className="muted">{describeCapabilities(bot)}</p>}
-                {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
-                {shown !== null && <p className={`note ${shown.tone === "bad" ? "warn" : ""}`} role="status">{shown.text}</p>}
-                <div className="choices">
-                  <button disabled={test === "running"} onClick={() => void testBot(bot.id)}>{test === "running" ? "Testing…" : "Test"}</button>
-                  {confirming === bot.id
-                    ? <><span className="muted">Remove {bot.name}?</span><button className="danger" onClick={() => void remove(bot.id)}>Yes, remove</button><button onClick={() => setConfirming(null)}>Cancel</button></>
-                    : <button onClick={() => setConfirming(bot.id)}>Remove</button>}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
+        <section className="card" aria-label="Legacy standalone ACP agents">
+          <p className="card-title">Legacy standalone ACP bots</p>
+          <p className="muted">本地 ACP CLI 已集成到 VoxLoom 推理层：可在任意 VoxLoom Agent 的「军机处」里随时切换 LLM 模型或 ACP CLI，同时保留记忆、群聊、定时任务与完整设置。下方为旧版独立 ACP 连接，建议移除后统一使用 VoxLoom Agent。</p>
+          <ul className="bot-list" aria-label="Connected ACP agents">
+            {acpBots.map((bot) => {
+              const test = tests[bot.id]
+              const shown = test === undefined || test === "running" ? null : describeTest(test)
+              return (
+                <li className="card" key={bot.id}>
+                  <p className="card-title">{bot.name} <span className="chip">Legacy ACP</span></p>
+                  {bot.host !== undefined && <p className="muted">{bot.host} · runs on this machine</p>}
+                  {describeCapabilities(bot) !== "" && <p className="muted">{describeCapabilities(bot)}</p>}
+                  {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
+                  {shown !== null && <p className={`note ${shown.tone === "bad" ? "warn" : ""}`} role="status">{shown.text}</p>}
+                  <div className="choices">
+                    <button disabled={test === "running"} onClick={() => void testBot(bot.id)}>{test === "running" ? "Testing…" : "Test"}</button>
+                    {confirming === bot.id
+                      ? <><span className="muted">Remove {bot.name}?</span><button className="danger" onClick={() => void remove(bot.id)}>Yes, remove</button><button onClick={() => setConfirming(null)}>Cancel</button></>
+                      : <button onClick={() => setConfirming(bot.id)}>Remove</button>}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
       )}
 
       <details className="card advanced">

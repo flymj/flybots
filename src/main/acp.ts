@@ -64,6 +64,7 @@ interface AcpRun {
 
 export interface AcpBackendOptions {
   preset: AcpPresetId
+  displayName?: string
   command?: string
   cwd?: string
   spawn?: AcpSpawn
@@ -268,7 +269,7 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
 
   const agentInfo = (): AgentInfo => ({
     ref: `${OWNER}/${preset.id}`, ownerAccountId: OWNER, agentId: preset.id, revision: 1,
-    name: agentName, access: "owner", serviceProfile: "usage", kind: "acp", enabled: true,
+    name: options.displayName?.trim() || agentName, access: "owner", serviceProfile: "usage", kind: "acp", enabled: true,
     callable: { submitTask: true, getTask: true, update: false },
     publicProfile: { description: `${preset.label} over the Agent Client Protocol.`, skills: [] },
   })
@@ -463,6 +464,7 @@ export class AcpBot implements Bot {
     const connect = this.#deps.connect ?? connectAcpBackend
     const pending = connect({
       preset: this.#record.preset,
+      displayName: this.name,
       ...(this.#record.command === undefined ? {} : { command: this.#record.command }),
       ...(this.#deps.spawn === undefined ? {} : { spawn: this.#deps.spawn }),
       ...(this.#deps.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: this.#deps.requestTimeoutMs }),

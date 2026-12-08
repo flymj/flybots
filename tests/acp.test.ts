@@ -235,9 +235,11 @@ describe("ACP bot service", () => {
 
   test("a custom command path is stored, used for the spawn, and remove closes the process", async () => {
     const s = setup()
-    const view = s.service.addAcp({ name: "Qoder", preset: "qodercli", command: "/opt/bin/qodercli" })
+    const view = s.service.addAcp({ name: "My Custom Qoder", preset: "qodercli", command: "/opt/bin/qodercli" })
     const described = await s.registry.get(view.id)!.describe()
     expect(described.capabilities).not.toBeNull()
+    const agents = await (await s.registry.get(view.id)!.backend()).agents()
+    expect(agents[0]?.name).toBe("My Custom Qoder")
     expect(s.clis).toHaveLength(1)
     s.service.remove(view.id)
     expect(s.clis[0]!.killed).toBe(true)
