@@ -34,6 +34,12 @@ async function withDuties(scenario: (page: Page) => Promise<void>) {
           const ok = value => ({ok:true,value:structuredClone(value)})
           if (window.accountChanged) return { ok:false, error:{code:"account_changed",message:"账号已变更，请重新打开 Agent。"} }
           if (agentId === "profiles") {
+            if (action.kind === "diagnose") return ok({kind:"diagnose",state:"ready",path:"/engine/bin/dws",version:"1.0.52.1",canLogin:true,organizations:[{id:"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",label:"平头哥半导体",reason:"session_expired",canLogin:true}]})
+            if (action.kind === "login") {
+              if (action.targetId !== "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb") throw Error("Wrong organization")
+              return ok({kind:"login",state:"pending",sessionId:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",url:"https://login.dingtalk.com/oauth2/device/verify.htm?user_code=FIXTURE",expiresAt:Date.now()+30000})
+            }
+            if (action.kind === "loginStatus") return ok({kind:"login",state:"verified"})
             const allProfiles = [{id:"slot-a",label:"阿里巴巴"},{id:window.rotateProfile ? "slot-b-next" : "slot-b",label:"平头哥半导体",aliases:["张三"]}]
             const profiles = window.emptyPartial ? [] : window.unnamedOrganization ? [{id:"slot-a",label:"组织名待确认"}] : window.partialCatalog ? allProfiles.slice(0,1) : allProfiles
             const instances = profiles.filter(p => p.id !== "slot-b-next" && (p.id !== "slot-b" || !window.newProfile)).map(p => ({
@@ -101,12 +107,15 @@ async function withDuties(scenario: (page: Page) => Promise<void>) {
 }
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true })
+const roles = (page: Page) => page.getByRole("combobox", { name: "参与方式", exact: true })
+const instructions = (page: Page) => page.getByRole("textbox", { name: "群内职责", exact: true })
+const organization = (page: Page) => page.getByRole("combobox", { name: "钉钉组织", exact: true })
 const actions = (page: Page) => page.evaluate("window.calls.filter(request => request.action.kind !== 'list')")
 
 browserTest("DingTalk duty rows reveal their group policy; pausing changes only the intended group", async () => {
   await withDuties(async page => {
     await button(page, groupA).click()
-    expect(await page.getByLabel("群内职责").inputValue()).toBe("跟踪失败并提醒负责人")
+    expect(await instructions(page).inputValue()).toBe("跟踪失败并提醒负责人")
     expect(await actions(page)).toEqual([])
     await button(page, "暂停 " + groupA).click()
     await button(page, "恢复 " + groupA).waitFor()
@@ -121,7 +130,7 @@ browserTest("DingTalk duty rows reveal their group policy; pausing changes only 
 browserTest("a stale group edit refuses replay until the owner sees the new configuration", async () => {
   await withDuties(async page => {
     await button(page, groupA).click()
-    await page.getByLabel("群内职责").fill("我的新职责")
+    await instructions(page).fill("我的新职责")
     await page.evaluate("window.externalEdit()")
     await button(page, "保存群设置").click()
     await page.getByRole("alert").filter({hasText:"群设置已被更新"}).waitFor()
@@ -131,9 +140,9 @@ browserTest("a stale group edit refuses replay until the owner sees the new conf
     await button(page, "刷新群列表").click()
     await button(page, "关闭").click()
     await button(page, groupA).click()
-    expect(await page.getByLabel("群内职责").inputValue()).toBe("同事已更新的职责")
+    expect(await instructions(page).inputValue()).toBe("同事已更新的职责")
     expect(await actions(page)).toHaveLength(1)
-    await page.getByLabel("群内职责").fill("共同确认后的职责")
+    await instructions(page).fill("共同确认后的职责")
     await button(page, "保存群设置").click()
     await page.waitForFunction("window.calls.filter(c=>c.action.kind==='configure').length === 2")
     expect((await actions(page) as unknown[])[1]).toEqual(scoped({kind:"configure", twinId:"t1", groupId:"g1", expectedRevision:8, patch:{instructions:"共同确认后的职责"}}))
@@ -153,7 +162,7 @@ browserTest("search and chat prefill never bind a group until a specific candida
     await button(page, "恢复 " + groupC).waitFor()
     // A fresh binding inherits future trigger names even when it currently has none. Pin strict observation explicitly.
     await button(page, groupC).click()
-    await page.getByLabel("参与方式", {exact:true}).selectOption("observe")
+    await roles(page).selectOption("observe")
     await button(page, "保存群设置").click()
     await page.waitForFunction("window.calls.some(c=>c.action.groupId==='new')")
     expect((await actions(page) as unknown[]).at(-1)).toEqual(scoped({
@@ -194,7 +203,7 @@ browserTest("an unsupported engine shows the reason and cannot start a group ass
 browserTest("switching to observe-only removes every trigger without changing the group’s other grants", async () => {
   await withDuties(async page => {
     await button(page, groupA).click()
-    await page.getByLabel("参与方式", {exact:true}).selectOption("observe")
+    await roles(page).selectOption("observe")
     await button(page, "保存群设置").click()
     await page.waitForFunction("window.calls.some(c=>c.action.kind==='configure')")
     expect(await actions(page)).toEqual([scoped({
@@ -238,7 +247,7 @@ browserTest("DWS connection help stays in the Agent's sidebar and leaves the cha
     const input = page.getByLabel("Message", {exact: true})
     await input.fill("我的未发送草稿")
     await button(page, "查看组织连接说明").click()
-    await page.waitForFunction("document.querySelector('.duty-panel').textContent.includes('dws profile list')")
+    await page.getByText(/在「DWS 诊断与登录」查看当前引擎/).waitFor()
     expect(await input.inputValue()).toBe("我的未发送草稿")
     expect(await actions(page)).toEqual([])
     expect(await page.evaluate("window.sent")).toEqual([])
@@ -279,7 +288,7 @@ browserTest("explicit quick fills never replay on Agent switching after clearing
 browserTest("identically named DingTalk groups search and bind only through the explicitly named DWS profile", async () => {
   await withDuties(async page => {
     await page.evaluate("window.openAgent('profiles',{query:'同名业务群',nonce:1})")
-    expect(await page.getByLabel("钉钉组织", {exact:true}).inputValue()).toBe("")
+    expect(await organization(page).inputValue()).toBe("")
     expect(await page.evaluate("Array.from(document.querySelectorAll('select')[0].options,o=>o.textContent)")).toEqual(["选择钉钉组织…","阿里巴巴","平头哥半导体"])
     expect(await page.evaluate("document.body.textContent.includes('张三')")).toBe(false)
     expect(await actions(page)).toEqual([])
@@ -294,22 +303,49 @@ browserTest("identically named DingTalk groups search and bind only through the 
 browserTest("profile choice can create a new twin without changing other profiles or using an unverified identity", async () => {
   await withDuties(async page => {
     await page.evaluate("window.newProfile=true;window.openAgent('profiles',{query:'同名业务群',profileHint:'未知账号',nonce:1})")
-    expect(await page.getByLabel("钉钉组织",{exact:true}).inputValue()).toBe("")
+    expect(await organization(page).inputValue()).toBe("")
     expect(await button(page,"创建值守分身").count()).toBe(0)
-    await page.getByLabel("钉钉组织",{exact:true}).selectOption("slot-b")
+    await organization(page).selectOption("slot-b")
     await button(page,"创建值守分身").click()
     await button(page,"搜索群").waitFor()
     expect(await actions(page)).toEqual([{botId:"engine",ownerAccountId:"owner",agentId:"profiles",action:{kind:"create",profileId:"slot-b"}}])
   })
 },15000)
+browserTest("DWS organizations can be refreshed without opening the add-group form", async () => {
+  await withDuties(async page => {
+    await page.evaluate("window.openAgent('profiles')")
+    await button(page, "添加群").waitFor()
+    const before = await page.evaluate<number>("window.calls.filter(r=>r.agentId==='profiles' && r.action.kind==='list').length")
+    await button(page, "刷新组织").click()
+    await page.getByRole("status").filter({ hasText: "组织已刷新，2 个可选组织" }).waitFor()
+    expect(await page.evaluate("window.calls.filter(r=>r.agentId==='profiles' && r.action.kind==='list').length")).toBe(before + 1)
+    expect(await actions(page)).toEqual([])
+  })
+},15000)
+
+browserTest("DWS recovery shows the real binary, opens the official authorization and refreshes after verification", async () => {
+  await withDuties(async page => {
+    await page.evaluate("window.openAgent('profiles')")
+    await button(page,"DWS 诊断与登录").click()
+    await page.getByText("/engine/bin/dws", {exact:true}).waitFor()
+    await button(page,"重新登录 平头哥半导体").click()
+    const link = page.getByRole("link",{name:"在浏览器打开钉钉授权"})
+    expect(await link.getAttribute("href")).toBe("https://login.dingtalk.com/oauth2/device/verify.htm?user_code=FIXTURE")
+    await button(page,"检查授权结果").click()
+    await page.getByText("已验证钉钉登录，组织列表已更新。", {exact:true}).waitFor()
+    expect(await page.evaluate("window.calls.filter(r=>r.action.kind==='list' && r.action.refresh===true).length")).toBe(1)
+  })
+},15000)
+
 browserTest("a refreshed DWS generation drops old candidates and does not automatically choose the replacement", async () => {
   await withDuties(async page => {
     await page.evaluate("window.delaySearch=true;window.openAgent('profiles',{query:'私有群名',profileHint:'平头哥半导体',nonce:1})")
     await page.waitForFunction("typeof window.releaseSearch==='function'")
-    await page.evaluate("window.rotateProfile=true;window.openAgent('profiles',undefined,1)")
+    await page.evaluate("window.rotateProfile=true")
+    await button(page, "刷新组织").click()
     await page.waitForFunction("document.body.textContent.includes('组织或其授权已变化')")
     await page.evaluate("window.releaseSearch()")
-    expect(await page.getByLabel("钉钉组织",{exact:true}).inputValue()).toBe("")
+    expect(await organization(page).inputValue()).toBe("")
     expect(await button(page,"添加 同名业务群").count()).toBe(0)
     expect(await actions(page)).toHaveLength(1)
   })
@@ -357,11 +393,11 @@ browserTest("partial organization discovery labels the directory, preserves veri
     await page.evaluate("window.partialCatalog=true;window.openAgent('profiles',{query:'同名业务群',nonce:1})")
     await page.waitForFunction("document.body.textContent.includes('部分 DWS 组织未能验证')")
     expect(await actions(page)).toEqual([])
-    expect(await page.getByLabel("钉钉组织",{exact:true}).inputValue()).toBe("")
+    expect(await organization(page).inputValue()).toBe("")
     await page.evaluate("window.openAgent('profiles',{query:'同名业务群',profileHint:'平头哥半导体',nonce:2})")
     await page.waitForFunction("document.body.textContent.includes('无法核实指定的组织')")
     expect(await actions(page)).toEqual([])
-    await page.getByLabel("钉钉组织",{exact:true}).selectOption("slot-a")
+    await organization(page).selectOption("slot-a")
     await button(page,"搜索群").click()
     await button(page,"添加 同名业务群").waitFor()
     expect((await actions(page) as Array<{action:unknown}>).map(r=>r.action)).toEqual([{kind:"search",twinId:"slot-a-twin",query:"同名业务群"}])
@@ -387,7 +423,7 @@ browserTest("historical unnamed organization is excluded from the chooser while 
     expect(await button(page,"搜索群").count()).toBe(0)
     expect(await actions(page)).toEqual([])
     await button(page,"同名业务群").click()
-    await page.getByLabel("群内职责").waitFor()
+    await instructions(page).waitFor()
   })
 },15000)
 

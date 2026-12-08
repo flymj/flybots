@@ -27,4 +27,4 @@ export function resolveDutyProfile(organizations: Listing["profiles"], hint: str
 
 export function dutyProfileLabel(organization: Profile): string { return organization.label }
 
-export const DWS_CONNECTION_HELP = "在运行此 Agent 的机器上用 dws profile list 核对本机记录的组织。选择组织后，群搜索会使用它的 DWS 连接；钉钉服务会检查实际访问权限。使用 VoxLoom 托管连接时，可在「个人资源 → 工作帐号 → 钉钉 DWS」检查连接状态。"
+export const DWS_CONNECTION_HELP = "在「DWS 诊断与登录」查看当前引擎的组织和授权状态。选择组织后，群搜索只使用它的 DWS 连接；钉钉服务会检查实际访问权限。使用 VoxLoom 托管连接时，可在「个人资源 → 工作帐号 → 钉钉 DWS」检查连接状态。"
