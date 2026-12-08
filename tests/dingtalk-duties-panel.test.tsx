@@ -16,8 +16,10 @@ async function withDuties(scenario: (page: Page) => Promise<void>) {
     entrypoints: [import.meta.path],
     plugins: [{ name: "duties-panel-test-app", setup(build) {
       build.onLoad({ filter: /dingtalk-duties-panel\.test\.tsx$/ }, () => ({ loader: "tsx", contents: `
+        import { useRef } from "react"
         import { createRoot } from "react-dom/client"
-        import { DingTalkDutiesPanel } from "../src/renderer/components/DingTalkDutiesPanel.tsx"
+        import { Composer } from "../src/renderer/components/Composer.tsx"
+        import { ConversationSidebar } from "../src/renderer/components/ConversationHeader.tsx"
         const group = { id:"g1", name:"质量问题支撑群", enabled:true, revision:7, instructions:"跟踪失败并提醒负责人",
           aliasOverride:["质量"], triggerAliases:["质量"], defaultReceiver:true, replyMode:"approval",
           monitorEnabled:true, monitorAction:"owner", selfTriggerEnabled:false, hostExecutionAuthorized:true }
@@ -69,10 +71,19 @@ async function withDuties(scenario: (page: Page) => Promise<void>) {
           } else throw Error("Unexpected mutation")
           return ok({kind:"changed"})
         }}
+        window.sent = []
+        function TestConversation({ agentId, request, refreshKey }) {
+          const composer = useRef(null)
+          return <>
+            <Composer key={agentId} ref={composer} agentName={agentId} gate={{enabled:true,reason:null,canCancel:false}}
+              notice={null} onCancel={() => {}} onSend={async text => { window.sent.push({ agentId, text }); return true }} />
+            <ConversationSidebar agentRef={agentId} schedules={[]} schedulesSupported={false} schedulesError={null}
+              onQuickFill={text => composer.current?.fill(text)}
+              dutyPanel={{botId:"engine",ownerAccountId:"owner",agentId,request,refreshKey}} />
+          </>
+        }
         const root = createRoot(document.getElementById("root"))
-        window.openAgent = (agentId, request, refreshKey) => root.render(
-          <DingTalkDutiesPanel botId="engine" ownerAccountId="owner" agentId={agentId} request={request}
-            refreshKey={refreshKey} onConnectDws={() => { window.connectionChecks = (window.connectionChecks ?? 0) + 1 }} />)
+        window.openAgent = (agentId, request, refreshKey) => root.render(<TestConversation {...{agentId,request,refreshKey}} />)
         window.openAgent("alice")
       ` }))
     } }],
@@ -221,13 +232,47 @@ browserTest("a multiple-group request searches the selected name without binding
   })
 }, 15000)
 
-browserTest("a new Agent can inspect the DWS connection without creating a twin or binding a group", async () => {
+browserTest("DWS connection help stays in the Agent's sidebar and leaves the chat draft alone", async () => {
   await withDuties(async page => {
     await page.evaluate("window.openAgent('new',{nonce:1,query:'项目群'})")
-    await button(page, "在对话中检查钉钉连接").click()
-    expect(await page.evaluate("window.connectionChecks")).toBe(1)
+    const input = page.getByLabel("Message", {exact: true})
+    await input.fill("我的未发送草稿")
+    await button(page, "查看组织连接说明").click()
+    await page.waitForFunction("document.querySelector('.duty-panel').textContent.includes('dws profile list')")
+    expect(await input.inputValue()).toBe("我的未发送草稿")
     expect(await actions(page)).toEqual([])
+    expect(await page.evaluate("window.sent")).toEqual([])
     await button(page, "创建值守分身").waitFor()
+    await input.fill("")
+    await page.evaluate("window.openAgent('bob')")
+    await button(page, "Bob 的工作群").waitFor()
+    expect(await input.inputValue()).toBe("")
+    await page.evaluate("window.openAgent('new')")
+    await button(page, "添加群").waitFor()
+    expect(await input.inputValue()).toBe("")
+  })
+}, 15000)
+
+browserTest("explicit quick fills never replay on Agent switching after clearing or sending", async () => {
+  await withDuties(async page => {
+    const input = page.getByLabel("Message", {exact: true})
+    const prompt = "Create a routine for this Agent:"
+    await button(page, "Create a routine…").click()
+    expect(await input.inputValue()).toBe(prompt + " ")
+    await input.fill("")
+    await page.evaluate("window.openAgent('bob')")
+    await button(page, "Bob 的工作群").waitFor()
+    expect(await input.inputValue()).toBe("")
+    await page.evaluate("window.openAgent('alice')")
+    await button(page, groupA).waitFor()
+    expect(await input.inputValue()).toBe("")
+    await button(page, "Create a routine…").click()
+    await button(page, "Send").click()
+    expect(await page.evaluate("window.sent")).toEqual([{agentId:"alice",text:prompt}])
+    expect(await input.inputValue()).toBe("")
+    await page.evaluate("window.openAgent('bob')")
+    await button(page, "Bob 的工作群").waitFor()
+    expect(await input.inputValue()).toBe("")
   })
 }, 15000)
 

@@ -9,7 +9,6 @@ export interface DutyPanelProps {
   botId: string
   agentId: string
   ownerAccountId: string
-  onConnectDws?: (() => void) | undefined
   onRequestHandled?: ((nonce: number) => void) | undefined
   refreshKey?: number
   request?: (DutySearch & { nonce: number }) | undefined
@@ -30,7 +29,7 @@ function DutySwitch({ enabled, label, disabled, onClick }: { enabled: boolean; l
 export function DingTalkDutiesPanel(props: DutyPanelProps) {
   return <DutyPanel key={JSON.stringify([props.botId, props.ownerAccountId, props.agentId])} {...props} />
 }
-function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequestHandled, onConnectDws }: DutyPanelProps) {
+function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequestHandled }: DutyPanelProps) {
   const [listing, setListing] = useState<Listing | null>(null)
   const twins = listing?.twins ?? null
   const native = listing?.organizationDirectory === "native"
@@ -185,6 +184,7 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
   }
   const locked = busy || loading || !!readError
   const mixedOrganizations = queryChoices.some(t => t.profileHint !== undefined)
+  const connectionHelpInError = !(add && profiles !== undefined) && /DWS|钉钉.*(连接|登录|授权)/iu.test(readError + error)
   return <section ref={panelElement} className="sidebar-section duty-panel" aria-label="钉钉群值守">
     <div className="duty-section-head">
       <h3 className="sidebar-section-title">钉钉群值守</h3>
@@ -195,7 +195,11 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
     <p className="duty-hint">也可在对话里输入 <code>/值守 群名</code>{profiles && profiles.length > 1 ? <>，或用 <code>/值守 [组织名] 群名</code> 指定组织。</> : " 搜索群。"}</p>
     {loading && <span className="sidebar-status muted" role="status">正在读取群列表…</span>}
     {(readError || error) && <div className="sidebar-alert note warn" role="alert">
-      {[readError, error].filter(Boolean).join(" ")} {onConnectDws && /DWS|钉钉.*(连接|登录|授权)/iu.test(readError + error) && <button type="button" className="quiet" onClick={onConnectDws}>在对话中检查钉钉连接</button>} <button type="button" className="quiet" disabled={loading || busy} onClick={() => { setError(""); void read() }}>刷新群列表</button>
+      {[readError, error].filter(Boolean).join(" ")} <button type="button" className="quiet" disabled={loading || busy} onClick={() => { setError(""); void read() }}>刷新群列表</button>
+      {connectionHelpInError && <div>
+        <button type="button" className="quiet" aria-expanded={showHelp} onClick={() => setShowHelp(!showHelp)}>查看组织连接说明</button>
+        {showHelp && <p className="routine-detail-meta">{DWS_CONNECTION_HELP}</p>}
+      </div>}
     </div>}
     {notice && <p className="sidebar-status muted" role="status">{notice}</p>}
     {!!unavailable?.length && <DingTalkOrganizationStatus entries={unavailable} hasUsable={!!profiles?.length} disabled={locked} showRefresh={!add} onRefresh={() => void read()} />}
@@ -232,7 +236,7 @@ function DutyPanel({ botId, ownerAccountId, agentId, refreshKey, request, onRequ
       {canPickGroup && (availableTwins.length === 0 ? <>
         <strong>为此 Agent 创建值守分身</strong>
         <p className="routine-detail-meta">使用此 Agent，值守组织为{selectedProfile ? "「" + dutyProfileLabel(selectedProfile) + "」" : "当前钉钉连接"}。创建后分身保持关闭，可先选群和设置职责。</p>
-        <div className="routine-actions"><button type="button" disabled={locked} onClick={() => void change({ kind: "create", ...(selectedProfile ? { profileId: selectedProfile.id } : {}) }, "已创建分身，可以搜索要值守的群。")}>创建值守分身</button>{onConnectDws && <button type="button" className="quiet" onClick={onConnectDws}>在对话中检查钉钉连接</button>}</div>
+        <div className="routine-actions"><button type="button" disabled={locked} onClick={() => void change({ kind: "create", ...(selectedProfile ? { profileId: selectedProfile.id } : {}) }, "已创建分身，可以搜索要值守的群。")}>创建值守分身</button></div>
       </> : <>
         {availableTwins.length > 1 && <label className="field"><span>选择值守分身</span><select value={selectedTwin?.id ?? ""} onChange={e => { clearSearch(); if (selectedTwin) setQueryChoices([]); setTwinChoice(e.target.value) }}>
           <option value="">选择分身…</option>{availableTwins.map(t => <option key={t.id} value={t.id}>{twinLabel(t)} · {t.groups.length} 个群</option>)}

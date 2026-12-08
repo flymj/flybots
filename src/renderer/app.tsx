@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
-import { enginesKey, statusFor, type IpcError, type Result } from "../shared/model.ts"
+import { enginesKey, statusFor, type AgentView, type IpcError, type Result } from "../shared/model.ts"
 import { engineKind, engineWords, setEngineKind } from "../shared/engine-words.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
@@ -99,6 +99,7 @@ export function App() {
   const [qoderBusy, setQoderBusy] = useState(false)
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
+  const [deleteDialog, setDeleteDialog] = useState<{ bot: BotView; agent?: AgentView | undefined; busy: boolean; error: string | null } | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [dutyRequest, setDutyRequest] = useState<(DutySearch & { key: string; nonce: number }) | null>(null)
   const [dutyRefreshKey, setDutyRefreshKey] = useState(0)
@@ -508,7 +509,10 @@ export function App() {
       setModelsRefreshKey((k) => k + 1)
       void agentModelRef.current?.reload()
     }
-    if (reads.agents) void readAgents(hint.botId, false, true)
+    if (reads.agents) {
+      void readAgents(hint.botId, false, true)
+      if (latest.current.bots.some((candidate) => candidate.kind === "acp")) void readBots()
+    }
     if (reads.changes) void changes.refresh()
     if (reads.watches) {
       void refreshWatchesRef.current()
@@ -764,6 +768,41 @@ export function App() {
   const agentTwinActive = agent !== null && agent.owned
     ? twinDrafts.active.filter((run) => run.agentId === agent.agentId)
     : []
+  const deleteAgentTarget = async (targetBot: BotView, targetAgent: AgentView | undefined): Promise<string | null> => {
+    if (targetBot.kind === "acp" || targetBot.kind === "a2a") {
+      const r = await unwrap(window.flybots.removeBot(targetBot.id))
+      if (!r.ok) return r.error.message
+      await readBots()
+      if (botId === targetBot.id) setSettingsTarget(null)
+      return null
+    }
+    if (targetAgent === undefined) return "No Agent selected."
+    if (targetAgent.kind === "a2a") {
+      const r = await unwrap(window.flybots.removeA2aAgent(targetBot.id, targetAgent.ref))
+      if (!r.ok) return r.error.message
+      await readAgents(targetBot.id, false, true)
+      if (targetBot.id === botId && targetAgent.ref === agent?.ref) setSettingsTarget(null)
+      return null
+    }
+    const r = await unwrap(window.flybots.deleteAgent(targetBot.id, targetAgent.ref))
+    if (!r.ok) return r.error.message
+    await readAgents(targetBot.id, false, true)
+    if (targetBot.id === botId && targetAgent.ref === agent?.ref) setSettingsTarget(null)
+    return null
+  }
+
+  const confirmDeleteDialog = async (): Promise<void> => {
+    if (deleteDialog === null || deleteDialog.busy) return
+    const { bot: targetBot, agent: targetAgent } = deleteDialog
+    setDeleteDialog({ bot: targetBot, agent: targetAgent, busy: true, error: null })
+    const err = await deleteAgentTarget(targetBot, targetAgent)
+    if (err !== null) {
+      setDeleteDialog({ bot: targetBot, agent: targetAgent, busy: false, error: err })
+      return
+    }
+    setDeleteDialog(null)
+  }
+
   const totalChangesBadge = pendingCount(state.changes, now) + pendingTwinDrafts.length
   return (
     <div className="app">
@@ -783,6 +822,7 @@ export function App() {
           }}
           onNewGroup={(owner, target) => openNewGroup(startFromAgent(state.bots, owner, target)?.host ?? undefined, [target.ref])}
           onNewAgent={host => { dispatch({ type: "select_bot", id: host.id }); newAgent.open(host.id, false, host.capabilities?.changeFields === true) }}
+          onDelete={(targetBot, targetAgent) => { setDeleteDialog({ bot: targetBot, agent: targetAgent, busy: false, error: null }) }}
           sharing={sharing} onPublish={(target) => {
             if (sharingInProgress.current) return
             sharingInProgress.current = true
@@ -835,9 +875,12 @@ export function App() {
             </>
           : <div className="conversation-layout">
             <div className="conversation-chat">
-              <ConversationHeader publicProfile={agent?.publicProfile} newGroup={headerNewGroup} agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; await readAgents(botId, false, true) }) }}
+              <ConversationHeader
+                publicProfile={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? undefined : agent?.publicProfile}
+                newGroup={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? undefined : headerNewGroup}
+                agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; await readAgents(botId, false, true) }) }}
                 model={headerModel}
-                onOpenSettings={ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
+                onOpenSettings={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" || ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 effort={headerEffort}
                 memory={personalMemoryEnabled ? personalMemory : undefined}
                 sidebarOpen={sidebarOpen}
@@ -880,6 +923,9 @@ export function App() {
             </div>
             {sidebarOpen && bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (
               <ConversationSidebar agentName={agent.name} agentRef={agent.ref} icon={agent.icon} onClose={() => setSidebarOpen(false)}
+                newGroup={headerNewGroup}
+                onOpenSettings={ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
+                publicProfile={agent.publicProfile}
                 skills={agent.skills} mcpServers={agent.mcpServers} workspaceCount={agent.workspaceCount}
                 schedules={activeSchedules?.rows ?? []} schedulesSupported={schedulesSupported} schedulesError={activeSchedules?.error ?? null}
                 dutyPanel={botId !== null && agent.kind === "local" ? { botId, ownerAccountId: agent.ownerAccountId, agentId: agent.agentId, refreshKey: dutyRefreshKey,
@@ -907,8 +953,31 @@ export function App() {
             onOpenExtensions={bot?.kind === "voxloom" ? () => { setSettingsTarget(null); show("extensions") } : undefined}
             onQuickFill={quickFill === undefined ? undefined : (prompt) => { setSettingsTarget(null); quickFill(prompt) }}
             oauthServers={mcpOAuthSupported ? oauthServerIds.map(serverId => ({ serverId, entry: mcpOAuth.entries[serverId] })) : []}
-            onAuthorizeOAuth={serverId => { void mcpOAuth.authorize(serverId) }} />
+            onAuthorizeOAuth={serverId => { void mcpOAuth.authorize(serverId) }}
+            onDelete={bot?.kind === "voxloom" && bot.capabilities?.changes === true && agent.owned && agent.kind !== "a2a"
+              ? () => deleteAgentTarget(bot, agent)
+              : undefined} />
         </AgentSettingsDialog>}
+      {deleteDialog !== null && (
+        <Modal title="删除 Agent" busy={deleteDialog.busy} onClose={() => { if (!deleteDialog.busy) setDeleteDialog(null) }}>
+          <p>
+            确认{deleteDialog.bot.kind === "voxloom" && deleteDialog.agent?.kind !== "a2a" ? "永久删除" : "移除"}
+            「<strong>{deleteDialog.agent?.name ?? deleteDialog.bot.name}</strong>」？
+          </p>
+          <p className="muted">
+            {deleteDialog.bot.kind === "voxloom" && deleteDialog.agent?.kind !== "a2a"
+              ? "删除后将一并清理该 Agent 的定时任务、授权和配置，且无法恢复。"
+              : "移除后将从列表中消失，不再保留连接；可随时重新添加。"}
+          </p>
+          {deleteDialog.error !== null && <p className="note warn" role="alert">{deleteDialog.error}</p>}
+          <div className="choices">
+            <button type="button" className="danger" disabled={deleteDialog.busy} onClick={() => { void confirmDeleteDialog() }}>
+              {deleteDialog.busy ? "删除中…" : "确认删除"}
+            </button>
+            <button type="button" disabled={deleteDialog.busy} onClick={() => setDeleteDialog(null)}>取消</button>
+          </div>
+        </Modal>
+      )}
       <BundleDialogs bundles={bundles} />
       <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
