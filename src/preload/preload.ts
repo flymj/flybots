@@ -116,6 +116,7 @@ const api: FlybotsApi = {
   revokeStandingApproval: (botId, approvalId) => call(CHANNELS.standingRevoke, { botId, approvalId }),
   setStandingApprovalTtl: (botId, approvalId, ttlSeconds) => call(CHANNELS.standingSetTtl, { botId, approvalId, ttlSeconds }),
   createAgent: (input) => call(CHANNELS.agentsCreate, input),
+  deleteAgent: (botId, ref) => call(CHANNELS.agentsDelete, { botId, ref }),
   attachSkills: (botId, ref, skills) => call(CHANNELS.agentsAttachSkills, { botId, ref, skills }),
   setAgentIcon: (botId, ref, icon) => call(CHANNELS.agentsSetIcon, { botId, ref, icon }),
   setAgentModel: (botId, ref, model) => call(CHANNELS.agentsSetModel, { botId, ref, model }),

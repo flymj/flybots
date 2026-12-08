@@ -180,6 +180,7 @@ export const CHANNELS = {
   standingRevoke: "flybots:standing.revoke",
   standingSetTtl: "flybots:standing.setTtl",
   agentsCreate: "flybots:agents.create",
+  agentsDelete: "flybots:agents.delete",
   agentsAttachSkills: "flybots:agents.attachSkills",
   agentsSetIcon: "flybots:agents.setIcon",
   agentsSetModel: "flybots:agents.setModel",
@@ -588,6 +589,8 @@ export interface Payloads {
   [CHANNELS.standingSetTtl]: { botId: string; approvalId: string; ttlSeconds: number | null }
   /** `skills`: the names the dialog showed and the user left ticked. `submission`: the dialog's id for this Create; a retry of the same submission reuses the creation (no second Agent). */
   [CHANNELS.agentsCreate]: NewAgentPayload
+  /** Permanently deletes an owned VoxLoom Agent (or removes a legacy ACP bot); only called after an explicit two-step confirmation. */
+  [CHANNELS.agentsDelete]: { botId: string; ref: string }
   /** The second step again for an Agent that exists without its skills. */
   [CHANNELS.agentsAttachSkills]: { botId: string; ref: string; skills: string[] }
   /** `icon`: one of the app's own icons, or null to go back to the default. */
@@ -849,6 +852,7 @@ export interface Responses {
   [CHANNELS.standingRevoke]: StandingListOutcome
   [CHANNELS.standingSetTtl]: StandingListOutcome
   [CHANNELS.agentsCreate]: NewAgentOutcome
+  [CHANNELS.agentsDelete]: null
   [CHANNELS.agentsAttachSkills]: NewAgentOutcome
   [CHANNELS.agentsSetIcon]: null
   [CHANNELS.agentsSetModel]: AgentModelOutcome
@@ -1050,7 +1054,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.standingList]: MAIN, [CHANNELS.standingRevoke]: MAIN, [CHANNELS.standingSetTtl]: MAIN,
   // Creating an Agent and its setup mode belong to the chat window: the quick-ask window can neither create Agents nor attach skills.
   [CHANNELS.marketplaceSearch]: WORKSPACE, [CHANNELS.marketplaceApply]: WORKSPACE,
-  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN,
+  [CHANNELS.agentsCreate]: MAIN, [CHANNELS.agentsDelete]: MAIN, [CHANNELS.agentsAttachSkills]: MAIN, [CHANNELS.agentsSetIcon]: MAIN, [CHANNELS.agentsSetModel]: MAIN, [CHANNELS.agentsSetEffort]: MAIN, [CHANNELS.skillsList]: MAIN,
   [CHANNELS.skillsInspect]: MAIN, [CHANNELS.skillsAgentList]: MAIN, [CHANNELS.skillsInstall]: MAIN, [CHANNELS.skillsPickLocal]: MAIN, [CHANNELS.skillsUpdate]: MAIN, [CHANNELS.skillsRemove]: MAIN, [CHANNELS.skillsDetach]: MAIN, [CHANNELS.skillsRemoveFromAgent]: MAIN, [CHANNELS.skillsSourceHosts]: MAIN, [CHANNELS.skillsSetSourceHosts]: MAIN,
   [CHANNELS.mcpList]: MAIN, [CHANNELS.mcpTest]: MAIN, [CHANNELS.mcpAdd]: MAIN, [CHANNELS.mcpUpdate]: MAIN, [CHANNELS.mcpRotateCredentials]: MAIN, [CHANNELS.mcpRemove]: MAIN, [CHANNELS.mcpSetMounts]: MAIN,
   [CHANNELS.onboardingList]: MAIN, [CHANNELS.onboardingSet]: MAIN,
@@ -1878,6 +1882,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       ...(purpose === "" ? {} : { purpose }), skills: skillNames(r.skills), ...(r.model === undefined ? {} : { model: modelId(r.model) }),
       ...(r.thinkingEffort === undefined ? {} : { thinkingEffort: thinkingEffort(r.thinkingEffort) }),
     }
+  },
+  [CHANNELS.agentsDelete]: (raw) => {
+    const r = record(raw, "agents.delete", ["botId", "ref"])
+    return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF) }
   },
   [CHANNELS.agentsAttachSkills]: (raw) => {
     const r = record(raw, "agents.attachSkills", ["botId", "ref", "skills"])
@@ -2730,6 +2738,8 @@ export interface FlybotsApi {
   /** Which conversations have their management switch off (a per-viewer convenience; default on). */
   /** Creates an Agent (a starter persona is built in the main process) and, when skills are named, attaches them. A failure before the Agent exists is an error and nothing was created. */
   createAgent(input: NewAgentPayload): Promise<Result<NewAgentOutcome>>
+  /** Permanently deletes an owned local Agent on VoxLoom (or removes a legacy ACP bot) after owner confirmation. */
+  deleteAgent(botId: string, ref: string): Promise<Result<null>>
   attachSkills(botId: string, ref: string, skills: string[]): Promise<Result<NewAgentOutcome>>
   /** The icon shown for an Agent in this app (kept by the main process in settings.json); null: the default. */
   setAgentIcon(botId: string, ref: string, icon: string | null): Promise<Result<null>>

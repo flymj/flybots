@@ -15,7 +15,7 @@ async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
 
 type Library = { state: SettingsSection["state"]; skills: LibrarySkillView[]; reason?: string }
 
-export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAttach, canListLibrary, onRefreshAgents, onQuickFill, onOpenExtensions, oauthServers, onAuthorizeOAuth }: {
+export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAttach, canListLibrary, onRefreshAgents, onQuickFill, onOpenExtensions, oauthServers, onAuthorizeOAuth, onDelete }: {
   agent: AgentView
   botId: string
   model?: SettingsSelect | undefined
@@ -28,6 +28,7 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
   onOpenExtensions?: (() => void) | undefined
   oauthServers: ReadonlyArray<{ serverId: string; entry?: McpOAuthEntry | undefined }>
   onAuthorizeOAuth(serverId: string): void
+  onDelete?: (() => Promise<string | null>) | undefined
 }) {
   const [library, setLibrary] = useState<Library>({ state: "loading", skills: [] })
   const [accountMcp, setAccountMcp] = useState<McpServerView[] | null>(null)
@@ -35,6 +36,7 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
   const [actionError, setActionError] = useState<string | null>(null)
   const [actionProgress, setActionProgress] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const active = useRef(false)
   const opPending = useRef(false)
   const libraryUnavailable = engineWords("This engine does not report its skill library. Update the engine (voxloom update), or ask the Agent about available skills.")
@@ -242,53 +244,101 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
     authorization.configured && `${authorization.configured} configured`,
   ].filter(Boolean).join(" · ")
 
-  return <AgentSettingsPanel name={agent.name} backend="VoxLoom" showTitle={false} compact={botId === "voxloom" && agent.owned && agent.kind === "local"}
-    model={model} effort={effort} modelNote={modelNote}
-    busy={busy} progress={actionProgress ?? undefined} message={actionError}
-    skills={{
-      state: skillState,
-      summary: skillCounts,
-      items: skills,
-      footer: typeof window.flybots.marketplaceSearch === "function" && typeof window.flybots.marketplaceApply === "function" && <MarketplaceSkills
-        key={JSON.stringify([botId, agent.ref])}
-        market={{
-          search: (query, refresh) => unwrap(window.flybots.marketplaceSearch({ target: { botId, ref: agent.ref }, query, refresh })),
-          apply: (marketRevision, packageId, entryId, enable) => unwrap(window.flybots.marketplaceApply({ target: { botId, ref: agent.ref }, revision: marketRevision, packageId, entryId, enable })),
-        }}
-        onChanged={async () => {
-          setRevision(value => value + 1)
-          await onRefreshAgents()
-        }} />,
-      reason: library.reason ?? (agent.skills === undefined ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine." : undefined),
-      unavailable: agent.skills === undefined && skillNames.length > 0 ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine."
-        : !canAttach ? "Direct attachment requires the engine’s Changes capability. Ask the Agent to propose the change from chat." : undefined,
-      actions: [
-        ...(onOpenExtensions !== undefined ? [{ label: "Manage Skills & MCP…", run: onOpenExtensions }] : []),
-        ...(canListLibrary ? [{ label: "Refresh skill library", run: () => setRevision(value => value + 1) }] : []),
-        ...ask("Install a skill via chat…", "Install a skill for this Agent: "),
-      ],
-    }}
-    mcp={{
-      state: agent.mcpServers === undefined && accountMcp === null ? "unreported" : "reported",
-      summary: agent.mcpServers && `${mounted.length} mounted${accountMcp !== null && accountMcp.length > mounted.length ? ` · ${accountMcp.length} configured` : ""}`,
-      items: mcpItems,
-      reason: "This engine has not reported this Agent’s MCP servers. Check Settings → Engine.",
-      actions: [
-        ...(onOpenExtensions !== undefined ? [{ label: "Manage MCP Servers…", run: onOpenExtensions }] : []),
-        ...ask("Add an MCP server via chat…", "Add an MCP server for this Agent: "),
-      ],
-      unavailable: onOpenExtensions === undefined && onQuickFill === undefined ? "Open a conversation where this Agent can run to request an MCP change." : undefined,
-    }}
-    webFetch={{
-      state: "unreported", items: [],
-      reason: "This engine does not report a WebFetch setting for this Agent. Check public URL access in chat. Fetch-service credentials and browser sign-in have separate scopes.",
-      actions: ask("Ask about web access", "What public WebFetch or browser tools are available to this Agent? "),
-    }}
-    connections={{
-      state: connections.length > 0 ? "reported" : "unreported", items: connections,
-      summary: connectionSummary,
-      reason: "No OAuth status is available for this Agent’s mounted servers. Ask the Agent to propose a connection; credentials are entered in the secure window when requested.",
-      actions: ask("Configure integrations…", "Configure integrations and search keys: "),
-    }}
-  />
+  async function handleDelete() {
+    if (onDelete === undefined || opPending.current) return
+    opPending.current = true
+    setBusy(true)
+    setActionProgress(`Deleting ${agent.name}…`)
+    setActionError(null)
+    try {
+      const err = await onDelete()
+      if (active.current && err !== null) {
+        setActionError(err)
+        setConfirmDelete(false)
+      }
+    } catch (error) {
+      if (active.current) {
+        setActionError(error instanceof Error ? error.message : "Could not delete this Agent.")
+        setConfirmDelete(false)
+      }
+    } finally {
+      if (active.current) {
+        setBusy(false)
+        setActionProgress(null)
+      }
+      opPending.current = false
+    }
+  }
+
+  return <>
+    <AgentSettingsPanel name={agent.name} backend="VoxLoom" showTitle={false} compact={botId === "voxloom" && agent.owned && agent.kind === "local"}
+      model={model} effort={effort} modelNote={modelNote}
+      busy={busy} progress={actionProgress ?? undefined} message={actionError}
+      skills={{
+        state: skillState,
+        summary: skillCounts,
+        items: skills,
+        footer: typeof window.flybots.marketplaceSearch === "function" && typeof window.flybots.marketplaceApply === "function" && <MarketplaceSkills
+          key={JSON.stringify([botId, agent.ref])}
+          market={{
+            search: (query, refresh) => unwrap(window.flybots.marketplaceSearch({ target: { botId, ref: agent.ref }, query, refresh })),
+            apply: (marketRevision, packageId, entryId, enable) => unwrap(window.flybots.marketplaceApply({ target: { botId, ref: agent.ref }, revision: marketRevision, packageId, entryId, enable })),
+          }}
+          onChanged={async () => {
+            setRevision(value => value + 1)
+            await onRefreshAgents()
+          }} />,
+        reason: library.reason ?? (agent.skills === undefined ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine." : undefined),
+        unavailable: agent.skills === undefined && skillNames.length > 0 ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine."
+          : !canAttach ? "Direct attachment requires the engine’s Changes capability. Ask the Agent to propose the change from chat." : undefined,
+        actions: [
+          ...(onOpenExtensions !== undefined ? [{ label: "Manage Skills & MCP…", run: onOpenExtensions }] : []),
+          ...(canListLibrary ? [{ label: "Refresh skill library", run: () => setRevision(value => value + 1) }] : []),
+          ...ask("Install a skill via chat…", "Install a skill for this Agent: "),
+        ],
+      }}
+      mcp={{
+        state: agent.mcpServers === undefined && accountMcp === null ? "unreported" : "reported",
+        summary: agent.mcpServers && `${mounted.length} mounted${accountMcp !== null && accountMcp.length > mounted.length ? ` · ${accountMcp.length} configured` : ""}`,
+        items: mcpItems,
+        reason: "This engine has not reported this Agent’s MCP servers. Check Settings → Engine.",
+        actions: [
+          ...(onOpenExtensions !== undefined ? [{ label: "Manage MCP Servers…", run: onOpenExtensions }] : []),
+          ...ask("Add an MCP server via chat…", "Add an MCP server for this Agent: "),
+        ],
+        unavailable: onOpenExtensions === undefined && onQuickFill === undefined ? "Open a conversation where this Agent can run to request an MCP change." : undefined,
+      }}
+      webFetch={{
+        state: "unreported", items: [],
+        reason: "This engine does not report a WebFetch setting for this Agent. Check public URL access in chat. Fetch-service credentials and browser sign-in have separate scopes.",
+        actions: ask("Ask about web access", "What public WebFetch or browser tools are available to this Agent? "),
+      }}
+      connections={{
+        state: connections.length > 0 ? "reported" : "unreported", items: connections,
+        summary: connectionSummary,
+        reason: "No OAuth status is available for this Agent’s mounted servers. Ask the Agent to propose a connection; credentials are entered in the secure window when requested.",
+        actions: ask("Configure integrations…", "Configure integrations and search keys: "),
+      }}
+    />
+    {onDelete !== undefined && (
+      <section className="agent-settings-section agent-settings-danger" aria-label="Delete Agent">
+        <h4>危险操作</h4>
+        {!confirmDelete ? (
+          <button type="button" className="danger-quiet" disabled={busy} onClick={() => setConfirmDelete(true)}>
+            删除此 Agent…
+          </button>
+        ) : (
+          <div role="alertdialog" aria-label="确认删除 Agent" className="note warn">
+            <p>确认永久删除「{agent.name}」？删除后将一并清理其定时任务、授权和配置，且无法恢复。</p>
+            <div className="choices">
+              <button type="button" className="danger" disabled={busy} onClick={() => { void handleDelete() }}>
+                {busy ? "删除中…" : "确认删除"}
+              </button>
+              <button type="button" disabled={busy} onClick={() => setConfirmDelete(false)}>取消</button>
+            </div>
+          </div>
+        )}
+      </section>
+    )}
+  </>
 }

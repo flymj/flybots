@@ -20,6 +20,17 @@ export const NO_MODEL_CODE = "default_model_unavailable"
 
 const IDEMPOTENCY_PREFIX = "flybots-new-agent:"
 const ATTACH_TOOL = "attach_agent_skills"
+const UPDATE_TOOL = "update_agent"
+const DELETE_TOOL = "delete_agent"
+export const NEEDS_NEWER_DELETE = "Deleting an Agent needs a newer VoxLoom (Agent API revision 4). Update it with: voxloom update"
+
+function deleteProposalMatches(change: ChangeInfo): boolean {
+  return change.tool === DELETE_TOOL
+    && change.state === "pending"
+    && change.tier === "confirm"
+    && change.items.length === 1
+    && change.items[0]?.key === "agent"
+}
 
 const skillView = (skill: LibrarySkill): LibrarySkillView => ({
   name: String(skill.name).slice(0, 128), description: typeof skill.description === "string" ? skill.description.slice(0, 500) : "",
@@ -109,6 +120,58 @@ export class AgentCreation {
       }
     })
     return input.skills.length === 0 ? { status: "done", agent, attached: [] } : await this.#attach(input.botId, agent, input.skills, legacyLabels)
+  }
+
+  /** Permanently deletes an owned local Agent on VoxLoom: disables it first if enabled, then confirms `delete_agent`. */
+  async delete(input: { botId: string; ref: string }): Promise<void> {
+    const features = await this.#registry.features(input.botId, { fresh: true })
+    if (!features.changes) throw new AgentApiError("unsupported", NEEDS_NEWER_DELETE, 0)
+    await this.#registry.call(input.botId, async (backend): Promise<void> => {
+      if (backend.createChange === undefined || backend.decideChange === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_DELETE, 0)
+      }
+      const current = (await backend.agents()).find((candidate) => candidate.ref === input.ref)
+      if (current === undefined) throw new AgentApiError("not_found", "VoxLoom does not list this Agent any more.", 404)
+      if (current.access !== "owner") throw new AgentApiError("forbidden", "Only the owner of this Agent can delete it.", 403)
+      if (current.kind === "a2a") throw new AgentApiError("invalid_request", "Remove a remote A2A Agent from its Remote A2A panel.", 0)
+
+      let revision = current.revision
+      if (current.enabled !== false) {
+        const disabled = await backend.createChange({
+          tool: UPDATE_TOOL,
+          args: { ref: current.ref, expectedRevision: current.revision, enabled: false },
+        })
+        if (disabled.change.state === "pending") {
+          const decided = await backend.decideChange(disabled.change.changeId, { decision: "approve", digest: disabled.change.digest })
+          if (decided.state !== "applied") {
+            const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+            throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not disable the Agent before deleting it (state: ${decided.state}).${why}`, 0)
+          }
+        } else if (disabled.change.state !== "applied") {
+          const why = disabled.change.outcome !== null && disabled.change.outcome !== "" ? ` VoxLoom says: ${disabled.change.outcome}` : ""
+          throw new AgentApiError(disabled.change.failure?.code ?? "not_applied", `VoxLoom did not disable the Agent before deleting it (state: ${disabled.change.state}).${why}`, 0)
+        }
+        const refreshed = (await backend.agents()).find((candidate) => candidate.ref === input.ref)
+        if (refreshed === undefined) return
+        revision = refreshed.revision
+      }
+
+      const proposed = await backend.createChange({
+        tool: DELETE_TOOL,
+        args: { ref: current.ref, expectedRevision: revision },
+      })
+      if (proposed.change.state === "applied" && proposed.change.tool === DELETE_TOOL) return
+      if (!deleteProposalMatches(proposed.change)) {
+        if (proposed.change.state === "pending") {
+          await backend.decideChange(proposed.change.changeId, { decision: "reject", digest: proposed.change.digest }).catch(() => undefined)
+        }
+        throw new AgentApiError("proposal_changed", "VoxLoom proposed a different change than deleting this Agent, so nothing was deleted.", 0)
+      }
+      const decided = await backend.decideChange(proposed.change.changeId, { decision: "approve", digest: proposed.change.digest })
+      if (decided.state === "applied") return
+      const why = decided.outcome !== null && decided.outcome !== "" ? ` VoxLoom says: ${decided.outcome}` : ""
+      throw new AgentApiError(decided.failure?.code ?? "not_applied", `VoxLoom did not delete the Agent (state: ${decided.state}).${why}`, 0)
+    })
   }
 
   /** The second step again, for an Agent that exists without its skills ("Retry attaching skills", or the list was shown again). */

@@ -808,6 +808,27 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const effort = input.thinkingEffort === undefined ? undefined : await catalog.checkEffort(botId, model, input.thinkingEffort)
       return creation.create({ botId, ...input, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { thinkingEffort: effort }) })
     }),
+    [CHANNELS.agentsDelete]: handler(CHANNELS.agentsDelete, async ({ botId, ref }) => {
+      const bot = registry.get(botId)
+      if (bot?.kind === "acp") {
+        deps.bots.remove(botId)
+        return null
+      }
+      if (isA2a(botId)) throw new AgentApiError("unsupported", "Remove an added A2A bot from Network or the agent menu.", 0)
+      await creation.delete({ botId, ref })
+      deps.store.update((raw) => {
+        const current = deps.store.read()
+        const key = agentIconKey(botId, ref)
+        raw.agentIcons = Object.fromEntries(Object.entries(current.agentIcons).filter(([entryKey]) => entryKey !== key))
+        const quick = current.quickAsk
+        const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([entryKey]) => entryKey !== key))
+        raw.quickAsk = {
+          selection: quick.selection?.botId === botId && quick.selection.agentRef === ref ? null : quick.selection,
+          conversations,
+        }
+      })
+      return null
+    }),
     [CHANNELS.agentsAttachSkills]: handler(CHANNELS.agentsAttachSkills, ({ botId, ...input }) => {
       if (isA2a(botId)) throw new AgentApiError("unsupported", NO_CREATE, 0)
       return creation.attachSkills({ botId, ...input })

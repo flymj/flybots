@@ -30,6 +30,8 @@ interface Props {
   unreadByBot?: AppState["unreadByBot"]
   /** "New group with this Agent…" in the Agent's actions menu (opens New group with it picked). */
   onNewGroup?(bot: BotView, agent: AgentView): void
+  /** "Delete Agent…" in the Agent's actions menu (opens the 2-step confirmation dialog). */
+  onDelete?(bot: BotView, agent: AgentView | undefined): void
 }
 
 function LoadGroup({ id, read, everyMs }: { id: string; read: Props["onReadGroup"]; everyMs: number }) {
@@ -57,7 +59,7 @@ function readOrder(): string[] {
   } catch { return [] }
 }
 
-export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot, onNewGroup }: Props) {
+export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot, onNewGroup, onDelete }: Props) {
   const [collapsed, toggleFold] = useRailFold("agents")
   const listId = useId()
   const [order, setOrder] = useState(readOrder)
@@ -168,6 +170,11 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
         const canManage = selected && agent?.owned && agent.kind !== "a2a" && !standalone
         const drop = draggedIndex >= 0 && preview?.target === key && draggedIndex !== index
           ? (index < draggedIndex ? "before" : "after") : undefined
+        const canDelete = onDelete !== undefined && (
+          bot.kind === "acp"
+          || bot.kind === "a2a"
+          || (bot.kind === "voxloom" && agent !== undefined && (agent.kind === "a2a" || (agent.owned && bot.capabilities?.changes === true)))
+        )
         return <li key={key} className="agent-line" data-agent-key={key}
           data-dragging={preview?.key === key || undefined} data-drop={drop}>
           {standalone ? <button className={`row agent ${selected ? "selected" : ""}`} aria-current={selected || undefined}
@@ -175,7 +182,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               {avatar}
               <span className="agent-name">{name}</span>
               {unreadDot}
-            </button> : agent && <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
+            </button> : agent ? <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
               aria-current={selected && agent.ref === selectedRef || undefined} disabled={!agent.callable}
               title={agent.callable ? (bot.server ?? agent.name) : agent.callableReason} onClick={() => onSelect(bot.id, agent.ref)}>
               {avatar}
@@ -183,12 +190,18 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               {bot.server && <span className="chip agent-server" title={`On ${bot.name}`}>{bot.name}</span>}
               {unreadDot}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
-            </button>}
+            </button> : bot.kind === "acp" ? <button className={`row agent ${selected ? "selected" : ""}`} aria-current={selected || undefined}
+              title={bot.problem ?? bot.host} onClick={() => onSelectBot(bot.id)}>
+              {avatar}
+              <span className="agent-name">{name}</span>
+              {unreadDot}
+            </button> : null}
           <AgentActions name={name} newGroup={onNewGroup === undefined || agent === undefined ? undefined : newGroupEntry(startFromAgent(bots, bot, agent), () => onNewGroup(bot, agent))}
             onMoveUp={index > 0 ? () => move(key, rows[index - 1]!.key) : undefined}
             onMoveDown={index < rows.length - 1 ? () => move(key, rows[index + 1]!.key) : undefined}
             onExport={canManage && bot.capabilities?.bundles ? () => onExport(agent) : undefined}
-            onShare={canManage && agent.callable && !bot.server ? () => onPublish(agent) : undefined} />
+            onShare={canManage && agent.callable && !bot.server ? () => onPublish(agent) : undefined}
+            onDelete={canDelete ? () => onDelete!(bot, agent) : undefined} />
         </li>
       })}
       {bots.map(bot => {
