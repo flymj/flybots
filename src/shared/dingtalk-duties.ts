@@ -69,8 +69,18 @@ export function readDutyAction(raw: unknown): DutyAction {
   const kind = raw.kind
   switch (kind) {
     case "list":
+      only(raw, "kind", "refresh")
+      if (raw.refresh !== undefined && raw.refresh !== true) throw Error("Invalid organization refresh request.")
+      return raw.refresh ? { kind, refresh:true } : { kind }
+    case "diagnose":
       only(raw, "kind")
-      return { kind }
+      return {kind}
+    case "login":
+      only(raw, "kind", "targetId")
+      return raw.targetId === undefined ? {kind} : {kind,targetId:id(raw.targetId)}
+    case "loginStatus": case "cancelLogin":
+      only(raw, "kind", "sessionId")
+      return {kind,sessionId:id(raw.sessionId)}
     case "create": {
       only(raw, "kind", "profileId")
       if (raw.profileId === undefined) return { kind }
