@@ -946,7 +946,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 
 /* The desktop Agent inspector's DingTalk bindings. A group and its twin have separate enable switches. */
 .duty-section-head, .duty-candidate, .duty-twin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.duty-section-head .quiet, .duty-editor .quiet, .duty-candidate .quiet { padding: 2px 5px; font-size: 12px; }
+.duty-editor .quiet, .duty-candidate .quiet { padding: 2px 5px; font-size: 12px; }
 .duty-hint { margin: -3px 2px 2px; font-size: 11.5px; color: var(--muted); }
 .duty-hint code { color: var(--text); font-size: inherit; }
 .duty-twin-head { padding: 10px 14px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--user) 26%, transparent); }
@@ -964,11 +964,42 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .duty-query-options { display: flex; flex-wrap: wrap; gap: 4px; }
 .duty-query-options button { max-width: 100%; overflow-wrap: anywhere; padding: 2px 7px; border-radius: 10px; font-size: 12px; }
 .duty-query-options button[aria-pressed="true"] { background: var(--user); color: var(--text); border-color: var(--accent); }
-.duty-organization-status { padding: 10px 12px; }
-.duty-organization-status ul { list-style: none; padding: 0; margin: 6px 0; max-height: 18rem; overflow: auto; }
-.duty-organization-status li + li { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
-.duty-organization-status li strong, .duty-organization-status li span { display: block; overflow-wrap: anywhere; }
-.duty-organization-status li span { color: var(--muted); font-size: 12px; }
+.duty-verification { display: grid; gap: 8px; padding: 11px; }
+.duty-verification-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.duty-verification-head h4 { margin: 0 0 2px; font-size: 13px; font-weight: 650; }
+.duty-verification-head p, .duty-verification-message { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.duty-verification-message.is-warning { border-inline-start: 2px solid var(--warn); padding-inline-start: 8px; color: var(--warn); }
+.duty-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  text-decoration: none;
+}
+.duty-button.is-accent { background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.duty-button:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, var(--panel)); }
+.duty-button:focus-visible, .duty-diagnostics-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.duty-org-list { list-style: none; margin: 0; padding: 0; border-block: 1px solid var(--line); }
+.duty-org-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px 8px; padding: 6px 1px; font-size: 12px; }
+.duty-org-row + .duty-org-row { border-top: 1px solid var(--line); }
+.duty-org-row strong, .duty-org-identity { min-width: 0; overflow-wrap: anywhere; }
+.duty-org-identity { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.duty-org-state { border-radius: 5px; background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn); padding: 1px 6px; font-size: 11px; }
+.duty-org-state.is-ready { background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }
+.duty-org-row small { color: var(--muted); font-size: 11px; }
+.duty-recovery, .duty-authorization { display: grid; gap: 7px; }
+.duty-recovery-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.duty-diagnostics-details { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.duty-diagnostics-details summary { cursor: pointer; }
+.duty-authorization { justify-items: start; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .duty-warning { margin: 0; padding-bottom: 0; color: var(--warn); font-size: 12px; }
 
 /* App-level Skills & MCP page */

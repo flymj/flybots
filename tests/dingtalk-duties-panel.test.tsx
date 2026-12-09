@@ -327,6 +327,10 @@ browserTest("DWS recovery shows the real binary, opens the official authorizatio
   await withDuties(async page => {
     await page.evaluate("window.openAgent('profiles')")
     await button(page,"DWS 诊断与登录").click()
+    const installation = page.getByText("DWS 安装信息 · 1.0.52.1", {exact:true})
+    await installation.waitFor()
+    expect(await page.getByText("/engine/bin/dws", {exact:true}).isVisible()).toBe(false)
+    await installation.click()
     await page.getByText("/engine/bin/dws", {exact:true}).waitFor()
     await button(page,"重新登录 平头哥半导体").click()
     const link = page.getByRole("link",{name:"在浏览器打开钉钉授权"})
@@ -391,7 +395,8 @@ browserTest("a partial or failed DWS search never claims that the selected organ
 browserTest("partial organization discovery labels the directory, preserves verified organizations and cannot reroute to the sole visible option", async () => {
   await withDuties(async page => {
     await page.evaluate("window.partialCatalog=true;window.openAgent('profiles',{query:'同名业务群',nonce:1})")
-    await page.waitForFunction("document.body.textContent.includes('部分 DWS 组织未能验证')")
+    await page.getByText("引擎未返回完整的组织验证结果，请诊断后刷新。", {exact:true}).waitFor()
+    await page.getByText("1 个可搜索组织", {exact:true}).waitFor()
     expect(await actions(page)).toEqual([])
     expect(await organization(page).inputValue()).toBe("")
     await page.evaluate("window.openAgent('profiles',{query:'同名业务群',profileHint:'平头哥半导体',nonce:2})")
@@ -407,8 +412,8 @@ browserTest("partial organization discovery labels the directory, preserves veri
 browserTest("an entirely unverified partial directory has no usable organization, with a distinct recovery message", async () => {
   await withDuties(async page => {
     await page.evaluate("window.emptyPartial=true;window.openAgent('profiles',{query:'同名业务群',nonce:1})")
-    await page.waitForFunction("document.body.textContent.includes('本次未能验证任何钉钉组织')")
-    expect(await page.evaluate("document.body.textContent.includes('已显示的组织仍可使用')")).toBe(false)
+    await page.getByText("引擎未返回完整的组织验证结果，请诊断后刷新。", {exact:true}).waitFor()
+    await page.getByText("0 个可搜索组织", {exact:true}).waitFor()
     expect(await button(page,"搜索群").count()).toBe(0)
     expect(await actions(page)).toEqual([])
   })
@@ -432,7 +437,7 @@ browserTest("two locally listed organizations remain visible with per-organizati
     await page.evaluate("window.emptyPartial=true;window.orgFailures=[{label:'平头哥半导体',reason:'network'},{label:'阿里巴巴',reason:'unexpected_response'}];window.openAgent('profiles',{nonce:1,profileHint:'平头哥半导体',query:'同名业务群'})")
     const diag=page.getByRole("group",{name:"暂不可搜索的钉钉组织"})
     await diag.waitFor()
-    expect(await page.evaluate("Array.from(document.querySelectorAll('.duty-organization-status li'),li=>li.textContent)")).toEqual([expect.stringContaining("平头哥半导体未能连接钉钉服务"),expect.stringContaining("阿里巴巴DWS 返回了无法识别的身份信息")])
+    expect(await diag.getByRole("listitem").allTextContents()).toEqual(["平头哥半导体网络异常", "阿里巴巴响应异常"])
     expect(await page.evaluate("Array.from(document.querySelectorAll('optgroup[disabled] option'),o=>[o.textContent,o.disabled])")).toEqual([["平头哥半导体",true],["阿里巴巴",true]])
     expect(await page.evaluate("document.body.textContent.includes('重新登录')")).toBe(false)
     expect(await button(page,"创建值守分身").count()).toBe(0)
@@ -443,9 +448,17 @@ browserTest("two locally listed organizations remain visible with per-organizati
 
 browserTest("one confirmed expired login provides targeted recovery while the other local organization remains searchable",async()=>{
   await withDuties(async page=>{
+    await page.addStyleTag({content: await Bun.file(new URL("../src/renderer/styles.css", import.meta.url)).text()})
+    await page.locator(".conversation-sidebar").evaluate(element => { element.style.width = "292px" })
     await page.evaluate("window.partialCatalog=true;window.orgFailures=[{label:'平头哥半导体',reason:'session_expired'}];window.openAgent('profiles',{nonce:1,profileHint:'阿里巴巴',query:'同名业务群'})")
     await button(page,"添加 同名业务群").waitFor()
-    expect(await page.evaluate("document.querySelector('.duty-organization-status li').textContent")).toContain("平头哥半导体DWS 已确认这个组织的登录已过期")
+    const unavailable = page.getByRole("group", {name:"暂不可搜索的钉钉组织"})
+    expect(await unavailable.getByRole("listitem").allTextContents()).toEqual(["平头哥半导体登录已过期"])
     expect((await actions(page) as Array<{action:unknown}>).map(c=>c.action)).toEqual([{kind:"search",twinId:"slot-a-twin",query:"同名业务群"}])
+    await button(page, "DWS 诊断与登录").click()
+    await button(page, "重新登录 平头哥半导体").waitFor()
+    expect(await unavailable.count()).toBe(0)
+    const verification = page.getByRole("group", {name:"组织验证"})
+    expect(await verification.evaluate(element => element.scrollWidth)).toBe(await verification.evaluate(element => element.clientWidth))
   })
 },15000)

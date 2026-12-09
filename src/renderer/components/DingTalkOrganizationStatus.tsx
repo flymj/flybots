@@ -3,20 +3,20 @@ import type { DutyResult } from "../../shared/dingtalk-duties.ts"
 type Listing = Extract<DutyResult, {kind: "list"}>
 export type UnavailableOrganization = NonNullable<Listing["unavailableOrganizations"]>[number]
 
-const cause: Record<UnavailableOrganization["reason"], string> = {
-  network: "未能连接钉钉服务。请检查运行此 Agent 的机器的网络，然后刷新。",
-  timeout: "身份检查超时。请稍后刷新，若仍然超时，请检查运行此 Agent 的机器的网络。",
-  session_expired: "DWS 已确认这个组织的登录已过期。请在运行此 Agent 的机器上重新登录这个组织，然后刷新。",
-  unexpected_response: "DWS 返回了无法识别的身份信息。请检查该机器上的 DWS CLI 和 VoxLoom 版本，然后刷新。",
-  identity_mismatch: "DWS 返回的身份与这个组织的记录不一致。请打开「DWS 诊断与登录」核对组织。",
-  unknown: "DWS 尚未确认这个组织的身份，也未说明原因。请刷新后重试。",
+export const organizationStatus: Record<UnavailableOrganization["reason"] | "ready", string> = {
+  ready: "已验证",
+  network: "网络异常",
+  timeout: "验证超时",
+  session_expired: "登录已过期",
+  unexpected_response: "响应异常",
+  identity_mismatch: "身份不匹配",
+  unknown: "尚未验证",
 }
 
-export function DingTalkOrganizationStatus({ entries, hasUsable }: {
-  entries: UnavailableOrganization[]; hasUsable: boolean
-}) {
-  return <div className="inspector-card duty-organization-status" role="group" aria-label="暂不可搜索的钉钉组织">
-    <p className="routine-detail-meta">DWS 在运行此 Agent 的机器上列出了以下组织，目前无法通过它们搜索群。{hasUsable ? "其他可选组织仍可使用。" : ""}</p>
-    <ul>{entries.map(({label,reason},i) => <li key={JSON.stringify([label,reason,i])}><strong>{label}</strong><span>{cause[reason]}</span></li>)}</ul>
+export function DingTalkOrganizationStatus({ entries }: { entries: UnavailableOrganization[] }) {
+  return <div className="duty-organization-status" role="group" aria-label="暂不可搜索的钉钉组织">
+    <ul className="duty-org-list">{entries.map(({ label, reason }, i) => <li className="duty-org-row" key={JSON.stringify([label, reason, i])}>
+      <strong>{label}</strong><span className="duty-org-state">{organizationStatus[reason]}</span>
+    </li>)}</ul>
   </div>
 }
