@@ -14,8 +14,9 @@ import { ExtensionsService } from "../src/main/extensions.ts"
 import { VivariumMarketplace } from "../src/main/marketplace.ts"
 import type { BackendRegistry } from "../src/main/backends.ts"
 import type { SecureInput } from "../src/main/secure-input.ts"
-import { ExtensionsPage } from "../src/renderer/components/ExtensionsPage.tsx"
+import { ExtensionsPage, McpServerControls } from "../src/renderer/components/ExtensionsPage.tsx"
 import { parseMcpServersJson } from "../src/shared/extensions.ts"
+import { CHANNELS, parsers } from "../src/shared/ipc.ts"
 import type { BotView } from "../src/shared/model.ts"
 import type { AgentBackend, ChangeInfo, Meta } from "../vendor/voxloom-agent-client/src/index.ts"
 
@@ -89,6 +90,7 @@ function makeFixture(overrides: Partial<AgentBackend> = {}, chooseSkillFolder?: 
         transport: "streamable-http",
         authKind: "bearer",
         readOnly: true,
+        trusted: false,
         timeoutMs: 15_000,
         credentialConfigured: true,
         hasCredentials: true,
@@ -238,6 +240,7 @@ describe("ExtensionsService", () => {
 
     const mcp = await service.listMcpServers("bot-1")
     expect(mcp).toMatchObject({ status: "ok", allowStdio: true })
+    if (mcp.status === "ok") expect(mcp.servers[0]).toMatchObject({ serverId: "gh", trusted: false })
     expect(JSON.stringify(mcp)).not.toContain("https://")
 
     const tested = await service.testMcpServer("bot-1", "gh")
@@ -345,6 +348,19 @@ describe("ExtensionsService", () => {
     expect(secureOpens.at(-1)).toMatchObject({ botId: "bot-1", tool: "rotate_mcp_server_credentials", kind: "other" })
   })
 
+  test("updateMcpServer forwards trusted and the mcpUpdate parser validates it", async () => {
+    const { service, calls } = makeFixture()
+    const res = await service.updateMcpServer({ botId: "bot-1", serverId: "gh", trusted: true })
+    expect(res.status).toBe("pending")
+    expect(calls.at(-1)).toEqual({ tool: "update_mcp_server", args: { serverId: "gh", trusted: true } })
+    const off = await service.updateMcpServer({ botId: "bot-1", serverId: "gh", trusted: false })
+    expect(off.status).toBe("pending")
+    expect(calls.at(-1)).toEqual({ tool: "update_mcp_server", args: { serverId: "gh", trusted: false } })
+    expect(parsers[CHANNELS.mcpUpdate]({ botId: "bot-1", serverId: "gh", trusted: true }))
+      .toEqual({ botId: "bot-1", serverId: "gh", trusted: true })
+    expect(() => parsers[CHANNELS.mcpUpdate]({ botId: "bot-1", serverId: "gh", trusted: "yes" })).toThrow()
+  })
+
   test("setMcpAgentMounts adds on newly selected Agents and removes on deselected Agents", async () => {
     const { service, calls } = makeFixture()
     // Initially gh is mounted on u1/a1 only; we switch it to u1/a2 only!
@@ -436,6 +452,27 @@ describe("VivariumMarketplace library target & auto-sync", () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe("McpServerControls trust toggle", () => {
+  const base = {
+    serverId: "gh", label: "GitHub", transport: "streamable-http" as const, authKind: "bearer" as const,
+    timeoutMs: 15_000, credentialConfigured: true, hasCredentials: true, mountedAgents: [], createdAt: "2026-12-06T00:00:00Z",
+  }
+  test("read-write server exposes the trusted chip and trust toggle", () => {
+    const untrusted = renderToStaticMarkup(<McpServerControls server={{ ...base, readOnly: false, trusted: false }} busy={false} onToggleReadOnly={() => {}} onToggleTrusted={() => {}} />)
+    expect(untrusted).toContain("Trust this server")
+    expect(untrusted).not.toContain("Trusted")
+    const trusted = renderToStaticMarkup(<McpServerControls server={{ ...base, readOnly: false, trusted: true }} busy={false} onToggleReadOnly={() => {}} onToggleTrusted={() => {}} />)
+    expect(trusted).toContain("Trusted")
+    expect(trusted).toContain("Revoke trust")
+  })
+  test("read-only server cannot be trusted: no trust toggle is offered", () => {
+    const html = renderToStaticMarkup(<McpServerControls server={{ ...base, readOnly: true, trusted: false }} busy={false} onToggleReadOnly={() => {}} onToggleTrusted={() => {}} />)
+    expect(html).not.toContain("Trust this server")
+    expect(html).not.toContain("Revoke trust")
+    expect(html).toContain("Allow writes")
   })
 })
 

@@ -993,6 +993,14 @@ export interface WatchTriggeredNotice {
   conversationId: string | null
 }
 
+/** An inbound A2A task parked for the owner's approval (main process only, for the native notification): the task, its owner, and how many calls are held. The approval payloads never leave main. */
+export interface A2aApprovalNotice {
+  botId: string
+  ownerAccountId: string
+  taskId: string
+  count: number
+}
+
 export type TwinDraftStatusView = "pending" | "awaiting_approval" | "sending" | "accepted" | "sent" | "rejected" | "cancelled" | "expired" | "failed" | "unknown"
 
 export interface TwinDraftViewModel {

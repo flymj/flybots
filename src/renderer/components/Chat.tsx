@@ -205,6 +205,12 @@ export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, acti
         return [flushRoutineFailures(), article]
       }))}
       {flushRoutineFailures()}
+      {(chat.queued ?? []).map((item) => (
+        <article className="turn" key={`queued:${item.id}`} data-queued="true">
+          <div className="bubble user queued">{item.input}</div>
+          <p className="phase" role="status">Queued: sends when the approval is resolved.</p>
+        </article>
+      ))}
       {lightbox !== null && <Lightbox picture={lightbox} onClose={() => setLightbox(null)} onSave={(handle) => fileActions.save(handle)} />}
       <div ref={end} />
     </div>

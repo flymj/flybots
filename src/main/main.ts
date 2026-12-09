@@ -819,6 +819,14 @@ if (singleInstance) {
       note.on("click", () => openInFlybots({ botId: notice.botId, agent: { ownerAccountId: notice.ownerAccountId, agentId: notice.agentId }, conversationId: notice.conversationId }))
       note.show()
     })
+    // Unfocused desktop notification when an inbound A2A task parks for the owner's approval: the decision is made on the engine's Console.
+    core.onA2aApproval((notice) => {
+      const focused = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused()
+      if (focused || !Notification.isSupported()) return
+      const note = new Notification({ title: "外部任务等待审批", body: `有 ${notice.count} 个调用被拦下，等待你的批准（在引擎 Console 裁决）。点击查看。` })
+      note.on("click", () => showMain())
+      note.show()
+    })
     tray = createTray()
     // Started by the login item: stay in the tray. Without a tray the flag is ignored, so the app is never invisible and unreachable.
     const hidden = shouldStartHidden({ argv: process.argv, wasOpenedAtLogin: process.platform === "darwin" && app.getLoginItemSettings().wasOpenedAtLogin, trayAvailable: tray !== null })

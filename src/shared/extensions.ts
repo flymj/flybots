@@ -85,6 +85,7 @@ export interface McpServerView {
   transport: "streamable-http" | "stdio"
   authKind: "none" | "bearer" | "headers" | "oauth"
   readOnly: boolean
+  trusted: boolean
   timeoutMs: number
   credentialConfigured: boolean
   hasCredentials: boolean
@@ -173,6 +174,7 @@ export interface McpUpdateInput {
   serverId: string
   label?: string
   readOnly?: boolean
+  trusted?: boolean
   allowPrivate?: boolean
   timeoutMs?: number
 }

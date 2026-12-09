@@ -70,6 +70,29 @@ function parseSecretFiles(raw: string): Array<{ name: string; env: string }> {
   return out
 }
 
+export interface McpServerControlsProps {
+  server: McpServerView
+  busy: boolean
+  onToggleReadOnly(): void
+  onToggleTrusted(): void
+}
+
+export function McpServerControls({ server, busy, onToggleReadOnly, onToggleTrusted }: McpServerControlsProps) {
+  return (
+    <>
+      {server.trusted && !server.readOnly && <span className="chip">Trusted</span>}
+      <button type="button" disabled={busy} onClick={onToggleReadOnly}>
+        {server.readOnly ? "Allow writes…" : "Set read-only"}
+      </button>
+      {!server.readOnly && (
+        <button type="button" disabled={busy} onClick={onToggleTrusted}>
+          {server.trusted ? "Revoke trust" : "Trust this server…"}
+        </button>
+      )}
+    </>
+  )
+}
+
 export interface ExtensionsPageProps {
   bot: BotView | null
   agents: AgentView[]
@@ -513,6 +536,22 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "applied") {
       setNotice(`Updated “${server.label}” to ${!server.readOnly ? "Read-only" : "Read & Write"}.`)
+      await refresh(); onChanged()
+    } else {
+      setPendingChange(res.value.change)
+    }
+  }
+
+  const handleToggleMcpTrusted = async (server: McpServerView): Promise<void> => {
+    if (botId === null) return
+    setMcpBusyId(server.serverId); setError(null); setNotice(null)
+    const res = await window.flybots.updateMcpServer({ botId, serverId: server.serverId, trusted: !server.trusted })
+    setMcpBusyId(null)
+    if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
+    if (res.value.status === "applied") {
+      setNotice(!server.trusted
+        ? `Trusted “${server.label}”. Its tools now run without per-call approval.`
+        : `Revoked trust for “${server.label}”. Tool calls need approval again.`)
       await refresh(); onChanged()
     } else {
       setPendingChange(res.value.change)
@@ -1120,9 +1159,12 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
                       {server.hasCredentials && server.authKind !== "oauth" && (
                         <button type="button" disabled={busy} onClick={() => { void handleRotateMcp(server) }}>Rotate credentials…</button>
                       )}
-                      <button type="button" disabled={busy} onClick={() => { void handleToggleMcpReadOnly(server) }}>
-                        {server.readOnly ? "Allow writes…" : "Set read-only"}
-                      </button>
+                      <McpServerControls
+                        server={server}
+                        busy={busy}
+                        onToggleReadOnly={() => { void handleToggleMcpReadOnly(server) }}
+                        onToggleTrusted={() => { void handleToggleMcpTrusted(server) }}
+                      />
                       {confirmRemoveMcp === server.serverId ? (
                         <>
                           <button type="button" className="danger" disabled={busy} onClick={() => { void handleRemoveMcp(server) }}>Confirm remove</button>

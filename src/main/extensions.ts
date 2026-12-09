@@ -97,6 +97,7 @@ function projectMcpServer(server: McpServerSummary): McpServerView {
     transport,
     authKind,
     readOnly: server.readOnly !== false,
+    trusted: server.trusted === true,
     timeoutMs: typeof server.timeoutMs === "number" ? server.timeoutMs : 30_000,
     credentialConfigured: server.credentialConfigured === true,
     hasCredentials: server.hasCredentials === true,
@@ -440,6 +441,7 @@ export class ExtensionsService {
         serverId: input.serverId,
         ...(input.label === undefined ? {} : { label: input.label }),
         ...(input.readOnly === undefined ? {} : { readOnly: input.readOnly }),
+        ...(input.trusted === undefined ? {} : { trusted: input.trusted }),
         ...(input.allowPrivate === undefined ? {} : { allowPrivate: input.allowPrivate }),
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
       }

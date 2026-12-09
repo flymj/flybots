@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import { AccountEventsService, hintKindOf, type EngineProbe } from "../src/main/account-events.ts"
 import { AgentApiError, type AccountEventMessage } from "../vendor/voxloom-agent-client/src/index.ts"
-import type { WakeStartedNotice } from "../src/shared/model.ts"
+import type { A2aApprovalNotice, WakeStartedNotice } from "../src/shared/model.ts"
 import { ACCOUNT_HINT_KINDS, CHANNELS, CHANNEL_SURFACES, EVENT_ACCOUNT_CHANGED, EVENT_SURFACES, parseAccountHint, type AccountHint } from "../src/shared/ipc.ts"
 import { agentPollMs, AGENT_POLL_MS, AGENT_POLL_SAFETY_NET_MS, readsForHint } from "../src/renderer/state/account-refresh.ts"
 import { effortChangeText, effortRefusalStale } from "../src/renderer/state/agent-effort.ts"
@@ -43,7 +43,7 @@ function fakeBot(id: string, kind: "voxloom" | "a2a", stream: FakeStream, option
   }
 }
 
-function setup(bots: ReturnType<typeof fakeBot>[], engines: EngineProbe[], extra: { onWakeStarted?: (notice: WakeStartedNotice) => void } = {}) {
+function setup(bots: ReturnType<typeof fakeBot>[], engines: EngineProbe[], extra: { onWakeStarted?: (notice: WakeStartedNotice) => void; onA2aApproval?: (notice: A2aApprovalNotice) => void } = {}) {
   const hints: AccountHint[] = []
   const timers: Array<{ at: number; fn: () => void; live: boolean }> = []
   let now = 0
@@ -275,12 +275,13 @@ describe("hint mapping, wire shape and renderer policy", () => {
     expect(hintKindOf({ type: "change.pending", seq: 1 })).toBe("changes")
     expect(hintKindOf({ type: "change.settled", seq: 1 })).toBe("changes")
     expect(hintKindOf({ type: "reset", seq: 1 })).toBe("reset")
+    expect(hintKindOf({ type: "a2a.approval", seq: 1 })).toBe("a2a_approval")
     expect(hintKindOf({ type: "ready", seq: 1 })).toBeNull()
     expect(hintKindOf({ type: "future.thing", seq: 1 })).toBeNull()
   })
 
   test("parseAccountHint takes exactly { botId, kind } and nothing else", () => {
-    for (const kind of ACCOUNT_HINT_KINDS.filter((k) => k !== "pins" && k !== "dream" && k !== "wake")) expect(parseAccountHint({ botId: "voxloom", kind })).toEqual({ botId: "voxloom", kind })
+    for (const kind of ACCOUNT_HINT_KINDS.filter((k) => k !== "pins" && k !== "dream" && k !== "wake" && k !== "a2a_approval")) expect(parseAccountHint({ botId: "voxloom", kind })).toEqual({ botId: "voxloom", kind })
     expect(parseAccountHint({ botId: "voxloom", kind: "agents", seq: 3 })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom", kind: "agents", agentId: "a" })).toBeNull()
     expect(parseAccountHint({ botId: "voxloom" })).toBeNull()
@@ -456,6 +457,60 @@ describe("account events: the engine wakes an Agent in a conversation", () => {
     expect(parseAccountHint({ botId: "voxloom", kind: "wake" })).toBeNull()
     expect(parseAccountHint({ ...hint, conversationId: "../x" })).toBeNull()
     expect(parseAccountHint({ ...hint, agent: { ownerAccountId: "o", agentId: "a", extra: 1 } })).toBeNull()
+    expect(readsForHint(hint as AccountHint, "voxloom")).toEqual({ agents: false, models: false, changes: false, watches: false })
+  })
+})
+
+describe("account events: an inbound A2A task waits for the owner's approval", () => {
+  const parked = (seq: number, taskId: string, extra: Record<string, unknown> = {}): AccountEventMessage =>
+    ({ type: "a2a.approval", seq, at: 1, taskId, ownerAccountId: "acct-1", approvals: [{ kind: "mcp_tool", tool: "send_mail", serverId: "mail", level: "high", argsSummary: "secret args summary", reason: "external_send" }], ...extra } as AccountEventMessage)
+
+  test("a2a.approval becomes an a2a_approval hint naming the task and owner with a count; the payload stays in main; every frame crosses, none is coalesced", async () => {
+    const stream = new FakeStream()
+    const notices: A2aApprovalNotice[] = []
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }], { onA2aApproval: (notice) => notices.push(notice) })
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), parked(6, "task-1"), parked(7, "task-2"), parked(8, "task-1"))
+    await waitFor(() => t.hints.length === 3)
+    expect(t.hints).toEqual([
+      { botId: "voxloom", kind: "a2a_approval", ownerAccountId: "acct-1", taskId: "task-1", count: 1 },
+      { botId: "voxloom", kind: "a2a_approval", ownerAccountId: "acct-1", taskId: "task-2", count: 1 },
+      { botId: "voxloom", kind: "a2a_approval", ownerAccountId: "acct-1", taskId: "task-1", count: 1 },
+    ])
+    expect(JSON.stringify(t.hints)).not.toMatch(/send_mail|secret args|approvals|seq|serverId/u)
+    expect(notices).toEqual([
+      { botId: "voxloom", ownerAccountId: "acct-1", taskId: "task-1", count: 1 },
+      { botId: "voxloom", ownerAccountId: "acct-1", taskId: "task-2", count: 1 },
+      { botId: "voxloom", ownerAccountId: "acct-1", taskId: "task-1", count: 1 },
+    ])
+    for (const hint of t.hints) expect(parseAccountHint(hint)).toEqual(hint)
+    t.service.stop()
+  })
+
+  test("a frame without its task, owner or approvals tells the page nothing", async () => {
+    const stream = new FakeStream()
+    const notices: A2aApprovalNotice[] = []
+    const t = setup([fakeBot("voxloom", "voxloom", stream)], [{ botId: "voxloom", generation: "g1" }], { onA2aApproval: (notice) => notices.push(notice) })
+    t.service.reconcile()
+    await waitFor(() => stream.opened.length === 1)
+    stream.push(ready(), parked(6, "bad id!"), parked(7, "task-1", { ownerAccountId: 4 }), parked(8, "task-1", { approvals: [] }), parked(9, "task-1", { approvals: "many" }), parked(10, "task-ok"))
+    await waitFor(() => t.hints.length === 1)
+    await sleep(10)
+    expect(t.hints).toEqual([{ botId: "voxloom", kind: "a2a_approval", ownerAccountId: "acct-1", taskId: "task-ok", count: 1 }])
+    expect(notices).toHaveLength(1)
+    t.service.stop()
+  })
+
+  test("the a2a_approval hint's wire shape is exact and it reads no list by itself", () => {
+    const hint = { botId: "voxloom", kind: "a2a_approval", ownerAccountId: "o", taskId: "t-1", count: 2 }
+    expect(parseAccountHint(hint)).toEqual(hint as AccountHint)
+    expect(parseAccountHint({ ...hint, approvals: [] })).toBeNull()
+    expect(parseAccountHint({ botId: "voxloom", kind: "a2a_approval" })).toBeNull()
+    expect(parseAccountHint({ ...hint, taskId: "../x" })).toBeNull()
+    expect(parseAccountHint({ ...hint, count: 0 })).toBeNull()
+    expect(parseAccountHint({ ...hint, count: 1.5 })).toBeNull()
+    expect(parseAccountHint({ ...hint, count: "2" })).toBeNull()
     expect(readsForHint(hint as AccountHint, "voxloom")).toEqual({ agents: false, models: false, changes: false, watches: false })
   })
 })

@@ -71,7 +71,12 @@ export interface ChatState {
   /** A refused send (for example `conversation_busy`), shown by the composer. */
   notice: IpcError | null
   historyRead?: { request: symbol; startedWith: readonly Turn[] } | undefined
+  /** Messages typed while the run waits for an approval, held until it works again (oldest first). */
+  queued?: readonly QueuedMessage[]
 }
+
+/** A message the page holds while an approval is open; it goes out through the normal send path once the run resumes. */
+export interface QueuedMessage { id: string; input: string; at: number }
 
 export const emptyChat: ChatState = { turns: [], notice: null }
 
@@ -106,6 +111,10 @@ export type ChatAction =
   | { type: "superseded"; runId: string }
   /** The engine later gave the final state of a run this page had stopped waiting on. */
   | { type: "settled"; runId: string; run: RunViewModel }
+  /** A message typed while an approval is open: held here until the run works again. */
+  | { type: "queued"; id: string; input: string; at: number }
+  /** The held message was handed to the send path (or dropped back into the composer). */
+  | { type: "dequeued"; id: string }
 
 const PHASES: Record<string, string> = {
   waiting_account: "Waiting for sign-in…",
@@ -371,6 +380,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...turn, superseded: true, phase: null, question: null, streamEnded: true, answer: { ...turn.answer, pending: [] } }
     })
     case "settled": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => settleSuperseded(turn, action.run))
+    case "queued": return { ...state, notice: null, queued: [...(state.queued ?? []).filter(item => item.id !== action.id), { id: action.id, input: action.input, at: action.at }] }
+    case "dequeued": {
+      const queued = (state.queued ?? []).filter(item => item.id !== action.id)
+      return queued.length === (state.queued ?? []).length ? state : { ...state, queued }
+    }
   }
 }
 
@@ -396,6 +410,14 @@ export const runsToFollow = (state: ChatState): string[] => state.turns.flatMap(
 /** Runs of turns the page stopped waiting on whose final state the engine has not given yet: keep asking until it settles. */
 export const runsAwaitingOutcome = (state: ChatState): string[] => state.turns.flatMap((turn) => (turn.runId !== null && turn.superseded === true ? [turn.runId] : []))
 
+/** The oldest held message, when it can go now: no interactive turn is in the way, or the run is working (a steer can take it). */
+export function nextQueued(state: ChatState): QueuedMessage | null {
+  const first = state.queued?.[0]
+  if (first === undefined) return null
+  const active = activeTurn(state)
+  return active === null || active.status === "running" ? first : null
+}
+
 export interface ComposerGate { enabled: boolean; reason: string | null; canCancel: boolean }
 
 /** Enabled unless a run of this conversation is in progress (the server would answer `conversation_busy`). */
@@ -414,7 +436,7 @@ export function chatGate(state: ChatState): ComposerGate {
   const active = activeTurn(state)
   if (active === null) return { enabled: true, reason: null, canCancel: false }
   const reason = active.status === "waiting_input" ? "The Agent is waiting for your answer. Type it below to reply."
-    : active.status === "waiting_approval" ? "The Agent is waiting for an approval above."
+    : active.status === "waiting_approval" ? "The Agent is waiting for an approval above. Messages you send now are queued until it resumes."
     : active.status === "starting" ? "Sending…"
     : null
   return { enabled: true, reason, canCancel: active.runId !== null && active.run?.cancellationRequested !== true }

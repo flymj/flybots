@@ -418,11 +418,11 @@ export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "a2a_approval", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
-  | { botId: string; kind: Exclude<AccountHintKind, "groups" | "pins" | "dream" | "wake"> }
+  | { botId: string; kind: Exclude<AccountHintKind, "groups" | "pins" | "dream" | "wake" | "a2a_approval"> }
   | { botId: string; kind: "groups"; groupId?: string }
   /** `pins`: a pin or a pin proposal of this group changed (read the group again). */
   | { botId: string; kind: "pins"; groupId: string }
@@ -430,6 +430,8 @@ export type AccountHint =
   | { botId: string; kind: "dream"; agent: AgentTarget }
   /** `wake`: the engine started a turn in this conversation by itself to wake the Agent with finished background work. Read the conversation again (it streams like a run you started) or, when it is not open, mark the Agent unread. Names only what the page already knows. */
   | { botId: string; kind: "wake"; agent: AgentTarget; conversationId: string }
+  /** `a2a_approval`: an inbound A2A task is parked waiting for the owner's approval. Names the task and its owner with a count of held calls; the approval payloads never cross (decide it on the engine's Console). */
+  | { botId: string; kind: "a2a_approval"; ownerAccountId: string; taskId: string; count: number }
 /** Rebuilds a hint from whatever arrived on the event channel, or null: a different shape (extra fields included) is dropped, not trimmed. */
 export function parseAccountHint(raw: unknown): AccountHint | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null
@@ -461,8 +463,14 @@ export function parseAccountHint(raw: unknown): AccountHint | null {
     if (Object.keys(a).length !== 2 || typeof a.ownerAccountId !== "string" || typeof a.agentId !== "string" || !OPAQUE_ID.test(a.ownerAccountId) || !OPAQUE_ID.test(a.agentId)) return null
     return typeof conversationId === "string" && CONVERSATION_ID.test(conversationId) ? { botId, kind, agent: { ownerAccountId: a.ownerAccountId, agentId: a.agentId }, conversationId } : null
   }
+  if (kind === "a2a_approval") {
+    const { ownerAccountId, taskId, count } = raw as Record<string, unknown>
+    if (keys.length !== 5 || !keys.includes("ownerAccountId") || !keys.includes("taskId") || !keys.includes("count")) return null
+    if (typeof ownerAccountId !== "string" || !OPAQUE_ID.test(ownerAccountId) || typeof taskId !== "string" || !OPAQUE_ID.test(taskId)) return null
+    return typeof count === "number" && Number.isInteger(count) && count >= 1 && count <= 64 ? { botId, kind, ownerAccountId, taskId, count } : null
+  }
   if (keys.length !== 2) return null
-  return { botId, kind: kind as Exclude<AccountHintKind, "groups" | "pins" | "dream" | "wake"> }
+  return { botId, kind: kind as Exclude<AccountHintKind, "groups" | "pins" | "dream" | "wake" | "a2a_approval"> }
 }
 
 export interface AgentTarget { ownerAccountId: string; agentId: string }
@@ -1973,17 +1981,19 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.mcpAdd]: (raw) => parseMcpAddInput(raw),
   [CHANNELS.mcpUpdate]: (raw) => {
-    const r = record(raw, "mcp.update", ["botId", "serverId", "label", "readOnly", "allowPrivate", "timeoutMs"])
+    const r = record(raw, "mcp.update", ["botId", "serverId", "label", "readOnly", "trusted", "allowPrivate", "timeoutMs"])
     const botId = opaque(r.botId, "botId")
     const serverId = pattern(r.serverId, "serverId", MCP_SERVER_ID)
     const label = r.label === undefined ? undefined : text(r.label, "label", 200).trim()
     if (r.readOnly !== undefined && typeof r.readOnly !== "boolean") throw new IpcValidationError("readOnly must be true or false")
+    if (r.trusted !== undefined && typeof r.trusted !== "boolean") throw new IpcValidationError("trusted must be true or false")
     if (r.allowPrivate !== undefined && typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
     const timeoutMs = r.timeoutMs === undefined ? undefined : boundedInt(r.timeoutMs, "timeoutMs", 1_000, 300_000)
     return {
       botId, serverId,
       ...(label === undefined ? {} : { label }),
       ...(r.readOnly === undefined ? {} : { readOnly: r.readOnly }),
+      ...(r.trusted === undefined ? {} : { trusted: r.trusted }),
       ...(r.allowPrivate === undefined ? {} : { allowPrivate: r.allowPrivate }),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     }

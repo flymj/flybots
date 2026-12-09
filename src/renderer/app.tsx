@@ -13,6 +13,7 @@ import { BundleDialogs, Modal } from "./components/BundleDialogs.tsx"
 import { Chat, type PeerLookup } from "./components/Chat.tsx"
 import { isQoderApiHost } from "../shared/agent-url.ts"
 import { ApprovalDock } from "./components/ApprovalDock.tsx"
+import { A2aApprovalBanner, upsertA2aApproval, type A2aApprovalItem } from "./components/A2aApprovalBanner.tsx"
 import { WatchDock } from "./components/WatchDock.tsx"
 import { Watches, emptyWatchScope } from "./state/watches.ts"
 import { DreamCard } from "./components/DreamCard.tsx"
@@ -71,7 +72,7 @@ import { agentChoices, createPayload, defaultGroupHost, machinesFrom, newGroupDi
 import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
 import { agentThreadId } from "../shared/agent-thread.ts"
-import { activeTurn, chatGate, chatReducer, emptyChat, visibleTurns, type ChatAction } from "./state/chat.ts"
+import { activeTurn, chatGate, chatReducer, emptyChat, nextQueued, visibleTurns, type ChatAction } from "./state/chat.ts"
 import { steerRecovery } from "./state/run-input.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
@@ -96,6 +97,7 @@ export function App() {
   const [addImagegenOpen, setAddImagegenOpen] = useState(false)
   const [qoderRequest, setQoderRequest] = useState<ReturnType<typeof qoderSetupRequest>>(null)
   const [qoderError, setQoderError] = useState<string | null>(null)
+  const [a2aApprovals, setA2aApprovals] = useState<A2aApprovalItem[]>([])
   const [qoderBusy, setQoderBusy] = useState(false)
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
@@ -521,6 +523,7 @@ export function App() {
       if (currentConv !== null) void loadHistory(currentConv)
     }
     if (hint.kind === "wake") onWakeHint(hint)
+    if (hint.kind === "a2a_approval") setA2aApprovals((items) => upsertA2aApproval(items, hint))
     twinDrafts.onHint(hint)
     groups.onHint(hint)
     dream.onHint(hint)
@@ -668,8 +671,12 @@ export function App() {
       return false
     }
     if (active.status === "waiting_input") return actions.reply(active, text)
-    if (active.status === "waiting_approval" || active.runId === null) {
-      chatDispatch({ type: "notice", error: { code: "run_not_ready", message: active.status === "waiting_approval" ? "Resolve the approval above, then send your message." : "The Agent is starting. Send again once it is ready." } })
+    if (active.status === "waiting_approval") {
+      chatDispatch({ type: "queued", id: crypto.randomUUID(), input: text, at: Date.now() })
+      return true
+    }
+    if (active.runId === null) {
+      chatDispatch({ type: "notice", error: { code: "run_not_ready", message: "The Agent is starting. Send again once it is ready." } })
       return false
     }
     const inputId = crypto.randomUUID()
@@ -704,6 +711,24 @@ export function App() {
     chatDispatch({ type: "steered", runId: active.runId, id: inputId, input: text, at: Date.now() })
     return true
   }
+
+  const flushing = useRef(false)
+  useEffect(() => {
+    if (conversationId === null || flushing.current) return
+    const queued = nextQueued(latest.current.chats[conversationId] ?? emptyChat)
+    if (queued === null) return
+    flushing.current = true
+    void (async () => {
+      try {
+        chatDispatch({ type: "dequeued", id: queued.id })
+        const sent = await send(queued.input)
+        if (!sent) {
+          composerRef.current?.fill(queued.input)
+          chatDispatch({ type: "notice", error: { code: "queued_not_sent", message: "Your queued message could not be sent. It is back in the input box." } })
+        }
+      } finally { flushing.current = false }
+    })()
+  }, [chat, conversationId, send])
 
   // Another Agent that answers in its own voice in this chat: its icon and Qoder origin, from the Agent lists the app already holds (else the app's default look for it).
   const peerLook: PeerLookup = (target) => {
@@ -857,6 +882,7 @@ export function App() {
         {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{canDropAttachments ? "Drop to attach to your message" : "Files cannot be attached here"}</span></div>}
         {!showingComposer && dropNotice}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
+        <A2aApprovalBanner items={a2aApprovals} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? null} onDismiss={(item) => setA2aApprovals((items) => items.filter((i) => !(i.botId === item.botId && i.taskId === item.taskId)))} />
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}

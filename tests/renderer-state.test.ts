@@ -6,10 +6,12 @@ import { BotRail } from "../src/renderer/components/BotRail.tsx"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
 import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
-import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
 import { renderMarkdown } from "../src/renderer/state/markdown.ts"
+// @ts-expect-error The Node test project has no JSX option; Bun renders this component and the renderer project checks it.
+import { Chat } from "../src/renderer/components/Chat.tsx"
 import { describeStatus } from "../src/renderer/state/status-text.ts"
 import type { AgentExchangeView, AgentView, AppStatus, BotView, ConversationView, LoggedRunEvent, RunViewModel } from "../src/shared/model.ts"
 
@@ -185,6 +187,58 @@ describe("chat reducer", () => {
     const s = run([{ type: "event", runId: "r1", event: ev(1, { kind: "question", text: "Which?" }) }], started())
     expect(chatGate(s)).toMatchObject({ enabled: true, canCancel: true })
     expect(chatGate(s).reason).toContain("answer")
+  })
+
+  test("approval queue: the chat input stays open and says the message will be queued", () => {
+    const s = run([{ type: "event", runId: "r1", event: ev(1, { kind: "status", code: "waiting_approval" }) }], started())
+    const gate = chatGate(s)
+    expect(gate.enabled).toBe(true)
+    expect(gate.canCancel).toBe(true)
+    expect(gate.reason).toContain("queued")
+    // Quick ask keeps its locked gate: it has no approval card and no queue.
+    expect(composerGate(s).enabled).toBe(false)
+  })
+
+  test("approval queue: messages sent while waiting for approval are held, then released once the run works again", () => {
+    let s = run([{ type: "event", runId: "r1", event: ev(1, { kind: "status", code: "waiting_approval" }) }], started())
+    s = run([
+      { type: "queued", id: "q1", input: "also check the tests", at: 10 },
+      { type: "queued", id: "q2", input: "and the docs", at: 11 },
+    ], s)
+    expect(s.queued?.map(item => item.input)).toEqual(["also check the tests", "and the docs"])
+    // Held while the approval is open, while a question is open, and while the next run is still starting.
+    expect(nextQueued(s)).toBeNull()
+    const asked = chatReducer(s, { type: "event", runId: "r1", event: ev(2, { kind: "question", text: "Which?" }) })
+    expect(nextQueued(asked)).toBeNull()
+    // The approval resolves: the oldest queued message is next; taking it leaves the rest in order.
+    s = chatReducer(s, { type: "run", run: view({ status: "running", revision: 4 }) })
+    expect(nextQueued(s)?.id).toBe("q1")
+    s = chatReducer(s, { type: "dequeued", id: "q1" })
+    expect(nextQueued(s)?.id).toBe("q2")
+    s = chatReducer(s, { type: "dequeued", id: "q2" })
+    expect(nextQueued(s)).toBeNull()
+    expect(s.queued ?? []).toEqual([])
+  })
+
+  test("approval queue: with no active run the queued message goes right away; a history reload keeps the queue", () => {
+    let s = run([{ type: "queued", id: "q1", input: "next topic", at: 10 }], started())
+    s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
+    expect(nextQueued(s)?.id).toBe("q1")
+    const reloaded = chatReducer(s, { type: "history", turns: [{ input: "hi", run: view({ status: "completed", resultText: "Done." }) }] })
+    expect(reloaded.queued?.map(item => item.id)).toEqual(["q1"])
+  })
+
+  test("approval queue: queued messages render as pending user bubbles", () => {
+    const s = run([
+      { type: "event", runId: "r1", event: ev(1, { kind: "status", code: "waiting_approval" }) },
+      { type: "queued", id: "q1", input: "also check the tests", at: 10 },
+    ], started())
+    const html = renderToStaticMarkup(createElement(Chat, {
+      chat: s, agentName: "A", agentIcon: "spark", status: null, busyKeys: new Set(),
+      actions: { reply: async () => true, loadApprovals: () => undefined, decide: async () => ({ consoleOnly: false }), reload: () => undefined, openInFlybots: () => undefined },
+    }))
+    expect(html).toContain("also check the tests")
+    expect(html).toContain("data-queued")
   })
 
   test("steering: a refused message on a run that never settles stops blocking the next one", () => {
