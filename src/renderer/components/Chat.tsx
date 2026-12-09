@@ -154,23 +154,35 @@ export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, acti
   const notes = useMemo(() => exchangeNotes(exchanges), [exchanges])
   const turns = visibleTurns(chat)
   const firstAt = turns[0]?.run?.createdAt ?? Infinity
+  let routineFailures: ReactNode[] = []
+  let routineGroupKey = ""
+  const flushRoutineFailures = () => {
+    if (routineFailures.length === 0) return null
+    const group = <details className="run-inspection" key={`routine-failures/${routineGroupKey}`}>
+      <summary>{routineFailures.length === 1 ? "1 routine run failed" : `${routineFailures.length} routine runs failed`}</summary>
+      {routineFailures}
+    </details>
+    routineFailures = []
+    return group
+  }
   return (
     <div className={compact ? "chat chat-compact" : "chat"} ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
       {artifactNotice !== null && <p className={artifactNotice.ok ? "note" : "note warn"} role="status">{artifactNotice.text} <button type="button" className="quiet" onClick={() => setArtifactNotice(null)}>Dismiss</button></p>}
       {turns.length === 0 && notes.length === 0 && !compact && <p className="empty">{agentName === null ? "Pick an Agent." : `Ask ${agentName} anything.`}</p>}
       {notes.filter(note => note.at < firstAt).map(note => <ExchangeLine key={note.key} note={note} />)}
-      {turns.flatMap((turn, index) => chatReplies(turn).map((reply, i, replies) => {
+      {turns.flatMap((turn, index) => chatReplies(turn).flatMap((reply, i, replies) => {
         const next = replies[i + 1]
         const until = next?.at ?? turns[index + 1]?.run?.createdAt ?? Infinity
         const showUserBubble = reply.input !== "" && !(i === 0 && turn.origin === "routine")
         const attachedFiles = turn.files ?? turn.run?.files
-        return <article className="turn" key={`${turn.key}/${reply.key}`} data-origin={turn.origin}>
+        const replyNotices = notes.filter(note => note.at >= reply.at && note.at < until)
+        const article = <article className="turn" key={`${turn.key}/${reply.key}`} data-origin={turn.origin}>
           {i === 0 && turn.origin !== "routine" && turn.images !== undefined && turn.images.length > 0 && <TurnImages images={turn.images} />}
           {i === 0 && turn.origin !== "routine" && attachedFiles !== undefined && attachedFiles.length > 0 && <TurnFiles files={attachedFiles} />}
           {i === 0 && turn.origin === "wake" && <p className="phase wake-line" data-wake={turn.wake?.kind ?? "background"}>{wakeLine(turn.wake)}</p>}
           {showUserBubble && <div className="bubble user">{reply.input}</div>}
           <TurnBody turn={turn} peers={peers} showPeers={i === 0} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
-            blocks={reply.blocks} interrupted={next !== undefined} notices={notes.filter(note => note.at >= reply.at && note.at < until)} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} />
+            blocks={reply.blocks} interrupted={next !== undefined} notices={replyNotices} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
             if (needsAnswer(cardKind(entry.change, now))) {
@@ -182,7 +194,17 @@ export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, acti
             return <ChangeTrace key={change.changeId} entry={entry} now={now} actions={changes.actions} />
           })}
         </article>
+        if (turn.origin === "routine" && turn.status === "failed" && turn.failure !== null && turn.streamError === null
+          && replies.length === 1 && reply.blocks.length === 0 && replyNotices.length === 0
+          && !turn.superseded && turn.run?.standing === undefined && !(turn.peerReplies?.length || turn.run?.artifacts?.length || turn.run?.changes?.length)
+          && describeFailure(turn.failure, status?.dataDir ?? null, engineKind(status?.sidecar)).fix === undefined) {
+          if (routineFailures.length === 0) routineGroupKey = turn.key
+          routineFailures.push(article)
+          return []
+        }
+        return [flushRoutineFailures(), article]
       }))}
+      {flushRoutineFailures()}
       {lightbox !== null && <Lightbox picture={lightbox} onClose={() => setLightbox(null)} onSave={(handle) => fileActions.save(handle)} />}
       <div ref={end} />
     </div>

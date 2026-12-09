@@ -70,7 +70,7 @@ describe("a wake turn in the chat state", () => {
 })
 
 const actions: TurnActions = { reply: async () => false, loadApprovals: () => undefined, decide: async () => ({ consoleOnly: false }), reload: () => undefined, openInFlybots: () => undefined }
-const draw = (chat: ChatState): string => renderToStaticMarkup(<Chat chat={chat} agentName="Helper" agentIcon={builtinAgentIcon(undefined, "o/a")} status={null} busyKeys={new Set()} actions={actions} />)
+const draw = (chat: ChatState): string => renderToStaticMarkup(<Chat chat={chat} agentName="Helper" agentIcon={builtinAgentIcon(undefined, "o/a")} status={null} busyKeys={new Set()} actions={actions} steps={{ onWant: () => undefined }} />)
 
 describe("drawing a wake turn", () => {
   test("a muted line instead of a user bubble, then the Agent's reply as a normal Agent message", () => {
@@ -98,6 +98,28 @@ describe("drawing a wake turn", () => {
     expect(html).not.toContain("Background task finished")
     expect(html).toContain('data-origin="routine"')
   })
+})
+
+test("consecutive empty routine failures fold together without hiding results or interactive failures", () => {
+  const failed = (id: string, createdAt: number, origin?: "routine") => toTurnView({
+    input: origin === "routine" ? "" : "manual request", origin,
+    run: sdkRun({ taskId: id, status: "failed", createdAt, result: null }),
+  } as unknown as ConversationTurn)
+  const notify = toTurnView({ input: "", origin: "routine", run: sdkRun({ taskId: "notify", createdAt: 300 }) } as unknown as ConversationTurn)
+  const html = draw(loaded([failed("r1", 100, "routine"), failed("r2", 200, "routine"), notify, failed("manual", 400)]))
+  const [_, folded, rest] = html.match(/<summary>2 routine runs failed<\/summary>(.*?)<\/article><\/details>(.*)/s) ?? []
+  expect(folded).toBeDefined()
+  expect(folded?.match(/<summary>Run details<\/summary>/g)).toHaveLength(2)
+  expect(folded).toContain("The run did not finish: failed.")
+  expect(folded).not.toContain("manual request")
+  expect(rest).toContain("构建完成，一切正常。")
+  expect(rest).toContain("manual request")
+  expect(rest).toMatch(/role="alert".*The run did not finish: failed\./)
+
+  const actionable = loaded([failed("actionable", 100, "routine")])
+  const actionableHtml = draw({ ...actionable, turns: actionable.turns.map(turn => ({ ...turn, failure: { code: "failed", reasonCode: "executor_unavailable" } })) })
+  expect(actionableHtml).not.toContain("routine run failed</summary>")
+  expect(actionableHtml).toMatch(/role="alert".*executor is not connected/)
 })
 
 describe("a wake in a conversation that is not open", () => {
