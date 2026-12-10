@@ -91,17 +91,23 @@ export class Contacts {
     return held
   }
 
-  #yours: string | null = null
+  #yours: { value: string | null; at: number } | null = null
 
-  /** This computer's fingerprint, from its VoxLoom's engine identity (read once; the key does not change while the engine lives). */
+  /**
+   * This computer's fingerprint, from its VoxLoom's engine identity. Kept for a minute only: a restart of VoxLoom on another data directory
+   * (Settings) is another engine with another key, and the panel must never show a stale one.
+   */
   async #yourFingerprint(): Promise<string | null> {
-    if (this.#yours !== null) return this.#yours
+    const now = this.#clock.now()
+    if (this.#yours !== null && now - this.#yours.at < 60_000) return this.#yours.value
+    let value: string | null = null
     try {
       const meta = await this.#o.registry.call(this.#o.localBotId, (backend) => backend.meta())
       const raw = meta.engine?.fingerprint
-      this.#yours = typeof raw === "string" && raw !== "" ? fingerprintOf(raw) : null
-    } catch { this.#yours = null }
-    return this.#yours
+      value = typeof raw === "string" && raw !== "" ? fingerprintOf(raw) : null
+    } catch { value = null }
+    this.#yours = { value, at: now }
+    return value
   }
 
   async #supported(): Promise<boolean> {
