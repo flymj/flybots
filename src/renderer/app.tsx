@@ -94,6 +94,7 @@ async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value:
 export function App() {
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
+  const [invitesRefreshKey, setInvitesRefreshKey] = useState(0)
   const [importTarget, setImportTarget] = useState<{ host: BotView; navigation: number } | null>(null)
   const [addImagegenOpen, setAddImagegenOpen] = useState(false)
   const [qoderRequest, setQoderRequest] = useState<ReturnType<typeof qoderSetupRequest>>(null)
@@ -861,7 +862,10 @@ export function App() {
             setSharing(null)
             void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
               if (!result.ok) setSharing({ message: result.error.message, error: true })
-              else if (result.value.status === "ready") setA2aShare(result.value)
+              else if (result.value.status === "ready") {
+                setA2aShare(result.value)
+                setInvitesRefreshKey((k) => k + 1)
+              }
             }).finally(() => { sharingInProgress.current = false })
           }} />
         <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={state.groups.selected}
@@ -893,7 +897,26 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "network" && <NetworkPage status={state.status} bots={state.bots} readBots={readBots} onAgentsChanged={() => { void refreshAgents() }} />}
+        {state.view === "network" && <NetworkPage
+          status={state.status}
+          bots={state.bots}
+          agents={state.railGroups["voxloom"]?.agents ?? (botId === "voxloom" ? state.agents : [])}
+          invitesRefreshKey={invitesRefreshKey}
+          readBots={readBots}
+          onAgentsChanged={() => { void refreshAgents() }}
+          onShareAgent={(target) => {
+            if (sharingInProgress.current) return
+            sharingInProgress.current = true
+            setSharing(null)
+            void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
+              if (!result.ok) setSharing({ message: result.error.message, error: true })
+              else if (result.value.status === "ready") {
+                setA2aShare(result.value)
+                setInvitesRefreshKey((k) => k + 1)
+              }
+            }).finally(() => { sharingInProgress.current = false })
+          }}
+        />}
         {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
             {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
@@ -1014,7 +1037,7 @@ export function App() {
         </Modal>
       )}
       <BundleDialogs bundles={bundles} />
-      <A2aShareDialog share={a2aShare} onClose={() => setA2aShare(null)} />
+      <A2aShareDialog share={a2aShare} onClose={() => { setA2aShare(null); setInvitesRefreshKey((k) => k + 1) }} />
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
         <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderRequest.name} suggestedPurpose={qoderRequest.purpose} onClose={() => setQoderRequest(null)} onConnected={openQoder} />
       </Modal>}
