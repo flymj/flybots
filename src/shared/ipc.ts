@@ -38,7 +38,7 @@ import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -161,6 +161,8 @@ export const CHANNELS = {
   a2aInvitesRevoke: "flybots:a2a.invitesRevoke",
   a2aInboxList: "flybots:a2a.inboxList",
   a2aInboxGet: "flybots:a2a.inboxGet",
+  a2aInboundPolicyGet: "flybots:a2a.inboundPolicyGet",
+  a2aInboundPolicySet: "flybots:a2a.inboundPolicySet",
   a2aMigrateLegacy: "flybots:a2a.migrateLegacy",
   settingsGet: "flybots:settings.get",
   checkForUpdates: "flybots:app.checkForUpdates",
@@ -590,6 +592,8 @@ export interface Payloads {
   [CHANNELS.a2aInvitesRevoke]: { botId: string; tokenId: string }
   [CHANNELS.a2aInboxList]: { botId: string; agent: AgentTarget; limit?: number; after?: string; caller?: string }
   [CHANNELS.a2aInboxGet]: { botId: string; agent: AgentTarget; taskId: string }
+  [CHANNELS.a2aInboundPolicyGet]: { botId: string }
+  [CHANNELS.a2aInboundPolicySet]: { botId: string; defaultMode?: A2aInboundModeView; agentId?: string; mode?: A2aInboundModeView | null }
   [CHANNELS.a2aMigrateLegacy]: { botId: string }
   [CHANNELS.settingsGet]: undefined
   [CHANNELS.checkForUpdates]: undefined
@@ -876,6 +880,8 @@ export interface Responses {
   [CHANNELS.a2aInvitesRevoke]: null
   [CHANNELS.a2aInboxList]: A2aInboxListOutcome
   [CHANNELS.a2aInboxGet]: A2aInboxExchangeView
+  [CHANNELS.a2aInboundPolicyGet]: A2aInboundPolicyOutcome
+  [CHANNELS.a2aInboundPolicySet]: A2aInboundPolicyView
   [CHANNELS.a2aMigrateLegacy]: A2aMigrateOutcome
   [CHANNELS.settingsGet]: SettingsView
   [CHANNELS.checkForUpdates]: null
@@ -1092,7 +1098,7 @@ const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
-  [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
+  [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.pzone]: MAIN, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.fullscreenStatus]: WORKSPACE, [CHANNELS.fullscreenExit]: WORKSPACE,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
@@ -1967,6 +1973,34 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       botId: opaque(r.botId, "botId"),
       agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
       taskId: opaque(r.taskId, "taskId"),
+    }
+  },
+  [CHANNELS.a2aInboundPolicyGet]: (raw) => ({ botId: opaque(record(raw, "a2a.inboundPolicyGet", ["botId"]).botId, "botId") }),
+  [CHANNELS.a2aInboundPolicySet]: (raw) => {
+    const r = record(raw, "a2a.inboundPolicySet", ["botId", "defaultMode", "agentId", "mode"])
+    const isMode = (v: unknown): v is A2aInboundModeView => v === "inbox_only" || v === "context" || v === "thread"
+    const botId = opaque(r.botId, "botId")
+    const hasDefault = r.defaultMode !== undefined
+    const hasAgent = r.agentId !== undefined || r.mode !== undefined
+    if (!hasDefault && !hasAgent) throw new IpcValidationError("Provide defaultMode or agentId and mode.")
+    let defaultMode: A2aInboundModeView | undefined
+    if (hasDefault) {
+      if (!isMode(r.defaultMode)) throw new IpcValidationError("defaultMode must be inbox_only, context, or thread")
+      defaultMode = r.defaultMode
+    }
+    let agentId: string | undefined
+    let mode: A2aInboundModeView | null | undefined
+    if (hasAgent) {
+      const id = opaque(r.agentId, "agentId")
+      if (id === "*") throw new IpcValidationError("agentId cannot be *")
+      if (r.mode !== null && !isMode(r.mode)) throw new IpcValidationError("mode must be inbox_only, context, thread, or null")
+      agentId = id
+      mode = r.mode
+    }
+    return {
+      botId,
+      ...(defaultMode === undefined ? {} : { defaultMode }),
+      ...(agentId === undefined ? {} : { agentId, mode: mode ?? null }),
     }
   },
   [CHANNELS.a2aMigrateLegacy]: (raw) => ({ botId: opaque(record(raw, "a2a.migrateLegacy", ["botId"]).botId, "botId") }),
@@ -2893,6 +2927,8 @@ export interface FlybotsApi {
   revokeA2aInvite(botId: string, tokenId: string): Promise<Result<null>>
   listA2aInbox(botId: string, agent: AgentTarget, options?: { limit?: number; after?: string; caller?: string }): Promise<Result<A2aInboxListOutcome>>
   getA2aInboxExchange(botId: string, agent: AgentTarget, taskId: string): Promise<Result<A2aInboxExchangeView>>
+  getA2aInboundPolicy(botId: string): Promise<Result<A2aInboundPolicyOutcome>>
+  setA2aInboundPolicy(botId: string, patch: A2aInboundPolicyPatchView): Promise<Result<A2aInboundPolicyView>>
   migrateLegacyA2a(botId: string): Promise<Result<A2aMigrateOutcome>>
   /** Native open dialog, then the plan of what importing the chosen file would create. The bytes stay in the main process under `handle`. */
   importPreview(botId: string): Promise<Result<BundlePreviewOutcome>>

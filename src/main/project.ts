@@ -1,13 +1,13 @@
 import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, GROUP_MEMBER_AGENT_KINDS, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInboxExchange, type A2aInboxSummary, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, GROUP_MEMBER_AGENT_KINDS, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInboundPolicy, type A2aInboxExchange, type A2aInboxSummary, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, type GroupFloor, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { toPeerReplyViews } from "../shared/peer-reply.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInboxExchangeStateView, type A2aInboxExchangeView, type A2aInboxSummaryView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInboundModeView, type A2aInboundPolicyView, type A2aInboxExchangeStateView, type A2aInboxExchangeView, type A2aInboxSummaryView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -374,6 +374,26 @@ export function toA2aInboxSummaryView(raw: A2aInboxSummary): A2aInboxSummaryView
     requestChars: Math.max(0, Math.trunc(num(raw.requestChars))),
     answerChars: Math.max(0, Math.trunc(num(raw.answerChars))),
   }
+}
+
+const A2A_INBOUND_MODE_SET: ReadonlySet<string> = new Set(["inbox_only", "context", "thread"])
+
+export function toA2aInboundPolicyView(raw: A2aInboundPolicy): A2aInboundPolicyView {
+  const defaultMode: A2aInboundModeView = typeof raw?.defaultMode === "string" && A2A_INBOUND_MODE_SET.has(raw.defaultMode)
+    ? raw.defaultMode as A2aInboundModeView
+    : "context"
+  const overrides: Record<string, A2aInboundModeView> = {}
+  if (typeof raw?.overrides === "object" && raw.overrides !== null && !Array.isArray(raw.overrides)) {
+    let count = 0
+    for (const [key, value] of Object.entries(raw.overrides)) {
+      if (count >= 500) break
+      if (key.length > 0 && key.length <= 128 && typeof value === "string" && A2A_INBOUND_MODE_SET.has(value)) {
+        overrides[key] = value as A2aInboundModeView
+        count += 1
+      }
+    }
+  }
+  return { defaultMode, overrides }
 }
 
 export function toA2aInboxExchangeView(raw: A2aInboxExchange): A2aInboxExchangeView {

@@ -8,6 +8,7 @@ import { create as createQr } from "qrcode"
 import {
   AgentApiError,
   supportsA2aImport,
+  supportsA2aInboundPolicy,
   supportsA2aInbox,
   supportsA2aInvites,
   supportsChangeFields,
@@ -25,6 +26,9 @@ import type {
   A2aImportPreviewView,
   A2aImportSkillView,
   A2aImportSourcePayload,
+  A2aInboundPolicyOutcome,
+  A2aInboundPolicyPatchView,
+  A2aInboundPolicyView,
   A2aInboxExchangeView,
   A2aInboxListOutcome,
   A2aInvitePatchView,
@@ -41,7 +45,7 @@ import type { BackendRegistry } from "./backends.ts"
 import { noBundleFiles, type BundleFiles } from "./bundles.ts"
 import type { ClipboardLike, DesktopHooks } from "./desktop.ts"
 import { KeyStoreError, type BotKeyStore } from "./key-store.ts"
-import { toA2aInboxExchangeView, toA2aInboxSummaryView, toA2aInviteView, toAgentView } from "./project.ts"
+import { toA2aInboundPolicyView, toA2aInboxExchangeView, toA2aInboxSummaryView, toA2aInviteView, toAgentView } from "./project.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SettingsStore } from "./settings.ts"
 import { systemClock, type Clock, type SidecarManager } from "./sidecar.ts"
@@ -63,6 +67,7 @@ const DELETE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["agent"])
 const NEEDS_NEWER_A2A_IMPORT = "Importing first-class A2A Agents needs a newer VoxLoom (voxloom update)."
 const NEEDS_NEWER_A2A_INVITES = "Managing A2A invites needs a newer VoxLoom (voxloom update)."
 const NEEDS_NEWER_A2A_INBOX = "Inspecting inbound A2A activity needs a newer VoxLoom (voxloom update)."
+const NEEDS_NEWER_A2A_INBOUND_POLICY = "Configuring inbound A2A routing policy needs a newer VoxLoom (voxloom update)."
 
 export type A2aFiles = BundleFiles
 
@@ -787,6 +792,39 @@ export class A2aTransferService {
       }
       const exchange = await backend.getA2aInboxExchange(agent, taskId)
       return toA2aInboxExchangeView(exchange)
+    })
+  }
+
+  async getInboundPolicy(botId: string): Promise<A2aInboundPolicyOutcome> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      return { status: "unsupported", reason: "Inbound A2A routing policy is only available on a VoxLoom bot." }
+    }
+    try {
+      return await this.#deps.registry.call(botId, async (backend) => {
+        const meta = await backend.meta()
+        if (!supportsA2aInboundPolicy(meta) || backend.getA2aInboundPolicy === undefined) {
+          return { status: "unsupported", reason: NEEDS_NEWER_A2A_INBOUND_POLICY }
+        }
+        return { status: "ok", policy: toA2aInboundPolicyView(await backend.getA2aInboundPolicy()) }
+      })
+    } catch (error) {
+      if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {
+        return { status: "unsupported", reason: error.message }
+      }
+      throw error
+    }
+  }
+
+  async setInboundPolicy(botId: string, patch: A2aInboundPolicyPatchView): Promise<A2aInboundPolicyView> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      throw new AgentApiError("unsupported", "Inbound A2A routing policy is only available on a VoxLoom bot.", 0)
+    }
+    return await this.#deps.registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsA2aInboundPolicy(meta) || backend.setA2aInboundPolicy === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_INBOUND_POLICY, 0)
+      }
+      return toA2aInboundPolicyView(await backend.setA2aInboundPolicy(patch))
     })
   }
 

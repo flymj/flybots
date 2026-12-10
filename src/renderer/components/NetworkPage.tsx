@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
-import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AgentView, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
+import { enginesKey, statusFor, type A2aInboundModeView, type A2aInboundPolicyOutcome, type A2aInboundPolicyPatchView, type A2aInvitesOutcome, type A2aMigrateOutcome, type AgentView, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
-import { buildNetworkAgents, defaultNetworkSelection, inviteStatus, type NetworkSelection } from "../state/network-agents.ts"
+import { A2A_INBOUND_MODE_OPTIONS, buildNetworkAgents, DEFAULT_A2A_INBOUND_POLICY, defaultNetworkSelection, inviteStatus, type NetworkSelection } from "../state/network-agents.ts"
 import { describeStatus } from "../state/status-text.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { ContactsPanel } from "./ContactsPanel.tsx"
@@ -53,6 +53,9 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
   const [updatingInviteId, setUpdatingInviteId] = useState<string | null>(null)
   const [inviteLabelDrafts, setInviteLabelDrafts] = useState<Record<string, string>>({})
   const [onlyActiveInvites, setOnlyActiveInvites] = useState(true)
+  const [inboundPolicy, setInboundPolicy] = useState<A2aInboundPolicyOutcome | null>(null)
+  const [policyBusy, setPolicyBusy] = useState(false)
+  const [policyError, setPolicyError] = useState<string | null>(null)
 
   // Master-detail selection (null until auto-picked from first active Agent)
   const [selection, setSelection] = useState<NetworkSelection | null>(null)
@@ -127,16 +130,36 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
     } else setInvitesError(r.error.message)
   }
 
+  const refreshInboundPolicy = async (): Promise<void> => {
+    const r = await window.flybots.getA2aInboundPolicy("voxloom")
+    if (r.ok) {
+      setInboundPolicy(r.value)
+      setPolicyError(null)
+    } else {
+      setPolicyError(r.error.message)
+    }
+  }
+
+  const updateInboundPolicy = async (patch: A2aInboundPolicyPatchView): Promise<void> => {
+    setPolicyBusy(true); setPolicyError(null)
+    const r = await window.flybots.setA2aInboundPolicy("voxloom", patch)
+    setPolicyBusy(false)
+    if (!r.ok) { setPolicyError(r.error.message); return }
+    setInboundPolicy({ status: "ok", policy: r.value })
+  }
+
   useEffect(() => {
     void refreshBots()
     void refreshSettings()
     void refreshInvites()
+    void refreshInboundPolicy()
   }, [])
 
   const engines = enginesKey(status)
   useEffect(() => {
     void refreshBots()
     void refreshInvites()
+    void refreshInboundPolicy()
   }, [engines, invitesRefreshKey])
 
   const restartEngine = async (): Promise<void> => {
@@ -303,7 +326,9 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
   const interfaces = settings?.a2aSharing.interfaces ?? []
 
   const inviteRows = invites?.status === "ok" ? invites.invites : []
-  const agentEntries = useMemo(() => buildNetworkAgents(agents, inviteRows), [agents, inviteRows])
+  const currentPolicy = inboundPolicy?.status === "ok" ? inboundPolicy.policy : DEFAULT_A2A_INBOUND_POLICY
+  const policySupported = inboundPolicy === null || inboundPolicy.status === "ok"
+  const agentEntries = useMemo(() => buildNetworkAgents(agents, inviteRows, Date.now(), currentPolicy), [agents, inviteRows, currentPolicy])
 
   const activeSelection: NetworkSelection = useMemo(() => {
     if (selection !== null) {
@@ -366,6 +391,22 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
             <input type="number" aria-label="Port" className="network-port-input" min={MIN_A2A_PORT} max={MAX_A2A_PORT} value={a2aPort} placeholder={String(DEFAULT_A2A_PORT)} onChange={(event) => setA2aPort(event.target.value)} />
             <button type="submit" className="primary" disabled={busy || restarting || settings === null}>Save A2A sharing</button>
           </div>
+          {policySupported && (
+            <div className="network-inline-row network-global-policy-row">
+              <span className="muted">全局默认汇入：</span>
+              <select
+                aria-label="全局外部消息默认汇入方式"
+                value={currentPolicy.defaultMode}
+                disabled={policyBusy || restarting || inboundPolicy === null}
+                onChange={(event) => { void updateInboundPolicy({ defaultMode: event.target.value as A2aInboundModeView }) }}
+              >
+                {A2A_INBOUND_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.mode} value={opt.mode}>{opt.label}{opt.mode === "context" ? "（默认）" : ""}</option>
+                ))}
+              </select>
+              <span className="muted network-policy-hint">即时生效，未单独配置的 Agent 均继承此项</span>
+            </div>
+          )}
           {a2aMessage !== null && <p className={`network-inline-note ${a2aMessage.tone === "warn" ? "warn" : ""}`} role={a2aMessage.tone === "warn" ? "alert" : "status"}>{a2aMessage.text}</p>}
         </form>
 
@@ -417,7 +458,13 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
                         <span className="network-rail-avatar"><AgentAvatar icon={builtinAgentIcon(entry.icon, entry.agentRef)} /></span>
                         <span className="network-rail-name">{entry.name}</span>
                         <span className="network-rail-badges">
-                          {entry.wakeCount > 0 && <span className="chip network-chip-wake" title={`${entry.wakeCount} 条邀请已开启自动唤醒`}>唤醒</span>}
+                          {entry.effectiveMode === "thread" ? (
+                            <span className="chip network-chip-wake" title="外部消息直接进入主对话并自动汇报">直入对话</span>
+                          ) : entry.effectiveMode === "inbox_only" ? (
+                            <span className="chip network-chip-isolated" title="仅记录在外部动态，不进入主对话">仅动态</span>
+                          ) : entry.wakeCount > 0 ? (
+                            <span className="chip network-chip-wake" title={`${entry.wakeCount} 条邀请已单独开启自动唤醒`}>唤醒</span>
+                          ) : null}
                           <span className="network-rail-count" title={`${entry.activeCount} 条活跃 A2A 邀请`}>{entry.activeCount}</span>
                         </span>
                       </button>
@@ -478,7 +525,9 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
                     <div className="network-detail-title-row">
                       <h2>{selectedAgent.name}</h2>
                       <span className="chip">活跃邀请 {selectedAgent.activeCount}</span>
-                      {selectedAgent.wakeCount > 0 && <span className="chip network-chip-wake">自动唤醒 {selectedAgent.wakeCount}</span>}
+                      {selectedAgent.effectiveMode === "thread" && <span className="chip network-chip-wake">直接进入主对话</span>}
+                      {selectedAgent.effectiveMode === "inbox_only" && <span className="chip network-chip-isolated">仅外部动态</span>}
+                      {selectedAgent.effectiveMode === "context" && selectedAgent.wakeCount > 0 && <span className="chip network-chip-wake">单条唤醒 {selectedAgent.wakeCount}</span>}
                     </div>
                     <p className="muted network-detail-sub">{selectedAgent.agentRef}</p>
                   </div>
@@ -487,16 +536,72 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
                   {selectedAgent.agent !== undefined && selectedAgent.agent.enabled && onShareAgent !== undefined && (
                     <button type="button" className="primary" onClick={() => onShareAgent(selectedAgent.agent!)}>分享 A2A…</button>
                   )}
-                  <button type="button" disabled={busy || restarting || revokingId !== null} onClick={() => { void refreshInvites() }}>刷新</button>
+                  <button type="button" disabled={busy || restarting || revokingId !== null} onClick={() => { void refreshInvites(); void refreshInboundPolicy() }}>刷新</button>
                 </div>
               </div>
+
+              <section className="network-inbound-policy" aria-label="外部消息汇入主对话">
+                <div className="network-inbound-policy-head">
+                  <div className="network-inbound-policy-title">
+                    <strong>外部消息汇入主对话</strong>
+                    <span className="chip">
+                      {selectedAgent.modeSource === "override" ? "本 Agent 独立配置" : "跟随全局默认"}
+                    </span>
+                  </div>
+                  {selectedAgent.modeSource === "override" && policySupported && (
+                    <button
+                      type="button"
+                      className="network-row-btn"
+                      disabled={policyBusy || restarting}
+                      onClick={() => { void updateInboundPolicy({ agentId: selectedAgent.agentId, mode: null }) }}
+                    >
+                      恢复跟随全局
+                    </button>
+                  )}
+                </div>
+                {policyError !== null && <p className="network-inline-note warn" role="alert">{policyError}</p>}
+                {inboundPolicy?.status === "unsupported" ? (
+                  <p className="network-inline-note">{inboundPolicy.reason}</p>
+                ) : (
+                  <div className="network-mode-group" role="radiogroup" aria-label={`${selectedAgent.name} 外部消息汇入主对话`}>
+                    {A2A_INBOUND_MODE_OPTIONS.map((opt) => {
+                      const checked = selectedAgent.effectiveMode === opt.mode
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={checked}
+                          className={`network-mode-option${checked ? " is-active" : ""}`}
+                          disabled={policyBusy || restarting}
+                          onClick={() => {
+                            if (checked && selectedAgent.modeSource === "override") return
+                            void updateInboundPolicy({ agentId: selectedAgent.agentId, mode: opt.mode })
+                          }}
+                        >
+                          <span className="network-mode-label">
+                            {opt.label}{opt.mode === "context" ? "（默认）" : ""}
+                          </span>
+                          <span className="network-mode-desc">{opt.description}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </section>
 
               <div className="network-detail-toolbar">
                 <label className="network-inline-toggle">
                   <input type="checkbox" checked={onlyActiveInvites} onChange={(event) => setOnlyActiveInvites(event.target.checked)} />
                   <span>仅显示活跃邀请{hiddenInviteCount > 0 ? `（已隐藏 ${hiddenInviteCount} 条历史记录）` : ""}</span>
                 </label>
-                <span className="muted">按最近使用时间排序 · 勾选「自动唤醒」后，外部调用完成会自动在主对话中汇总</span>
+                <span className="muted">
+                  {selectedAgent.effectiveMode === "thread"
+                    ? "已由上方统一开启「直接进入主对话」（包含未来新签发邀请）"
+                    : selectedAgent.effectiveMode === "inbox_only"
+                      ? "当前仅记录在「外部动态」，不会进入主对话"
+                      : "按最近使用排序 · 如只想放行个别调用方实时唤醒，可在下方单条勾选"}
+                </span>
               </div>
 
               {invitesError !== null && <p className="note warn" role="alert">{invitesError}</p>}
@@ -559,16 +664,26 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
                                 {updatingInviteId === invite.tokenId ? "保存中…" : "保存"}
                               </button>
                               <label
-                                className="network-wake-toggle"
-                                title="开启后，该调用方每次 A2A 调用结束时会自动在主对话里唤醒本 Agent 汇报与消化（默认关闭）。"
+                                className={`network-wake-toggle${selectedAgent.effectiveMode !== "context" ? " is-overridden" : ""}`}
+                                title={selectedAgent.effectiveMode === "thread"
+                                  ? "已由上方「直接进入主对话」统一开启，无需逐条勾选。"
+                                  : selectedAgent.effectiveMode === "inbox_only"
+                                    ? "当前为「仅记录在外部动态」，不会触发主对话唤醒。"
+                                    : "开启后，该调用方每次 A2A 调用结束时会自动在主对话里唤醒本 Agent 汇报与消化（默认关闭）。"}
                               >
                                 <input
                                   type="checkbox"
-                                  checked={invite.wakeOnInbound}
-                                  disabled={inviteBusy}
+                                  checked={selectedAgent.effectiveMode === "thread" ? true : selectedAgent.effectiveMode === "inbox_only" ? false : invite.wakeOnInbound}
+                                  disabled={inviteBusy || selectedAgent.effectiveMode !== "context"}
                                   onChange={(event) => { void updateInvite(invite.tokenId, { wakeOnInbound: event.target.checked }) }}
                                 />
-                                <span>自动唤醒</span>
+                                <span>
+                                  {selectedAgent.effectiveMode === "thread"
+                                    ? "自动唤醒（已统一开启）"
+                                    : selectedAgent.effectiveMode === "inbox_only"
+                                      ? "自动唤醒（已隔离）"
+                                      : "自动唤醒"}
+                                </span>
                               </label>
                               <button
                                 type="button"

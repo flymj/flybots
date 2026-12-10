@@ -10,9 +10,18 @@ import { FakeBackend, FakeBot, runView } from "./fakes.ts"
 
 describe("L0 Activity elsewhere — Flybots IPC, projections and A2aTransferService", () => {
   test("a2aInboxList, a2aInboxGet and a2aInvitesUpdate are main-window only with strict validators", () => {
-    for (const ch of [ipc.CHANNELS.a2aInvitesUpdate, ipc.CHANNELS.a2aInboxList, ipc.CHANNELS.a2aInboxGet]) {
+    for (const ch of [ipc.CHANNELS.a2aInvitesUpdate, ipc.CHANNELS.a2aInboxList, ipc.CHANNELS.a2aInboxGet, ipc.CHANNELS.a2aInboundPolicyGet, ipc.CHANNELS.a2aInboundPolicySet]) {
       expect(ipc.CHANNEL_SURFACES[ch]).toEqual(["main"])
     }
+
+    expect(ipc.parsers[ipc.CHANNELS.a2aInboundPolicyGet]({ botId: "voxloom" })).toEqual({ botId: "voxloom" })
+    expect(ipc.parsers[ipc.CHANNELS.a2aInboundPolicySet]({ botId: "voxloom", defaultMode: "thread" })).toEqual({ botId: "voxloom", defaultMode: "thread" })
+    expect(ipc.parsers[ipc.CHANNELS.a2aInboundPolicySet]({ botId: "voxloom", agentId: "sla", mode: "inbox_only" })).toEqual({ botId: "voxloom", agentId: "sla", mode: "inbox_only" })
+    expect(ipc.parsers[ipc.CHANNELS.a2aInboundPolicySet]({ botId: "voxloom", agentId: "sla", mode: null })).toEqual({ botId: "voxloom", agentId: "sla", mode: null })
+    expect(() => ipc.parsers[ipc.CHANNELS.a2aInboundPolicySet]({ botId: "voxloom" })).toThrow()
+    expect(() => ipc.parsers[ipc.CHANNELS.a2aInboundPolicySet]({ botId: "voxloom", defaultMode: "bogus" })).toThrow()
+    expect(() => ipc.parsers[ipc.CHANNELS.a2aInboundPolicySet]({ botId: "voxloom", agentId: "*", mode: "thread" })).toThrow()
+    expect(() => ipc.parsers[ipc.CHANNELS.a2aInboundPolicySet]({ botId: "voxloom", agentId: "sla", mode: "bad" })).toThrow()
 
     expect(
       ipc.parsers[ipc.CHANNELS.a2aInvitesUpdate]({ botId: "voxloom", tokenId: "tok_1", label: "  QwenWork  ", wakeOnInbound: true }),
@@ -135,8 +144,13 @@ describe("L0 Activity elsewhere — Flybots IPC, projections and A2aTransferServ
 
   test("A2aTransferService lists/gets inbox and updates invites on capable VoxLoom and degrades cleanly on older engines", async () => {
     const fake = new FakeBackend()
-    fake.metaValue = { ...fake.metaValue, capabilities: { a2aInvites: true, a2aInbox: true } }
+    fake.metaValue = { ...fake.metaValue, capabilities: { a2aInvites: true, a2aInbox: true, a2aInboundPolicy: true } }
     const backend = fake as AgentBackend
+    backend.getA2aInboundPolicy = async () => ({ defaultMode: "context", overrides: { sla: "thread" } })
+    backend.setA2aInboundPolicy = async (patch) => ({
+      defaultMode: patch.defaultMode ?? "context",
+      overrides: patch.agentId && patch.mode ? { [patch.agentId]: patch.mode } : {},
+    })
 
     const item: A2aInboxSummary = {
       taskId: "task-qw-1",
@@ -199,9 +213,15 @@ describe("L0 Activity elsewhere — Flybots IPC, projections and A2aTransferServ
     expect(updated.label).toBe("QwenWork")
     expect(updated.wakeOnInbound).toBe(true)
 
-    // Older engine without capabilities.a2aInbox degrades cleanly
+    const policy = await transfer.getInboundPolicy("voxloom")
+    expect(policy).toEqual({ status: "ok", policy: { defaultMode: "context", overrides: { sla: "thread" } } })
+    expect(await transfer.setInboundPolicy("voxloom", { defaultMode: "thread" })).toEqual({ defaultMode: "thread", overrides: {} })
+
+    // Older engine without capabilities.a2aInbox / a2aInboundPolicy degrades cleanly
     fake.metaValue = { ...fake.metaValue, capabilities: { a2aInvites: true } }
     const unsupported = await transfer.listInbox("voxloom", { ownerAccountId: "acct-1", agentId: "sla" })
     expect(unsupported.status).toBe("unsupported")
+    const unsupportedPolicy = await transfer.getInboundPolicy("voxloom")
+    expect(unsupportedPolicy.status).toBe("unsupported")
   })
 })

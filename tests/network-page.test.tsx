@@ -64,10 +64,10 @@ describe("Compact NetworkPage — agent grouping, invite sorting and one-screen 
       invite("tok-2", "sla", "SLA大屎", { lastUsedAt: null }),
       invite("tok-3", "orphan", "历史助手", { lastUsedAt: NOW - 1_000 }),
     ]
-    const entries = buildNetworkAgents(localAgents, invites, NOW)
+    const entries = buildNetworkAgents(localAgents, invites, NOW, { defaultMode: "context", overrides: { sla: "thread" } })
     expect(entries.map((e) => e.name)).toEqual(["SLA大屎", "历史助手", "Alpha"])
-    expect(entries[0]).toMatchObject({ activeCount: 2, wakeCount: 1, latestUsedAt: NOW - 500 })
-    expect(entries[2]).toMatchObject({ activeCount: 0, wakeCount: 0 })
+    expect(entries[0]).toMatchObject({ activeCount: 2, wakeCount: 1, latestUsedAt: NOW - 500, effectiveMode: "thread", modeSource: "override" })
+    expect(entries[2]).toMatchObject({ activeCount: 0, wakeCount: 0, effectiveMode: "context", modeSource: "default" })
     expect(defaultNetworkSelection(entries)).toEqual({ kind: "agent", agentRef: "acct-1/sla" })
     expect(defaultNetworkSelection([])).toEqual({ kind: "contacts" })
   })
@@ -93,5 +93,10 @@ describe("Compact NetworkPage — agent grouping, invite sorting and one-screen 
     expect(html).toContain("联系人（Contacts）")
     expect(html).toContain("远端机器（SSH &amp; Peers）")
     expect(html).toContain("分享 A2A…")
+    expect(html).toContain("外部消息汇入主对话")
+    expect(html).toContain("仅记录在「外部动态」")
+    expect(html).toContain("自动加入上下文（默认）")
+    expect(html).toContain("直接进入主对话")
+    expect(html).toContain("全局默认汇入")
   })
 })

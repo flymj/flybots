@@ -135,6 +135,8 @@ export interface BotCapabilities {
   a2aInvites?: boolean
   /** The server exposes per-Agent inbound A2A inbox ("Activity elsewhere") and invite labels/wake settings (SDK 1.5.2, `supportsA2aInbox`). */
   a2aInbox?: boolean
+  /** The server exposes global + per-Agent three-tier inbound A2A routing policy (SDK 1.5.3, `supportsA2aInboundPolicy`). */
+  a2aInboundPolicy?: boolean
   /** The server supports personal MCP OAuth browser loopback authorization (`supportsMcpOAuth`). */
   mcpOAuth?: boolean
   /** The server supports inspecting individual skills in the library (`supportsSkillInspect`). */
@@ -895,6 +897,23 @@ export interface A2aInvitePatchView {
   label?: string | null
   wakeOnInbound?: boolean
 }
+
+export type A2aInboundModeView = "inbox_only" | "context" | "thread"
+
+export interface A2aInboundPolicyView {
+  defaultMode: A2aInboundModeView
+  overrides: Record<string, A2aInboundModeView>
+}
+
+export interface A2aInboundPolicyPatchView {
+  defaultMode?: A2aInboundModeView
+  agentId?: string
+  mode?: A2aInboundModeView | null
+}
+
+export type A2aInboundPolicyOutcome =
+  | { status: "ok"; policy: A2aInboundPolicyView }
+  | { status: "unsupported"; reason: string }
 
 export type A2aInvitesOutcome =
   | { status: "ok"; invites: A2aInviteView[] }
