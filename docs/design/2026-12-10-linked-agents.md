@@ -19,6 +19,7 @@ sees how others use it, and what any copy learns comes back into the one memory.
 | What the owner sees of others' use | **A summary per conversation, plus what the Agent learned**: not the raw messages |
 | How learnings merge | **The owner confirms**: learnings arrive as pending memory; Dream merges what is confirmed; the result flows back to every copy |
 | Who may change the Agent | **Only the owner**: the original is the single definition; copies follow it and cannot be edited |
+| Which model a copy uses | **The Agent's own model, on the owner's account**, through a model relay at the origin; the other person's computer provides only the environment (files, tools, shell, their own MCP credentials) |
 
 ## The model
 
@@ -43,6 +44,13 @@ sees how others use it, and what any copy learns comes back into the one memory.
 - **One memory.** The origin's agent-layer memory is the memory. A copy holds a mirror, refreshed when the origin's memory changes. It
   never has the owner's person layer (facts about the owner) and never sensitive or outcome entries, the same filter as bundle export
   today. What the copy learns is not written into the mirror: it goes into the copy's outbox as a learning for the owner.
+- **Brain and hands.** A copy's agent loop runs on the other person's computer, so its tools reach their files, shell and MCP servers
+  with their rights, never the owner's. Its **model calls** go to the origin over the contact link (the model relay): the origin calls
+  the provider the Agent is configured with, on the owner's account, and streams the answer back. The owner's provider key never leaves
+  the origin. So every copy thinks with the same model and settings (model, backup model, thinking effort) as the original, and the owner
+  pays for it. On the copy, the relay is one synthetic provider (`agent-link:<linkId>`, the existing custom-provider mechanism with
+  `baseUrl` and `apiFormat`), authenticated by the contact-link signature instead of an API key; the person cannot pick another model
+  for a linked Agent.
 - **What flows back.** After a conversation with a copy goes quiet, the copy writes one digest: a summary of the conversation (at most
   1,200 characters, written by the copy's own model, as Dream does) and the learnings it would like the Agent to keep (typed records: solution,
   decision, suggestion, issue, convention, preference). Never the raw messages, attachments, file contents or tool outputs.
@@ -52,9 +60,10 @@ sees how others use it, and what any copy learns comes back into the one memory.
   every copy.
 - **What the owner sees.** Under the Agent, an inbox per copy: who uses it, when, the conversation summaries, and the learnings with
   Confirm / Forget. A revoked copy's past digests stay.
-- **What the other person sees.** Before accepting a linked Agent, and in every conversation with it: "This is Ada's Agent. After each
-  conversation it sends Ada a short summary and what it learned. Your messages and files are not sent." They can pause reporting for one
-  conversation (then nothing of it is learned) or remove the copy.
+- **What the other person sees.** Before accepting a linked Agent, and in every conversation with it: "This is Ada's Agent, thinking with
+  Ada's model on Ada's account. What the Agent reads to answer you (your messages, and file excerpts and tool output it uses) passes through
+  Ada's computer to that model; Ada's computer does not keep or show it. After each conversation it sends Ada a short summary and what it
+  learned." They can pause reporting for one conversation (then nothing of it is learned) or remove the copy.
 
 ## Protocol (over the C1 contact link)
 
@@ -68,6 +77,7 @@ these routes. Each link belongs to exactly one contact.
 | `POST /contacts/:id/agents/:linkId/answer {accept}` | The copy's owner accepted or declined the offer |
 | `GET  /contacts/:id/agents/:linkId/bundle?have=<rev>` | The definition and the memory mirror as a `.vxagent` (memory mode `agent`, knowledge `references`), or 304 when nothing changed |
 | `POST /contacts/:id/agents/:linkId/digests {digests[]}` | Summaries and learnings, idempotent by the copy's `ref` per digest; bounded (20 digests, 64 KiB per call) |
+| `POST /contacts/:id/agents/:linkId/model` | The model relay: one model request in the Agent's API format, streamed back. Only the Agent's configured model (or its backup when the origin falls back); bounded request size and output tokens; metered against the link's budget |
 
 Origin-only Agent API (management preset): `POST /agent-links {agentId, contactId}` (share), `GET /agent-links` (shared and received),
 `DELETE /agent-links/:id` (revoke or remove), `GET /agent-links/:id/digests`. Copy side: `POST /agent-links/:id/accept | decline`,
@@ -76,11 +86,28 @@ Origin-only Agent API (management preset): `POST /agent-links {agentId, contactI
 Revoking at the origin stops every route for that link at once; the copy's next sync sees `revoked`, stops the Agent's runs, keeps its
 local conversations, and deletes the mirror. Removing the contact revokes every link it carries.
 
+## The model relay
+
+- **Scope.** A relay call names a link, not a model: the origin uses the model the Agent is configured with at that moment. Nothing
+  else of the owner's account is reachable (no other model, no tool, no file, no memory write).
+- **Budget.** The owner sets a budget per link when sharing (tokens per day and per month, default 200k/day); the relay refuses past it with
+  a reason the copy shows ("Ada's daily budget for this Agent is used up; it resets at 00:00"). The owner sees usage per copy and can
+  change or stop it at any time. Rate: at most 2 concurrent requests per link.
+- **Honest limits.** The loop runs on the other person's computer, so the origin cannot verify that a relayed prompt really comes from the
+  Agent: in effect the owner grants that contact metered use of the Agent's model. The budget and revocation are the real controls.
+- **Pass-through, not storage.** The origin does not store, log or show relayed prompts or answers; it keeps counts and times only.
+  But the content (their messages, file excerpts and tool output in the context) does pass through the owner's computer and goes to the
+  owner's provider account, under the owner's provider terms. The other person is told this plainly before accepting (below).
+- **Offline.** When the origin cannot be reached, the copy pauses and says so ("Ada's computer is offline, so this Agent cannot think right
+  now"). It never switches silently to another model. A later option may let the owner allow a fallback to the person's own model.
+- **Reachability.** The copy calls the origin, so the origin needs an address the copy can reach: the public A2A listener today (C1), the
+  dial-by-key transport with relay later (C3).
+
 ## Phases
 
 | Phase | Ships | Done when |
 |---|---|---|
-| **L1** | Links, offers, accept/decline/revoke, bundle pull and update of a **linked** Agent (new import mode: updates the same local Agent instead of creating one, marks it read-only), memory mirror refresh, digest channel with outbox and inbox, pending learnings at the origin. Flybots: share-with-contact, received offers, linked badge, inbox per copy. | Two engines: Ada shares, Bo accepts, chats; Ada sees Bo's digest and confirms a learning; after Dream, Bo's mirror has it. |
+| **L1** | Links, offers, accept/decline/revoke, the model relay with per-link budgets, bundle pull and update of a **linked** Agent (new import mode: updates the same local Agent instead of creating one, marks it read-only), memory mirror refresh, digest channel with outbox and inbox, pending learnings at the origin. Flybots: share-with-contact, received offers, linked badge, inbox per copy. | Two engines: Ada shares, Bo accepts, chats; Ada sees Bo's digest and confirms a learning; after Dream, Bo's mirror has it. |
 | L2 | Digest producer: when a conversation with a linked Agent is quiet for 30 min (or closed), the copy summarises it with its own model and extracts learnings; per-conversation pause; retries. | Summaries arrive without anyone pressing anything. |
 | L3 | An Agent key at the origin; copies carry a certificate; A2A and group membership show "Ada's Reviewer (copy on Bo's computer)". | A third party can tell a copy from an impostor. |
 | L4 | Several copies per contact (one per machine of a person), once person keys (contacts C5) exist. | A person's laptop and server share one copy identity. |
@@ -109,7 +136,8 @@ Flybots
 ## Safety and privacy
 
 - The person using a copy is told, before accepting and in each conversation, exactly what goes back. Raw messages, files and tool
-  output never leave their computer. Pausing reporting for a conversation is always available.
+  output are never stored or shown at the origin; what the model reads passes through the origin to the owner's provider, and the person is
+  told so before accepting. Pausing reporting for a conversation is always available.
 - The owner's person layer, sensitive entries and outcome memory never reach a copy. Owner-local credentials never travel.
 - Learnings are untrusted input at the origin: always pending, bounded, typed, a permission statement refused as for `remember`.
 - Every route is bound to one active contact and one link; a revoked link or removed contact answers nothing.
@@ -117,5 +145,5 @@ Flybots
 ## Open questions
 
 - Should a copy be able to use the owner's knowledge bases (`knowledge: references` only names them today)? Proposed: no in L1.
-- Model: does the copy use the owner's model choice, or the person's default? Proposed: the owner's choice when the person has that
-  model, else the person's default, said once in the chat.
+- Budget defaults: 200k tokens a day per link is a placeholder; the owner may prefer a money cap per provider price.
+- Should the owner be able to allow a fallback to the person's own model when the origin is offline? Proposed: not in L1.
