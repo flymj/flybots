@@ -55,6 +55,22 @@ describe("contacts in the main process", () => {
     expect(view).toEqual({ supported: true, reason: null, yourFingerprint: "aaaa:bbbb:cccc:dddd", contacts: [{ contactId: ID(1), state: "pending_in", name: "Peer 1", fingerprint: "abcd:ef01:2345:6789", note: "IPD pilot", endedBy: null, noticePending: false, updatedAt: 2 }] })
   })
 
+  test("this computer's fingerprint follows the engine (a restart on another data directory is another key)", async () => {
+    let now = 1_000
+    let fingerprint = "aaaa-bbbb-cccc-dddd"
+    const backend = { meta: async () => ({ engine: { id: "eng_x", publicKey: "k", fingerprint } }), listContacts: async () => [] }
+    const contacts = new Contacts({
+      registry: { call: async <T>(_b: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as unknown as AgentBackend), features: async () => ({ contacts: true }) as never } as never,
+      localBotId: "voxloom", clipboard: { readText: async () => "" },
+      clock: { now: () => now, setTimeout: () => null, clearTimeout: () => undefined } as never,
+    })
+    expect((await contacts.list()).yourFingerprint).toBe("aaaa:bbbb:cccc:dddd")
+    fingerprint = "1111-2222-3333-4444"
+    expect((await contacts.list()).yourFingerprint).toBe("aaaa:bbbb:cccc:dddd")
+    now += 61_000
+    expect((await contacts.list()).yourFingerprint).toBe("1111:2222:3333:4444")
+  })
+
   test("an engine without contacts says so instead of failing", async () => {
     const { contacts, calls } = harness({ contacts: false })
     expect(await contacts.list()).toEqual({ supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] })
