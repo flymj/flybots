@@ -1,6 +1,6 @@
 # Linked agents: one Agent in several places
 
-Status: proposed (2026-12-10). Builds on contacts C1 (`2026-12-10-p2p-contacts.md`). Scope: VoxLoom (engine, Agent API, SDK) and Flybots.
+Status: L0 implemented (VoxLoom SDK 1.5.2/1.5.3: A2A inbox, owner-turn briefing, `a2a_inbox` tool, three-tier inbound routing; Flybots A2A inbox drawer & Network routing controls). L1 to L4 are proposed. Date: 2026-12-10. Builds on contacts C1 (`2026-12-10-p2p-contacts.md`). Scope: VoxLoom (engine, Agent API, SDK) and Flybots.
 
 ## The problem
 
