@@ -53,7 +53,8 @@ one side cannot deliver at once is kept (`noticePending`) and retried. A card ad
 
 **What Flybots shows.** Network → Contacts: requests to answer (name, the other computer's fingerprint to compare out of band, Accept,
 Decline), contacts (Remove, behind a native confirmation), requests sent (Withdraw), and what ended. "Share my contact card…" makes a card
-on this computer's VoxLoom and copies it from the main process; the page sees a handle and a fingerprint of the card, never the card.
+on this computer's VoxLoom and copies it from the main process; the page sees a handle, never the card. The panel shows this computer's own
+fingerprint, so each person can read theirs to the other.
 "Add a contact…" reads a card from the clipboard (in the main process, on that press) or from the field, shows who it is from and asks
 before a private-network address is called. The list follows `contact.changed` hints.
 

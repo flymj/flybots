@@ -41,6 +41,7 @@ export function ContactsListView({ view, busy, feedback, onShare, onAdd, onSync,
       {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
       {view?.supported === true && (
         <>
+          {view.yourFingerprint !== null && <p className="muted">Your computer's fingerprint: <code>{view.yourFingerprint}</code>. Read it to someone who adds you, so they can check it is you.</p>}
           <div className="choices">
             <button type="button" className="primary" disabled={busy} onClick={onShare}>Share my contact card…</button>
             <button type="button" disabled={busy} onClick={onAdd}>Add a contact…</button>
@@ -124,7 +125,7 @@ export function ShareCardDialogView({ outcome, cards, expiry, note, busy, feedba
       ) : outcome?.status === "ready" ? (
         <>
           <p>Your card is ready. Press Copy and send it to one person in a private message. It works once, until <strong>{new Date(outcome.expiresAt).toLocaleString()}</strong>.</p>
-          <p className="muted">Its fingerprint, to recognise it by: <code>{outcome.fingerprint}</code>. Flybots does not show the card itself.</p>
+          <p className="muted">Flybots does not show the card itself.{outcome.yourFingerprint !== null && <> When they add you, they see your computer's fingerprint: <code>{outcome.yourFingerprint}</code>. Read it to them so they can check.</>}</p>
           <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCopy}>Copy my contact card</button></div>
         </>
       ) : (
@@ -228,7 +229,7 @@ function ShareCardDialog({ onClose }: { onClose(): void }) {
   )
 }
 
-function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view: ContactsView): void }) {
+function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view: ContactsView, message: string): void }) {
   const [preview, setPreview] = useState<ContactPreviewView | null>(null)
   const [text, setText] = useState("")
   const [trustPrivate, setTrustPrivate] = useState(false)
@@ -256,7 +257,12 @@ function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view:
           setBusy(true); setFeedback(null)
           const r = await window.flybots.connectContact(preview.handle, preview.privateAddress && trustPrivate)
           setBusy(false)
-          if (r.ok) { onAdded(r.value); onClose(); return }
+          if (r.ok) {
+            // Both people asked: sending accepted their waiting request, so they are contacts already.
+            onAdded(r.value, preview.existing?.state === "pending_in" ? `Accepted. You and ${preview.name} are now contacts.` : "Request sent. You become contacts when they accept.")
+            onClose()
+            return
+          }
           setFeedback({ tone: "warn", text: engineWords(r.error.message) })
           if (r.error.code !== "unavailable") setPreview(null)
         })()
@@ -306,7 +312,7 @@ export function ContactsPanel() {
           })()
         }} />
       {dialog === "share" && <ShareCardDialog onClose={() => setDialog(null)} />}
-      {dialog === "add" && <AddContactDialog onClose={() => setDialog(null)} onAdded={(next) => { setView(next); setFeedback({ tone: "ok", text: "Request sent. You become contacts when they accept." }) }} />}
+      {dialog === "add" && <AddContactDialog onClose={() => setDialog(null)} onAdded={(next, message) => { setView(next); setFeedback({ tone: "ok", text: message }) }} />}
     </>
   )
 }

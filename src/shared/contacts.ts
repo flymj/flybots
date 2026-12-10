@@ -13,7 +13,7 @@ export const CONTACT_NOTE_MAX = 280
 
 export const NO_CONTACTS_ENGINE = "This VoxLoom is too old for contacts. Update it (in Settings, Check for updates) to add people from other computers."
 /** Why this computer cannot hand out a contact card: its VoxLoom has no public address. The exact switch: Network, "Share Agents over A2A". */
-export const NO_CONTACT_ORIGIN = "This computer cannot hand out a contact card yet: its VoxLoom has no address other people's computers can reach. In Network, turn on “Share Agents over A2A” (it starts the public listener with its own certificate; Flybots then restarts VoxLoom with it). You can still add someone else with their card."
+export const NO_CONTACT_ORIGIN = "This computer cannot hand out a contact card yet: its VoxLoom has no address other people's computers can reach. In Network → A2A sharing, turn on “Enable A2A LAN sharing”, press Save A2A sharing, then Restart VoxLoom. You can still add someone else with their card."
 export const CONTACT_NOTE = "A contact can see your name and your computer's fingerprint, nothing else yet. Removing a contact ends it on both computers."
 
 /** Every refusal of a contact call in words (the engine's `toolCode`s). */
@@ -54,14 +54,20 @@ export interface ContactRowView {
   noticePending: boolean
   updatedAt: number
 }
-export interface ContactsView { supported: boolean; reason: string | null; contacts: ContactRowView[] }
+export interface ContactsView {
+  supported: boolean
+  reason: string | null
+  /** This computer's own fingerprint (its VoxLoom's engine key), to read to the other person; null when the engine does not say. */
+  yourFingerprint: string | null
+  contacts: ContactRowView[]
+}
 
 export type ContactCardStateView = "open" | "used" | "revoked" | "expired"
 export interface ContactCardRow { inviteId: string; state: ContactCardStateView; expiresAt: number; note: string | null }
 export interface ContactCardsView { supported: boolean; reason: string | null; cards: ContactCardRow[] }
-/** A card just made: the page gets a handle and a short fingerprint to recognise it by; the card stays in the main process, which copies it. */
+/** A card just made: the page gets a handle; the card stays in the main process, which copies it. `yourFingerprint`: what the other person will see. */
 export type ContactCardOutcome =
-  | { status: "ready"; handle: string; fingerprint: string; inviteId: string; expiresAt: number }
+  | { status: "ready"; handle: string; yourFingerprint: string | null; inviteId: string; expiresAt: number }
   | { status: "no_public_origin"; reason: string }
 
 export interface ContactPreviewView {
