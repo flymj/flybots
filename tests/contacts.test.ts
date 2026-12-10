@@ -1,0 +1,167 @@
+import { describe, expect, test } from "bun:test"
+import { AgentApiError, type AgentBackend, type ContactView } from "../vendor/voxloom-agent-client/src/index.ts"
+import { Contacts } from "../src/main/contacts.ts"
+import { CHANNELS, CHANNEL_SURFACES, parseAccountHint, parsers } from "../src/shared/ipc.ts"
+import { hintKindOf } from "../src/main/account-events.ts"
+import { CONTACT_REFUSALS, NO_CONTACTS_ENGINE } from "../src/shared/contacts.ts"
+
+const CARD = `vxc1_${"A".repeat(60)}_0123abcd`
+const ID = (n: number) => `ct_${String(n).padStart(22, "0")}`
+const view = (n: number, state: ContactView["state"], extra: Partial<ContactView> = {}): ContactView => ({
+  contactId: ID(n), state, direction: state === "pending_in" ? "in" : "out", peer: { displayName: `Peer ${n}`, engineFingerprint: "abcd-ef01-2345-6789" }, createdAt: 1, updatedAt: 2, ...extra,
+})
+
+function harness(opts: { contacts?: boolean; clipboard?: string; refuse?: string; confirm?: boolean; unreachableOnce?: boolean } = {}) {
+  let unreachable = opts.unreachableOnce === true
+  const calls: string[] = []
+  const copied: string[] = []
+  const rows: ContactView[] = [view(1, "pending_in", { note: "IPD\u0007pilot" })]
+  const refuse = (): never => { throw new AgentApiError("not_granted", "raw engine words", 403, opts.refuse) }
+  const backend: Partial<AgentBackend> = {
+    listContacts: async () => { calls.push("list"); return rows },
+    syncContacts: async () => { calls.push("sync"); return rows },
+    getContact: async (id) => rows.find((row) => row.contactId === id) ?? (() => { throw new AgentApiError("not_found", "gone", 404, "not_found") })(),
+    acceptContact: async (id) => { calls.push(`accept ${id}`); rows[0] = { ...rows[0]!, state: "active" }; return rows[0]! },
+    declineContact: async (id) => { calls.push(`decline ${id}`); return rows[0]! },
+    removeContact: async (id) => { calls.push(`remove ${id}`); return rows[0]! },
+    createContactInvite: async (input) => { calls.push(`card ${JSON.stringify(input)}`); if (opts.refuse !== undefined) refuse(); return { inviteId: "ci_0123456789abcdef", code: CARD, expiresAt: 99 } },
+    contactInvites: async () => [{ inviteId: "ci_0123456789abcdef", state: "open", expired: true, createdAt: 1, expiresAt: 5 }, { inviteId: "ci_abcdefghijklmnop", state: "used", expired: false, createdAt: 1, expiresAt: 999_999 }],
+    revokeContactInvite: async (id) => { calls.push(`revoke ${id}`); return { inviteId: id, state: "revoked", expired: false, createdAt: 1, expiresAt: 5 } },
+    previewContactCard: async (code) => { calls.push(`preview ${code.slice(0, 5)}`); return { peer: { displayName: "Ada\nLovelace", engineFingerprint: "1111-2222-3333-4444" }, existing: null, privateAddress: true, note: "hello" } },
+    connectContact: async (code, options) => {
+      calls.push(`connect ${code.slice(0, 5)} ${JSON.stringify(options ?? {})}`)
+      if (unreachable) { unreachable = false; throw new AgentApiError("unavailable", "raw", 503, "peer_unreachable") }
+      if (opts.refuse !== undefined) refuse(); rows.push(view(2, "pending_out")); return rows[1]! },
+  }
+  const registry = {
+    call: async <T>(_botId: string, fn: (backend: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend),
+    features: async () => ({ contacts: opts.contacts ?? true }) as never,
+  }
+  let handles = 0
+  const contacts = new Contacts({
+    registry: registry as never, localBotId: "voxloom",
+    clipboard: { readText: async () => opts.clipboard ?? "", writeText: async (text) => { copied.push(text) } },
+    newHandle: () => `handle${String(++handles).padStart(6, "0")}`,
+    ...(opts.confirm === undefined ? {} : { confirm: { removeContact: async () => opts.confirm! } }),
+  })
+  return { contacts, calls, copied, rows }
+}
+
+describe("contacts in the main process", () => {
+  test("the list is names, fingerprints and states only; text is one bounded line", async () => {
+    const { contacts } = harness()
+    const view = await contacts.list()
+    expect(view).toEqual({ supported: true, reason: null, contacts: [{ contactId: ID(1), state: "pending_in", name: "Peer 1", fingerprint: "abcd:ef01:2345:6789", note: "IPD pilot", endedBy: null, noticePending: false, updatedAt: 2 }] })
+  })
+
+  test("an engine without contacts says so instead of failing", async () => {
+    const { contacts, calls } = harness({ contacts: false })
+    expect(await contacts.list()).toEqual({ supported: false, reason: NO_CONTACTS_ENGINE, contacts: [] })
+    expect(calls).toEqual([])
+    await expect(contacts.createCard({})).rejects.toMatchObject({ message: NO_CONTACTS_ENGINE })
+  })
+
+  test("a card stays here: the page gets a handle and a fingerprint, and main copies it", async () => {
+    const { contacts, copied, calls } = harness()
+    const made = await contacts.createCard({ note: "hi" })
+    expect(made).toMatchObject({ status: "ready", handle: "handle000001", inviteId: "ci_0123456789abcdef", expiresAt: 99 })
+    expect(JSON.stringify(made)).not.toContain(CARD)
+    expect(calls).toContain('card {"note":"hi","expiresInDays":7}')
+    await contacts.copyCard("handle000001")
+    expect(copied).toEqual([CARD])
+    contacts.discard("handle000001")
+    await expect(contacts.copyCard("handle000001")).rejects.toMatchObject({ code: "not_found" })
+  })
+
+  test("no public address is an outcome with its sentence, not an error", async () => {
+    const { contacts } = harness({ refuse: "no_public_origin" })
+    expect(await contacts.createCard({})).toMatchObject({ status: "no_public_origin", reason: CONTACT_REFUSALS.no_public_origin })
+  })
+
+  test("cards: an open card past its time reads expired", async () => {
+    const { contacts } = harness()
+    expect((await contacts.cards()).cards.map((card) => card.state)).toEqual(["expired", "used"])
+    expect((await contacts.revokeCard("ci_0123456789abcdef")).supported).toBe(true)
+  })
+
+  test("preview from the clipboard holds the card; a private address needs the person's yes to connect", async () => {
+    const { contacts, calls } = harness({ clipboard: `  ${CARD.slice(0, 20)}\n${CARD.slice(20)} ` })
+    const outcome = await contacts.preview({ mode: "clipboard" })
+    expect(outcome).toEqual({ status: "ready", preview: { handle: "handle000001", name: "Ada Lovelace", fingerprint: "1111:2222:3333:4444", note: "hello", privateAddress: true, existing: null } })
+    await expect(contacts.connect("handle000001", { allowPrivate: false })).rejects.toMatchObject({ toolCode: "private_address" })
+    const after = await contacts.connect("handle000001", { allowPrivate: true })
+    expect(calls).toContain('connect vxc1_ {"allowPrivate":true}')
+    expect(after.contacts.map((row) => row.state)).toEqual(["pending_in", "pending_out"])
+    await expect(contacts.connect("handle000001", { allowPrivate: true })).rejects.toMatchObject({ code: "not_found" })
+  })
+
+  test("an empty clipboard or a foreign string is refused before the engine is asked", async () => {
+    expect(await harness().contacts.preview({ mode: "clipboard" })).toMatchObject({ status: "empty" })
+    const { contacts, calls } = harness({ clipboard: "vxgi1_not-a-contact-card" })
+    await expect(contacts.preview({ mode: "clipboard" })).rejects.toMatchObject({ toolCode: "invalid_code" })
+    expect(calls).toEqual([])
+  })
+
+  test("the engine's refusals are put in the app's words; a transient one keeps the card for another try", async () => {
+    const used = harness({ clipboard: CARD, refuse: "invite_used" })
+    const first = await used.contacts.preview({ mode: "clipboard" })
+    const handle = first.status === "ready" ? first.preview.handle : ""
+    await expect(used.contacts.connect(handle, { allowPrivate: true })).rejects.toMatchObject({ message: CONTACT_REFUSALS.invite_used })
+    await expect(used.contacts.connect(handle, { allowPrivate: true })).rejects.toMatchObject({ code: "not_found" })
+
+    const down = harness({ clipboard: CARD, unreachableOnce: true })
+    const preview = await down.contacts.preview({ mode: "clipboard" })
+    const kept = preview.status === "ready" ? preview.preview.handle : ""
+    await expect(down.contacts.connect(kept, { allowPrivate: true })).rejects.toMatchObject({ code: "unavailable", message: CONTACT_REFUSALS.peer_unreachable })
+    expect((await down.contacts.connect(kept, { allowPrivate: true })).contacts.map((row) => row.state)).toEqual(["pending_in", "pending_out"])
+  })
+
+  test("accept, decline and remove; removal asks the native confirmation first", async () => {
+    const yes = harness({ confirm: true })
+    expect((await yes.contacts.accept(ID(1))).contacts[0]!.state).toBe("active")
+    await yes.contacts.decline(ID(1))
+    await yes.contacts.remove(ID(1))
+    expect(yes.calls).toEqual(expect.arrayContaining([`accept ${ID(1)}`, `decline ${ID(1)}`, `remove ${ID(1)}`]))
+    const no = harness({ confirm: false })
+    expect(await no.contacts.remove(ID(1))).toEqual({ cancelled: true })
+    expect(no.calls).not.toContain(`remove ${ID(1)}`)
+  })
+})
+
+describe("contacts IPC", () => {
+  const ok = (channel: string, raw: unknown) => (parsers as Record<string, (r: unknown) => unknown>)[channel]!(raw)
+  const bad = (channel: string, raw: unknown) => expect(() => ok(channel, raw)).toThrow()
+
+  test("every contacts channel is the chat window's only", () => {
+    for (const name of ["contactsList", "contactsSync", "contactsAccept", "contactsDecline", "contactsRemove", "contactsCardCreate", "contactsCardCopy", "contactsCardDiscard", "contactsCards", "contactsCardRevoke", "contactsPreview", "contactsConnect"] as const) {
+      expect(CHANNEL_SURFACES[CHANNELS[name]]).toEqual(["main"])
+    }
+  })
+
+  test("payloads: ids by pattern, a bounded one-line note, no card field anywhere but a typed preview", () => {
+    expect(ok(CHANNELS.contactsList, undefined)).toBeUndefined()
+    bad(CHANNELS.contactsList, { botId: "voxloom" })
+    expect(ok(CHANNELS.contactsAccept, { contactId: ID(3) })).toEqual({ contactId: ID(3) })
+    bad(CHANNELS.contactsAccept, { contactId: "acct-bob" })
+    bad(CHANNELS.contactsRemove, { contactId: ID(3), name: "Bob" })
+    expect(ok(CHANNELS.contactsCardCreate, { note: " hi ", expiresInDays: 30 })).toEqual({ note: "hi", expiresInDays: 30 })
+    expect(ok(CHANNELS.contactsCardCreate, { note: "" })).toEqual({})
+    bad(CHANNELS.contactsCardCreate, { expiresInDays: 31 })
+    bad(CHANNELS.contactsCardCreate, { note: "a\nb" })
+    bad(CHANNELS.contactsCardCreate, { code: CARD })
+    bad(CHANNELS.contactsCardCopy, { handle: "x" })
+    bad(CHANNELS.contactsCardRevoke, { inviteId: "inv_1" })
+    expect(ok(CHANNELS.contactsPreview, { source: { mode: "clipboard" } })).toEqual({ source: { mode: "clipboard" } })
+    expect(ok(CHANNELS.contactsPreview, { source: { mode: "text", code: ` ${CARD}\n` } })).toEqual({ source: { mode: "text", code: CARD } })
+    bad(CHANNELS.contactsPreview, { source: { mode: "text", code: "vxgi1_abcdefghijk" } })
+    bad(CHANNELS.contactsPreview, { source: { mode: "clipboard", code: CARD } })
+    expect(ok(CHANNELS.contactsConnect, { handle: "handle000001", allowPrivate: false })).toEqual({ handle: "handle000001", allowPrivate: false })
+    bad(CHANNELS.contactsConnect, { handle: "handle000001" })
+  })
+
+  test("contact.changed becomes a contacts hint that names nothing", () => {
+    expect(hintKindOf({ type: "contact.changed", seq: 1, at: 1, contactId: ID(1) })).toBe("contacts")
+    expect(parseAccountHint({ botId: "voxloom", kind: "contacts" })).toEqual({ botId: "voxloom", kind: "contacts" })
+    expect(parseAccountHint({ botId: "voxloom", kind: "contacts", contactId: ID(1) })).toBeNull()
+  })
+})

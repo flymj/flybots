@@ -39,6 +39,8 @@ export interface DesktopHooks {
   confirmForget?(input: { agent: string; group: string }): Promise<boolean>
   /** The native confirmation before an administrator removes a person from a group (it says what removal cannot do); the page cannot click it. */
   confirmRemovePerson?(input: { person: string; group: string; note: string }): Promise<boolean>
+  /** The native confirmation before the person ends a contact or withdraws a contact request (C1). */
+  confirmRemoveContact?(input: { name: string; state: string }): Promise<boolean>
   /** The native confirmation before the person leaves a group. */
   confirmLeaveGroup?(input: { group: string }): Promise<boolean>
   confirmCloud?(title: string, detail: string, button: string): Promise<boolean>

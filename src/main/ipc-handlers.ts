@@ -5,6 +5,7 @@ import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // validator in src/shared/ipc.ts, checks the bot id against the registry, and answers `{ok, value}` or `{ok, error}`
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
 import type { GroupPeople } from "./group-people.ts"
+import type { Contacts } from "./contacts.ts"
 import { isIPv4, isIPv6 } from "node:net"
 import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsTwinDrafts, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
@@ -124,6 +125,8 @@ export interface HandlerDeps {
   extensions?: ExtensionsService
   /** Groups with other people: invitations, joining, people, controls, drafts (absent in tests that have none). */
   groupPeople?: GroupPeople
+  /** Contacts with people on other computers (C1; absent in tests that have none). */
+  contacts?: Contacts
   /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
   attachments?: Attachments
   /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
@@ -435,6 +438,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }
   }
 
+  const contacts = (): Contacts => {
+    if (deps.contacts === undefined) throw new AgentApiError("unavailable", "Contacts need the desktop app.", 0)
+    return deps.contacts
+  }
   const people = (): GroupPeople => {
     if (deps.groupPeople === undefined) throw new AgentApiError("unavailable", "Groups with other people need the desktop app.", 0)
     return deps.groupPeople
@@ -1105,6 +1112,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     // Stop: any member ends what runs in the group; routed like a post (main/groups.ts `stop`).
     [CHANNELS.groupsStop]: handler(CHANNELS.groupsStop, ({ botId, groupId }) => groups().stopConversation(botId, groupId)),
     // Groups with other people (phase G5). The invitation code stays in the people service: the page names a handle, main copies.
+    [CHANNELS.contactsList]: handler(CHANNELS.contactsList, () => contacts().list()),
+    [CHANNELS.contactsSync]: handler(CHANNELS.contactsSync, () => contacts().sync()),
+    [CHANNELS.contactsAccept]: handler(CHANNELS.contactsAccept, ({ contactId }) => contacts().accept(contactId)),
+    [CHANNELS.contactsDecline]: handler(CHANNELS.contactsDecline, ({ contactId }) => contacts().decline(contactId)),
+    [CHANNELS.contactsRemove]: handler(CHANNELS.contactsRemove, ({ contactId }) => contacts().remove(contactId)),
+    [CHANNELS.contactsCardCreate]: handler(CHANNELS.contactsCardCreate, (input) => contacts().createCard(input)),
+    [CHANNELS.contactsCardCopy]: handler(CHANNELS.contactsCardCopy, ({ handle }) => contacts().copyCard(handle)),
+    [CHANNELS.contactsCardDiscard]: handler(CHANNELS.contactsCardDiscard, async ({ handle }) => contacts().discard(handle)),
+    [CHANNELS.contactsCards]: handler(CHANNELS.contactsCards, () => contacts().cards()),
+    [CHANNELS.contactsCardRevoke]: handler(CHANNELS.contactsCardRevoke, ({ inviteId }) => contacts().revokeCard(inviteId)),
+    [CHANNELS.contactsPreview]: handler(CHANNELS.contactsPreview, ({ source }) => contacts().preview(source)),
+    [CHANNELS.contactsConnect]: handler(CHANNELS.contactsConnect, ({ handle, allowPrivate }) => contacts().connect(handle, { allowPrivate })),
     [CHANNELS.groupsInvite]: handler(CHANNELS.groupsInvite, ({ botId, groupId, ...input }) => people().invite(botId, groupId, input)),
     [CHANNELS.groupsInviteCopy]: handler(CHANNELS.groupsInviteCopy, ({ handle }) => people().copyInvite(handle)),
     [CHANNELS.groupsInviteDiscard]: handler(CHANNELS.groupsInviteDiscard, async ({ handle }) => people().discard(handle)),

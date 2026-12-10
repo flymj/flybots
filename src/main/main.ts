@@ -388,6 +388,15 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmRemoveContact({ name, state }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const withdraw = state === "pending_out"
+    const options = { type: "warning" as const, buttons: [withdraw ? "Withdraw" : "Remove", "Cancel"], defaultId: 1, cancelId: 1, title: withdraw ? "Withdraw a contact request" : "Remove a contact",
+      message: withdraw ? `Withdraw your request to ${name}?` : `Remove ${name} from your contacts?`,
+      detail: withdraw ? "Their computer is told the request is withdrawn. To ask again you need a new card from them." : "It ends on both computers. To become contacts again, one of you hands the other a new card." }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmLeaveGroup({ group }) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "warning" as const, buttons: ["Leave", "Cancel"], defaultId: 1, cancelId: 1, title: "Leave a group", message: `Leave “${group}”?`,

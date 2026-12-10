@@ -1,7 +1,7 @@
 // Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
-import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsAgentSkills, supportsModels, supportsPlacement, supportsBundles, supportsChangeFields, supportsChanges, supportsConversations, supportsDingTalkDuties, supportsTwinDrafts, supportsGroupFiles, supportsGroupInvitations, supportsGroupMemory, supportsGroupA2aMembers, supportsGroupOpenRouting, supportsPersonalMemory, supportsGroups, supportsImagegen, supportsRunImages, supportsRunUploads, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, supportsSkillInspect, supportsSkillSourceHosts, supportsWatches, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsAgentSkills, supportsModels, supportsPlacement, supportsBundles, supportsChangeFields, supportsChanges, supportsContacts, supportsConversations, supportsDingTalkDuties, supportsTwinDrafts, supportsGroupFiles, supportsGroupInvitations, supportsGroupMemory, supportsGroupA2aMembers, supportsGroupOpenRouting, supportsPersonalMemory, supportsGroups, supportsImagegen, supportsRunImages, supportsRunUploads, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, supportsSkillInspect, supportsSkillSourceHosts, supportsWatches, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, HostEnvironmentToolView, HostEnvironmentView, PlacementView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -34,13 +34,15 @@ export interface Features {
   groupA2aMembers: boolean
   runImages: boolean
   runUploads: boolean
+  /** `contacts` (SDK 1.5.1): contacts with people on other computers: cards, requests, accept, decline, remove. Optional: absent reads as false. */
+  contacts?: boolean
   /** `agentPlacement`: a pending new-Agent Change may name a machine, and a decision may say `placement: "here"`. */
   placement: boolean
   /** Only on what `features()` returns, and only where `placement` is true and the registry knows the machines: how a Change's `placement` string reads on this bot. */
   placementOf?: (raw: unknown) => PlacementView | undefined
 }
 export const NO_FEATURES: Features = { management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, groups: false, groupMemory: false, personalMemory: false, groupFiles: false, groupInvitations: false, groupOpenRouting: false, groupA2aMembers: false, runImages: false, runUploads: false, placement: false }
-export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta), groupMemory: supportsGroupMemory(meta), personalMemory: supportsPersonalMemory(meta), groupFiles: supportsGroupFiles(meta), groupInvitations: supportsGroupInvitations(meta), groupOpenRouting: supportsGroupOpenRouting(meta), groupA2aMembers: supportsGroupA2aMembers(meta), runImages: supportsRunImages(meta), runUploads: supportsRunUploads(meta), placement: supportsPlacement(meta) })
+export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta), groupMemory: supportsGroupMemory(meta), personalMemory: supportsPersonalMemory(meta), groupFiles: supportsGroupFiles(meta), groupInvitations: supportsGroupInvitations(meta), groupOpenRouting: supportsGroupOpenRouting(meta), groupA2aMembers: supportsGroupA2aMembers(meta), runImages: supportsRunImages(meta), runUploads: supportsRunUploads(meta), placement: supportsPlacement(meta), contacts: supportsContacts(meta) })
 const FEATURE_TTL_MS = 30_000
 
 export class BackendRegistry {

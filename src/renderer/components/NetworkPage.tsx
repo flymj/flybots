@@ -1,4 +1,5 @@
 import { PeerConnections } from "./PeerConnections.tsx"
+import { ContactsPanel } from "./ContactsPanel.tsx"
 import { useEffect, useId, useState } from "react"
 import { enginesKey, statusFor, type A2aInvitesOutcome, type A2aMigrateOutcome, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
@@ -328,6 +329,8 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
           ))}
         </ul>
       )}
+
+      <ContactsPanel />
 
       <form className="card form" onSubmit={(event) => { event.preventDefault(); void saveA2a() }} aria-label="A2A sharing">
         <p className="card-title">A2A sharing</p>

@@ -37,6 +37,10 @@ model, the IPC surface or how credentials are held.
 - Group links (`src/main/group-links.ts`): the person link is signed by each engine for its own account and stored on each; the token a home mints for a
   member engine passes through main-process memory only (never logged, never returned to the page, never in settings); the page sees machine names, booleans and
   sentences, never an engine id, key, origin or certificate pin. A forced takeover of a group's home needs the native confirmation (`confirmTakeover`), which the page cannot give.
+- Contacts (`src/main/contacts.ts`): a contact card (`vxc1_…`, a one-time capability) is minted on the local engine, held under a short-lived
+  handle and copied to the clipboard by the main process; it is never returned to the page, logged or stored in settings. A card read for a
+  preview is held the same way and dropped when the dialog closes. The page sees names, fingerprints, states and local `ct_…` ids, never an
+  engine id, key, origin or pin. Removing a contact needs the native confirmation (`confirmRemoveContact`), which the page cannot give.
 - Files never pass through the page: bundle export/import and every other file read or write happen in the main process
   behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes. One narrow, explicit exception
   (group files and images, `src/main/blob-handles.ts`, `docs/design/2026-11-25-group-chat.md` section 5): the page may DISPLAY an
