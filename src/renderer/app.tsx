@@ -18,6 +18,7 @@ import { WatchDock } from "./components/WatchDock.tsx"
 import { Watches, emptyWatchScope } from "./state/watches.ts"
 import { DreamCard } from "./components/DreamCard.tsx"
 import { useDream } from "./hooks/use-dream.ts"
+import { useA2aInbox } from "./hooks/use-a2a-inbox.ts"
 import { usePersonalMemory } from "./hooks/use-personal-memory.ts"
 import { ChangesView } from "./components/ChangesView.tsx"
 import { VoxAgentSettings } from "./components/VoxAgentSettings.tsx"
@@ -330,6 +331,12 @@ export function App() {
     botId,
     agent: agent !== null && agent.owned ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null,
     enabled: personalMemoryEnabled,
+  })
+  const a2aInboxEnabled = bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && bot.capabilities?.a2aInbox === true && state.groups.selected === null
+  const a2aInbox = useA2aInbox({
+    botId,
+    agent: agent !== null && agent.owned ? { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId } : null,
+    enabled: a2aInboxEnabled,
   })
   const chat = conversationId === null ? emptyChat : state.chats[conversationId] ?? emptyChat
   const [scheduleList, setScheduleList] = useState<{ key: string; rows: ScheduleView[]; error: string | null; canManage: boolean } | null>(null)
@@ -909,6 +916,8 @@ export function App() {
                 onOpenSettings={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" || ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 effort={headerEffort}
                 memory={personalMemoryEnabled ? personalMemory : undefined}
+                a2aInbox={a2aInboxEnabled ? a2aInbox : undefined}
+                onQuickFillInbox={quickFill}
                 sidebarOpen={sidebarOpen}
                 onToggleSidebar={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? () => setSidebarOpen((open) => !open) : undefined}
                 remoteA2a={bot?.kind === "voxloom" && agent !== null && agent.kind === "a2a" && botId !== null ? {

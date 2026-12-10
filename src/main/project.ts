@@ -1,13 +1,13 @@
 import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
-import { AgentApiError, GROUP_MEMBER_AGENT_KINDS, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, GROUP_MEMBER_AGENT_KINDS, type GroupEvent, type GroupStreamMessage, type GroupSummary, type GroupView, type A2aInboxExchange, type A2aInboxSummary, type A2aInviteInfo, type AgentInfo, type ApprovalInfo, type ChangeInfo, type ConversationInfo, type ConversationTurn, type McpOAuthStatus, type RunActivity, type RunView, type ScheduleInfo, type WatchInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, type GroupFloor, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { toPeerReplyViews } from "../shared/peer-reply.ts"
-import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
+import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInboxExchangeStateView, type A2aInboxExchangeView, type A2aInboxSummaryView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
 
 const str = (value: unknown, max = 2_000): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, max) : undefined)
 /** A string that may be empty (a `before` that was nothing); anything else is empty. */
@@ -330,15 +330,58 @@ export function toAgentView(agent: AgentInfo, ownAccountId: string | null = null
 }
 
 export function toA2aInviteView(invite: A2aInviteInfo): A2aInviteView {
+  const cleanLabel = typeof invite.label === "string" ? invite.label.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 64) : ""
   return {
     tokenId: text(invite.tokenId, 128),
     agentRef: text(invite.agentRef, 256),
     agentName: typeof invite.agentName === "string" && invite.agentName !== "" ? invite.agentName.slice(0, 120) : null,
+    label: cleanLabel === "" ? null : cleanLabel,
+    wakeOnInbound: invite.wakeOnInbound === true,
     audience: text(invite.audience, 128),
     createdAt: num(invite.createdAt),
     expiresAt: num(invite.expiresAt),
     lastUsedAt: typeof invite.lastUsedAt === "number" && Number.isFinite(invite.lastUsedAt) ? invite.lastUsedAt : null,
     revokedAt: typeof invite.revokedAt === "number" && Number.isFinite(invite.revokedAt) ? invite.revokedAt : null,
+  }
+}
+
+const A2A_INBOX_STATES: ReadonlySet<string> = new Set([
+  "submitted",
+  "working",
+  "waiting_for_input",
+  "waiting_for_approval",
+  "completed",
+  "failed",
+  "cancelled",
+  "rejected",
+])
+
+export function toA2aInboxSummaryView(raw: A2aInboxSummary): A2aInboxSummaryView {
+  const caller = typeof raw.callerLabel === "string" ? raw.callerLabel.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 64) : ""
+  const state: A2aInboxExchangeStateView = typeof raw.state === "string" && A2A_INBOX_STATES.has(raw.state)
+    ? raw.state as A2aInboxExchangeStateView
+    : "unknown"
+  return {
+    taskId: text(raw.taskId, 128),
+    contextId: text(raw.contextId, 128),
+    tokenId: text(raw.tokenId, 128),
+    callerLabel: caller === "" ? null : caller,
+    state,
+    createdAt: num(raw.createdAt),
+    updatedAt: num(raw.updatedAt),
+    requestExcerpt: body(raw.requestExcerpt, 1_000),
+    answerExcerpt: body(raw.answerExcerpt, 1_000),
+    requestChars: Math.max(0, Math.trunc(num(raw.requestChars))),
+    answerChars: Math.max(0, Math.trunc(num(raw.answerChars))),
+  }
+}
+
+export function toA2aInboxExchangeView(raw: A2aInboxExchange): A2aInboxExchangeView {
+  return {
+    ...toA2aInboxSummaryView(raw),
+    requestText: body(raw.requestText, 200_000),
+    answerText: body(raw.answerText, 200_000),
+    truncated: raw.truncated === true,
   }
 }
 
@@ -395,7 +438,8 @@ export function toTurnView(turn: ConversationTurn, features: ProjectionFeatures 
   // A wake turn is the host's notice, not something the user typed: no input, and only the kind and the title of what finished.
   const wakeInfo = turn.wake ?? turn.run?.wake
   const woke = !routine && (turn.origin === "wake" || turn.run?.origin === "wake")
-  const wake = woke ? { kind: wakeInfo?.kind === "watch" ? "watch" as const : "background" as const, title: str(wakeInfo?.title, 160) ?? "" } : undefined
+  const wakeKind = wakeInfo?.kind === "watch" ? "watch" as const : wakeInfo?.kind === "a2a" ? "a2a" as const : "background" as const
+  const wake = woke ? { kind: wakeKind, title: str(wakeInfo?.title, 160) ?? "" } : undefined
   const run = toRunView(turn.run, features)
   return {
     input: routine || woke ? "" : turn.input,

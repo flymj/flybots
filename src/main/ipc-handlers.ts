@@ -724,7 +724,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aRefreshAgent]: handler(CHANNELS.a2aRefreshAgent, async ({ botId, ref }) => decorateAgent(botId, await a2aTransfer.refreshA2aAgent(botId, ref, ownAccountOf(botId)))),
     [CHANNELS.a2aRemoveAgent]: handler(CHANNELS.a2aRemoveAgent, ({ botId, ref }) => a2aTransfer.removeA2aAgent(botId, ref)),
     [CHANNELS.a2aInvitesList]: handler(CHANNELS.a2aInvitesList, ({ botId }) => a2aTransfer.listInvites(botId)),
+    [CHANNELS.a2aInvitesUpdate]: handler(CHANNELS.a2aInvitesUpdate, ({ botId, tokenId, label, wakeOnInbound }) => a2aTransfer.updateInvite(botId, tokenId, { ...(label === undefined ? {} : { label }), ...(wakeOnInbound === undefined ? {} : { wakeOnInbound }) })),
     [CHANNELS.a2aInvitesRevoke]: handler(CHANNELS.a2aInvitesRevoke, ({ botId, tokenId }) => a2aTransfer.revokeInvite(botId, tokenId)),
+    [CHANNELS.a2aInboxList]: handler(CHANNELS.a2aInboxList, ({ botId, agent, limit, after, caller }) => a2aTransfer.listInbox(botId, agent, { ...(limit === undefined ? {} : { limit }), ...(after === undefined ? {} : { after }), ...(caller === undefined ? {} : { caller }) })),
+    [CHANNELS.a2aInboxGet]: handler(CHANNELS.a2aInboxGet, ({ botId, agent, taskId }) => a2aTransfer.getInboxExchange(botId, agent, taskId)),
     [CHANNELS.a2aMigrateLegacy]: handler(CHANNELS.a2aMigrateLegacy, ({ botId }) => a2aTransfer.migrateLegacyBots(botId)),
     [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => deps.settings.view()),
     [CHANNELS.checkForUpdates]: handler(CHANNELS.checkForUpdates, async () => {

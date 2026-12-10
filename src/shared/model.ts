@@ -133,6 +133,8 @@ export interface BotCapabilities {
   a2aImport?: boolean
   /** The server can list/revoke A2A invites (`supportsA2aInvites`). */
   a2aInvites?: boolean
+  /** The server exposes per-Agent inbound A2A inbox ("Activity elsewhere") and invite labels/wake settings (SDK 1.5.2, `supportsA2aInbox`). */
+  a2aInbox?: boolean
   /** The server supports personal MCP OAuth browser loopback authorization (`supportsMcpOAuth`). */
   mcpOAuth?: boolean
   /** The server supports inspecting individual skills in the library (`supportsSkillInspect`). */
@@ -477,8 +479,8 @@ export type ChangeActionOutcome =
 export type RunOutcomeKind = "notify" | "silent" | "needs_decision" | "failed" | "uncertain"
 /** `wake`: a turn the engine started to wake the Agent when background work it launched finished (no user message; `TurnView.wake` says what). */
 export type TurnOrigin = "user" | "routine" | "wake"
-/** What a wake turn is about: a background task or a Watch, by its own short title. */
-export interface WakeView { kind: "background" | "watch"; title: string }
+/** What a wake turn is about: a background task, a Watch, or an inbound A2A exchange, by its own short title. */
+export interface WakeView { kind: "background" | "watch" | "a2a"; title: string }
 
 /** A run as the UI needs it. `status` is the server's, unknown values included. */
 export interface RunViewModel {
@@ -853,7 +855,7 @@ export interface A2aShareQrPixels {
 
 export type A2aPublishOutcome =
   | { status: "cancelled" }
-  | { status: "ready"; handle: string; agentName: string; host: string; origin: string; pinFingerprint: string; expiresAt: number; qrPixels?: A2aShareQrPixels }
+  | { status: "ready"; handle: string; tokenId?: string; agentName: string; host: string; origin: string; pinFingerprint: string; expiresAt: number; qrPixels?: A2aShareQrPixels }
 
 export type A2aShareSaveOutcome = { saved: false } | { saved: true; fileName: string }
 
@@ -880,6 +882,8 @@ export interface A2aInviteView {
   tokenId: string
   agentRef: string
   agentName: string | null
+  label: string | null
+  wakeOnInbound: boolean
   audience: string
   createdAt: number
   expiresAt: number
@@ -887,8 +891,48 @@ export interface A2aInviteView {
   revokedAt: number | null
 }
 
+export interface A2aInvitePatchView {
+  label?: string | null
+  wakeOnInbound?: boolean
+}
+
 export type A2aInvitesOutcome =
   | { status: "ok"; invites: A2aInviteView[] }
+  | { status: "unsupported"; reason: string }
+
+export type A2aInboxExchangeStateView =
+  | "submitted"
+  | "working"
+  | "waiting_for_input"
+  | "waiting_for_approval"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "rejected"
+  | "unknown"
+
+export interface A2aInboxSummaryView {
+  taskId: string
+  contextId: string
+  tokenId: string
+  callerLabel: string | null
+  state: A2aInboxExchangeStateView
+  createdAt: number
+  updatedAt: number
+  requestExcerpt: string
+  answerExcerpt: string
+  requestChars: number
+  answerChars: number
+}
+
+export interface A2aInboxExchangeView extends A2aInboxSummaryView {
+  requestText: string
+  answerText: string
+  truncated: boolean
+}
+
+export type A2aInboxListOutcome =
+  | { status: "ok"; items: A2aInboxSummaryView[]; nextCursor: string | null }
   | { status: "unsupported"; reason: string }
 
 export interface A2aMigrateOutcome {

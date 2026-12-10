@@ -593,6 +593,13 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .memory-edit { display: flex; flex-direction: column; gap: 6px; }
 .memory-outcomes summary { cursor: pointer; font-size: 12.5px; margin-bottom: 6px; }
 
+/* A2A inbound activity drawer ("外部动态") & invite controls */
+.a2a-inbox-drawer { width: min(560px, calc(100vw - 48px)); }
+.a2a-inbox-preview, .a2a-inbox-full { display: flex; flex-direction: column; gap: 6px; }
+.a2a-inbox-block { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.a2a-inbox-pre { margin: 0; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); font: 12.5px/1.5 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }
+.a2a-invite-controls { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+
 /* Standing approvals (design D5): the scope line on a card, and the dense list in Settings. */
 .standing-scope { font-size: 12.5px; }
 .standing-scope code { font: 12px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }

@@ -38,7 +38,7 @@ import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInvitesOutcome, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -157,7 +157,10 @@ export const CHANNELS = {
   a2aRefreshAgent: "flybots:a2a.refreshAgent",
   a2aRemoveAgent: "flybots:a2a.removeAgent",
   a2aInvitesList: "flybots:a2a.invitesList",
+  a2aInvitesUpdate: "flybots:a2a.invitesUpdate",
   a2aInvitesRevoke: "flybots:a2a.invitesRevoke",
+  a2aInboxList: "flybots:a2a.inboxList",
+  a2aInboxGet: "flybots:a2a.inboxGet",
   a2aMigrateLegacy: "flybots:a2a.migrateLegacy",
   settingsGet: "flybots:settings.get",
   checkForUpdates: "flybots:app.checkForUpdates",
@@ -432,7 +435,7 @@ export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "contacts", "a2a_approval", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "contacts", "a2a_approval", "a2a_inbound", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
@@ -583,7 +586,10 @@ export interface Payloads {
   [CHANNELS.a2aRefreshAgent]: { botId: string; ref: string }
   [CHANNELS.a2aRemoveAgent]: { botId: string; ref: string }
   [CHANNELS.a2aInvitesList]: { botId: string }
+  [CHANNELS.a2aInvitesUpdate]: { botId: string; tokenId: string; label?: string | null; wakeOnInbound?: boolean }
   [CHANNELS.a2aInvitesRevoke]: { botId: string; tokenId: string }
+  [CHANNELS.a2aInboxList]: { botId: string; agent: AgentTarget; limit?: number; after?: string; caller?: string }
+  [CHANNELS.a2aInboxGet]: { botId: string; agent: AgentTarget; taskId: string }
   [CHANNELS.a2aMigrateLegacy]: { botId: string }
   [CHANNELS.settingsGet]: undefined
   [CHANNELS.checkForUpdates]: undefined
@@ -866,7 +872,10 @@ export interface Responses {
   [CHANNELS.a2aRefreshAgent]: AgentView
   [CHANNELS.a2aRemoveAgent]: null
   [CHANNELS.a2aInvitesList]: A2aInvitesOutcome
+  [CHANNELS.a2aInvitesUpdate]: A2aInviteView
   [CHANNELS.a2aInvitesRevoke]: null
+  [CHANNELS.a2aInboxList]: A2aInboxListOutcome
+  [CHANNELS.a2aInboxGet]: A2aInboxExchangeView
   [CHANNELS.a2aMigrateLegacy]: A2aMigrateOutcome
   [CHANNELS.settingsGet]: SettingsView
   [CHANNELS.checkForUpdates]: null
@@ -1083,7 +1092,7 @@ const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
-  [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
+  [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.pzone]: MAIN, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
   [CHANNELS.fullscreenStatus]: WORKSPACE, [CHANNELS.fullscreenExit]: WORKSPACE,
   [CHANNELS.runsStart]: BOTH, [CHANNELS.runsAttach]: BOTH, [CHANNELS.runsGet]: BOTH, [CHANNELS.runsReply]: BOTH, [CHANNELS.runsApprove]: MAIN,
@@ -1885,9 +1894,80 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), ref: pattern(r.ref, "ref", AGENT_REF) }
   },
   [CHANNELS.a2aInvitesList]: (raw) => ({ botId: opaque(record(raw, "a2a.invitesList", ["botId"]).botId, "botId") }),
+  [CHANNELS.a2aInvitesUpdate]: (raw) => {
+    const r = record(raw, "a2a.invitesUpdate", ["botId", "tokenId", "label", "wakeOnInbound"])
+    const botId = opaque(r.botId, "botId")
+    const tokenId = opaque(r.tokenId, "tokenId")
+    const patch: { label?: string | null; wakeOnInbound?: boolean } = {}
+    if (r.label !== undefined) {
+      if (r.label === null) {
+        patch.label = null
+      } else if (typeof r.label === "string") {
+        if (/[\u0000-\u001f\u007f]/u.test(r.label)) throw new IpcValidationError("label must not contain control characters")
+        const trimmed = r.label.trim()
+        if (trimmed.length > 64) throw new IpcValidationError("label must be at most 64 characters")
+        patch.label = trimmed === "" ? null : trimmed
+      } else {
+        throw new IpcValidationError("label must be a string or null")
+      }
+    }
+    if (r.wakeOnInbound !== undefined) {
+      if (typeof r.wakeOnInbound !== "boolean") throw new IpcValidationError("wakeOnInbound must be true or false")
+      patch.wakeOnInbound = r.wakeOnInbound
+    }
+    if (patch.label === undefined && patch.wakeOnInbound === undefined) {
+      throw new IpcValidationError("Provide label or wakeOnInbound to update.")
+    }
+    return { botId, tokenId, ...patch }
+  },
   [CHANNELS.a2aInvitesRevoke]: (raw) => {
     const r = record(raw, "a2a.invitesRevoke", ["botId", "tokenId"])
     return { botId: opaque(r.botId, "botId"), tokenId: opaque(r.tokenId, "tokenId") }
+  },
+  [CHANNELS.a2aInboxList]: (raw) => {
+    const r = record(raw, "a2a.inboxList", ["botId", "agent", "limit", "after", "caller"])
+    const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+    let limit: number | undefined
+    if (r.limit !== undefined) {
+      if (typeof r.limit !== "number" || !Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 100) {
+        throw new IpcValidationError("limit must be an integer between 1 and 100")
+      }
+      limit = r.limit
+    }
+    let after: string | undefined
+    if (r.after !== undefined) {
+      if (typeof r.after !== "string" || !/^[A-Za-z0-9._:@-]{1,256}$/u.test(r.after)) {
+        throw new IpcValidationError("after cursor is invalid")
+      }
+      after = r.after
+    }
+    let caller: string | undefined
+    if (r.caller !== undefined) {
+      if (typeof r.caller !== "string" || /[\u0000-\u001f\u007f]/u.test(r.caller)) {
+        throw new IpcValidationError("caller filter must be printable text")
+      }
+      const trimmed = r.caller.trim()
+      if (trimmed.length === 0 || trimmed.length > 64) {
+        throw new IpcValidationError("caller filter must be 1 to 64 characters")
+      }
+      caller = trimmed
+    }
+    return {
+      botId: opaque(r.botId, "botId"),
+      agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
+      ...(limit === undefined ? {} : { limit }),
+      ...(after === undefined ? {} : { after }),
+      ...(caller === undefined ? {} : { caller }),
+    }
+  },
+  [CHANNELS.a2aInboxGet]: (raw) => {
+    const r = record(raw, "a2a.inboxGet", ["botId", "agent", "taskId"])
+    const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
+    return {
+      botId: opaque(r.botId, "botId"),
+      agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
+      taskId: opaque(r.taskId, "taskId"),
+    }
   },
   [CHANNELS.a2aMigrateLegacy]: (raw) => ({ botId: opaque(record(raw, "a2a.migrateLegacy", ["botId"]).botId, "botId") }),
   [CHANNELS.bundlesExport]: (raw) => {
@@ -2809,7 +2889,10 @@ export interface FlybotsApi {
   refreshA2aAgent(botId: string, ref: string): Promise<Result<AgentView>>
   removeA2aAgent(botId: string, ref: string): Promise<Result<null>>
   listA2aInvites(botId: string): Promise<Result<A2aInvitesOutcome>>
+  updateA2aInvite(botId: string, tokenId: string, patch: A2aInvitePatchView): Promise<Result<A2aInviteView>>
   revokeA2aInvite(botId: string, tokenId: string): Promise<Result<null>>
+  listA2aInbox(botId: string, agent: AgentTarget, options?: { limit?: number; after?: string; caller?: string }): Promise<Result<A2aInboxListOutcome>>
+  getA2aInboxExchange(botId: string, agent: AgentTarget, taskId: string): Promise<Result<A2aInboxExchangeView>>
   migrateLegacyA2a(botId: string): Promise<Result<A2aMigrateOutcome>>
   /** Native open dialog, then the plan of what importing the chosen file would create. The bytes stay in the main process under `handle`. */
   importPreview(botId: string): Promise<Result<BundlePreviewOutcome>>

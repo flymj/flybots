@@ -58,10 +58,12 @@ function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: 
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
 }
 
-/** The quiet line that stands where a user message would: the Agent was woken by finished background work. */
-export const wakeLine = (wake: { kind: "background" | "watch"; title: string } | undefined): string => {
+/** The quiet line that stands where a user message would: the Agent was woken by finished background work or an inbound A2A call. */
+export const wakeLine = (wake: { kind: "background" | "watch" | "a2a"; title: string } | undefined): string => {
   const title = wake?.title ?? ""
-  return wake?.kind === "watch" ? (title === "" ? "Watch triggered" : `Watch: ${title}`) : (title === "" ? "Background task finished" : `Background task finished: ${title}`)
+  if (wake?.kind === "watch") return title === "" ? "Watch triggered" : `Watch: ${title}`
+  if (wake?.kind === "a2a") return title === "" ? "Inbound A2A exchange" : `Inbound A2A: ${title}`
+  return title === "" ? "Background task finished" : `Background task finished: ${title}`
 }
 
 /** Another Agent's answer, drawn as that Agent's own message: its avatar, name and origin chip (the same author line as a group message), the full text, no copy by the asked Agent. */

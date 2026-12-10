@@ -17,6 +17,8 @@ interface Props {
  */
 export function A2aShareDialog({ share, onClose }: Props) {
   const [busy, setBusy] = useState(false)
+  const [label, setLabel] = useState("")
+  const [savedLabel, setSavedLabel] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
   const qrPixels = share?.qrPixels ?? null
   const qrRef = useRef<HTMLCanvasElement>(null)
@@ -24,11 +26,30 @@ export function A2aShareDialog({ share, onClose }: Props) {
   // object remounts the canvas and gets a fresh paint attempt.
   const [failedPixels, setFailedPixels] = useState<ShareQrPixels | null>(null)
   useEffect(() => {
+    setLabel("")
+    setSavedLabel(null)
+    setFeedback(null)
+  }, [share?.handle])
+  useEffect(() => {
     if (qrRef.current !== null && qrPixels !== null && !paintShareQr(qrRef.current, qrPixels)) setFailedPixels(qrPixels)
   }, [qrPixels])
   const qrAvailable = qrPixels !== null && failedPixels !== qrPixels
 
   if (share === null) return null
+
+  const saveLabel = async (): Promise<void> => {
+    if (share.tokenId === undefined) return
+    const next = label.trim()
+    setBusy(true); setFeedback(null)
+    const r = await window.flybots.updateA2aInvite("voxloom", share.tokenId, { label: next === "" ? null : next })
+    setBusy(false)
+    if (r.ok) {
+      setSavedLabel(r.value.label)
+      setFeedback({ tone: "ok", text: r.value.label === null ? "Caller label cleared." : `Labeled this invite “${r.value.label}”.` })
+    } else {
+      setFeedback({ tone: "warn", text: r.error.message })
+    }
+  }
 
   const copyConnection = async (): Promise<void> => {
     setBusy(true); setFeedback(null)
@@ -60,7 +81,23 @@ export function A2aShareDialog({ share, onClose }: Props) {
         <div><strong>Certificate fingerprint:</strong> <code>{share.pinFingerprint}</code></div>
         <div><strong>Expires:</strong> {new Date(share.expiresAt).toLocaleString()}</div>
       </dl>
-      <p className="muted">The access key stays in Flybots’ main process and travels only inside the connection you copy, save, or show as a QR. You can revoke active invites in Network settings.</p>
+      {share.tokenId !== undefined && (
+        <div className="choices" style={{ alignItems: "center" }}>
+          <input
+            type="text"
+            aria-label="Caller label (optional)"
+            maxLength={64}
+            placeholder="Caller label (e.g. QwenWork)"
+            value={label}
+            disabled={busy}
+            onChange={(event) => setLabel(event.target.value)}
+          />
+          <button type="button" disabled={busy || label.trim() === (savedLabel ?? "")} onClick={() => { void saveLabel() }}>
+            Save label
+          </button>
+        </div>
+      )}
+      <p className="muted">The access key stays in Flybots’ main process and travels only inside the connection you copy, save, or show as a QR. You can label, configure auto-wake, or revoke active invites in Network settings.</p>
       {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "flex-start" }}>
         <div className="choices" style={{ flexDirection: "column", alignItems: "stretch" }}>

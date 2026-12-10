@@ -43,6 +43,8 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
   const [invites, setInvites] = useState<A2aInvitesOutcome | null>(null)
   const [invitesError, setInvitesError] = useState<string | null>(null)
   const [revokingId, setRevokingId] = useState<string | null>(null)
+  const [updatingInviteId, setUpdatingInviteId] = useState<string | null>(null)
+  const [inviteLabelDrafts, setInviteLabelDrafts] = useState<Record<string, string>>({})
 
   // External A2A bot connection form & legacy migration
   const [migrating, setMigrating] = useState(false)
@@ -94,8 +96,19 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
 
   const refreshInvites = async (): Promise<void> => {
     const r = await window.flybots.listA2aInvites("voxloom")
-    if (r.ok) { setInvites(r.value); setInvitesError(null) }
-    else setInvitesError(r.error.message)
+    if (r.ok) {
+      setInvites(r.value)
+      setInvitesError(null)
+      if (r.value.status === "ok") {
+        setInviteLabelDrafts((current) => {
+          const next = { ...current }
+          for (const inv of r.value.status === "ok" ? r.value.invites : []) {
+            if (!(inv.tokenId in next)) next[inv.tokenId] = inv.label ?? ""
+          }
+          return next
+        })
+      }
+    } else setInvitesError(r.error.message)
   }
 
   useEffect(() => {
@@ -241,6 +254,17 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
     await refreshBots()
   }
 
+  const updateInvite = async (tokenId: string, patch: { label?: string | null; wakeOnInbound?: boolean }): Promise<void> => {
+    setUpdatingInviteId(tokenId); setInvitesError(null)
+    const r = await window.flybots.updateA2aInvite("voxloom", tokenId, patch)
+    setUpdatingInviteId(null)
+    if (!r.ok) { setInvitesError(r.error.message); return }
+    setInviteLabelDrafts((current) => ({ ...current, [tokenId]: r.value.label ?? "" }))
+    setInvites((current) => current?.status !== "ok"
+      ? current
+      : { status: "ok", invites: current.invites.map((row) => (row.tokenId === tokenId ? r.value : row)) })
+  }
+
   const revokeInvite = async (tokenId: string): Promise<void> => {
     setRevokingId(tokenId); setInvitesError(null)
     const r = await window.flybots.revokeA2aInvite("voxloom", tokenId)
@@ -368,7 +392,7 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
 
       <section className="card" aria-label="Active A2A invites">
         <p className="card-title">Active A2A invites</p>
-        <p className="muted">Connection keys you shared from your local Agents. Revoking an invite blocks future access immediately.</p>
+        <p className="muted">Connection keys you shared from your local Agents. Name a caller so incoming A2A activity shows who sent it, or revoke an invite to block future access immediately.</p>
         {invitesError !== null && <p className="note warn" role="alert">{invitesError}</p>}
         {invites === null && invitesError === null && <p className="muted">Loading invites…</p>}
         {invites?.status === "unsupported" && <p className="muted">{invites.reason}</p>}
@@ -378,10 +402,15 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
             {invites.invites.map((invite) => {
               const expired = invite.expiresAt <= Date.now()
               const stateLabel = invite.revokedAt !== null ? "Revoked" : expired ? "Expired" : "Active"
+              const labelDraft = inviteLabelDrafts[invite.tokenId] ?? invite.label ?? ""
+              const labelDirty = labelDraft.trim() !== (invite.label ?? "")
+              const inviteBusy = updatingInviteId === invite.tokenId || revokingId === invite.tokenId || busy || restarting
               return (
                 <li className="card" key={invite.tokenId}>
                   <p className="card-title">
                     {invite.agentName ?? invite.agentRef} <span className="chip">{stateLabel}</span>
+                    {invite.label !== null && <span className="chip">{invite.label}</span>}
+                    {invite.wakeOnInbound && <span className="chip">Auto-wake on</span>}
                   </p>
                   <p className="muted">
                     {invite.agentName !== null ? `${invite.agentRef} · ` : ""}
@@ -390,10 +419,42 @@ export function NetworkPage({ status, bots, readBots, onAgentsChanged }: Props) 
                     {invite.revokedAt !== null ? ` · Revoked ${new Date(invite.revokedAt).toLocaleString()}` : ""}
                   </p>
                   {invite.revokedAt === null && (
-                    <div className="choices">
-                      <button type="button" disabled={revokingId !== null || busy || restarting} onClick={() => { void revokeInvite(invite.tokenId) }}>
-                        {revokingId === invite.tokenId ? "Revoking…" : "Revoke"}
-                      </button>
+                    <div className="a2a-invite-controls">
+                      <div className="choices" style={{ alignItems: "center" }}>
+                        <input
+                          type="text"
+                          aria-label={`Caller label for ${invite.agentName ?? invite.agentRef}`}
+                          maxLength={64}
+                          placeholder="Caller label (e.g. QwenWork)"
+                          value={labelDraft}
+                          disabled={inviteBusy}
+                          onChange={(event) => {
+                            const val = event.target.value
+                            setInviteLabelDrafts((current) => ({ ...current, [invite.tokenId]: val }))
+                          }}
+                        />
+                        <button
+                          type="button"
+                          disabled={inviteBusy || !labelDirty}
+                          onClick={() => { void updateInvite(invite.tokenId, { label: labelDraft.trim() === "" ? null : labelDraft.trim() }) }}
+                        >
+                          {updatingInviteId === invite.tokenId ? "Saving…" : "Save label"}
+                        </button>
+                      </div>
+                      <label className="toggle" title="Start a turn in this Agent's main chat automatically whenever this caller finishes an A2A call (off by default).">
+                        <input
+                          type="checkbox"
+                          checked={invite.wakeOnInbound}
+                          disabled={inviteBusy}
+                          onChange={(event) => { void updateInvite(invite.tokenId, { wakeOnInbound: event.target.checked }) }}
+                        />
+                        <span>Wake Agent in main chat when this caller sends a message</span>
+                      </label>
+                      <div className="choices">
+                        <button type="button" disabled={revokingId !== null || updatingInviteId !== null || busy || restarting} onClick={() => { void revokeInvite(invite.tokenId) }}>
+                          {revokingId === invite.tokenId ? "Revoking…" : "Revoke"}
+                        </button>
+                      </div>
                     </div>
                   )}
                 </li>

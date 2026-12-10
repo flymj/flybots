@@ -8,6 +8,7 @@ import { create as createQr } from "qrcode"
 import {
   AgentApiError,
   supportsA2aImport,
+  supportsA2aInbox,
   supportsA2aInvites,
   supportsChangeFields,
   supportsChanges,
@@ -24,7 +25,11 @@ import type {
   A2aImportPreviewView,
   A2aImportSkillView,
   A2aImportSourcePayload,
+  A2aInboxExchangeView,
+  A2aInboxListOutcome,
+  A2aInvitePatchView,
   A2aInvitesOutcome,
+  A2aInviteView,
   A2aMigrateOutcome,
   A2aPublishOutcome,
   A2aShareQrPixels,
@@ -36,7 +41,7 @@ import type { BackendRegistry } from "./backends.ts"
 import { noBundleFiles, type BundleFiles } from "./bundles.ts"
 import type { ClipboardLike, DesktopHooks } from "./desktop.ts"
 import { KeyStoreError, type BotKeyStore } from "./key-store.ts"
-import { toA2aInviteView, toAgentView } from "./project.ts"
+import { toA2aInboxExchangeView, toA2aInboxSummaryView, toA2aInviteView, toAgentView } from "./project.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SettingsStore } from "./settings.ts"
 import { systemClock, type Clock, type SidecarManager } from "./sidecar.ts"
@@ -57,6 +62,7 @@ const IMPORT_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["agent", "cardUrl
 const DELETE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["agent"])
 const NEEDS_NEWER_A2A_IMPORT = "Importing first-class A2A Agents needs a newer VoxLoom (voxloom update)."
 const NEEDS_NEWER_A2A_INVITES = "Managing A2A invites needs a newer VoxLoom (voxloom update)."
+const NEEDS_NEWER_A2A_INBOX = "Inspecting inbound A2A activity needs a newer VoxLoom (voxloom update)."
 
 export type A2aFiles = BundleFiles
 
@@ -316,6 +322,7 @@ export class A2aTransferService {
       return {
         status: "ready",
         handle,
+        ...(invite.tokenId === undefined ? {} : { tokenId: invite.tokenId }),
         agentName,
         host: address.host,
         origin: sharing.origin,
@@ -712,6 +719,20 @@ export class A2aTransferService {
     }
   }
 
+  async updateInvite(botId: string, tokenId: string, patch: A2aInvitePatchView): Promise<A2aInviteView> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      throw new AgentApiError("unsupported", "A2A invites are only available on a VoxLoom bot.", 0)
+    }
+    return await this.#deps.registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsA2aInbox(meta) || backend.updateA2aInvite === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_INBOX, 0)
+      }
+      const updated = await backend.updateA2aInvite(tokenId, patch)
+      return toA2aInviteView(updated)
+    })
+  }
+
   async revokeInvite(botId: string, tokenId: string): Promise<null> {
     if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
       throw new AgentApiError("unsupported", "A2A invites are only available on a VoxLoom bot.", 0)
@@ -724,6 +745,49 @@ export class A2aTransferService {
       await backend.revokeA2aInvite(tokenId)
     })
     return null
+  }
+
+  async listInbox(
+    botId: string,
+    agent: AgentTarget,
+    options: { limit?: number; after?: string; caller?: string } = {},
+  ): Promise<A2aInboxListOutcome> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      return { status: "unsupported", reason: "Inbound A2A activity is only available on a VoxLoom bot." }
+    }
+    try {
+      return await this.#deps.registry.call(botId, async (backend) => {
+        const meta = await backend.meta()
+        if (!supportsA2aInbox(meta) || backend.listA2aInbox === undefined) {
+          return { status: "unsupported", reason: NEEDS_NEWER_A2A_INBOX }
+        }
+        const result = await backend.listA2aInbox(agent, options)
+        return {
+          status: "ok",
+          items: result.items.slice(0, 100).map(toA2aInboxSummaryView),
+          nextCursor: typeof result.nextCursor === "string" && result.nextCursor !== "" ? result.nextCursor.slice(0, 256) : null,
+        }
+      })
+    } catch (error) {
+      if (error instanceof AgentApiError && (error.code === "unsupported" || error.code === "scope_required" || error.code === "forbidden" || error.status === 403)) {
+        return { status: "unsupported", reason: error.message }
+      }
+      throw error
+    }
+  }
+
+  async getInboxExchange(botId: string, agent: AgentTarget, taskId: string): Promise<A2aInboxExchangeView> {
+    if (this.#deps.registry.get(botId)?.kind !== "voxloom") {
+      throw new AgentApiError("unsupported", "Inbound A2A activity is only available on a VoxLoom bot.", 0)
+    }
+    return await this.#deps.registry.call(botId, async (backend) => {
+      const meta = await backend.meta()
+      if (!supportsA2aInbox(meta) || backend.getA2aInboxExchange === undefined) {
+        throw new AgentApiError("unsupported", NEEDS_NEWER_A2A_INBOX, 0)
+      }
+      const exchange = await backend.getA2aInboxExchange(agent, taskId)
+      return toA2aInboxExchangeView(exchange)
+    })
   }
 
   async migrateLegacyBots(targetBotId: string): Promise<A2aMigrateOutcome> {

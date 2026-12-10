@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { AgentA2aSummaryView, AgentView, ScheduleView } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
+import type { A2aInboxApi } from "../hooks/use-a2a-inbox.ts"
 import type { PersonalMemoryApi } from "../hooks/use-personal-memory.ts"
 import type { ModelOption } from "../state/agent-model.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { A2aInboxDrawer } from "./A2aInboxDrawer.tsx"
 import { DingTalkDutiesPanel, type DutyPanelProps } from "./DingTalkDutiesPanel.tsx"
 import { SchedulesPanel, type ScheduleTarget } from "./SchedulesPanel.tsx"
 import { PersonalMemoryDrawer } from "./PersonalMemoryDrawer.tsx"
@@ -94,14 +96,15 @@ function renderModelOptions(options: readonly ModelOption[]) {
   )
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { newGroup?: HeaderNewGroupProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, a2aInbox, onQuickFillInbox, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { newGroup?: HeaderNewGroupProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; a2aInbox?: A2aInboxApi | undefined; onQuickFillInbox?: ((prompt: string) => void) | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openRuntime, setOpenRuntime] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
+  const [openInbox, setOpenInbox] = useState(false)
   const [openRemote, setOpenRemote] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const runtimeRef = useRef<HTMLDivElement>(null)
-  useEffect(() => { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
+  useEffect(() => { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenInbox(false); setOpenRemote(false); setConfirmRemove(false) }, [agentRef])
   useEffect(() => {
     if (!openRuntime) return
     const onPointerDown = (event: MouseEvent): void => {
@@ -112,16 +115,17 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
   }, [openRuntime])
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
   const memoryCount = memory?.data?.supported === true ? memory.data.agent.length + memory.data.person.length : null
+  const inboxCount = a2aInbox?.supported === true ? a2aInbox.items.length : null
   const hasRuntimeControl = model !== undefined || effort !== undefined
   const runtimeBusy = model?.busy === true || effort?.busy === true
   const runtimeModelText = model !== undefined ? compactModelSummary(model) : null
   const runtimeEffortText = effort !== undefined ? compactEffortSummary(effort) : null
   const isAcpSelected = model !== undefined && model.value.startsWith("acp:")
   return (
-    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenRemote(false); setConfirmRemove(false) } }}>
+    <header className="conversation-header" onKeyDown={(event) => { if (event.key === "Escape") { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenInbox(false); setOpenRemote(false); setConfirmRemove(false) } }}>
       {agentName !== null && (onIcon === undefined
         ? <span className="header-icon"><AgentAvatar icon={shown} /></span>
-        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenRuntime(false); setOpenMemory(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
+        : <button className="header-icon" aria-label="Change icon" aria-expanded={picking} title="Change icon" onClick={() => { setOpenRuntime(false); setOpenMemory(false); setOpenInbox(false); setOpenRemote(false); setPicking(!picking) }}><AgentAvatar icon={shown} /></button>)}
       <span className="title">{agentName ?? "Conversation"}</span>
       {hasRuntimeControl && (
         <div className="header-runtime" ref={runtimeRef}>
@@ -132,7 +136,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
             aria-haspopup="dialog"
             aria-expanded={openRuntime}
             title="军机处：切换推理模型 / ACP CLI 与思考深度"
-            onClick={() => { setPicking(false); setOpenMemory(false); setOpenRemote(false); setOpenRuntime((open) => !open) }}
+            onClick={() => { setPicking(false); setOpenMemory(false); setOpenInbox(false); setOpenRemote(false); setOpenRuntime((open) => !open) }}
           >
             <span className="header-runtime-tag">军机处</span>
             {runtimeModelText !== null && <span className="header-runtime-summary">{runtimeModelText}</span>}
@@ -178,10 +182,25 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
       {memory !== undefined && (
         <button type="button" className="header-cap-toggle" aria-expanded={openMemory} onClick={() => {
           const next = !openMemory
-          setPicking(false); setOpenRuntime(false); setOpenRemote(false); setOpenMemory(next)
+          setPicking(false); setOpenRuntime(false); setOpenInbox(false); setOpenRemote(false); setOpenMemory(next)
           if (next) void memory.refresh()
         }}>
           记忆{memoryCount === null ? "" : ` ${memoryCount}`}
+        </button>
+      )}
+      {a2aInbox !== undefined && (
+        <button
+          type="button"
+          className="header-cap-toggle"
+          aria-expanded={openInbox}
+          title="查看其他应用通过 A2A 发给本 Agent 的消息记录"
+          onClick={() => {
+            const next = !openInbox
+            setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenRemote(false); setOpenInbox(next)
+            if (next) void a2aInbox.refresh()
+          }}
+        >
+          外部动态{inboxCount === null || inboxCount === 0 ? "" : ` ${inboxCount}`}
         </button>
       )}
       {publicProfile && <details className="agent-public-profile" key={agentRef}>
@@ -198,7 +217,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
         </div>
       </details>}
       {remoteA2a !== undefined && (
-        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
+        <button type="button" className="header-cap-toggle" aria-expanded={openRemote} onClick={() => { setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenInbox(false); setConfirmRemove(false); setOpenRemote(!openRemote) }}>
           Remote A2A · {remoteA2a.summary.host}
         </button>
       )}
@@ -214,6 +233,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
       {!openRuntime && effort?.error != null && <p className="note warn header-model-error" role="alert">{effort.error}</p>}
       {picking && onIcon !== undefined && <div className="header-icons"><IconPicker value={shown} onPick={(next) => { setPicking(false); onIcon(next) }} /></div>}
       {openMemory && memory !== undefined && <PersonalMemoryDrawer api={memory} agentName={agentName ?? "本 Agent"} onClose={() => setOpenMemory(false)} />}
+      {openInbox && a2aInbox !== undefined && <A2aInboxDrawer api={a2aInbox} agentName={agentName ?? "本 Agent"} onClose={() => setOpenInbox(false)} onQuickFill={onQuickFillInbox} />}
       {openRemote && remoteA2a !== undefined && (
         <section className="header-capabilities card" aria-label="Remote A2A provider">
           <p className="muted">Runs remotely on <strong>{remoteA2a.summary.host}</strong>. Model, skills, and tools stay on that provider.</p>
