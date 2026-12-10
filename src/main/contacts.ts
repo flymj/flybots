@@ -4,7 +4,7 @@
 // person's engine itself. What never leaves this process: a contact card (it holds a one-time secret: a capability, kept here under a short-
 // lived handle and copied to the clipboard here, exactly like a group invitation), and anything the engine knows about the other computer
 // beyond its name and fingerprint.
-import { createHash, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { AgentApiError, type AgentBackend, type ContactView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { fingerprintOf } from "../shared/group-people.ts"
 import {
@@ -91,6 +91,19 @@ export class Contacts {
     return held
   }
 
+  #yours: string | null = null
+
+  /** This computer's fingerprint, from its VoxLoom's engine identity (read once; the key does not change while the engine lives). */
+  async #yourFingerprint(): Promise<string | null> {
+    if (this.#yours !== null) return this.#yours
+    try {
+      const meta = await this.#o.registry.call(this.#o.localBotId, (backend) => backend.meta())
+      const raw = meta.engine?.fingerprint
+      this.#yours = typeof raw === "string" && raw !== "" ? fingerprintOf(raw) : null
+    } catch { this.#yours = null }
+    return this.#yours
+  }
+
   async #supported(): Promise<boolean> {
     try { return (await this.#o.registry.features(this.#o.localBotId)).contacts === true } catch { return false }
   }
@@ -109,16 +122,16 @@ export class Contacts {
   // ---------------------------------------------------------------- the list
 
   async list(): Promise<ContactsView> {
-    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, contacts: [] }
+    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.listContacts?.())
-    return { supported: true, reason: null, contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    return { supported: true, reason: null, yourFingerprint: await this.#yourFingerprint(), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
   }
 
   /** Asks the other computers now (requests sent, contacts that cannot tell this one about a change), then answers the list. */
   async sync(): Promise<ContactsView> {
-    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, contacts: [] }
+    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.syncContacts?.())
-    return { supported: true, reason: null, contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    return { supported: true, reason: null, yourFingerprint: await this.#yourFingerprint(), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
   }
 
   async accept(contactId: string): Promise<ContactsView> {
@@ -149,7 +162,7 @@ export class Contacts {
       const made = await this.#call((backend) => backend.createContactInvite?.({ ...(input.note === undefined || input.note === "" ? {} : { note: input.note }), expiresInDays: days }))
       if (!CONTACT_CODE.test(made.code)) throw new AgentApiError("internal_error", "The engine answered with a contact card this app cannot read.", 0)
       const handle = this.#hold({ code: made.code, kind: "card", allowPrivate: false })
-      return { status: "ready", handle, fingerprint: fingerprintOf(createHash("sha256").update(made.code).digest("hex")), inviteId: made.inviteId, expiresAt: seqOf(made.expiresAt) }
+      return { status: "ready", handle, yourFingerprint: await this.#yourFingerprint(), inviteId: made.inviteId, expiresAt: seqOf(made.expiresAt) }
     } catch (error) {
       if (error instanceof AgentApiError && error.toolCode === "no_public_origin") return { status: "no_public_origin", reason: NO_CONTACT_ORIGIN }
       throw error

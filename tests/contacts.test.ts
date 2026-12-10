@@ -18,6 +18,7 @@ function harness(opts: { contacts?: boolean; clipboard?: string; refuse?: string
   const rows: ContactView[] = [view(1, "pending_in", { note: "IPD\u0007pilot" })]
   const refuse = (): never => { throw new AgentApiError("not_granted", "raw engine words", 403, opts.refuse) }
   const backend: Partial<AgentBackend> = {
+    meta: async () => ({ engine: { id: "eng_x", publicKey: "k", fingerprint: "aaaa-bbbb-cccc-dddd" } }) as never,
     listContacts: async () => { calls.push("list"); return rows },
     syncContacts: async () => { calls.push("sync"); return rows },
     getContact: async (id) => rows.find((row) => row.contactId === id) ?? (() => { throw new AgentApiError("not_found", "gone", 404, "not_found") })(),
@@ -51,12 +52,12 @@ describe("contacts in the main process", () => {
   test("the list is names, fingerprints and states only; text is one bounded line", async () => {
     const { contacts } = harness()
     const view = await contacts.list()
-    expect(view).toEqual({ supported: true, reason: null, contacts: [{ contactId: ID(1), state: "pending_in", name: "Peer 1", fingerprint: "abcd:ef01:2345:6789", note: "IPD pilot", endedBy: null, noticePending: false, updatedAt: 2 }] })
+    expect(view).toEqual({ supported: true, reason: null, yourFingerprint: "aaaa:bbbb:cccc:dddd", contacts: [{ contactId: ID(1), state: "pending_in", name: "Peer 1", fingerprint: "abcd:ef01:2345:6789", note: "IPD pilot", endedBy: null, noticePending: false, updatedAt: 2 }] })
   })
 
   test("an engine without contacts says so instead of failing", async () => {
     const { contacts, calls } = harness({ contacts: false })
-    expect(await contacts.list()).toEqual({ supported: false, reason: NO_CONTACTS_ENGINE, contacts: [] })
+    expect(await contacts.list()).toEqual({ supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] })
     expect(calls).toEqual([])
     await expect(contacts.createCard({})).rejects.toMatchObject({ message: NO_CONTACTS_ENGINE })
   })
@@ -64,7 +65,7 @@ describe("contacts in the main process", () => {
   test("a card stays here: the page gets a handle and a fingerprint, and main copies it", async () => {
     const { contacts, copied, calls } = harness()
     const made = await contacts.createCard({ note: "hi" })
-    expect(made).toMatchObject({ status: "ready", handle: "handle000001", inviteId: "ci_0123456789abcdef", expiresAt: 99 })
+    expect(made).toMatchObject({ status: "ready", handle: "handle000001", yourFingerprint: "aaaa:bbbb:cccc:dddd", inviteId: "ci_0123456789abcdef", expiresAt: 99 })
     expect(JSON.stringify(made)).not.toContain(CARD)
     expect(calls).toContain('card {"note":"hi","expiresInDays":7}')
     await contacts.copyCard("handle000001")
