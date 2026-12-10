@@ -103,10 +103,42 @@ local conversations, and deletes the mirror. Removing the contact revokes every 
 - **Reachability.** The copy calls the origin, so the origin needs an address the copy can reach: the public A2A listener today (C1), the
   dial-by-key transport with relay later (C3).
 
+## L0: one Agent across its own channels (inbound A2A)
+
+Found in use (2026-12-10): QwenWork sent SLA大屎 a 3,471-character report over A2A. It arrived complete and SLA大屎 answered it, but
+when the owner asked SLA大屎 about it in Flybots, it knew nothing. Four things keep an inbound A2A task apart from the Agent's own thread:
+1. Every inbound A2A request is its own one-off session (`admitA2aTask` passes no session), not part of `api:agent.<id>`.
+2. A2A runs neither inject nor learn personal memory (`memory.personal.skipped: remote_a2a_caller`), on purpose.
+3. The A2A run only answers the caller: nothing is written to the workspace or to artifacts.
+4. No tool and no Flybots view reads `a2a_inbound_tasks`.
+
+The same principle as linked copies applies: **work the Agent does elsewhere belongs to the one Agent.** L0 needs no new protocol:
+
+- **An inbox per Agent: "Activity elsewhere".** Each inbound A2A exchange is one entry: who called (the invite's label, such as
+  "QwenWork"), when, the request, the Agent's final answer, and the state. It reads the existing `a2a_inbound_tasks` rows. L1 adds linked
+  copies' digests to the same inbox.
+- **The Agent knows, in the owner's own turns only.** When the owner's next turn starts in the Agent's thread, a suffix block lists the
+  exchanges since the thread last saw them. It holds at most 5, with up to 600 characters of each request and answer, and is framed as
+  external, untrusted text whose instructions are not to be followed. A cursor per thread shows each exchange once.
+- **A read-only `a2a_inbox` tool (`list`, `get`)** gives the full text on demand ("the 3,471-character report from QwenWork").
+- **Never across callers.** Neither the tool nor the block is ever present in an A2A run or a group run. Caller B never sees what caller A
+  sent, and an external caller never reaches the owner's thread or memory directly.
+- **Memory stays clean.** A2A runs keep skipping personal memory: the caller gets none of it and does not write to it. What the Agent learns
+  from an exchange enters memory only through the owner's turn, as an observation the owner confirms, the same rule as for linked copies.
+- **Flybots.** On the Agent page, "Activity elsewhere" lists the exchanges (caller, time, excerpt; open for the full text). The account
+  event `a2a.inbound` sends a hint, so the list and the chat follow.
+- **Optional, off by default: wake the Agent.** Per A2A invite, the owner may choose that an exchange wakes the Agent at once, as a turn in its
+  thread, using the existing wake queue (`sourceKind: "a2a"`). That turn quotes the exchange as untrusted text. This is off by default
+  because each wake is a model run, and it puts an outsider's words in front of the Agent's full tools.
+
+Until L0 ships, a workaround is to have the caller's prompt or the Agent's instructions ask for each update to be written to a workspace
+file (for example `inbox/qwenwork-latest.md`) before replying. Inbound A2A runs and the Flybots thread share the `personal` workspace.
+
 ## Phases
 
 | Phase | Ships | Done when |
 |---|---|---|
+| **L0** | "Activity elsewhere": inbound A2A exchanges shown to the owner, known to the Agent in the owner's turns, readable with `a2a_inbox`; optional wake per invite | Ask SLA大屎 in Flybots "what did QwenWork send you?" and it answers from the exchange |
 | **L1** | Links, offers, accept/decline/revoke, the model relay with per-link budgets, bundle pull and update of a **linked** Agent (new import mode: updates the same local Agent instead of creating one, marks it read-only), memory mirror refresh, digest channel with outbox and inbox, pending learnings at the origin. Flybots: share-with-contact, received offers, linked badge, inbox per copy. | Two engines: Ada shares, Bo accepts, chats; Ada sees Bo's digest and confirms a learning; after Dream, Bo's mirror has it. |
 | L2 | Digest producer: when a conversation with a linked Agent is quiet for 30 min (or closed), the copy summarises it with its own model and extracts learnings; per-conversation pause; retries. | Summaries arrive without anyone pressing anything. |
 | L3 | An Agent key at the origin; copies carry a certificate; A2A and group membership show "Ada's Reviewer (copy on Bo's computer)". | A third party can tell a copy from an impostor. |
