@@ -23,6 +23,7 @@ import { GroupMemoryService } from "./group-memory.ts"
 import { PersonalMemoryService } from "./personal-memory.ts"
 import { ExtensionsService } from "./extensions.ts"
 import { GroupPeople } from "./group-people.ts"
+import { Contacts } from "./contacts.ts"
 import { GroupLinks } from "./group-links.ts"
 import { PresenceService } from "./presence.ts"
 import { GroupsService, type GroupsOptions } from "./groups.ts"
@@ -116,6 +117,8 @@ export interface Core {
   groups: GroupsService
   /** Groups with other people: invitations, joining, people, the owner's controls, drafts. */
   groupPeople: GroupPeople
+  /** Contacts with people on other computers (C1): cards, requests, contacts, on this computer's VoxLoom. */
+  contacts: Contacts
   /** The owner's presence, reported to every engine that offers groups with other people. */
   presence: PresenceService
   /** Files and pictures: staging, upload, save, open, remove, and the handles the image protocol serves. */
@@ -303,6 +306,11 @@ export function createCore(options: CoreOptions): Core {
     confirm: { ...(desktop.confirmRemovePerson === undefined ? {} : { removePerson: (input: { person: string; group: string; note: string }) => desktop.confirmRemovePerson!(input) }), ...(desktop.confirmLeaveGroup === undefined ? {} : { leaveGroup: (input: { group: string }) => desktop.confirmLeaveGroup!(input) }) },
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
+  const contacts = new Contacts({
+    registry, clipboard, localBotId: LOCAL_VOXLOOM_ID,
+    ...(desktop.confirmRemoveContact === undefined ? {} : { confirm: { removeContact: (input: { name: string; state: string }) => desktop.confirmRemoveContact!(input) } }),
+    ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
+  })
   const plazaNotices = desktop.showPlazaNotice && new PlazaNotifications({
     recipients: () => plazaRecipients(registry, keyStore, () => keys.current()?.account.accountId, options.sidecar.env ?? {}),
     wait: waitForPlazaNotice,
@@ -327,7 +335,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, extensions, groupPeople, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -376,7 +384,7 @@ export function createCore(options: CoreOptions): Core {
 
   return {
 
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, presence, attachments, qcaShell, a2aShell,
+    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, contacts, presence, attachments, qcaShell, a2aShell,
 
     handlers: createHandlers(deps),
     status,
@@ -387,7 +395,7 @@ export function createCore(options: CoreOptions): Core {
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
     async start() { servers.startAll(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }

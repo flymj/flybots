@@ -81,6 +81,7 @@ export function hintKindOf(message: AccountEventMessage): AccountHintKind | null
     case "dream.report": return "dream"
     case "watch.changed": case "watch.triggered": return "watches"
     case "twin.draft": return "twin_drafts"
+    case "contact.changed": return "contacts"
     case "conversation.run_started": return "wake"
     case "reset": return "reset"
     default: return null

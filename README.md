@@ -80,6 +80,10 @@ account registry, it stops and reports how to recover. Check the mount and selec
 - **Chat window (local app).** Reached via *Local agents*; **← QCA workspace** returns. Bots on the left (the local VoxLoom
   and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
   The rail's *Chat / Bots / Settings* switch the view.
+- **Contacts (desktop).** *Local agents → Network → Contacts*: people on other computers. *Share my contact card…* makes a one-time card on
+  this computer's VoxLoom and copies it (Flybots never shows the card); *Add a contact…* reads someone's card from the clipboard, shows who it is
+  from and their computer's fingerprint, and sends the request; they accept or decline. Compare fingerprints out of band before accepting. A
+  contact grants nothing else yet. Handing out a card needs *Share Agents over A2A* on. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
 - **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. Choose the DingTalk organization, or name it directly with `/值守 [平头哥半导体] 群名`. DWS can return several organizations for one login.
   Choose a business group within that organization. Each group has its own instructions, triggers, reply policy and pause switch.
   See [how to assign a group and choose its role](docs/design/2026-12-05-dingtalk-group-duties.md).

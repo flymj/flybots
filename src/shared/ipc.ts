@@ -26,6 +26,7 @@ import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSet
 import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, type PersonalMemoryListView, type PersonalMemoryMutationView, type PersonalMemoryScopeChoice, type PersonalMemoryUse } from "./personal-memory.ts"
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStopView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
+import { CONTACT_CODE, CONTACT_DAYS, CONTACT_HANDLE, CONTACT_ID, CONTACT_INVITE_ID, CONTACT_NOTE_MAX, type ContactCardOutcome, type ContactCardsView, type ContactPreviewOutcome, type ContactsView } from "./contacts.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
@@ -269,6 +270,19 @@ export const CHANNELS = {
   /** Stop: any member ends what is running in a group (SDK 1.4.25, `groupOpenRouting`). */
   groupsStop: "flybots:groups.stop",
   /** Groups with other people (phase G5): invitations (the code stays in the main process: a handle and a fingerprint cross, and main copies it), joining, people and roles, leaving, one's own Agents, the owner's controls, drafts. */
+  /** Contacts with people on other computers (C1, docs/design/2026-12-10-p2p-contacts.md). A card never reaches the page: a handle and a fingerprint cross, and main copies it. */
+  contactsList: "flybots:contacts.list",
+  contactsSync: "flybots:contacts.sync",
+  contactsAccept: "flybots:contacts.accept",
+  contactsDecline: "flybots:contacts.decline",
+  contactsRemove: "flybots:contacts.remove",
+  contactsCardCreate: "flybots:contacts.card.create",
+  contactsCardCopy: "flybots:contacts.card.copy",
+  contactsCardDiscard: "flybots:contacts.card.discard",
+  contactsCards: "flybots:contacts.cards",
+  contactsCardRevoke: "flybots:contacts.card.revoke",
+  contactsPreview: "flybots:contacts.preview",
+  contactsConnect: "flybots:contacts.connect",
   groupsInvite: "flybots:groups.invite",
   groupsInviteCopy: "flybots:groups.invite.copy",
   groupsInviteDiscard: "flybots:groups.invite.discard",
@@ -417,7 +431,7 @@ export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "contacts", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
@@ -696,6 +710,22 @@ export interface Payloads {
   [CHANNELS.groupsWithdraw]: { botId: string; groupId: string; eventId: string }
   /** Ends whatever is running in the group and stops any free conversation, free for all or `@all` chain (the routing stays). Any member may; it is routed like a post (the home, or a copy that passes it on). */
   [CHANNELS.groupsStop]: { botId: string; groupId: string }
+  [CHANNELS.contactsList]: undefined
+  [CHANNELS.contactsSync]: undefined
+  [CHANNELS.contactsAccept]: { contactId: string }
+  [CHANNELS.contactsDecline]: { contactId: string }
+  /** The main process asks the native confirmation before it ends the contact. */
+  [CHANNELS.contactsRemove]: { contactId: string }
+  [CHANNELS.contactsCardCreate]: { note?: string; expiresInDays?: number }
+  [CHANNELS.contactsCardCopy]: { handle: string }
+  /** Drops a card made here or a card read for a preview (the dialog closed). */
+  [CHANNELS.contactsCardDiscard]: { handle: string }
+  [CHANNELS.contactsCards]: undefined
+  [CHANNELS.contactsCardRevoke]: { inviteId: string }
+  /** `clipboard`: main reads the clipboard on this press. `text`: a card the person typed or pasted into the field. */
+  [CHANNELS.contactsPreview]: { source: { mode: "clipboard" } | { mode: "text"; code: string } }
+  /** `allowPrivate`: the person said yes to the sentence that names a private-network address (required when the preview said so). */
+  [CHANNELS.contactsConnect]: { handle: string; allowPrivate: boolean }
   [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number }
   [CHANNELS.groupsInviteCopy]: { handle: string }
   [CHANNELS.groupsInviteDiscard]: { handle: string }
@@ -934,6 +964,18 @@ export interface Responses {
   [CHANNELS.groupsTakeover]: GroupDetailView
   [CHANNELS.groupsWithdraw]: GroupDetailView
   [CHANNELS.groupsStop]: GroupStopView
+  [CHANNELS.contactsList]: ContactsView
+  [CHANNELS.contactsSync]: ContactsView
+  [CHANNELS.contactsAccept]: ContactsView
+  [CHANNELS.contactsDecline]: ContactsView
+  [CHANNELS.contactsRemove]: ContactsView | { cancelled: true }
+  [CHANNELS.contactsCardCreate]: ContactCardOutcome
+  [CHANNELS.contactsCardCopy]: null
+  [CHANNELS.contactsCardDiscard]: null
+  [CHANNELS.contactsCards]: ContactCardsView
+  [CHANNELS.contactsCardRevoke]: ContactCardsView
+  [CHANNELS.contactsPreview]: ContactPreviewOutcome
+  [CHANNELS.contactsConnect]: ContactsView
   [CHANNELS.groupsInvite]: InviteOutcome
   [CHANNELS.groupsInviteCopy]: null
   [CHANNELS.groupsInviteDiscard]: null
@@ -1075,6 +1117,10 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.groupsOpen]: MAIN, [CHANNELS.groupsClose]: MAIN,
   [CHANNELS.groupsQcaTargets]: MAIN, [CHANNELS.groupsWaitingGet]: MAIN, [CHANNELS.groupsWaitingDecide]: MAIN, [CHANNELS.groupsWaitingReply]: MAIN,
   [CHANNELS.groupsLinks]: MAIN, [CHANNELS.groupsMove]: MAIN, [CHANNELS.groupsTakeover]: MAIN, [CHANNELS.groupsWithdraw]: MAIN, [CHANNELS.groupsStop]: MAIN,
+  // Contacts: the chat window's. A contact card never reaches any page; quick ask has none of this.
+  [CHANNELS.contactsList]: MAIN, [CHANNELS.contactsSync]: MAIN, [CHANNELS.contactsAccept]: MAIN, [CHANNELS.contactsDecline]: MAIN, [CHANNELS.contactsRemove]: MAIN,
+  [CHANNELS.contactsCardCreate]: MAIN, [CHANNELS.contactsCardCopy]: MAIN, [CHANNELS.contactsCardDiscard]: MAIN, [CHANNELS.contactsCards]: MAIN, [CHANNELS.contactsCardRevoke]: MAIN,
+  [CHANNELS.contactsPreview]: MAIN, [CHANNELS.contactsConnect]: MAIN,
   // Groups with other people: the chat window's. The invitation code never reaches any page; quick ask has none of this.
   [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
   [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
@@ -2317,6 +2363,41 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.groupsTakeover]: (raw) => { const r = record(raw, "groups.takeover", ["groupId", "to"]); return { groupId: groupId(r.groupId), to: opaque(r.to, "to") } },
   [CHANNELS.groupsStop]: (raw) => { const r = record(raw, "groups.stop", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
   [CHANNELS.groupsWithdraw]: (raw) => { const r = record(raw, "groups.withdraw", ["botId", "groupId", "eventId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId), eventId: pattern(r.eventId, "eventId", GROUP_EVENT_ID) } },
+  [CHANNELS.contactsList]: (raw) => { if (raw !== undefined) throw new IpcValidationError("contacts.list takes no payload"); return undefined },
+  [CHANNELS.contactsSync]: (raw) => { if (raw !== undefined) throw new IpcValidationError("contacts.sync takes no payload"); return undefined },
+  [CHANNELS.contactsAccept]: (raw) => ({ contactId: pattern(record(raw, "contacts.accept", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
+  [CHANNELS.contactsDecline]: (raw) => ({ contactId: pattern(record(raw, "contacts.decline", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
+  [CHANNELS.contactsRemove]: (raw) => ({ contactId: pattern(record(raw, "contacts.remove", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
+  [CHANNELS.contactsCardCreate]: (raw) => {
+    const r = record(raw, "contacts.card.create", ["note", "expiresInDays"])
+    if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < CONTACT_DAYS.min || r.expiresInDays > CONTACT_DAYS.max)) throw new IpcValidationError(`expiresInDays must be a whole number from ${CONTACT_DAYS.min} to ${CONTACT_DAYS.max}`)
+    let note: string | undefined
+    if (r.note !== undefined) {
+      note = text(r.note, "note", CONTACT_NOTE_MAX, { empty: true }).trim()
+      if (/[\u0000-\u001f\u007f]/u.test(note)) throw new IpcValidationError("note must be one line of text")
+    }
+    return { ...(note === undefined || note === "" ? {} : { note }), ...(r.expiresInDays === undefined ? {} : { expiresInDays: r.expiresInDays as number }) }
+  },
+  [CHANNELS.contactsCardCopy]: (raw) => ({ handle: pattern(record(raw, "contacts.card.copy", ["handle"]).handle, "handle", CONTACT_HANDLE) }),
+  [CHANNELS.contactsCardDiscard]: (raw) => ({ handle: pattern(record(raw, "contacts.card.discard", ["handle"]).handle, "handle", CONTACT_HANDLE) }),
+  [CHANNELS.contactsCards]: (raw) => { if (raw !== undefined) throw new IpcValidationError("contacts.cards takes no payload"); return undefined },
+  [CHANNELS.contactsCardRevoke]: (raw) => ({ inviteId: pattern(record(raw, "contacts.card.revoke", ["inviteId"]).inviteId, "inviteId", CONTACT_INVITE_ID) }),
+  [CHANNELS.contactsPreview]: (raw) => {
+    const r = record(raw, "contacts.preview", ["source"])
+    const s = record(r.source, "source", ["mode", "code"])
+    if (s.mode === "clipboard") { if (s.code !== undefined) throw new IpcValidationError("source: a clipboard read takes no code"); return { source: { mode: "clipboard" as const } } }
+    if (s.mode === "text") {
+      const code = text(s.code, "code", 3_200).replace(/\s+/gu, "")
+      if (!CONTACT_CODE.test(code)) throw new IpcValidationError("That is not a contact card: it looks damaged or cut short. Copy it again, whole.")
+      return { source: { mode: "text" as const, code } }
+    }
+    throw new IpcValidationError("source.mode must be clipboard or text")
+  },
+  [CHANNELS.contactsConnect]: (raw) => {
+    const r = record(raw, "contacts.connect", ["handle", "allowPrivate"])
+    if (typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
+    return { handle: pattern(r.handle, "handle", CONTACT_HANDLE), allowPrivate: r.allowPrivate }
+  },
   [CHANNELS.groupsInvite]: (raw) => {
     const r = record(raw, "groups.invite", ["botId", "groupId", "note", "expiresInDays"])
     if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < INVITE_DAYS.min || r.expiresInDays > INVITE_DAYS.max)) throw new IpcValidationError(`expiresInDays must be a whole number from ${INVITE_DAYS.min} to ${INVITE_DAYS.max}`)
@@ -2812,6 +2893,20 @@ export interface FlybotsApi {
   withdrawGroupPost(botId: string, groupId: string, eventId: string): Promise<Result<GroupDetailView>>
   /** Stop: ends what is running in the group (any member may). `pending`: handed to the group's home through a copy. */
   stopGroup(botId: string, groupId: string): Promise<Result<GroupStopView>>
+  /** Contacts with people on other computers (chat window only; C1). A card never reaches the page: `copyContactCard` copies it in the main process. */
+  listContacts(): Promise<Result<ContactsView>>
+  syncContacts(): Promise<Result<ContactsView>>
+  acceptContact(contactId: string): Promise<Result<ContactsView>>
+  declineContact(contactId: string): Promise<Result<ContactsView>>
+  /** `cancelled`: the person said no in the native confirmation. */
+  removeContact(contactId: string): Promise<Result<ContactsView | { cancelled: true }>>
+  createContactCard(input: { note?: string; expiresInDays?: number }): Promise<Result<ContactCardOutcome>>
+  copyContactCard(handle: string): Promise<Result<null>>
+  discardContactCard(handle: string): Promise<Result<null>>
+  contactCards(): Promise<Result<ContactCardsView>>
+  revokeContactCard(inviteId: string): Promise<Result<ContactCardsView>>
+  previewContactCard(source: Payloads[typeof CHANNELS.contactsPreview]["source"]): Promise<Result<ContactPreviewOutcome>>
+  connectContact(handle: string, allowPrivate: boolean): Promise<Result<ContactsView>>
   inviteToGroup(botId: string, groupId: string, input: { note?: string; expiresInDays?: number }): Promise<Result<InviteOutcome>>
   copyGroupInvite(handle: string): Promise<Result<null>>
   discardGroupInvite(handle: string): Promise<Result<null>>
