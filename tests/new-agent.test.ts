@@ -578,11 +578,16 @@ describe("choosing a model for a new Agent (models.list, agents.create with mode
 
 describe("changing an Agent's model (agents.setModel)", () => {
   /** A server with the model list, one owned Agent, and update_agent proposing a confirm-tier Change; `extra` makes it propose more than asked. */
-  const server = (options: { extra?: boolean; modelId?: string } = {}) => {
+  const server = (options: { extra?: boolean; modelId?: string; effort?: string | null; extraEffort?: string } = {}) => {
     const backend = new FakeCreationBackend()
     backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, models: true } }
-    Object.assign(backend, { listModels: async () => [{ modelId: "m-default", label: "Fast", default: true }, { modelId: "m-big", label: "Big", default: false }] })
+    Object.assign(backend, { listModels: async () => [
+      { modelId: "m-default", label: "Fast", default: true, reasoning: { levels: ["low", "medium", "high", "max"] } },
+      { modelId: "m-big", label: "Big", default: false, reasoning: { levels: ["low", "high"], offAllowed: false } },
+      { modelId: "m-flat", label: "Flat", default: false },
+    ] })
     backend.agentsList = [{ ref: "owner/a1", ownerAccountId: "owner", agentId: "a1", revision: 3, name: "Scout", access: "off", serviceProfile: "x", kind: "local", enabled: true, callable: { submitTask: true, getTask: true, update: true },
+      ...(options.effort === undefined ? {} : { thinkingEffort: options.effort }),
       ...(options.modelId === undefined ? { modelSource: "platform_default" } : { modelSource: "explicit", modelId: options.modelId }) } as never]
     const proposed: Array<Record<string, unknown>> = []
     const base = backend.createChange.bind(backend)
@@ -590,11 +595,35 @@ describe("changing an Agent's model (agents.setModel)", () => {
       if (input.tool !== "update_agent") return await base(input)
       const args = input.args ?? {}
       proposed.push(args)
-      const items = [{ key: "modelId", field: "modelId", label: "模型", action: "set" as const, before: "x", after: String(args.model) }, ...(options.extra === true ? [{ key: "instructions", field: "instructions", label: "说明", action: "set" as const, before: "a", after: "b" }] : [])]
+      const items = [
+        { key: "modelId", field: "modelId", label: "模型", action: "set" as const, before: "x", after: String(args.model) },
+        ...(args.thinkingEffort !== undefined ? [{ key: "thinkingEffort", field: "thinkingEffort", label: "思考强度", action: "set" as const, before: "x", after: String(args.thinkingEffort) }] : []),
+        ...(options.extraEffort !== undefined ? [{ key: "thinkingEffort", field: "thinkingEffort", label: "思考强度", action: "set" as const, before: "x", after: options.extraEffort }] : []),
+        ...(options.extra === true ? [{ key: "instructions", field: "instructions", label: "说明", action: "set" as const, before: "a", after: "b" }] : []),
+      ]
       return { change: backend.add(changeInfo({ changeId: `upd-${proposed.length}`, origin: "app", runId: undefined as never, tool: "update_agent", summary: "修改配置", items, digest: `dig-upd-${proposed.length}` })) }
     }
     return { backend, proposed, s: setup(backend) }
   }
+
+  test("switching to a model that does not support the current thinkingEffort falls back to auto in one change, while keeping supported levels", async () => {
+    const unsupported = server({ modelId: "m-default", effort: "max" })
+    expect(value<{ status: string }>(await unsupported.s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-big" }))).toEqual({ status: "done" })
+    expect(unsupported.proposed).toEqual([{ ref: "owner/a1", expectedRevision: 3, model: "m-big", thinkingEffort: "auto" }])
+    expect(unsupported.backend.decisions).toEqual([{ id: "upd-1", decision: "approve", digest: "dig-upd-1" }])
+
+    const noLevels = server({ modelId: "m-default", effort: "high" })
+    expect(value<{ status: string }>(await noLevels.s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-flat" }))).toEqual({ status: "done" })
+    expect(noLevels.proposed).toEqual([{ ref: "owner/a1", expectedRevision: 3, model: "m-flat", thinkingEffort: "auto" }])
+
+    const supported = server({ modelId: "m-default", effort: "high" })
+    expect(value<{ status: string }>(await supported.s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-big" }))).toEqual({ status: "done" })
+    expect(supported.proposed).toEqual([{ ref: "owner/a1", expectedRevision: 3, model: "m-big" }])
+
+    const tamperedEffort = server({ extraEffort: "max" })
+    expect(failure(await tamperedEffort.s.call(CHANNELS.agentsSetModel, { botId: "voxloom", ref: "owner/a1", model: "m-big" })).code).toBe("proposal_changed")
+    expect(tamperedEffort.backend.decisions).toEqual([{ id: "upd-1", decision: "reject", digest: "dig-upd-1" }])
+  })
 
   test("a listed model: one update_agent for the live revision, approved with its own digest", async () => {
     const { backend, proposed, s } = server()

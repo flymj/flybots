@@ -38,10 +38,11 @@ export const NO_LEVELS_NOTE = "This model does not report thinking levels to Vox
 /** Why a model with levels cannot be turned off. */
 export const NO_OFF_NOTE = "This model does not allow thinking to be turned off; the lowest level is the closest."
 
-/** The choices for a model without a reasoning profile: its default only, plus the current value (kept visible) when one is set. */
+/** The choices for a model without a reasoning profile: its default, "auto" when active, plus any unsupported value kept visible. */
 export function effortOptionsWithoutLevels(current: string | null): ModelOption[] {
   const options: ModelOption[] = [{ value: DEFAULT_EFFORT_VALUE, label: "Model default" }]
-  if (current !== null) options.push({ value: current, label: `${effortLabel(current)} (not supported by this model)`, disabled: true })
+  if (current === "auto") options.push({ value: "auto", label: "Auto (let the model decide)" })
+  else if (current !== null) options.push({ value: current, label: `${effortLabel(current)} (not supported by this model)`, disabled: true })
   return options
 }
 

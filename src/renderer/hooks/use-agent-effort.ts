@@ -31,12 +31,12 @@ export function useAgentEffort(options: { botId: string | null; enabled: boolean
     }
   }, [botId, enabled, scope, onChanged, onRefused])
 
-  /** After a model change: an effort the new model does not offer goes back to the model default, so no run fails on it. */
+  /** After a model change: an effort the new model does not offer falls back to "auto", so no run fails on it. */
   const clearIfUnsupported = useCallback(async (ref: string, effort: string | null, model: string | null, choices: readonly ModelChoiceView[]) => {
     if (effort === null || effort === "auto") return
     const current: AgentModelView = model === null ? { kind: "default" } : { kind: "pinned", id: model }
     if (effortSupported(effectiveReasoning(choices, current), effort)) return
-    await pick(ref, DEFAULT_EFFORT_VALUE)
+    await pick(ref, "auto")
   }, [pick])
 
   return { busy, error, pick, clearIfUnsupported }

@@ -142,20 +142,28 @@ export const NEEDS_NEWER_MODEL_CHANGE = "Changing an Agent's model from Flybots 
 export const MODEL_PROPOSAL_CHANGED = "VoxLoom proposed something other than the model you picked, so nothing was approved. Pick the model again."
 
 /**
- * Whether a pending `update_agent` Change sets exactly the Agent's model to `target` and nothing else: one item, field `modelId`, the
- * `after` the user picked, no owner fields. Anything else is not what the user's pick confirms, and is never approved.
+ * Whether a pending `update_agent` Change sets the Agent's model to `target` (plus at most an automatic
+ * `thinkingEffort: "auto"` fallback when the new model does not offer the Agent's previous effort), and nothing else.
+ * Anything else is not what the user's pick confirms, and is never approved.
  */
 export function modelProposalMatches(change: ChangeInfo, target: string): boolean {
   if (change.tool !== UPDATE_TOOL || change.state !== "pending" || (Array.isArray(change.fields) && change.fields.length > 0)) return false
-  if (change.items.length !== 1) return false
-  const item = change.items[0]!
-  return item.field === "modelId" && item.after === target
+  if (change.items.length !== 1 && change.items.length !== 2) return false
+  let hasModel = false
+  let hasAutoEffort = false
+  for (const item of change.items) {
+    if (item.field === "modelId" && item.after === target && !hasModel) hasModel = true
+    else if (item.field === "thinkingEffort" && item.after === "auto" && !hasAutoEffort) hasAutoEffort = true
+    else return false
+  }
+  return hasModel
 }
 
 /**
  * Sets an Agent's model: one the server lists, or `null` to follow the default again. Like attaching skills (agent-creation.ts), the
  * change is a confirm-tier Change; the user's pick in the conversation header is the confirmation, so it is approved here, and only
- * when it sets exactly that model. The Agent's revision is read fresh, so a stale page cannot overwrite a newer definition.
+ * when it sets that model (plus an optional `"auto"` thinking-effort fallback when the target model does not offer the current effort).
+ * The Agent's revision is read fresh, so a stale page cannot overwrite a newer definition.
  */
 export async function setAgentModel(registry: BackendRegistry, catalog: ModelCatalog, input: { botId: string; ref: string; model: string | null }): Promise<AgentModelOutcome> {
   const features = await registry.features(input.botId, { fresh: true })
@@ -169,7 +177,17 @@ export async function setAgentModel(registry: BackendRegistry, catalog: ModelCat
     if (current === undefined) throw new AgentApiError("not_found", "VoxLoom does not list this Agent any more.", 404)
     const now = typeof current.modelId === "string" ? current.modelId : current.modelSource === "platform_default" ? FOLLOW_DEFAULT : null
     if (now === target) return { status: "unchanged" }
-    const { change } = await backend.createChange({ tool: UPDATE_TOOL, args: { ref: input.ref, expectedRevision: current.revision, model: target } })
+    const currentEffort = typeof current.thinkingEffort === "string" ? current.thinkingEffort : null
+    let fallbackEffort: "auto" | undefined
+    if (currentEffort !== null && currentEffort !== "auto") {
+      const reasoning = await effectiveReasoning(registry, catalog, input.botId, target)
+      const offered = reasoning !== undefined && reasoning.levels.includes(currentEffort) && (currentEffort !== "none" || reasoning.offAllowed !== false)
+      if (!offered) fallbackEffort = "auto"
+    }
+    const { change } = await backend.createChange({
+      tool: UPDATE_TOOL,
+      args: { ref: input.ref, expectedRevision: current.revision, model: target, ...(fallbackEffort === undefined ? {} : { thinkingEffort: fallbackEffort }) },
+    })
     if (change.state === "applied" && change.tool === UPDATE_TOOL) return { status: "done" }
     if (!modelProposalMatches(change, target)) {
       // Not what the user picked: never approved, and withdrawn so it does not wait in the inbox.

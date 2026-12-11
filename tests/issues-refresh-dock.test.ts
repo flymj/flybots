@@ -95,6 +95,7 @@ describe("thinking: the control is never silently absent", () => {
   })
   test("without levels it offers the model default only and says why; a set value stays visible", () => {
     expect(effortOptionsWithoutLevels(null)).toEqual([{ value: "", label: "Model default" }])
+    expect(effortOptionsWithoutLevels("auto")).toEqual([{ value: "", label: "Model default" }, { value: "auto", label: "Auto (let the model decide)" }])
     expect(effortOptionsWithoutLevels("high")).toEqual([{ value: "", label: "Model default" }, { value: "high", label: "High (not supported by this model)", disabled: true }])
     expect(effortNote(undefined)).toBe(NO_LEVELS_NOTE)
   })
