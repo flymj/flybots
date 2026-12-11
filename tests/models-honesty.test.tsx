@@ -5,12 +5,14 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { ModelCatalog } from "../src/main/model-catalog.ts"
+import { discoverStoredProvider } from "../src/main/provider-admin.ts"
 import { StatusLine } from "../src/renderer/components/StatusLine.tsx"
 import { describeFailure } from "../src/renderer/state/failure.ts"
-import { withManualModel } from "../src/renderer/components/ModelsPage.tsx"
+import { contextWindowSourceTitle, formatContextWindow, withManualModel } from "../src/renderer/components/ModelsPage.tsx"
 import { MODEL_LOADING_TEXT, MODEL_PENDING_CODE, MODEL_PENDING_FIX, MODEL_PENDING_TEXT, modelsLoading } from "../src/renderer/state/models-loading.ts"
 import { readsForHint } from "../src/renderer/state/account-refresh.ts"
 import { turnOutcomeText } from "../src/shared/groups.ts"
+import { CHANNELS, parsers } from "../src/shared/ipc.ts"
 import type { AppStatus } from "../src/shared/model.ts"
 import { FakeBackend, FakeBot } from "./fakes.ts"
 
@@ -84,5 +86,45 @@ describe("what the page says", () => {
     expect(withManualModel(["a/x"], " a/y ")).toEqual({ models: ["a/x", "a/y"], manual: "" })
     expect(withManualModel(["a/x"], "a/x")).toEqual({ models: ["a/x"], manual: "" })
     expect(withManualModel(["a/x"], "   ")).toEqual({ models: ["a/x"], manual: "" })
+  })
+
+  test("context window formatting, source tooltips, IPC validation, and provider discovery sanitization", async () => {
+    expect(formatContextWindow(128_000)).toBe("128k")
+    expect(formatContextWindow(272_000)).toBe("272k")
+    expect(formatContextWindow(1_000_000)).toBe("1M")
+    expect(formatContextWindow(1_048_576)).toBe("1M")
+    expect(contextWindowSourceTitle(272_000, "explicit")).toContain("272,000 tokens (configured override)")
+    expect(contextWindowSourceTitle(128_000, "fallback")).toContain("fallback estimate")
+
+    const parsed = parsers[CHANNELS.providersUpdate]({
+      botId: "voxloom",
+      providerId: "magpie",
+      label: "Magpie",
+      baseUrl: "https://example.invalid/v1",
+      apiFormat: "openai-responses",
+      models: ["codex-gpt-6.2-sol"],
+      modelCapabilities: { "codex-gpt-6.2-sol": { imageInput: true, contextWindow: 272_000 } },
+    })
+    expect(parsed.modelCapabilities).toEqual({ "codex-gpt-6.2-sol": { imageInput: true, contextWindow: 272_000 } })
+    expect(() => parsers[CHANNELS.providersUpdate]({
+      botId: "voxloom",
+      providerId: "magpie",
+      label: "Magpie",
+      baseUrl: "https://example.invalid/v1",
+      apiFormat: "openai-responses",
+      models: ["codex-gpt-6.2-sol"],
+      modelCapabilities: { "codex-gpt-6.2-sol": { contextWindow: 512 } },
+    })).toThrow(/contextWindow/)
+
+    const backend = new FakeBackend()
+    backend.metaValue = { ...backend.metaValue, capabilities: { ...backend.metaValue.capabilities, providers: true } }
+    backend.discoverProvider = async () => ({
+      status: "listed",
+      models: ["m1", "m2"],
+      contextWindows: { m1: 256_000, m2: 99 },
+    })
+    const registry = new BackendRegistry([new FakeBot("voxloom", backend)])
+    const discovered = await discoverStoredProvider(registry, "voxloom", "bailian")
+    expect(discovered).toEqual({ status: "listed", models: ["m1", "m2"], contextWindows: { m1: 256_000 } })
   })
 })

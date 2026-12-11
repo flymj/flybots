@@ -1,8 +1,31 @@
 import { useCallback, useEffect, useState } from "react"
 import { MODEL_LOADING_DETAIL, MODEL_LOADING_TEXT, modelsLoading } from "../state/models-loading.ts"
-import type { AppStatus, BotView, DeclaredModelCapabilities, ImagegenDefaultView, ImagegenProviderView, ImagegenQuality, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
+import type { AppStatus, BotView, DeclaredModelCapabilities, ImagegenDefaultView, ImagegenProviderView, ImagegenQuality, LocalModelChoice, ModelChoiceView, ModelContextWindowSource, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" } as const
+export const CONTEXT_WINDOW_PRESETS = [32_000, 64_000, 128_000, 200_000, 256_000, 272_000, 400_000, 512_000, 1_000_000, 2_000_000] as const
+
+export function formatContextWindow(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000
+    const rounded = Number(millions.toFixed(1))
+    return `${rounded}M`
+  }
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`
+  return String(tokens)
+}
+
+export function contextWindowSourceTitle(tokens: number, source?: ModelContextWindowSource): string {
+  const exact = `${tokens.toLocaleString("en-US")} tokens`
+  switch (source) {
+    case "explicit": return `Context window: ${exact} (configured override)`
+    case "provider": return `Context window: ${exact} (reported by provider)`
+    case "default": return `Context window: ${exact} (model catalog default)`
+    case "family_default": return `Context window: ${exact} (inferred from model family)`
+    case "fallback": return `Context window: ${exact} (fallback estimate — override in provider editor if larger)`
+    default: return `Context window: ${exact}`
+  }
+}
 
 /** Merge a hand-typed model id into the editor's selection; a blank or already-selected id only clears the box. */
 export function withManualModel(models: string[], manual: string): { models: string[]; manual: string } {
@@ -190,10 +213,11 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
     const filteredCaps: DeclaredModelCapabilities = {}
     for (const modelId of editing.models) {
       const cap = editing.modelCapabilities[modelId]
-      if (cap && (cap.imageInput !== undefined || cap.pdfInput !== undefined)) {
+      if (cap && (cap.imageInput !== undefined || cap.pdfInput !== undefined || cap.contextWindow !== undefined)) {
         filteredCaps[modelId] = {
           ...(cap.imageInput === undefined ? {} : { imageInput: cap.imageInput }),
           ...(cap.pdfInput === undefined ? {} : { pdfInput: cap.pdfInput }),
+          ...(cap.contextWindow === undefined ? {} : { contextWindow: cap.contextWindow }),
         }
       }
     }
@@ -363,6 +387,11 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
                     {model.label}
                     {isAcp && <span className="chip">ACP CLI</span>}
                     {model.isDefault && <span className="chip">Default</span>}
+                    {model.contextWindow !== undefined && (
+                      <span className="chip" title={contextWindowSourceTitle(model.contextWindow, model.contextWindowSource)}>
+                        {formatContextWindow(model.contextWindow)} ctx
+                      </span>
+                    )}
                     {model.capabilities?.imageInput && <span className="chip">Vision</span>}
                     {model.capabilities?.pdfInput && <span className="chip">PDF</span>}
                   </p>
@@ -471,25 +500,60 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
                         </div>
                         {editing.models.length > 0 && (
                           <div className="field">
-                            <span>Multimodal capabilities (optional overrides)</span>
-                            <span className="muted">Leave on Auto to use automatic detection, or force Vision / native PDF input On or Off per model.</span>
+                            <span>Model capabilities &amp; context window (optional overrides)</span>
+                            <span className="muted">Leave on Auto to use provider-reported or model-family defaults, or override Vision, PDF input, and context window per model.</span>
                             {editing.models.map((id) => {
                               const cap = editing.modelCapabilities[id] ?? {}
                               const visionVal = cap.imageInput === true ? "on" : cap.imageInput === false ? "off" : "auto"
                               const pdfVal = cap.pdfInput === true ? "on" : cap.pdfInput === false ? "off" : "auto"
+                              const ctxVal = cap.contextWindow !== undefined ? String(cap.contextWindow) : "auto"
+                              const discoveredCtx = editing.discovered?.status === "listed" ? editing.discovered.contextWindows?.[id] : undefined
+                              const catalogCtx = models?.find((m) => m.id === `${p.providerId}.${id}` || m.id === id)?.contextWindow
+                              const autoCtxLabel = discoveredCtx !== undefined
+                                ? `Auto (provider: ${formatContextWindow(discoveredCtx)})`
+                                : catalogCtx !== undefined
+                                  ? `Auto (${formatContextWindow(catalogCtx)})`
+                                  : "Auto"
+                              const ctxChoices = [...new Set([
+                                ...CONTEXT_WINDOW_PRESETS,
+                                ...(cap.contextWindow === undefined ? [] : [cap.contextWindow]),
+                                ...(discoveredCtx === undefined ? [] : [discoveredCtx]),
+                              ])].sort((a, b) => a - b)
                               const setCap = (field: "imageInput" | "pdfInput", mode: string) => {
                                 const nextCaps: DeclaredModelCapabilities = { ...editing.modelCapabilities }
                                 const nextEntry = { ...(nextCaps[id] ?? {}) }
                                 if (mode === "on") nextEntry[field] = true
                                 else if (mode === "off") nextEntry[field] = false
                                 else delete nextEntry[field]
-                                if (nextEntry.imageInput === undefined && nextEntry.pdfInput === undefined) delete nextCaps[id]
+                                if (nextEntry.imageInput === undefined && nextEntry.pdfInput === undefined && nextEntry.contextWindow === undefined) delete nextCaps[id]
+                                else nextCaps[id] = nextEntry
+                                setEditing({ ...editing, modelCapabilities: nextCaps })
+                              }
+                              const setContextWindow = (value: string) => {
+                                const nextCaps: DeclaredModelCapabilities = { ...editing.modelCapabilities }
+                                const nextEntry = { ...(nextCaps[id] ?? {}) }
+                                if (value === "auto") {
+                                  delete nextEntry.contextWindow
+                                } else {
+                                  const parsed = Number(value)
+                                  if (Number.isSafeInteger(parsed) && parsed > 0) nextEntry.contextWindow = parsed
+                                }
+                                if (nextEntry.imageInput === undefined && nextEntry.pdfInput === undefined && nextEntry.contextWindow === undefined) delete nextCaps[id]
                                 else nextCaps[id] = nextEntry
                                 setEditing({ ...editing, modelCapabilities: nextCaps })
                               }
                               return (
-                                <div key={id} className="choices" style={{ alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-                                  <span className="muted" style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{id}</span>
+                                <div key={id} className="choices" style={{ alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                                  <span className="muted" style={{ flex: 1, minWidth: "120px", overflow: "hidden", textOverflow: "ellipsis" }}>{id}</span>
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                    <span className="muted">Context</span>
+                                    <select aria-label={`${id} context window`} value={ctxVal} disabled={busy} onChange={(e) => setContextWindow(e.target.value)}>
+                                      <option value="auto">{autoCtxLabel}</option>
+                                      {ctxChoices.map((tokens) => (
+                                        <option key={tokens} value={String(tokens)}>{formatContextWindow(tokens)}</option>
+                                      ))}
+                                    </select>
+                                  </label>
                                   <label style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                                     <span className="muted">Vision</span>
                                     <select aria-label={`${id} vision`} value={visionVal} disabled={busy} onChange={(e) => setCap("imageInput", e.target.value)}>

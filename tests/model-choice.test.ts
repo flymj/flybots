@@ -309,3 +309,23 @@ describe("the New Agent dialog's thinking effort", () => {
     expect(run([{ type: "effort", value: "high", submission: "s" }], flat)).toBe(flat)
   })
 })
+
+describe("toModelChoices: context window projection", () => {
+  test("valid contextWindow and contextWindowSource cross; invalid or out-of-range values are dropped", () => {
+    expect(toModelChoices({
+      models: [
+        { modelId: "magpie.codex-gpt-6.2-sol", label: "Codex", default: true, contextWindow: 272_000, contextWindowSource: "family_default" },
+        { modelId: "bailian.ptg-qwen4-max", label: "Qwen4", contextWindow: 256_000, contextWindowSource: "explicit" },
+        { modelId: "bad.small", label: "Small", contextWindow: 100, contextWindowSource: "explicit" },
+        { modelId: "bad.source", label: "UnknownSource", contextWindow: 200_000, contextWindowSource: "guessed" },
+        { modelId: "no.window", label: "NoWindow", contextWindowSource: "explicit" },
+      ],
+    })).toEqual([
+      { id: "magpie.codex-gpt-6.2-sol", label: "Codex", isDefault: true, contextWindow: 272_000, contextWindowSource: "family_default" },
+      { id: "bailian.ptg-qwen4-max", label: "Qwen4", isDefault: false, contextWindow: 256_000, contextWindowSource: "explicit" },
+      { id: "bad.small", label: "Small", isDefault: false },
+      { id: "bad.source", label: "UnknownSource", isDefault: false, contextWindow: 200_000 },
+      { id: "no.window", label: "NoWindow", isDefault: false },
+    ])
+  })
+})

@@ -4,7 +4,7 @@
 // the reason, and a new Agent then gets the default model.
 import { createHash } from "node:crypto"
 import { AgentApiError, supportsModelExecutorState, supportsModels, supportsProviders, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { THINKING_EFFORT_LEVELS, type AgentEffortOutcome, type AgentModelOutcome, type DefaultModelOutcome, type ModelCapabilitiesView, type ModelChoiceView, type ModelListOutcome, type ModelReasoningView } from "../shared/model.ts"
+import { CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, THINKING_EFFORT_LEVELS, type AgentEffortOutcome, type AgentModelOutcome, type DefaultModelOutcome, type ModelCapabilitiesView, type ModelChoiceView, type ModelContextWindowSource, type ModelListOutcome, type ModelReasoningView } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 
 export const NEEDS_NEWER_MODEL_LIST = "This VoxLoom cannot list its models yet, so a new Agent uses your default model. Choosing a model needs a newer VoxLoom (voxloom update)."
@@ -46,10 +46,22 @@ export function toCapabilities(raw: unknown): ModelCapabilitiesView | undefined 
   return { imageInput: r.imageInput, pdfInput: r.pdfInput, source }
 }
 
+const CONTEXT_WINDOW_SOURCES: ReadonlySet<string> = new Set(["explicit", "provider", "default", "family_default", "fallback"])
+
+export function toContextWindow(raw: unknown): number | undefined {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw)) return undefined
+  if (raw < CONTEXT_WINDOW_MIN_TOKENS || raw > CONTEXT_WINDOW_MAX_TOKENS) return undefined
+  return raw
+}
+
+export function toContextWindowSource(raw: unknown): ModelContextWindowSource | undefined {
+  return typeof raw === "string" && CONTEXT_WINDOW_SOURCES.has(raw) ? (raw as ModelContextWindowSource) : undefined
+}
+
 /**
  * The server's answer as the page may hold it: `{models: [...]}` or a bare array; each row needs a string `modelId` (or `id`).
  * A row without one is dropped, a missing label shows the id, and only rows the server marks `default: true` are the default
- * (the first such one; a list without one has none). Ids are deduplicated. Only the reasoning control and capability flags may also cross; nothing else.
+ * (the first such one; a list without one has none). Ids are deduplicated. Only the reasoning control, capability flags, and context window may also cross; nothing else.
  */
 export function toModelChoices(raw: unknown): ModelChoiceView[] {
   const rows: unknown[] = Array.isArray(raw) ? raw : Array.isArray((raw as { models?: unknown } | null)?.models) ? (raw as { models: unknown[] }).models : []
@@ -68,10 +80,14 @@ export function toModelChoices(raw: unknown): ModelChoiceView[] {
     if (isDefault) defaultTaken = true
     const reasoning = toReasoning(r.reasoning)
     const capabilities = toCapabilities(r.capabilities)
+    const contextWindow = toContextWindow(r.contextWindow)
+    const contextWindowSource = contextWindow === undefined ? undefined : toContextWindowSource(r.contextWindowSource)
     out.push({
       id: rawId, label, isDefault,
       ...(reasoning === undefined ? {} : { reasoning }),
       ...(capabilities === undefined ? {} : { capabilities }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(contextWindowSource === undefined ? {} : { contextWindowSource }),
     })
   }
   return out

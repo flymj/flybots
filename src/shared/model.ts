@@ -743,15 +743,26 @@ export type ModelSpecOutcome = { status: "ready"; fields: ModelFieldSpec[]; secr
 export type LocalModelService = "ollama" | "lm-studio"
 export interface LocalModelChoice { service: LocalModelService; model: string }
 export type ProviderDiscoveryOutcome =
-  | { status: "listed"; models: string[] }
+  | { status: "listed"; models: string[]; contextWindows?: Record<string, number> }
   | { status: "auth_required"; message: string }
   | { status: "unreachable"; message: string }
 /** The thinking-depth control one model offers: the effort levels the Runtime accepts, the model's own default, and whether thinking may be turned off at all (`offAllowed: false` forbids it). */
 export interface ModelReasoningView { levels: string[]; default?: string; offAllowed?: boolean }
 export interface ModelCapabilitiesView { imageInput: boolean; pdfInput: boolean; source: "user" | "probed" | "inferred" }
-export type DeclaredModelCapabilities = Record<string, { imageInput?: boolean; pdfInput?: boolean }>
+export type ModelContextWindowSource = "explicit" | "provider" | "default" | "family_default" | "fallback"
+export const CONTEXT_WINDOW_MIN_TOKENS = 4_096
+export const CONTEXT_WINDOW_MAX_TOKENS = 10_000_000
+export type DeclaredModelCapabilities = Record<string, { imageInput?: boolean; pdfInput?: boolean; contextWindow?: number }>
 /** One model a new Agent can use, as the main process projects VoxLoom's model list: an id, the label to show, and whether it is the default. Never an endpoint or a key. */
-export interface ModelChoiceView { id: string; label: string; isDefault: boolean; reasoning?: ModelReasoningView; capabilities?: ModelCapabilitiesView }
+export interface ModelChoiceView {
+  id: string
+  label: string
+  isDefault: boolean
+  reasoning?: ModelReasoningView
+  capabilities?: ModelCapabilitiesView
+  contextWindow?: number
+  contextWindowSource?: ModelContextWindowSource
+}
 /**
  * The models a new Agent can be given (`models.list`), or why this server cannot say. `listed` with no models: none was added yet.
  * `unsupported`: the server is older than the model list (Agent API capability `models`); a new Agent then gets the default model.

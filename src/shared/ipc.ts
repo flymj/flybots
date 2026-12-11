@@ -38,7 +38,7 @@ import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloo
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
 import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, LoggedRunEvent, Meta, RunContextItem, RunView, StartRunInput } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
-import { CHANGE_STATES, THINKING_EFFORT_LEVELS } from "./model.ts"
+import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
 import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
@@ -2294,8 +2294,8 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       modelCapabilities = {}
       for (const [modelName, rawCap] of entries) {
         const cleanModel = text(modelName, "modelCapabilities key", 200).trim()
-        const capObj = record(rawCap, `modelCapabilities[${cleanModel}]`, ["imageInput", "pdfInput"])
-        const out: { imageInput?: boolean; pdfInput?: boolean } = {}
+        const capObj = record(rawCap, `modelCapabilities[${cleanModel}]`, ["imageInput", "pdfInput", "contextWindow"])
+        const out: { imageInput?: boolean; pdfInput?: boolean; contextWindow?: number } = {}
         if (capObj.imageInput !== undefined) {
           if (typeof capObj.imageInput !== "boolean") throw new IpcValidationError("imageInput must be a boolean")
           out.imageInput = capObj.imageInput
@@ -2303,6 +2303,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
         if (capObj.pdfInput !== undefined) {
           if (typeof capObj.pdfInput !== "boolean") throw new IpcValidationError("pdfInput must be a boolean")
           out.pdfInput = capObj.pdfInput
+        }
+        if (capObj.contextWindow !== undefined) {
+          if (typeof capObj.contextWindow !== "number" || !Number.isSafeInteger(capObj.contextWindow) || capObj.contextWindow < CONTEXT_WINDOW_MIN_TOKENS || capObj.contextWindow > CONTEXT_WINDOW_MAX_TOKENS) {
+            throw new IpcValidationError(`contextWindow must be an integer between ${CONTEXT_WINDOW_MIN_TOKENS} and ${CONTEXT_WINDOW_MAX_TOKENS}`)
+          }
+          out.contextWindow = capObj.contextWindow
         }
         if (Object.keys(out).length > 0) modelCapabilities[cleanModel] = out
       }

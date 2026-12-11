@@ -2,7 +2,7 @@
 // Works uniformly for both local and remote SSH VoxLoom instances without ever reading local auth files or passing
 // plaintext API keys through the renderer on provider edits.
 import { AgentApiError, supportsChangeFields, supportsChanges, supportsProviders, type ProviderListResult, type ProviderSummary } from "../../vendor/voxloom-agent-client/src/index.ts"
-import type { DeclaredModelCapabilities, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, ProviderView } from "../shared/model.ts"
+import { CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, type DeclaredModelCapabilities, type ProviderDiscoveryOutcome, type ProviderRotateKeyOutcome, type ProvidersListOutcome, type ProviderView } from "../shared/model.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { ModelSetup } from "./model-setup.ts"
 import type { SecureInput } from "./secure-input.ts"
@@ -16,16 +16,30 @@ const NOT_VOXLOOM_PROVIDERS = "Model provider management is only available for V
 const UPDATE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["provider", "label", "baseUrl", "apiFormat", "models", "sharedModels", "modelCapabilities"])
 const REMOVE_ALLOWED_ITEM_KEYS: ReadonlySet<string> = new Set(["provider", "models", "defaultModel"])
 
+function isValidContextWindow(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= CONTEXT_WINDOW_MIN_TOKENS && value <= CONTEXT_WINDOW_MAX_TOKENS
+}
+
 function sanitizeCapabilities(raw: unknown): DeclaredModelCapabilities | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
   const out: DeclaredModelCapabilities = {}
   for (const [model, value] of Object.entries(raw as Record<string, unknown>).slice(0, 128)) {
     if (typeof value !== "object" || value === null || Array.isArray(value)) continue
     const row = value as Record<string, unknown>
-    const item: { imageInput?: boolean; pdfInput?: boolean } = {}
+    const item: { imageInput?: boolean; pdfInput?: boolean; contextWindow?: number } = {}
     if (typeof row.imageInput === "boolean") item.imageInput = row.imageInput
     if (typeof row.pdfInput === "boolean") item.pdfInput = row.pdfInput
+    if (isValidContextWindow(row.contextWindow)) item.contextWindow = row.contextWindow
     if (Object.keys(item).length > 0) out[model] = item
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function sanitizeContextWindows(raw: unknown): Record<string, number> | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined
+  const out: Record<string, number> = {}
+  for (const [model, value] of Object.entries(raw as Record<string, unknown>).slice(0, 256)) {
+    if (typeof model === "string" && model.trim() !== "" && isValidContextWindow(value)) out[model] = value
   }
   return Object.keys(out).length > 0 ? out : undefined
 }
@@ -82,7 +96,12 @@ export async function discoverStoredProvider(registry: BackendRegistry, botId: s
     }
     const result = await backend.discoverProvider(providerId)
     if (result.status === "listed") {
-      return { status: "listed", models: Array.isArray(result.models) ? result.models.filter((m): m is string => typeof m === "string") : [] }
+      const contextWindows = sanitizeContextWindows(result.contextWindows)
+      return {
+        status: "listed",
+        models: Array.isArray(result.models) ? result.models.filter((m): m is string => typeof m === "string") : [],
+        ...(contextWindows === undefined ? {} : { contextWindows }),
+      }
     }
     if (result.status === "auth_required") return { status: "auth_required", message: String(result.message) }
     return { status: "unreachable", message: String(result.message) }
