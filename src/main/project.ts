@@ -225,6 +225,12 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
       })
     : []
   const peerReplies = toPeerReplyViews(run.peerReplies)
+  const rawFailure = typeof run.failure === "object" && run.failure !== null ? run.failure as Record<string, unknown> : null
+  const failureReasonCode = rawFailure === null ? undefined : str(rawFailure.reasonCode, 64)
+  const failureLine = rawFailure === null ? undefined : str(rawFailure.modelFailureLine, 200)
+  const failure = failureReasonCode === undefined && failureLine === undefined
+    ? undefined
+    : { ...(failureReasonCode === undefined ? {} : { reasonCode: failureReasonCode }), ...(failureLine === undefined ? {} : { modelFailureLine: failureLine }) }
   return {
     runId: run.taskId,
     status: String(run.status),
@@ -239,6 +245,7 @@ export function toRunView(run: RunView, features: ProjectionFeatures = {}): RunV
     createdAt: Number(run.createdAt) || 0,
     ...(typeof run.result?.completedAt === "number" && Number.isFinite(run.result.completedAt) ? { completedAt: run.result.completedAt } : {}),
     ...(outcomeKind === undefined ? {} : { outcomeKind }),
+    ...(failure === undefined ? {} : { failure }),
     ...(files.length === 0 ? {} : { files }),
     ...(peerReplies.length === 0 ? {} : { peerReplies }),
     changes: (Array.isArray(run.changes) ? run.changes : []).slice(0, 20).map((change) => toChangeView(change, { legacyLabels: features.changeFields !== true, ...(features.placementOf === undefined ? {} : { placementOf: features.placementOf }) })),

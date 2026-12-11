@@ -16,6 +16,83 @@ export interface FailureDescription {
   resumable?: true
 }
 
+const STORAGE_ERROR_RE = /\b(SQLITE_[A-Z0-9_]+|EACCES|EPERM|EROFS|ENOSPC|EINVAL|EOPNOTSUPP|workspace_binding_invalid|workspace_binding_conflict)\b/
+
+function describeModelFailure(failure: Failure): FailureDescription | null {
+  const rawLine = failure.modelFailureLine?.trim()
+  const line = rawLine ? rawLine.slice(0, 200) : undefined
+  const detail = line === undefined ? "" : `（${line}）`
+  const combined = `${failure.reasonCode ?? ""} ${line ?? ""}`
+
+  if (/\bHTTP 401\b|\b(authentication_error|invalid_api_key|auth_failed|unauthorized)\b/i.test(combined)) {
+    return {
+      title: `访问模型失败：API Key 无效或认证未通过${detail}。`,
+      fix: "请打开 ⋯ → Models 检查该模型提供商的 API Key 是否正确、未过期，保存后重试。",
+    }
+  }
+  if (/\bHTTP 403\b|\b(permission_error|forbidden)\b/i.test(combined)) {
+    return {
+      title: `访问模型失败：当前账号或 API Key 无权访问该模型${detail}。`,
+      fix: "请检查该 API Key 对所选模型的权限或套餐配额，或在 ⋯ → Models 中切换其他可用模型。",
+    }
+  }
+  if (/\bHTTP 404\b|\b(not_found_error|model_not_found)\b/i.test(combined)) {
+    return {
+      title: `访问模型失败：模型 ID 或接口地址（Base URL）不存在${detail}。`,
+      fix: "请打开 ⋯ → Models 核对提供商的 Base URL 路径与模型名称是否拼写正确。",
+    }
+  }
+  if (/\bHTTP 413\b|\bcontext_length_exceeded\b/i.test(combined)) {
+    return {
+      title: `访问模型失败：请求或上下文长度超出模型上限${detail}。`,
+      fix: "请新建对话减少历史上下文，或在 ⋯ → Models 中核对该模型的上下文窗口设置。",
+    }
+  }
+  if (/\bHTTP 429\b|\b(rate_limit_error|rate_limited|insufficient_quota)\b/i.test(combined)) {
+    return {
+      title: `访问模型失败：触发请求限流或余额/额度不足${detail}。`,
+      fix: "请稍候重试、检查模型服务商余额与配额，或在 ⋯ → Models 中切换其他模型。",
+    }
+  }
+  if (/\bHTTP (400|422)\b|\binvalid_request_error\b/i.test(combined)) {
+    return {
+      title: `访问模型失败：模型服务拒绝了请求参数${detail}。`,
+      fix: "请检查 ⋯ → Models 中的 API 协议格式（OpenAI / Responses / Anthropic）和模型名称是否与服务商匹配。",
+    }
+  }
+  if (/\bHTTP (500|502|503|504|529)\b|\b(overloaded_error|internal_server_error|server_error)\b/i.test(combined)) {
+    return {
+      title: `访问模型失败：上游模型服务暂时异常或过载${detail}。`,
+      fix: "上游模型服务暂时不可用，请稍候重试，或在 ⋯ → Models 中切换其他模型。",
+    }
+  }
+  if (/空闲超时|\b(ETIMEDOUT|provider_timeout|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|TimeoutError)\b/i.test(combined)) {
+    return {
+      title: `访问模型超时：模型服务长时间未响应${detail}。`,
+      fix: "请检查网络连通性、代理设置（⋯ → Settings → Proxy）或稍候重试。",
+    }
+  }
+  if (/\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|EPIPE|UND_ERR_SOCKET|CERT_[A-Z0-9_]+|ERR_TLS_[A-Z0-9_]+|DEPTH_ZERO_SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/i.test(combined)) {
+    return {
+      title: `无法连接到模型服务${detail}。`,
+      fix: "请检查 ⋯ → Models 中的 Base URL 是否可达，以及网络、TLS 证书或代理设置（⋯ → Settings → Proxy）。",
+    }
+  }
+  if (line !== undefined) {
+    return {
+      title: `访问模型失败：${line}。`,
+      fix: "请检查 ⋯ → Models 中的 API Key、Base URL 与模型配置，或切换其他模型后重试。",
+    }
+  }
+  if (failure.reasonCode === "model_error" || failure.reasonCode === "provider_error" || failure.reasonCode === "provider_http_error") {
+    return {
+      title: `访问模型失败（${failure.reasonCode}）。`,
+      fix: "请检查 ⋯ → Models 中的 API Key、Base URL 与模型名称，或切换其他模型后重试。",
+    }
+  }
+  return null
+}
+
 export function describeFailure(failure: Failure, dataDir: string | null, engine: EngineKind = "system"): FailureDescription {
   switch (failure.reasonCode) {
     case "run_outcome_unknown":
@@ -27,6 +104,27 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
     case "executor_unavailable":
     case "personal_executor_unavailable":
       return { title: "VoxLoom's executor is not connected.", fix: "Wait a moment and send again; if it persists, restart this app." }
+    case "executor_disconnected":
+      return {
+        title: "执行服务在运行过程中断开连接（executor_disconnected）。",
+        fix: "可能正在切换模型配置或执行服务重启，请稍候重新发送；若反复出现，请重启应用。",
+      }
+    case "executor_run_failed": {
+      const detail = failure.modelFailureLine?.trim()
+      if (detail) {
+        const storageIssue = STORAGE_ERROR_RE.test(detail)
+        return {
+          title: `执行服务运行失败：${detail.slice(0, 200)}。`,
+          fix: storageIssue
+            ? "请检查数据目录所在磁盘的读写权限、剩余空间或共享盘挂载状态后重试；如问题持续，请重启应用。"
+            : "请稍候重新发送；如刚修改模型配置或数据目录，请检查 ⋯ → Models 配置，必要时重启应用。",
+        }
+      }
+      return {
+        title: "执行服务运行失败（executor_run_failed）。",
+        fix: "请稍候重新发送；如数据目录位于共享盘或刚修改模型配置，请检查目录权限与 ⋯ → Models 配置，必要时重启应用。",
+      }
+    }
     // The executor has not read the new model configuration yet and its running work has not finished: nothing started, nothing is lost.
     case MODEL_PENDING_CODE:
       return { title: MODEL_PENDING_TEXT, fix: MODEL_PENDING_FIX }
@@ -74,8 +172,10 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
       }
     default: break
   }
+  const modelFailure = describeModelFailure(failure)
+  if (modelFailure !== null) return modelFailure
   const why = failure.reasonCode ?? (failure.code === "partial" ? "only a partial result came back" : failure.code === "stream_lost" ? "the event stream was lost" : failure.code === "not_started" ? "the run did not start" : failure.code)
-  return { title: `The run did not finish: ${why}${failure.modelFailureLine === undefined ? "" : ` (${failure.modelFailureLine.slice(0, 200)})`}.` }
+  return { title: `The run did not finish: ${why}.` }
 }
 
 /** Finds any saved partial draft path embedded in a turn's preserved summary or result text. */

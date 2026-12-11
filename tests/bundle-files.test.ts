@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { BUNDLE_MAX_BYTES, readBundleFile, suggestedBundleName, writeBundleFile } from "../src/main/bundle-files.ts"
+import { bestEffortFsync, BUNDLE_MAX_BYTES, publishWithoutOverwrite, readBundleFile, suggestedBundleName, writeBundleFile } from "../src/main/bundle-files.ts"
+import { ProfileSyncError, writeProfileFile } from "../src/main/profile-file.ts"
 import { cleanup, tempDir } from "./helpers.ts"
 
 afterAll(cleanup)
@@ -78,5 +79,44 @@ describe("suggestedBundleName", () => {
     expect(suggestedBundleName("...hidden")).toBe("hidden.vxagent")
     expect(suggestedBundleName(undefined)).toBe("agent.vxagent")
     expect(suggestedBundleName("")).toBe("agent.vxagent")
+  })
+})
+
+describe("shared-drive filesystem fallbacks", () => {
+  test("bestEffortFsync ignores EINVAL/EOPNOTSUPP but rethrows real I/O errors", () => {
+    expect(() => bestEffortFsync(1, () => { const e = new Error("invalid") as NodeJS.ErrnoException; e.code = "EINVAL"; throw e })).not.toThrow()
+    expect(() => bestEffortFsync(1, () => { const e = new Error("unsupported") as NodeJS.ErrnoException; e.code = "EOPNOTSUPP"; throw e })).not.toThrow()
+    expect(() => bestEffortFsync(1, () => { const e = new Error("disk error") as NodeJS.ErrnoException; e.code = "EIO"; throw e })).toThrow("disk error")
+  })
+
+  test("publishWithoutOverwrite falls back to O_CREAT|O_EXCL when linkSync is unsupported and still refuses EEXIST", () => {
+    const dir = tempDir()
+    const temp = join(dir, "part.tmp")
+    const target = join(dir, "final.vxagent")
+    writeFileSync(temp, "payload")
+    const failLink = () => { const e = new Error("not supported") as NodeJS.ErrnoException; e.code = "EOPNOTSUPP"; throw e }
+    publishWithoutOverwrite(temp, target, failLink)
+    expect(readFileSync(target, "utf8")).toBe("payload")
+    expect(existsSync(temp)).toBe(false)
+
+    const temp2 = join(dir, "part2.tmp")
+    writeFileSync(temp2, "overwrite-attempt")
+    expect(() => publishWithoutOverwrite(temp2, target, failLink)).toThrow(expect.objectContaining({ code: "EEXIST" }))
+    expect(readFileSync(target, "utf8")).toBe("payload")
+  })
+
+  test("writeProfileFile on Linux tolerates EINVAL dir fsync on shared mounts but throws ProfileSyncError on EIO", () => {
+    const dir = tempDir()
+    const file = join(dir, "settings.json")
+    expect(() => writeProfileFile(file, "{\"ok\":true}\n", {
+      platform: "linux",
+      dirFsync: () => { const e = new Error("invalid") as NodeJS.ErrnoException; e.code = "EINVAL"; throw e },
+    })).not.toThrow()
+    expect(readFileSync(file, "utf8")).toBe("{\"ok\":true}\n")
+
+    expect(() => writeProfileFile(file, "{\"ok\":2}\n", {
+      platform: "linux",
+      dirFsync: () => { const e = new Error("io error") as NodeJS.ErrnoException; e.code = "EIO"; throw e },
+    })).toThrow(ProfileSyncError)
   })
 })

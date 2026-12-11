@@ -1,0 +1,99 @@
+import { describe, expect, test } from "bun:test"
+import { toRunView } from "../src/main/project.ts"
+import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
+import { describeFailure } from "../src/renderer/state/failure.ts"
+import type { RunView } from "../vendor/voxloom-agent-client/src/index.ts"
+
+function stubRun(overrides: Partial<RunView> = {}): RunView {
+  return {
+    taskId: "t1",
+    status: "failed",
+    revision: 2,
+    title: "Test",
+    input: "hello",
+    agent: { ref: "a1", ownerAccountId: "u1", agentId: "a1", revision: 1 },
+    createdAt: 1000,
+    revokedAt: null,
+    question: null,
+    result: null,
+    attention: null,
+    attentionSource: null,
+    team: null,
+    collaboration: null,
+    approvals: [],
+    selfApprovals: [],
+    mcpApprovals: [],
+    cancellationRequested: false,
+    conversation: "c1",
+    ...overrides,
+  }
+}
+
+describe("failure visibility across history reloads and model/executor errors", () => {
+  test("toRunView projects bounded failure reason and detail and chatReducer restores them from history", () => {
+    const projected = toRunView(stubRun({
+      failure: { reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 401（未重试）" },
+    }))
+    expect(projected.failure).toEqual({
+      reasonCode: "runtime_failed",
+      modelFailureLine: "模型服务返回 HTTP 401（未重试）",
+    })
+
+    const state = chatReducer(emptyChat, {
+      type: "history",
+      turns: [{ input: "hello", run: projected }],
+    })
+    expect(state.turns[0]?.failure).toEqual({
+      code: "failed",
+      reasonCode: "runtime_failed",
+      modelFailureLine: "模型服务返回 HTTP 401（未重试）",
+    })
+  })
+
+  test("describeFailure gives actionable explanations for HTTP, network, timeout, and executor failures", () => {
+    const auth = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 401（未重试）" }, null)
+    expect(auth.title).toContain("API Key")
+    expect(auth.title).toContain("HTTP 401")
+    expect(auth.fix).toContain("Models")
+
+    const forbidden = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 403（未重试）" }, null)
+    expect(forbidden.title).toContain("无权访问")
+    expect(forbidden.fix).toContain("Models")
+
+    const notFound = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 404（未重试）" }, null)
+    expect(notFound.title).toContain("Base URL")
+    expect(notFound.fix).toContain("Models")
+
+    const rateLimited = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 429（rate_limit_error；已重试 1 次）" }, null)
+    expect(rateLimited.title).toContain("限流")
+    expect(rateLimited.fix).toBeTruthy()
+
+    const upstream = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 503（overloaded_error；未重试）" }, null)
+    expect(upstream.title).toContain("上游模型服务")
+    expect(upstream.fix).toBeTruthy()
+
+    const timeout = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型连接中断：本地代理空闲超时（已重试 2 次）" }, null)
+    expect(timeout.title).toContain("超时")
+    expect(timeout.fix).toContain("Proxy")
+
+    const net = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型流中断：本地代理 ECONNREFUSED @0.2s，0 token（未重试）" }, null)
+    expect(net.title).toContain("无法连接到模型服务")
+    expect(net.fix).toContain("Proxy")
+
+    const execStorage = describeFailure({
+      code: "failed",
+      reasonCode: "executor_run_failed",
+      modelFailureLine: "执行服务内的 Runtime 未能启动（SQLITE_IOERR_SHMOPEN）",
+    }, null)
+    expect(execStorage.title).toContain("SQLITE_IOERR_SHMOPEN")
+    expect(execStorage.fix).toContain("共享盘")
+
+    const execBare = describeFailure({ code: "failed", reasonCode: "executor_run_failed" }, null)
+    expect(execBare.title).toContain("executor_run_failed")
+    expect(execBare.fix).toContain("Models")
+
+    const execDisc = describeFailure({ code: "failed", reasonCode: "executor_disconnected" }, null)
+    expect(execDisc.title).toContain("executor_disconnected")
+    expect(execDisc.fix).toBeTruthy()
+  })
+})

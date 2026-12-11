@@ -1,8 +1,51 @@
 // The file side of Agent bundles: bounded reads and atomic, private writes. The page never names a path; the path comes
 // from a native dialog in main.ts, and these functions only ever see that path. Plain node:fs, so tests use temp dirs.
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, openSync, readSync, renameSync, unlinkSync, writeSync } from "node:fs"
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { randomBytes } from "node:crypto"
+
+const FSYNC_UNSUPPORTED_CODES: ReadonlySet<string> = new Set(["EINVAL", "EOPNOTSUPP", "ENOTSUP", "EROFS", "EBADF"])
+const LINK_UNSUPPORTED_CODES: ReadonlySet<string> = new Set(["EPERM", "EOPNOTSUPP", "ENOTSUP", "EXDEV", "EINVAL"])
+
+/** Calls `fsyncSync(fd)` while tolerating errno codes returned by network/FUSE filesystems that do not support fsync. */
+export function bestEffortFsync(fd: number, fsync: (descriptor: number) => void = fsyncSync): void {
+  try {
+    fsync(fd)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (typeof code === "string" && FSYNC_UNSUPPORTED_CODES.has(code)) return
+    throw error
+  }
+}
+
+/**
+ * Publishes `temp` to `target` without replacing an existing entry. Uses a hard link when supported, and falls back
+ * to an `O_CREAT | O_EXCL` copy when the filesystem does not support hard links (e.g., SMB/FUSE/shared mounts).
+ */
+export function publishWithoutOverwrite(
+  temp: string,
+  target: string,
+  link: (existingPath: string, newPath: string) => void = linkSync,
+): void {
+  try {
+    link(temp, target)
+    unlinkSync(temp)
+    return
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (typeof code !== "string" || !LINK_UNSUPPORTED_CODES.has(code)) throw error
+  }
+  const bytes = readFileSync(temp)
+  const fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
+  try {
+    let offset = 0
+    while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset)
+    bestEffortFsync(fd)
+  } finally {
+    closeSync(fd)
+  }
+  unlinkSync(temp)
+}
 
 /** The Agent API contract's limit for a bundle upload (`AGENT_API_BUNDLE.maxBytes`, 72 MiB). */
 export const BUNDLE_MAX_BYTES = 72 * 1024 * 1024
@@ -48,10 +91,10 @@ export function writeBundleFile(path: string, bytes: Uint8Array, options: { over
     try {
       let offset = 0
       while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset)
-      fsyncSync(fd)
+      bestEffortFsync(fd)
     } finally { closeSync(fd) }
     if (options.overwrite) renameSync(temp, path)
-    else { linkSync(temp, path); unlinkSync(temp) }
+    else publishWithoutOverwrite(temp, path)
   } catch (error) {
     try { unlinkSync(temp) } catch { /* already moved or gone */ }
     throw error

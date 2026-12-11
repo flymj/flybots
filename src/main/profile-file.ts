@@ -1,7 +1,7 @@
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs"
 import { dirname } from "node:path"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { writeBundleFile } from "./bundle-files.ts"
+import { bestEffortFsync, writeBundleFile } from "./bundle-files.ts"
 
 /** The rename succeeded. Callers must keep any credentials referenced by the visible file. */
 export class ProfileSyncError extends AgentApiError {
@@ -22,7 +22,7 @@ export function readProfileFile(file: string): string | null {
   }
 }
 
-export function writeProfileFile(file: string, text: string): void {
+export function writeProfileFile(file: string, text: string, options: { dirFsync?: (fd: number) => void; platform?: NodeJS.Platform } = {}): void {
   const directory = dirname(file)
   try {
     mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -31,10 +31,10 @@ export function writeProfileFile(file: string, text: string): void {
   } catch {
     throw new AgentApiError("unavailable", "Flybots could not save the profile. Check free space and write access, then try again.", 0)
   }
-  if (process.platform === "linux") {
+  if ((options.platform ?? process.platform) === "linux") {
     try {
       const fd = openSync(directory, "r")
-      try { fsyncSync(fd) } finally { closeSync(fd) }
+      try { bestEffortFsync(fd, options.dirFsync ?? fsyncSync) } finally { closeSync(fd) }
     } catch { throw new ProfileSyncError() }
   }
 }

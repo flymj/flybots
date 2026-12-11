@@ -13,7 +13,8 @@
 //  - Save as writes a temporary file beside the target and links or renames it into place (never over a file the dialog did not confirm); Open asks a native
 //    confirmation first, with a stronger warning for programs and scripts, and hands the file to the system only after a yes.
 import { createHash, randomBytes } from "node:crypto"
-import { closeSync, constants, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs"
+import { closeSync, constants, mkdirSync, openSync, readdirSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs"
+import { bestEffortFsync, publishWithoutOverwrite } from "./bundle-files.ts"
 import { open, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { AgentApiError, type AgentBackend, type GroupAttachmentInput, type RunArtifact, type RunFile, type RunFileRef, type RunImage, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
@@ -628,7 +629,7 @@ export class Attachments {
       const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
       try {
         for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at, bytes.length - at)
-        fsyncSync(fd)
+        bestEffortFsync(fd)
       } finally { closeSync(fd) }
       if (entry.sha256 !== "" && createHash("sha256").update(bytes).digest("hex") !== entry.sha256) {
         throw new AgentApiError("unavailable", "The downloaded file does not match its checksum. Try again.", 0)
@@ -660,7 +661,7 @@ export class Attachments {
           if (failures > 3) throw error
         }
       }
-      fsyncSync(fd)
+      bestEffortFsync(fd)
     } finally { closeSync(fd) }
     if (hash.digest("hex") !== entry.sha256) throw new AgentApiError("unavailable", "The downloaded file does not match what the group holds (it may have been damaged on the way). Try again.", 0)
   }
@@ -674,7 +675,7 @@ export class Attachments {
     try {
       await this.#download(entry, temp)
       if (target.exists) renameSync(temp, target.path)
-      else { linkSync(temp, target.path); unlinkSync(temp) }
+      else publishWithoutOverwrite(temp, target.path)
     } catch (error) {
       try { unlinkSync(temp) } catch { /* not created, or already moved */ }
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw bad(`A file named ${basename(target.path)} appeared there while the file was downloading, so it was not replaced. Save again under another name.`, "conflict")

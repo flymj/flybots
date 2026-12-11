@@ -130,6 +130,24 @@ export function statusOfView(status: string): TurnStatus {
 
 const blank = (key: string, input: string): Turn => ({ key, runId: null, input, answer: emptyAnswer, status: "starting", phase: null, question: null, failure: null, streamError: null, streamEnded: false, run: null, activity: noActivity })
 
+function failureFromRun(run: RunViewModel): Failure {
+  return {
+    code: "failed",
+    ...(run.failure?.reasonCode === undefined ? {} : { reasonCode: run.failure.reasonCode }),
+    ...(run.failure?.modelFailureLine === undefined ? {} : { modelFailureLine: run.failure.modelFailureLine }),
+  }
+}
+
+function mergeFailure(existing: Failure | null, incoming: Failure | null): Failure | null {
+  if (existing === null) return incoming
+  if (incoming === null) return existing
+  return {
+    code: existing.code,
+    ...(existing.reasonCode !== undefined ? { reasonCode: existing.reasonCode } : incoming.reasonCode !== undefined ? { reasonCode: incoming.reasonCode } : {}),
+    ...(existing.modelFailureLine !== undefined ? { modelFailureLine: existing.modelFailureLine } : incoming.modelFailureLine !== undefined ? { modelFailureLine: incoming.modelFailureLine } : {}),
+  }
+}
+
 function fromView(turn: TurnView, superseded: boolean): Turn {
   // Only the newest run in a conversation can still be active.
   const outcomeUnknown = superseded && turn.run.status === "unknown"
@@ -147,7 +165,7 @@ function fromView(turn: TurnView, superseded: boolean): Turn {
     ...(turn.images === undefined || turn.images.length === 0 ? {} : { images: turn.images }),
     ...((turn.files ?? turn.run.files) === undefined || (turn.files ?? turn.run.files)!.length === 0 ? {} : { files: turn.files ?? turn.run.files }),
     question: status === "waiting_input" && turn.run.question !== null ? { text: turn.run.question, choices: [] } : null,
-    failure: outcomeUnknown ? { code: "failed", reasonCode: "run_outcome_unknown" } : status === "failed" ? { code: "failed" } : null,
+    failure: outcomeUnknown ? { code: "failed", reasonCode: "run_outcome_unknown" } : status === "failed" ? failureFromRun(turn.run) : null,
     streamEnded: isTerminalTurn(status),
     ...(turn.steers === undefined ? {} : { steers: turn.steers.map(({ id, at, text }) => ({ id, at, input: text })) }),
   }
@@ -259,7 +277,8 @@ function applyView(turn: Turn, run: RunViewModel, reconcile = false): Turn {
   }
   const question = status === "waiting_input" ? (turn.question ?? (run.question === null ? null : { text: run.question, choices: [] })) : null
   const peerReplies = mergePeerReplies(turn.peerReplies, run.peerReplies)
-  return { ...turn, ...(peerReplies === undefined ? {} : { peerReplies }), run, status, answer, question, failure: turn.failure ?? (turn.streamEnded && status === "failed" ? { code: "failed" } : null) }
+  const fromRun = status === "failed" && (turn.streamEnded || run.failure !== undefined) ? failureFromRun(run) : null
+  return { ...turn, ...(peerReplies === undefined ? {} : { peerReplies }), run, status, answer, question, failure: mergeFailure(turn.failure, fromRun) }
 }
 
 function advancedDuringHistory(prior: Turn, startedWith: ReadonlyMap<string, Turn> | undefined): boolean {
@@ -298,7 +317,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (prior.run !== null && view.run.revision < prior.run.revision) return prior
         if (!knownTerminal(turn) && advancedDuringHistory(prior, startedWith)) return prior
         const origin = turn.origin ?? prior.origin
-        const failure = turn.failure !== null && prior.failure !== null && knownTerminal(prior) ? prior.failure : turn.failure
+        const failure = turn.failure !== null && prior.failure !== null && knownTerminal(prior) ? mergeFailure(prior.failure, turn.failure) : turn.failure
         const byId = new Map((turn.steers ?? []).map(item => [item.id, item]))
         for (const item of prior.steers ?? []) byId.set(item.id, { ...item, at: byId.get(item.id)?.at ?? item.at })
         const steers = [...byId.values()].sort((a, b) => a.afterSeq !== undefined && b.afterSeq !== undefined ? a.afterSeq - b.afterSeq : a.at - b.at)

@@ -512,6 +512,11 @@ export type TurnOrigin = "user" | "routine" | "wake"
 export interface WakeView { kind: "background" | "watch" | "a2a"; title: string }
 
 /** A run as the UI needs it. `status` is the server's, unknown values included. */
+export interface RunFailureView {
+  reasonCode?: string
+  modelFailureLine?: string
+}
+
 export interface RunViewModel {
   runId: string
   status: string
@@ -530,6 +535,8 @@ export interface RunViewModel {
   completedAt?: number
   /** What the run came to once final or waiting (`silent` means proactive work with nothing to show). */
   outcomeKind?: RunOutcomeKind
+  /** Durable failure reason and content-free failure detail for a failed run. */
+  failure?: RunFailureView
   /** Present after an `approve_always` decision: what creating the standing rule did (design D5). */
   standing?: StandingSetOutcome
   /** Present after "Create on <machine>" decided an approval: where the Agent was created (see PlacedView). */
