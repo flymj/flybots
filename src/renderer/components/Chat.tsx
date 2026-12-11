@@ -6,7 +6,7 @@ import { formatBytes, type GroupAttachmentView } from "../../shared/attachments.
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import type { DisplayBlock } from "../state/answer-stream.ts"
 import { isTerminalTurn, visibleTurns, type ChatState, type Turn } from "../state/chat.ts"
-import { describeFailure } from "../state/failure.ts"
+import { continuePromptForTurn, describeFailure, savedDraftPathOfTurn } from "../state/failure.ts"
 import { engineKind } from "../../shared/engine-words.ts"
 import { useNow } from "../hooks/use-now.ts"
 import { entryFor, cardKind, needsAnswer, standingCreatedText, standingFailedText, turnReadyForPendingChanges, type ChangesState } from "../state/changes.ts"
@@ -52,7 +52,7 @@ export type AsksPlacement = "inline" | "docked"
 export interface PeerLook { icon: BuiltinAgentIcon; qoder: boolean }
 export type PeerLookup = (agent: { ownerAccountId: string; agentId: string }) => PeerLook | null
 
-interface Props { peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined }
+interface Props { peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
 
 function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
@@ -127,7 +127,7 @@ function needsImagegenConfig(turn: Turn, blocks: readonly DisplayBlock[]): boole
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen }: Props) {
+export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen, onContinue }: Props) {
   const now = useNow()
   const end = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -184,7 +184,7 @@ export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, acti
           {i === 0 && turn.origin === "wake" && <p className="phase wake-line" data-wake={turn.wake?.kind ?? "background"}>{wakeLine(turn.wake)}</p>}
           {showUserBubble && <div className="bubble user">{reply.input}</div>}
           <TurnBody turn={turn} peers={peers} showPeers={i === 0} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
-            blocks={reply.blocks} interrupted={next !== undefined} notices={replyNotices} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} />
+            blocks={reply.blocks} interrupted={next !== undefined} notices={replyNotices} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} onContinue={index === turns.length - 1 ? onContinue : undefined} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
             if (needsAnswer(cardKind(entry.change, now))) {
@@ -229,6 +229,7 @@ interface TurnControlsProps {
   approvals: ApprovalMode
   asks: AsksPlacement
   steps: StepsUi | undefined
+  onContinue?: ((prompt: string) => void) | undefined
 }
 
 function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConfigureImagegen, peers, showPeers, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined; peers: PeerLookup | undefined; showPeers: boolean }) {
@@ -274,8 +275,14 @@ function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConf
   )
 }
 
-function TurnControls({ turn, agentName, agentIcon, status, busy, actions, approvals, asks, steps }: TurnControlsProps) {
-  const failure = turn.failure === null ? null : describeFailure(turn.failure, status?.dataDir ?? null, engineKind(status?.sidecar))
+function TurnControls({ turn, agentName, agentIcon, status, busy, actions, approvals, asks, steps, onContinue }: TurnControlsProps) {
+  const hasSavedDraft = turn.failure !== null && turn.failure.reasonCode === undefined && savedDraftPathOfTurn(turn) !== null
+  const failure = turn.failure === null
+    ? null
+    : hasSavedDraft
+      ? describeFailure({ ...turn.failure, reasonCode: "termination_goal_unconfirmed" }, status?.dataDir ?? null, engineKind(status?.sidecar))
+      : describeFailure(turn.failure, status?.dataDir ?? null, engineKind(status?.sidecar))
+  const canContinue = failure?.resumable === true && onContinue !== undefined
   return (
     <>
       {turn.status === "waiting_input" && turn.question !== null && (
@@ -309,7 +316,15 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
         <p className="note warn" role="status">这条回复还没结束就不再接受新消息，你的消息已作为新一轮发送。已显示的内容保留在这里；这条回复的最终结果仍在向引擎确认，确认后会自动更新。</p>
       )}
       {failure !== null && (
-        <div className="card failure" role="alert"><p className="card-text">{failure.title}</p>{failure.fix !== undefined && <pre className="command">{failure.fix}</pre>}</div>
+        <div className="card failure" role="alert">
+          <p className="card-text">{failure.title}</p>
+          {failure.fix !== undefined && <pre className="command">{failure.fix}</pre>}
+          {canContinue && (
+            <div className="choices">
+              <button type="button" className="primary" disabled={busy} onClick={() => onContinue(continuePromptForTurn(turn))}>继续补完</button>
+            </div>
+          )}
+        </div>
       )}
       {turn.streamError !== null && (
         <p className="note warn" role="alert">Lost the connection to this run ({turn.streamError.message}). <button className="quiet" onClick={actions.reload}>Reload</button></p>

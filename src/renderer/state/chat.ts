@@ -253,7 +253,7 @@ function applyView(turn: Turn, run: RunViewModel, reconcile = false): Turn {
   let answer = turn.answer
   if (run.outcomeKind === "silent" && isTerminalTurn(status)) {
     answer = emptyAnswer
-  } else if (turn.streamEnded && (status === "completed" || status === "cancelled") && run.resultText) {
+  } else if (turn.streamEnded && isTerminalTurn(status) && run.resultText) {
     const lastSteer = turn.steers?.at(-1)
     if (reconcile || lastSteer || !hasAnswer(answer)) answer = settledAnswer(answer, run, lastSteer)
   }
