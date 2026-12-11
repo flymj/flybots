@@ -13,7 +13,7 @@ import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type I
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
 import { HOUSE_RULES_LABEL, HOUSE_RULES_NOTE, MACHINES_LABEL, machinesNote, type MachineNoteInput } from "../shared/house-rules.ts"
-import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView, RunViewModel, StandingApprovalView, StandingListOutcome, StandingScopeView, StandingSetOutcome } from "../shared/model.ts"
+import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView, RunViewModel, SettingsView, StandingApprovalView, StandingListOutcome, StandingScopeView, StandingSetOutcome } from "../shared/model.ts"
 import { standingViewOf } from "../shared/model.ts"
 import { engineKind, engineWords } from "../shared/engine-words.ts"
 import type { BotsService } from "./a2a-bots.ts"
@@ -442,6 +442,17 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     if (deps.contacts === undefined) throw new AgentApiError("unavailable", "Contacts need the desktop app.", 0)
     return deps.contacts
   }
+  const withLiveRelay = async (view: SettingsView): Promise<SettingsView> => {
+    if (view.p2pRelay === undefined) return view
+    try {
+      const meta = await registry.call(LOCAL_VOXLOOM_ID, (backend) => backend.meta())
+      const relay = meta.engine?.relay
+      if (relay !== undefined) {
+        return { ...view, p2pRelay: { ...view.p2pRelay, configured: relay.configured === true, connected: relay.connected === true } }
+      }
+    } catch { /* local engine may be offline or older; keep stored defaults */ }
+    return view
+  }
   const people = (): GroupPeople => {
     if (deps.groupPeople === undefined) throw new AgentApiError("unavailable", "Groups with other people need the desktop app.", 0)
     return deps.groupPeople
@@ -731,13 +742,13 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aInboundPolicyGet]: handler(CHANNELS.a2aInboundPolicyGet, ({ botId }) => a2aTransfer.getInboundPolicy(botId)),
     [CHANNELS.a2aInboundPolicySet]: handler(CHANNELS.a2aInboundPolicySet, ({ botId, defaultMode, agentId, mode }) => a2aTransfer.setInboundPolicy(botId, { ...(defaultMode === undefined ? {} : { defaultMode }), ...(agentId === undefined ? {} : { agentId, mode: mode ?? null }) })),
     [CHANNELS.a2aMigrateLegacy]: handler(CHANNELS.a2aMigrateLegacy, ({ botId }) => a2aTransfer.migrateLegacyBots(botId)),
-    [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => deps.settings.view()),
+    [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => await withLiveRelay(deps.settings.view())),
     [CHANNELS.checkForUpdates]: handler(CHANNELS.checkForUpdates, async () => {
       if (!desktop.checkForUpdates) throw new AgentApiError("unsupported", "Shared-directory updates require the packaged Linux x64 app.", 0)
       await desktop.checkForUpdates()
       return null
     }),
-    [CHANNELS.settingsUpdate]: handler(CHANNELS.settingsUpdate, (patch) => deps.settings.update(patch)),
+    [CHANNELS.settingsUpdate]: handler(CHANNELS.settingsUpdate, async (patch) => await withLiveRelay(await deps.settings.update(patch))),
     [CHANNELS.quickLoad]: handler(CHANNELS.quickLoad, async () => deps.store.read().quickAsk),
     [CHANNELS.quickSave]: handler(CHANNELS.quickSave, async (prefs) => {
       // Only bots that exist are remembered; the keys are `botId|agentRef`.
@@ -1129,6 +1140,15 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.contactsCardRevoke]: handler(CHANNELS.contactsCardRevoke, ({ inviteId }) => contacts().revokeCard(inviteId)),
     [CHANNELS.contactsPreview]: handler(CHANNELS.contactsPreview, ({ source }) => contacts().preview(source)),
     [CHANNELS.contactsConnect]: handler(CHANNELS.contactsConnect, ({ handle, allowPrivate }) => contacts().connect(handle, { allowPrivate })),
+    [CHANNELS.contactsOpenChat]: handler(CHANNELS.contactsOpenChat, ({ contactId }) => contacts().openChat(contactId)),
+    [CHANNELS.contactsGrantsGet]: handler(CHANNELS.contactsGrantsGet, ({ contactId }) => contacts().grants(contactId)),
+    [CHANNELS.contactsGrantsSet]: handler(CHANNELS.contactsGrantsSet, ({ contactId, allowGroupInvites, agents }) => contacts().setGrants(contactId, { allowGroupInvites, agents })),
+    [CHANNELS.contactsPeerAgents]: handler(CHANNELS.contactsPeerAgents, ({ contactId }) => contacts().peerAgents(contactId)),
+    [CHANNELS.contactsPeerAsk]: handler(CHANNELS.contactsPeerAsk, ({ contactId, agentId, message, conversationId }) => contacts().askPeerAgent(contactId, agentId, { message, ...(conversationId === undefined ? {} : { conversationId }) })),
+    [CHANNELS.contactsGroupInvite]: handler(CHANNELS.contactsGroupInvite, ({ contactId, groupId, note, expiresInDays }) => contacts().inviteToGroup(contactId, { groupId, ...(note === undefined ? {} : { note }), ...(expiresInDays === undefined ? {} : { expiresInDays }) })),
+    [CHANNELS.contactsGroupInvites]: handler(CHANNELS.contactsGroupInvites, () => contacts().groupInvites()),
+    [CHANNELS.contactsGroupInviteAccept]: handler(CHANNELS.contactsGroupInviteAccept, ({ inviteId, agents, asHumanOnly }) => contacts().acceptGroupInvite(inviteId, { agents, asHumanOnly })),
+    [CHANNELS.contactsGroupInviteDecline]: handler(CHANNELS.contactsGroupInviteDecline, ({ inviteId }) => contacts().declineGroupInvite(inviteId)),
     [CHANNELS.groupsInvite]: handler(CHANNELS.groupsInvite, ({ botId, groupId, ...input }) => people().invite(botId, groupId, input)),
     [CHANNELS.groupsInviteCopy]: handler(CHANNELS.groupsInviteCopy, ({ handle }) => people().copyInvite(handle)),
     [CHANNELS.groupsInviteDiscard]: handler(CHANNELS.groupsInviteDiscard, async ({ handle }) => people().discard(handle)),

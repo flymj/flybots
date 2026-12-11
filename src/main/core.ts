@@ -46,7 +46,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
 import type { AccountHint } from "../shared/ipc.ts"
-import type { A2aApprovalNotice, A2aInterfaceOption, AppStatus, ProxySettings, WakeStartedNotice, WatchTriggeredNotice } from "../shared/model.ts"
+import type { A2aApprovalNotice, A2aInterfaceOption, AppStatus, P2pRelaySettings, ProxySettings, WakeStartedNotice, WatchTriggeredNotice } from "../shared/model.ts"
 import type { Theme } from "../shared/theme.ts"
 
 export interface CoreOptions {
@@ -86,6 +86,7 @@ export interface CoreOptions {
   defaultA2aSharingEnabled?: boolean
   listA2aInterfaces?: () => A2aInterfaceOption[]
   onProxyChanged?: (proxy: ProxySettings | undefined) => void
+  onP2pRelayChanged?: (p2pRelay: P2pRelaySettings | undefined) => void
   /** The colour theme was changed in Settings (the windows and `nativeTheme` follow). */
   onThemeChanged?: (theme: Theme) => void
   restartSidecar?: () => Promise<void>
@@ -195,6 +196,7 @@ export function createCore(options: CoreOptions): Core {
     ...(options.defaultA2aSharingEnabled === undefined ? {} : { defaultA2aSharingEnabled: options.defaultA2aSharingEnabled }),
     ...(options.listA2aInterfaces === undefined ? {} : { listA2aInterfaces: options.listA2aInterfaces }),
     ...(options.onProxyChanged === undefined ? {} : { onProxyChanged: options.onProxyChanged }),
+    ...(options.onP2pRelayChanged === undefined ? {} : { onP2pRelayChanged: options.onP2pRelayChanged }),
     onAppearOfflineChanged: (value) => { void presence.setAppearOffline(value) },
     ...(options.onThemeChanged === undefined ? {} : { onThemeChanged: options.onThemeChanged }),
   })
@@ -311,6 +313,7 @@ export function createCore(options: CoreOptions): Core {
   })
   const contacts = new Contacts({
     registry, clipboard, localBotId: LOCAL_VOXLOOM_ID,
+    ownAccount: () => ownAccount(LOCAL_VOXLOOM_ID),
     ...(desktop.confirmRemoveContact === undefined ? {} : { confirm: { removeContact: (input: { name: string; state: string }) => desktop.confirmRemoveContact!(input) } }),
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })

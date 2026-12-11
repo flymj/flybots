@@ -11,8 +11,7 @@ import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { BLOB_SCHEME } from "../shared/attachments.ts"
 import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
-import type { OpenTarget, SecureEndedView } from "../shared/model.ts"
-import type { ProxySettings } from "../shared/model.ts"
+import type { OpenTarget, P2pRelaySettings, ProxySettings, SecureEndedView } from "../shared/model.ts"
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
 import { A2A_PORT, listA2aHostCandidates, prepareA2aIdentity, resolveA2aPort } from "./a2a-connection.ts"
@@ -108,13 +107,21 @@ const sidecarEnv: Record<string, string | undefined> = {
   ...mergeProxyEnv(resolvedBaseEnv, settings.proxy),
   VOXLOOM_NO_WEB_UI: "1",
   VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
+  ...(settings.p2pRelay?.enabled && settings.p2pRelay.url ? {
+    VOXLOOM_P2P_RELAY_URL: settings.p2pRelay.url,
+    ...(settings.p2pRelay.certPin ? { VOXLOOM_P2P_RELAY_CERT_PIN: settings.p2pRelay.certPin } : {}),
+  } : {}),
 }
 
-function syncProxyIntoSidecarEnv(proxy: ProxySettings | undefined): void {
+function syncNetworkIntoSidecarEnv(proxy: ProxySettings | undefined, p2pRelay: P2pRelaySettings | undefined): void {
   const next: Record<string, string | undefined> = {
     ...mergeProxyEnv(resolvedBaseEnv, proxy),
     VOXLOOM_NO_WEB_UI: "1",
     VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
+  }
+  if (p2pRelay?.enabled && p2pRelay.url) {
+    next.VOXLOOM_P2P_RELAY_URL = p2pRelay.url
+    if (p2pRelay.certPin) next.VOXLOOM_P2P_RELAY_CERT_PIN = p2pRelay.certPin
   }
   if (a2aIdentity !== null) {
     next.VOXLOOM_PERSONAL_A2A_ORIGIN = a2aIdentity.origin
@@ -161,7 +168,7 @@ async function prepareRuntimeEnv(): Promise<void> {
   } catch {
     console.error("[flybots] Could not prepare the TLS identity for SSH Agent collaboration.")
   }
-  syncProxyIntoSidecarEnv(currentSettings.proxy)
+  syncNetworkIntoSidecarEnv(currentSettings.proxy, currentSettings.p2pRelay)
 }
 
 /** Electron's safeStorage, except that Linux's plain-text fallback ("basic_text", no keyring) does not count as secure. */
@@ -455,7 +462,8 @@ const core: Core = createCore({
   desktop,
   defaultA2aSharingEnabled: app.isPackaged,
   listA2aInterfaces: listA2aHostCandidates,
-  onProxyChanged: syncProxyIntoSidecarEnv,
+  onProxyChanged: (proxy) => syncNetworkIntoSidecarEnv(proxy, settingsStore.read().p2pRelay),
+  onP2pRelayChanged: (p2pRelay) => syncNetworkIntoSidecarEnv(settingsStore.read().proxy, p2pRelay),
   onThemeChanged: themeChanged,
   restartSidecar: async () => {
     await prepareRuntimeEnv()

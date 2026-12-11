@@ -4,6 +4,12 @@ import { Contacts } from "../src/main/contacts.ts"
 import { CHANNELS, CHANNEL_SURFACES, parseAccountHint, parsers } from "../src/shared/ipc.ts"
 import { hintKindOf } from "../src/main/account-events.ts"
 import { CONTACT_REFUSALS, NO_CONTACTS_ENGINE } from "../src/shared/contacts.ts"
+import { checkP2pRelayCertPin, checkP2pRelayUrl } from "../src/shared/network-settings.ts"
+import { parseSettings, memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
+import { SettingsService } from "../src/main/settings-service.ts"
+import { noDesktop } from "../src/main/desktop.ts"
+import { BotKeyStore } from "../src/main/key-store.ts"
+import { packagedEngineEnv } from "../src/main/host-env.ts"
 
 const CARD = `vxc1_${"A".repeat(60)}_0123abcd`
 const ID = (n: number) => `ct_${String(n).padStart(22, "0")}`
@@ -180,5 +186,133 @@ describe("contacts IPC", () => {
     expect(hintKindOf({ type: "contact.changed", seq: 1, at: 1, contactId: ID(1) })).toBe("contacts")
     expect(parseAccountHint({ botId: "voxloom", kind: "contacts" })).toEqual({ botId: "voxloom", kind: "contacts" })
     expect(parseAccountHint({ botId: "voxloom", kind: "contacts", contactId: ID(1) })).toBeNull()
+  })
+
+  test("1-click DM, C2 grants & peer A2A RPC, and C4 contact group invites", async () => {
+    const calls: string[] = []
+    const rpcCalls: unknown[] = []
+    const backend: Partial<AgentBackend> = {
+      meta: async () => ({ engine: { id: "eng_x", publicKey: "k", fingerprint: "aaaa-bbbb-cccc-dddd", relay: { configured: true, connected: true, url: "https://relay.example.com" } } }) as never,
+      listContacts: async () => [view(1, "active", { dmGroupId: "grp_dm_001" })],
+      openContactChat: async (contactId) => { calls.push(`dm ${contactId}`); return { groupId: "grp_dm_001", created: true, pending: false } },
+      contactGrants: async (contactId) => ({ contactId, allowGroupInvites: true, agents: [{ agent: { ownerAccountId: "acct-me", agentId: "sla" }, name: "SLA", dailyRuns: 5, usedToday: 1 }], updatedAt: 100 }),
+      setContactGrants: async (contactId, input) => { calls.push(`grants ${contactId} ${JSON.stringify(input)}`); return { contactId, allowGroupInvites: input.allowGroupInvites ?? true, agents: (input.agents ?? []).map((a) => ({ agent: { ownerAccountId: a.ownerAccountId, agentId: a.agentId }, name: a.agentId, dailyRuns: a.dailyRuns ?? null, usedToday: 0 })), updatedAt: 200 } },
+      contactPeerAgents: async () => [{ agentId: "helper", name: "Bob Helper\nLine2", description: "Helps with tasks", streaming: true, dailyRuns: 3, usedToday: 1 }],
+      contactPeerAgentCard: async (_contactId, agentId) => ({
+        name: "Bob Helper",
+        description: "Helps",
+        version: "1",
+        supportedInterfaces: [{ url: `vxp2p://eng_bob/a2a/agents/${agentId}`, protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+        capabilities: { streaming: false },
+      }),
+      contactPeerAgentRpc: async (_contactId, _agentId, body) => {
+        rpcCalls.push(body)
+        const rpc = body as { id?: number; method?: string; params?: { message?: { contextId?: string } } }
+        return Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id ?? 1,
+          result: {
+            task: {
+              id: "task-c2-1",
+              contextId: rpc.params?.message?.contextId ?? "ctx-1",
+              status: { state: "TASK_STATE_COMPLETED", timestamp: new Date().toISOString() },
+              artifacts: [{ artifactId: "a1", parts: [{ text: "Answer over signed contact link!" }] }],
+            },
+          },
+        })
+      },
+      inviteContactToGroup: async (contactId, input) => ({
+        inviteId: "cgi_0123456789abcdef", contactId, peer: { displayName: "Bob", engineFingerprint: "1111-2222-3333-4444" },
+        direction: "out", kind: "group", groupId: input.groupId, groupName: "Team Room", ...(input.note === undefined ? {} : { note: input.note }),
+        state: "pending", expiresAt: 99999, createdAt: 10, updatedAt: 10,
+      }),
+      contactGroupInvites: async () => [{
+        inviteId: "cgi_fedcba9876543210", contactId: ID(1), peer: { displayName: "Bob", engineFingerprint: "1111-2222-3333-4444" },
+        direction: "in", kind: "group", groupId: "grp_team_1", groupName: "Team Room", note: "Join us",
+        state: "pending", expiresAt: 99999, createdAt: 10, updatedAt: 10,
+      }],
+      acceptContactGroupInvite: async (inviteId, input) => { calls.push(`accept-gi ${inviteId} ${input?.asHumanOnly ?? false}`); return { groupId: "grp_team_1", joinSeq: 4, history: "from_join" } },
+      declineContactGroupInvite: async (inviteId) => {
+        calls.push(`decline-gi ${inviteId}`)
+        return { inviteId, contactId: ID(1), peer: { displayName: "Bob", engineFingerprint: "1111-2222-3333-4444" }, direction: "in", kind: "group", groupId: "grp_team_1", groupName: "Team Room", state: "declined", expiresAt: 99999, createdAt: 10, updatedAt: 10 }
+      },
+    }
+    const contacts = new Contacts({
+      registry: { call: async <T>(_b: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend), features: async () => ({ contacts: true }) as never } as never,
+      localBotId: "voxloom", clipboard: { readText: async () => "" }, ownAccount: () => "acct-me",
+    })
+
+    const listed = await contacts.list()
+    expect(listed.relay).toEqual({ configured: true, connected: true })
+    expect(listed.contacts[0]!.dmGroupId).toBe("grp_dm_001")
+
+    expect(await contacts.openChat(ID(1))).toEqual({ botId: "voxloom", groupId: "grp_dm_001", created: true, pending: false })
+    expect((await contacts.grants(ID(1))).agents).toEqual([{ agentId: "sla", dailyRuns: 5, usedToday: 1 }])
+    const saved = await contacts.setGrants(ID(1), { allowGroupInvites: false, agents: [{ agentId: "sla", dailyRuns: 2 }] })
+    expect(saved.allowGroupInvites).toBe(false)
+
+    const peerAgents = await contacts.peerAgents(ID(1))
+    expect(peerAgents).toEqual([{ agentId: "helper", name: "Bob Helper Line2", description: "Helps with tasks", dailyRuns: 3, usedToday: 1, remainingToday: 2 }])
+
+    const asked = await contacts.askPeerAgent(ID(1), "helper", { message: "hello", conversationId: "conv-1" })
+    expect(asked).toEqual({ taskId: "task-c2-1", conversationId: "conv-1", status: "completed", answer: "Answer over signed contact link!", question: null })
+    expect(rpcCalls.length).toBe(1)
+
+    const sentInvite = await contacts.inviteToGroup(ID(1), { groupId: "grp_team_1", note: "welcome" })
+    expect(sentInvite.inviteId).toBe("cgi_0123456789abcdef")
+    expect(sentInvite.contactFingerprint).toBe("1111:2222:3333:4444")
+    const allInvites = await contacts.groupInvites()
+    expect(allInvites.invites[0]!.groupName).toBe("Team Room")
+    expect(await contacts.acceptGroupInvite("cgi_fedcba9876543210", { agents: [], asHumanOnly: true })).toEqual({ botId: "voxloom", groupId: "grp_team_1", joinSeq: 4, history: "from_join" })
+    await contacts.declineGroupInvite("cgi_fedcba9876543210")
+    expect(calls).toContain("decline-gi cgi_fedcba9876543210")
+  })
+
+  test("DM, C2, and C4 IPC channels are main-window only and strictly validated", () => {
+    for (const name of ["contactsOpenChat", "contactsGrantsGet", "contactsGrantsSet", "contactsPeerAgents", "contactsPeerAsk", "contactsGroupInvite", "contactsGroupInvites", "contactsGroupInviteAccept", "contactsGroupInviteDecline"] as const) {
+      expect(CHANNEL_SURFACES[CHANNELS[name]]).toEqual(["main"])
+    }
+    expect(ok(CHANNELS.contactsOpenChat, { contactId: ID(1) })).toEqual({ contactId: ID(1) })
+    bad(CHANNELS.contactsOpenChat, { contactId: "bad" })
+    expect(ok(CHANNELS.contactsGrantsSet, { contactId: ID(1), allowGroupInvites: true, agents: [{ agentId: "a1", dailyRuns: 10 }, { agentId: "a2", dailyRuns: null }] }))
+      .toEqual({ contactId: ID(1), allowGroupInvites: true, agents: [{ agentId: "a1", dailyRuns: 10 }, { agentId: "a2", dailyRuns: null }] })
+    bad(CHANNELS.contactsGrantsSet, { contactId: ID(1), allowGroupInvites: true, agents: [{ agentId: "a1", dailyRuns: -1 }] })
+    bad(CHANNELS.contactsGrantsSet, { contactId: ID(1), allowGroupInvites: true, agents: [{ agentId: "a1", dailyRuns: 1 }, { agentId: "a1", dailyRuns: 2 }] })
+    expect(ok(CHANNELS.contactsPeerAsk, { contactId: ID(1), agentId: "helper", message: "  hi  ", conversationId: "conv-1" }))
+      .toEqual({ contactId: ID(1), agentId: "helper", message: "hi", conversationId: "conv-1" })
+    bad(CHANNELS.contactsPeerAsk, { contactId: ID(1), agentId: "helper", message: "   " })
+    expect(ok(CHANNELS.contactsGroupInvite, { contactId: ID(1), groupId: "01ARZ3NDEKTSV4RRFFQ69G5FAV", note: " hi ", expiresInDays: 7 }))
+      .toEqual({ contactId: ID(1), groupId: "01ARZ3NDEKTSV4RRFFQ69G5FAV", note: "hi", expiresInDays: 7 })
+    expect(ok(CHANNELS.contactsGroupInvites, undefined)).toBeUndefined()
+    expect(ok(CHANNELS.contactsGroupInviteAccept, { inviteId: "cgi_0123456789abcdef", agents: [], asHumanOnly: true }))
+      .toEqual({ inviteId: "cgi_0123456789abcdef", agents: [], asHumanOnly: true })
+    bad(CHANNELS.contactsGroupInviteAccept, { inviteId: "cgi_0123456789abcdef", agents: [], asHumanOnly: false })
+    expect(ok(CHANNELS.contactsGroupInviteDecline, { inviteId: "cgi_0123456789abcdef" }))
+      .toEqual({ inviteId: "cgi_0123456789abcdef" })
+  })
+
+  test("C3 P2P relay URL/pin validation, settings persistence, and packagedEngineEnv pass-through", async () => {
+    expect(checkP2pRelayUrl("wss://relay.example.com:47830")).toEqual({ ok: true, value: "https://relay.example.com:47830" })
+    expect(checkP2pRelayUrl("ws://127.0.0.1:47830")).toEqual({ ok: true, value: "http://127.0.0.1:47830" })
+    expect(checkP2pRelayUrl("http://relay.example.com:47830").ok).toBe(false)
+    expect(checkP2pRelayCertPin("AA".repeat(32))).toEqual({ ok: true, value: "aa".repeat(32) })
+    expect(checkP2pRelayCertPin("not-a-pin").ok).toBe(false)
+
+    const parsed = parseSettings(JSON.stringify({ p2pRelay: { enabled: true, url: "https://relay.example.com:47830", certPin: "ab".repeat(32) } }))
+    expect(parsed.p2pRelay).toEqual({ enabled: true, url: "https://relay.example.com:47830", certPin: "ab".repeat(32) })
+
+    const changed: unknown[] = []
+    const store = new SettingsStore(memorySettingsIo())
+    const keyStore = new BotKeyStore("/nonexistent", { isEncryptionAvailable: () => false, encryptString: () => Buffer.from(""), decryptString: () => "" })
+    const svc = new SettingsService({ store, keys: keyStore, desktop: noDesktop, onP2pRelayChanged: (v) => changed.push(v) })
+    await expect(svc.update({ p2pRelay: { enabled: true, url: null } })).rejects.toThrow(/relay URL/u)
+    const updated = await svc.update({ p2pRelay: { enabled: true, url: "wss://relay.example.com:47830", certPin: "cd".repeat(32) } })
+    expect(updated.p2pRelay).toEqual({ enabled: true, url: "https://relay.example.com:47830", certPin: "cd".repeat(32), configured: true, connected: false })
+    expect(changed).toEqual([{ enabled: true, url: "https://relay.example.com:47830", certPin: "cd".repeat(32) }])
+
+    const { env, dropped } = packagedEngineEnv({ VOXLOOM_P2P_RELAY_URL: "https://relay.example.com:47830", VOXLOOM_P2P_RELAY_CERT_PIN: "cd".repeat(32), VOXLOOM_DATA_DIR: "/tmp/other" })
+    expect(env.VOXLOOM_P2P_RELAY_URL).toBe("https://relay.example.com:47830")
+    expect(env.VOXLOOM_P2P_RELAY_CERT_PIN).toBe("cd".repeat(32))
+    expect(dropped).toEqual(["VOXLOOM_DATA_DIR"])
   })
 })

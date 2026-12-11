@@ -87,3 +87,34 @@ export function checkA2aPort(raw: unknown): { ok: true; value: number | undefine
   }
   return { ok: true, value: raw }
 }
+
+const CERT_PIN_RE = /^[a-f0-9]{64}$/iu
+
+export function checkP2pRelayUrl(raw: unknown): { ok: true; value: string | undefined } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined }
+  if (typeof raw !== "string") return { ok: false, message: "P2P relay URL must be a string" }
+  const trimmed = raw.trim()
+  if (trimmed === "") return { ok: true, value: undefined }
+  if (trimmed.length > MAX_PROXY_URL) return { ok: false, message: `P2P relay URL is too long (at most ${MAX_PROXY_URL} characters)` }
+  if (CONTROL_CHARS.test(trimmed) || /\s/u.test(trimmed)) return { ok: false, message: "P2P relay URL must not contain spaces or control characters" }
+  let url: URL
+  try { url = new URL(trimmed) } catch { return { ok: false, message: "P2P relay URL must be a valid https:// or wss:// URL" } }
+  const host = url.hostname.toLowerCase()
+  const loopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1"
+  if (url.protocol !== "https:" && url.protocol !== "wss:" && !(loopback && (url.protocol === "http:" || url.protocol === "ws:"))) {
+    return { ok: false, message: "P2P relay URL must use https:// or wss:// (http:// / ws:// is only allowed on localhost)" }
+  }
+  if (url.username !== "" || url.password !== "") return { ok: false, message: "P2P relay URL must not contain embedded credentials" }
+  if (url.search !== "" || url.hash !== "") return { ok: false, message: "P2P relay URL must not contain a query string or fragment" }
+  const normalizedProtocol = url.protocol === "wss:" ? "https:" : url.protocol === "ws:" ? "http:" : url.protocol
+  return { ok: true, value: `${normalizedProtocol}//${url.host}` }
+}
+
+export function checkP2pRelayCertPin(raw: unknown): { ok: true; value: string | undefined } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined }
+  if (typeof raw !== "string") return { ok: false, message: "P2P relay cert pin must be a string" }
+  const trimmed = raw.trim().replaceAll(":", "")
+  if (trimmed === "") return { ok: true, value: undefined }
+  if (!CERT_PIN_RE.test(trimmed)) return { ok: false, message: "P2P relay cert pin must be a 64-character SHA-256 hex digest" }
+  return { ok: true, value: trimmed.toLowerCase() }
+}

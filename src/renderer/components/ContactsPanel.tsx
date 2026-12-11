@@ -1,7 +1,13 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { engineWords } from "../../shared/engine-words.ts"
-import { CONTACT_NOTE, CONTACT_NOTE_MAX, type ContactCardOutcome, type ContactCardRow, type ContactPreviewView, type ContactRowView, type ContactsView } from "../../shared/contacts.ts"
+import {
+  CONTACT_DAILY_RUNS_MAX, CONTACT_NOTE, CONTACT_NOTE_MAX,
+  type ContactCardOutcome, type ContactCardRow, type ContactGrantsView, type ContactGroupInviteRowView,
+  type ContactPeerAgentView, type ContactPreviewView, type ContactRowView, type ContactsView,
+} from "../../shared/contacts.ts"
 import { INVITE_EXPIRIES, type InviteExpiry } from "../../shared/group-people.ts"
+import type { AgentTarget } from "../../shared/ipc.ts"
+import type { AgentView } from "../../shared/model.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
 type Feedback = { tone: "ok" | "warn"; text: string } | null
@@ -22,19 +28,95 @@ interface ListProps {
   onAccept(contactId: string): void
   onDecline(contactId: string): void
   onRemove(contactId: string): void
+  onChat?: ((contactId: string) => void) | undefined
+  expandedContactId?: string | null | undefined
+  onToggleContact?: ((contactId: string) => void) | undefined
+  renderContactDetail?: ((row: ContactRowView) => ReactNode) | undefined
+  groupInvites?: readonly ContactGroupInviteRowView[] | undefined
+  localAgents?: readonly AgentView[] | undefined
+  onAcceptGroupInvite?: ((inviteId: string, agents: AgentTarget[], asHumanOnly: boolean) => void) | undefined
+  onDeclineGroupInvite?: ((inviteId: string) => void) | undefined
 }
 
-/** The contacts card: requests to answer, contacts, requests you sent, and the ones that ended. Names and fingerprints only. */
-export function ContactsListView({ view, busy, feedback, onShare, onAdd, onSync, onAccept, onDecline, onRemove }: ListProps) {
+/** Incoming C4 group invitation row with local Agent selection (or "Just me"). */
+function PendingGroupInviteRow({
+  invite, localAgents, busy, onAccept, onDecline,
+}: {
+  invite: ContactGroupInviteRowView
+  localAgents: readonly AgentView[]
+  busy: boolean
+  onAccept(inviteId: string, agents: AgentTarget[], asHumanOnly: boolean): void
+  onDecline(inviteId: string): void
+}) {
+  const owned = localAgents.filter((a) => a.owned && a.enabled && a.kind !== "a2a")
+  const [selected, setSelected] = useState<string[]>([])
+  const toggle = (ref: string): void => {
+    setSelected((cur) => (cur.includes(ref) ? cur.filter((r) => r !== ref) : [...cur, ref]))
+  }
+  const accept = (): void => {
+    const picked = owned
+      .filter((a) => selected.includes(a.ref))
+      .map((a) => ({ ownerAccountId: a.ownerAccountId, agentId: a.agentId }))
+    onAccept(invite.inviteId, picked, picked.length === 0)
+  }
+  return (
+    <li className="contact-invite-card" data-state={invite.state}>
+      <div className="member-row">
+        <span className="member-name">
+          <strong>{invite.groupName}</strong>
+          <span className="muted"> · from {invite.contactName} (<code>{invite.contactFingerprint}</code>)</span>
+          {invite.kind === "dm" && <span className="chip">1:1</span>}
+          {invite.note !== null && <span className="muted"> — “{invite.note}”</span>}
+        </span>
+        <button type="button" className="primary" disabled={busy} onClick={accept}>
+          {selected.length > 0 ? `Join (${selected.length} Agent${selected.length === 1 ? "" : "s"})` : "Join"}
+        </button>
+        <button type="button" className="quiet" disabled={busy} onClick={() => onDecline(invite.inviteId)}>Decline</button>
+      </div>
+      {owned.length > 0 && invite.kind === "group" && (
+        <div className="contact-invite-agents">
+          <span className="muted">Bring your Agents (leave unchecked for “Just me”):</span>
+          {owned.map((a) => (
+            <label key={a.ref} className="network-inline-toggle">
+              <input type="checkbox" checked={selected.includes(a.ref)} disabled={busy} onChange={() => toggle(a.ref)} />
+              <span>{a.name}</span>
+            </label>
+          ))}
+        </div>
+      )}
+    </li>
+  )
+}
+
+/** The contacts card: requests to answer, contacts (with 1-click Chat & C2 drawer), C4 group invitations, requests sent, and ended. */
+export function ContactsListView({
+  view, busy, feedback, onShare, onAdd, onSync, onAccept, onDecline, onRemove,
+  onChat, expandedContactId = null, onToggleContact, renderContactDetail,
+  groupInvites = [], localAgents = [], onAcceptGroupInvite, onDeclineGroupInvite,
+}: ListProps) {
   const rows = view?.contacts ?? []
   const requests = rows.filter((row) => row.state === "pending_in")
   const active = rows.filter((row) => row.state === "active")
   const sent = rows.filter((row) => row.state === "pending_out")
   const ended = rows.filter((row) => row.state === "declined" || row.state === "removed")
+  const incomingInvites = groupInvites.filter((inv) => inv.direction === "in" && inv.state === "pending")
+  const outgoingInvites = groupInvites.filter((inv) => inv.direction === "out" && inv.state === "pending")
   const fingerprint = (row: ContactRowView) => <span className="muted"> · computer <code>{row.fingerprint}</code></span>
+  const relayLabel = view?.relay === undefined
+    ? null
+    : view.relay.connected
+      ? "P2P Relay connected"
+      : view.relay.configured
+        ? "P2P Relay reconnecting"
+        : "Direct LAN only"
   return (
     <section className="card" aria-label="Contacts">
-      <p className="card-title">Contacts</p>
+      <div className="network-global-head">
+        <p className="card-title">Contacts</p>
+        {relayLabel !== null && (
+          <span className={`chip${view?.relay?.connected ? " network-chip-active" : ""}`}>{relayLabel}</span>
+        )}
+      </div>
       <p className="muted">People on other computers. Hand someone your contact card, or add someone with theirs. {CONTACT_NOTE}</p>
       {view === null && feedback === null && <p className="muted" role="status">Reading contacts…</p>}
       {view !== null && !view.supported && view.reason !== null && <p className="muted">{view.reason}</p>}
@@ -62,16 +144,64 @@ export function ContactsListView({ view, busy, feedback, onShare, onAdd, onSync,
               </ul>
             </>
           )}
+          {incomingInvites.length > 0 && onAcceptGroupInvite !== undefined && onDeclineGroupInvite !== undefined && (
+            <>
+              <h3 className="card-title">Group invitations from contacts</h3>
+              <ul className="member-list" aria-label="Group invitations from contacts">
+                {incomingInvites.map((inv) => (
+                  <PendingGroupInviteRow
+                    key={inv.inviteId}
+                    invite={inv}
+                    localAgents={localAgents}
+                    busy={busy}
+                    onAccept={onAcceptGroupInvite}
+                    onDecline={onDeclineGroupInvite}
+                  />
+                ))}
+              </ul>
+            </>
+          )}
           <h3 className="card-title">Your contacts</h3>
           {active.length === 0 ? <p className="muted">No contacts yet.</p> : (
-            <ul className="member-list" aria-label="Contacts">
-              {active.map((row) => (
-                <li key={row.contactId} className="member-row" data-state={row.state}>
-                  <span className="member-name">{row.name}{fingerprint(row)}</span>
-                  <button type="button" className="quiet" disabled={busy} aria-label={`Remove ${row.name}`} onClick={() => onRemove(row.contactId)}>Remove</button>
-                </li>
-              ))}
+            <ul className="member-list" aria-label="Active contacts">
+              {active.map((row) => {
+                const expanded = expandedContactId === row.contactId
+                return (
+                  <li key={row.contactId} className="contact-active-item" data-state={row.state}>
+                    <div className="member-row">
+                      <span className="member-name">{row.name}{fingerprint(row)}</span>
+                      {onChat !== undefined && (
+                        <button type="button" className="primary" disabled={busy} aria-label={`Chat with ${row.name}`} onClick={() => onChat(row.contactId)}>
+                          Chat
+                        </button>
+                      )}
+                      {onToggleContact !== undefined && (
+                        <button type="button" disabled={busy} aria-expanded={expanded} onClick={() => onToggleContact(row.contactId)}>
+                          {expanded ? "Hide Agents" : "Agents & permissions"}
+                        </button>
+                      )}
+                      <button type="button" className="quiet" disabled={busy} aria-label={`Remove ${row.name}`} onClick={() => onRemove(row.contactId)}>Remove</button>
+                    </div>
+                    {expanded && renderContactDetail?.(row)}
+                  </li>
+                )
+              })}
             </ul>
+          )}
+          {outgoingInvites.length > 0 && (
+            <>
+              <h3 className="card-title">Group invitations you sent</h3>
+              <ul className="member-list" aria-label="Group invitations you sent">
+                {outgoingInvites.map((inv) => (
+                  <li key={inv.inviteId} className="member-row" data-state={inv.state}>
+                    <span className="member-name">
+                      Invited <strong>{inv.contactName}</strong> to “{inv.groupName}”
+                      <span className="muted"> · waiting for them</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
           {sent.length > 0 && (
             <>
@@ -98,6 +228,254 @@ export function ContactsListView({ view, busy, feedback, onShare, onAdd, onSync,
         </>
       )}
     </section>
+  )
+}
+
+/** C2 expandable detail panel per active contact: manage what you share with them + inspect/call Agents they shared with you. */
+export function ContactC2Panel({
+  contact, localAgents,
+}: {
+  contact: ContactRowView
+  localAgents: readonly AgentView[]
+}) {
+  const owned = localAgents.filter((a) => a.owned && a.enabled && a.kind !== "a2a")
+  const [grants, setGrants] = useState<ContactGrantsView | null>(null)
+  const [allowGroupInvites, setAllowGroupInvites] = useState(true)
+  const [grantedMap, setGrantedMap] = useState<Record<string, { enabled: boolean; dailyRuns: string; usedToday: number }>>({})
+  const [grantsBusy, setGrantsBusy] = useState(false)
+  const [grantsNote, setGrantsNote] = useState<Feedback>(null)
+
+  const [peerAgents, setPeerAgents] = useState<ContactPeerAgentView[] | null>(null)
+  const [peerBusy, setPeerBusy] = useState(false)
+  const [peerNote, setPeerNote] = useState<Feedback>(null)
+
+  const [askingAgentId, setAskingAgentId] = useState<string | null>(null)
+  const [askInput, setAskInput] = useState("")
+  const [askBusy, setAskBusy] = useState(false)
+  const [askConvByAgent, setAskConvByAgent] = useState<Record<string, string>>({})
+  const [askHistoryByAgent, setAskHistoryByAgent] = useState<Record<string, Array<{ role: "you" | "agent"; text: string }>>>({})
+
+  const syncGrantForm = (view: ContactGrantsView): void => {
+    setGrants(view)
+    setAllowGroupInvites(view.allowGroupInvites)
+    const next: Record<string, { enabled: boolean; dailyRuns: string; usedToday: number }> = {}
+    for (const row of view.agents) {
+      next[row.agentId] = {
+        enabled: true,
+        dailyRuns: row.dailyRuns === null ? "" : String(row.dailyRuns),
+        usedToday: row.usedToday,
+      }
+    }
+    setGrantedMap(next)
+  }
+
+  const loadGrants = async (): Promise<void> => {
+    setGrantsBusy(true)
+    const r = await window.flybots.contactGrants(contact.contactId)
+    setGrantsBusy(false)
+    if (r.ok) { syncGrantForm(r.value); setGrantsNote(null) }
+    else setGrantsNote({ tone: "warn", text: engineWords(r.error.message) })
+  }
+
+  const loadPeerAgents = async (): Promise<void> => {
+    setPeerBusy(true)
+    setPeerNote(null)
+    const r = await window.flybots.contactPeerAgents(contact.contactId)
+    setPeerBusy(false)
+    if (r.ok) setPeerAgents(r.value)
+    else setPeerNote({ tone: "warn", text: engineWords(r.error.message) })
+  }
+
+  useEffect(() => {
+    void loadGrants()
+    void loadPeerAgents()
+  }, [contact.contactId])
+
+  const saveGrants = async (): Promise<void> => {
+    const entries: Array<{ agentId: string; dailyRuns: number | null }> = []
+    for (const [agentId, entry] of Object.entries(grantedMap)) {
+      if (!entry.enabled) continue
+      const trimmed = entry.dailyRuns.trim()
+      if (trimmed === "") {
+        entries.push({ agentId, dailyRuns: null })
+      } else {
+        const parsed = Number(trimmed)
+        if (!Number.isInteger(parsed) || parsed < 0 || parsed > CONTACT_DAILY_RUNS_MAX) {
+          setGrantsNote({ tone: "warn", text: `Daily run limit for ${agentId} must be 0..${CONTACT_DAILY_RUNS_MAX} or empty.` })
+          return
+        }
+        entries.push({ agentId, dailyRuns: parsed })
+      }
+    }
+    setGrantsBusy(true); setGrantsNote(null)
+    const r = await window.flybots.setContactGrants(contact.contactId, { allowGroupInvites, agents: entries })
+    setGrantsBusy(false)
+    if (r.ok) {
+      syncGrantForm(r.value)
+      setGrantsNote({ tone: "ok", text: "Saved permissions for this contact." })
+    } else {
+      setGrantsNote({ tone: "warn", text: engineWords(r.error.message) })
+    }
+  }
+
+  const sendAsk = async (agentId: string): Promise<void> => {
+    const text = askInput.trim()
+    if (text === "") return
+    setAskBusy(true); setPeerNote(null)
+    setAskInput("")
+    setAskHistoryByAgent((cur) => ({
+      ...cur,
+      [agentId]: [...(cur[agentId] ?? []), { role: "you", text }],
+    }))
+    const convId = askConvByAgent[agentId]
+    const r = await window.flybots.askContactPeerAgent(contact.contactId, agentId, {
+      message: text,
+      ...(convId === undefined ? {} : { conversationId: convId }),
+    })
+    setAskBusy(false)
+    if (!r.ok) {
+      setPeerNote({ tone: "warn", text: engineWords(r.error.message) })
+      return
+    }
+    setAskConvByAgent((cur) => ({ ...cur, [agentId]: r.value.conversationId }))
+    const replyText = r.value.answer || r.value.question || `(status: ${r.value.status})`
+    setAskHistoryByAgent((cur) => ({
+      ...cur,
+      [agentId]: [...(cur[agentId] ?? []), { role: "agent", text: replyText }],
+    }))
+    void loadPeerAgents()
+  }
+
+  return (
+    <div className="contact-c2-panel" aria-label={`Agents and permissions for ${contact.name}`}>
+      <div className="contact-c2-section">
+        <div className="network-global-head">
+          <strong>What you share with {contact.name}</strong>
+          <button type="button" className="primary network-row-btn" disabled={grantsBusy || grants === null} onClick={() => { void saveGrants() }}>
+            {grantsBusy ? "Saving…" : "Save permissions"}
+          </button>
+        </div>
+        <label className="network-inline-toggle">
+          <input type="checkbox" checked={allowGroupInvites} disabled={grantsBusy} onChange={(e) => setAllowGroupInvites(e.target.checked)} />
+          <span>Allow {contact.name} to invite me to groups and start 1:1 chats</span>
+        </label>
+        {owned.length === 0 ? (
+          <p className="muted">No enabled local Agents to share.</p>
+        ) : (
+          <ul className="member-list" aria-label={`Share local Agents with ${contact.name}`}>
+            {owned.map((a) => {
+              const entry = grantedMap[a.agentId] ?? { enabled: false, dailyRuns: "", usedToday: 0 }
+              return (
+                <li key={a.agentId} className="member-row">
+                  <label className="network-inline-toggle member-name">
+                    <input
+                      type="checkbox"
+                      checked={entry.enabled}
+                      disabled={grantsBusy}
+                      onChange={(e) => setGrantedMap((cur) => ({
+                        ...cur,
+                        [a.agentId]: { ...entry, enabled: e.target.checked },
+                      }))}
+                    />
+                    <span>{a.name}</span>
+                    {entry.usedToday > 0 && <span className="muted"> · used today: {entry.usedToday}</span>}
+                  </label>
+                  {entry.enabled && (
+                    <input
+                      type="number"
+                      className="network-port-input"
+                      aria-label={`Daily run limit for ${a.name}`}
+                      min={0}
+                      max={CONTACT_DAILY_RUNS_MAX}
+                      placeholder="Unlimited"
+                      value={entry.dailyRuns}
+                      disabled={grantsBusy}
+                      onChange={(e) => setGrantedMap((cur) => ({
+                        ...cur,
+                        [a.agentId]: { ...entry, dailyRuns: e.target.value },
+                      }))}
+                    />
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {grantsNote !== null && <p className={`network-inline-note ${grantsNote.tone === "warn" ? "warn" : ""}`} role={grantsNote.tone === "warn" ? "alert" : "status"}>{grantsNote.text}</p>}
+      </div>
+
+      <div className="contact-c2-section">
+        <div className="network-global-head">
+          <strong>Agents {contact.name} shared with you</strong>
+          <button type="button" className="network-row-btn" disabled={peerBusy} onClick={() => { void loadPeerAgents() }}>
+            {peerBusy ? "Checking…" : "Refresh"}
+          </button>
+        </div>
+        {peerNote !== null && <p className={`network-inline-note ${peerNote.tone === "warn" ? "warn" : ""}`} role="alert">{peerNote.text}</p>}
+        {peerAgents === null && peerBusy && <p className="muted">Asking {contact.name}'s computer…</p>}
+        {peerAgents !== null && peerAgents.length === 0 && (
+          <p className="muted">{contact.name} has not shared any Agents with you yet.</p>
+        )}
+        {peerAgents !== null && peerAgents.length > 0 && (
+          <ul className="member-list" aria-label={`Agents shared by ${contact.name}`}>
+            {peerAgents.map((agent) => {
+              const budgetText = agent.dailyRuns === null
+                ? "Unlimited"
+                : `${agent.remainingToday ?? Math.max(0, agent.dailyRuns - agent.usedToday)}/${agent.dailyRuns} left today`
+              const open = askingAgentId === agent.agentId
+              const history = askHistoryByAgent[agent.agentId] ?? []
+              return (
+                <li key={agent.agentId} className="contact-peer-agent">
+                  <div className="member-row">
+                    <span className="member-name">
+                      <strong>{agent.name}</strong>
+                      {agent.description !== "" && <span className="muted"> — {agent.description}</span>}
+                      <span className="chip">{budgetText}</span>
+                    </span>
+                    <button type="button" className="network-row-btn" onClick={() => setAskingAgentId(open ? null : agent.agentId)}>
+                      {open ? "Close" : "Ask"}
+                    </button>
+                  </div>
+                  {open && (
+                    <div className="contact-peer-ask">
+                      {history.length > 0 && (
+                        <div className="contact-peer-history">
+                          {history.map((turn, idx) => (
+                            <p key={idx} className={turn.role === "you" ? "muted" : ""}>
+                              <strong>{turn.role === "you" ? "You" : agent.name}:</strong> {turn.text}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                      <form className="network-inline-row" onSubmit={(e) => { e.preventDefault(); void sendAsk(agent.agentId) }}>
+                        <input
+                          type="text"
+                          className="contact-ask-input"
+                          aria-label={`Ask ${agent.name}`}
+                          placeholder={`Message ${agent.name} over signed contact link…`}
+                          value={askInput}
+                          disabled={askBusy}
+                          onChange={(e) => setAskInput(e.target.value)}
+                        />
+                        <button type="submit" className="primary" disabled={askBusy || askInput.trim() === ""}>
+                          {askBusy ? "Sending…" : "Send"}
+                        </button>
+                        {history.length > 0 && (
+                          <button type="button" className="quiet" disabled={askBusy} onClick={() => {
+                            setAskConvByAgent((cur) => { const next = { ...cur }; delete next[agent.agentId]; return next })
+                            setAskHistoryByAgent((cur) => ({ ...cur, [agent.agentId]: [] }))
+                          }}>New thread</button>
+                        )}
+                      </form>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -270,9 +648,16 @@ function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view:
   )
 }
 
-/** Network → Contacts: reads the list, follows `contacts` hints, and opens the two dialogs. */
-export function ContactsPanel() {
+interface ContactsPanelProps {
+  agents?: readonly AgentView[] | undefined
+  onOpenGroup?: ((botId: string, groupId: string) => void) | undefined
+}
+
+/** Network → Contacts: reads contacts + C4 group invites, handles 1-click DM, C2 grants/peer Agents, and contact card dialogs. */
+export function ContactsPanel({ agents = [], onOpenGroup }: ContactsPanelProps = {}) {
   const [view, setView] = useState<ContactsView | null>(null)
+  const [groupInvites, setGroupInvites] = useState<ContactGroupInviteRowView[]>([])
+  const [expandedId, setExpandedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<Feedback>(null)
   const [dialog, setDialog] = useState<"share" | "add" | null>(null)
@@ -280,10 +665,19 @@ export function ContactsPanel() {
     if (result.ok) setView(result.value)
     else setFeedback({ tone: "warn", text: engineWords(result.error.message) })
   }
-  const read = async (): Promise<void> => { apply(await window.flybots.listContacts()) }
+  const readInvites = async (): Promise<void> => {
+    const r = await window.flybots.contactGroupInvites()
+    if (r.ok && r.value.supported) setGroupInvites(r.value.invites)
+  }
+  const read = async (): Promise<void> => {
+    apply(await window.flybots.listContacts())
+    await readInvites()
+  }
   useEffect(() => {
     void read()
-    return window.flybots.onAccountChanged((hint) => { if (hint.kind === "contacts" || hint.kind === "reset") void read() })
+    return window.flybots.onAccountChanged((hint) => {
+      if (hint.kind === "contacts" || hint.kind === "groups" || hint.kind === "reset") void read()
+    })
   }, [])
   const act = (run: () => Promise<Awaited<ReturnType<typeof window.flybots.listContacts>>>, done?: string): void => {
     void (async () => {
@@ -291,13 +685,54 @@ export function ContactsPanel() {
       const result = await run()
       setBusy(false)
       apply(result)
+      await readInvites()
       if (result.ok && done !== undefined) setFeedback({ tone: "ok", text: done })
     })()
   }
   return (
     <>
-      <ContactsListView view={view} busy={busy} feedback={feedback}
-        onShare={() => setDialog("share")} onAdd={() => setDialog("add")}
+      <ContactsListView
+        view={view}
+        busy={busy}
+        feedback={feedback}
+        groupInvites={groupInvites}
+        localAgents={agents}
+        expandedContactId={expandedId}
+        onToggleContact={(id) => setExpandedId((cur) => (cur === id ? null : id))}
+        renderContactDetail={(row) => <ContactC2Panel contact={row} localAgents={agents} />}
+        onChat={(contactId) => {
+          void (async () => {
+            setBusy(true); setFeedback(null)
+            const r = await window.flybots.openContactChat(contactId)
+            setBusy(false)
+            if (!r.ok) { setFeedback({ tone: "warn", text: engineWords(r.error.message) }); return }
+            if (r.value.pending) {
+              setFeedback({ tone: "ok", text: "1:1 chat opened. Their computer is offline right now — they will join automatically when it reconnects." })
+            }
+            onOpenGroup?.(r.value.botId, r.value.groupId)
+          })()
+        }}
+        onAcceptGroupInvite={(inviteId, selectedAgents, asHumanOnly) => {
+          void (async () => {
+            setBusy(true); setFeedback(null)
+            const r = await window.flybots.acceptContactGroupInvite(inviteId, { agents: selectedAgents, asHumanOnly })
+            setBusy(false)
+            if (!r.ok) { setFeedback({ tone: "warn", text: engineWords(r.error.message) }); return }
+            await readInvites()
+            onOpenGroup?.(r.value.botId, r.value.groupId)
+          })()
+        }}
+        onDeclineGroupInvite={(inviteId) => {
+          void (async () => {
+            setBusy(true); setFeedback(null)
+            const r = await window.flybots.declineContactGroupInvite(inviteId)
+            setBusy(false)
+            if (r.ok) setGroupInvites(r.value.invites)
+            else setFeedback({ tone: "warn", text: engineWords(r.error.message) })
+          })()
+        }}
+        onShare={() => setDialog("share")}
+        onAdd={() => setDialog("add")}
         onSync={() => act(() => window.flybots.syncContacts())}
         onAccept={(id) => act(() => window.flybots.acceptContact(id), "Accepted. You are now contacts.")}
         onDecline={(id) => act(() => window.flybots.declineContact(id))}
@@ -308,9 +743,11 @@ export function ContactsPanel() {
             setBusy(false)
             if (!result.ok) { setFeedback({ tone: "warn", text: engineWords(result.error.message) }); return }
             if ("cancelled" in result.value) return
+            if (expandedId === id) setExpandedId(null)
             setView(result.value)
           })()
-        }} />
+        }}
+      />
       {dialog === "share" && <ShareCardDialog onClose={() => setDialog(null)} />}
       {dialog === "add" && <AddContactDialog onClose={() => setDialog(null)} onAdded={(next, message) => { setView(next); setFeedback({ tone: "ok", text: message }) }} />}
     </>

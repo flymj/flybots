@@ -11,9 +11,9 @@ import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
 import { isTheme, type Theme } from "../shared/theme.ts"
 import { parseRemoteHost } from "../shared/remote-host.ts"
-import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/network-settings.ts"
+import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "../shared/network-settings.ts"
 import { isAcpPresetId, checkAcpCommand, type AcpPresetId } from "./acp.ts"
-import type { A2aSharingSettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
+import type { A2aSharingSettings, P2pRelaySettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
 
 /** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
 export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string; managedQca?: true; qcaGroupOnly?: true; qcaHasOrdinaryHistory?: true; qcaLocalEpoch?: string }
@@ -89,6 +89,8 @@ export interface Settings {
   proxy?: ProxySettings
   /** Local A2A TLS listener preference (`enabled`, optional LAN/custom host, optional port). */
   a2aSharing?: A2aSharingSettings
+  /** C3 key-dialed P2P E2E relay preference (`enabled`, `url`, optional `certPin`). */
+  p2pRelay?: P2pRelaySettings
   /** The id of the person link that ties this person's accounts on all their engines together (design group-chat G2). Generated once; a name, not a secret. */
   personId?: string
   /** Remove location and camera data from JPEG and PNG pictures before they are sent. Absent: on. */
@@ -279,6 +281,17 @@ function parseA2aSharing(value: unknown): A2aSharingSettings | undefined {
   }
 }
 
+function parseP2pRelay(value: unknown): P2pRelaySettings | undefined {
+  if (!isRecord(value) || typeof value.enabled !== "boolean") return undefined
+  const url = value.url === undefined ? { ok: true as const, value: undefined } : checkP2pRelayUrl(value.url)
+  const certPin = value.certPin === undefined ? { ok: true as const, value: undefined } : checkP2pRelayCertPin(value.certPin)
+  return {
+    enabled: value.enabled,
+    ...(url.ok && url.value !== undefined ? { url: url.value } : {}),
+    ...(certPin.ok && certPin.value !== undefined ? { certPin: certPin.value } : {}),
+  }
+}
+
 function settingsRecord(text: string | null): Record<string, unknown> {
   if (text === null) return {}
   let value: unknown
@@ -331,6 +344,8 @@ export function parseSettings(text: string | null): Settings {
   if (proxy !== undefined) out.proxy = proxy
   const a2aSharing = parseA2aSharing(record.a2aSharing)
   if (a2aSharing !== undefined) out.a2aSharing = a2aSharing
+  const p2pRelay = parseP2pRelay(record.p2pRelay)
+  if (p2pRelay !== undefined) out.p2pRelay = p2pRelay
   if (typeof record.stripImageMetadata === "boolean") out.stripImageMetadata = record.stripImageMetadata
   if (typeof record.appearOffline === "boolean") out.appearOffline = record.appearOffline
   if (isTheme(record.theme)) out.theme = record.theme

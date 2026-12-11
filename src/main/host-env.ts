@@ -10,7 +10,7 @@ export const SHELL_ENV_MAX_BUFFER = 256 * 1024
 
 const VALID_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/u
 const STRIPPED_EXACT = new Set(["ORIGINAL_XDG_CURRENT_DESKTOP"])
-const STRIPPED_PREFIXES = ["ELECTRON_", "CHROME_", "VOXLOOM_PERSONAL_A2A_", "VOXLOOM_PERSONAL_SSH_A2A_"] as const
+const STRIPPED_PREFIXES = ["ELECTRON_", "CHROME_", "VOXLOOM_PERSONAL_A2A_", "VOXLOOM_PERSONAL_SSH_A2A_", "VOXLOOM_P2P_RELAY_"] as const
 
 const PROXY_ENV_KEYS = [
   "HTTP_PROXY",
@@ -238,7 +238,7 @@ export function mergeProxyEnv(
 
 /** What Flybots itself sets for the engine it starts (main.ts): these always pass. */
 const FLYBOTS_ENGINE_ENV = new Set(["VOXLOOM_NO_WEB_UI", "VOXLOOM_SHELL_ENV_RESOLVED", "VOXLOOM_VIVARIUM_SOURCE"])
-const FLYBOTS_ENGINE_ENV_PREFIXES = ["VOXLOOM_PERSONAL_A2A_", "VOXLOOM_PERSONAL_SSH_A2A_"] as const
+const FLYBOTS_ENGINE_ENV_PREFIXES = ["VOXLOOM_PERSONAL_A2A_", "VOXLOOM_PERSONAL_SSH_A2A_", "VOXLOOM_P2P_RELAY_"] as const
 /**
  * `VOXLOOM_*` variables of the user's shell that configure services, not an install: they are as right for the packaged engine as
  * for any other VoxLoom, so they pass. Everything else under `VOXLOOM_` wires one particular install (its data directory, its

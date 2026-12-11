@@ -904,6 +904,10 @@ export function App() {
           invitesRefreshKey={invitesRefreshKey}
           readBots={readBots}
           onAgentsChanged={() => { void refreshAgents() }}
+          onOpenGroup={(targetBotId, groupId) => {
+            void groups.readList()
+            dispatch({ type: "select_group", botId: targetBotId, groupId })
+          }}
           onShareAgent={(target) => {
             if (sharingInProgress.current) return
             sharingInProgress.current = true

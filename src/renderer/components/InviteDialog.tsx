@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { engineWords } from "../../shared/engine-words.ts"
+import type { ContactRowView } from "../../shared/contacts.ts"
 import { INVITE_EXPIRIES, type InvitationView, type InviteExpiry, type InviteOutcome } from "../../shared/group-people.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
@@ -8,6 +9,8 @@ const STATE_WORDS: Record<InvitationView["state"], string> = { open: "open", use
 interface ViewProps {
   outcome: InviteOutcome | null
   invitations: InvitationView[] | null
+  contacts?: readonly ContactRowView[] | undefined
+  invitedContacts?: ReadonlySet<string> | undefined
   expiry: InviteExpiry
   note: string
   busy: boolean
@@ -17,13 +20,38 @@ interface ViewProps {
   onCreate(): void
   onCopy(): void
   onRevoke(invitationId: string): void
+  onInviteContact?: ((contactId: string) => void) | undefined
   onClose(): void
 }
 
-/** The invitation dialog: the choice of expiry, the code's handle (a fingerprint, never the code) with Copy, and the open invitations with Revoke. */
-export function InviteDialogView({ outcome, invitations, expiry, note, busy, feedback, onExpiry, onNote, onCreate, onCopy, onRevoke, onClose }: ViewProps) {
+/** The invitation dialog: 1-click invite from active Contacts (C4), plus fallback vxgi1_ invitation code & open invitations. */
+export function InviteDialogView({
+  outcome, invitations, contacts = [], invitedContacts, expiry, note, busy, feedback,
+  onExpiry, onNote, onCreate, onCopy, onRevoke, onInviteContact, onClose,
+}: ViewProps) {
+  const activeContacts = contacts.filter((row) => row.state === "active")
   return (
     <Modal title="Invite someone" busy={busy} onClose={onClose}>
+      {activeContacts.length > 0 && onInviteContact !== undefined && (
+        <section aria-label="Invite a contact">
+          <h3 className="card-title">Invite a contact</h3>
+          <p className="muted">Send the group invitation directly over your signed contact link — no code to copy.</p>
+          <ul className="member-list">
+            {activeContacts.map((contact) => {
+              const sent = invitedContacts?.has(contact.contactId) === true
+              return (
+                <li key={contact.contactId} className="member-row">
+                  <span className="member-name">{contact.name} <span className="muted">· <code>{contact.fingerprint}</code></span></span>
+                  <button type="button" className={sent ? "quiet" : "primary"} disabled={busy || sent} onClick={() => onInviteContact(contact.contactId)}>
+                    {sent ? "Invited" : "Invite"}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+      <h3 className="card-title">Or share an invitation code</h3>
       {outcome?.status === "no_public_origin" ? (
         <p className="note warn" role="alert">{outcome.reason}</p>
       ) : outcome?.status === "ready" ? (
@@ -66,6 +94,8 @@ interface Props { botId: string; groupId: string; onClose(): void }
 export function InviteDialog({ botId, groupId, onClose }: Props) {
   const [outcome, setOutcome] = useState<InviteOutcome | null>(null)
   const [invitations, setInvitations] = useState<InvitationView[] | null>(null)
+  const [contacts, setContacts] = useState<ContactRowView[]>([])
+  const [invitedContacts, setInvitedContacts] = useState<Set<string>>(() => new Set())
   const [expiry, setExpiry] = useState<InviteExpiry>(7)
   const [note, setNote] = useState("")
   const [busy, setBusy] = useState(false)
@@ -75,13 +105,44 @@ export function InviteDialog({ botId, groupId, onClose }: Props) {
     if (result.ok) { setInvitations(result.value.invitations); if (!result.value.supported && result.value.reason !== null) setFeedback({ tone: "warn", text: result.value.reason }) }
     else setFeedback({ tone: "warn", text: engineWords(result.error.message) })
   }
-  useEffect(() => { void readList() }, [])
+  useEffect(() => {
+    void readList()
+    void window.flybots.listContacts().then((r) => {
+      if (r.ok && r.value.supported) setContacts(r.value.contacts)
+    })
+  }, [])
   // The code is dropped in the main process when the dialog closes.
   const close = (): void => { if (outcome?.status === "ready") void window.flybots.discardGroupInvite(outcome.handle); onClose() }
   return (
-    <InviteDialogView outcome={outcome} invitations={invitations} expiry={expiry} note={note} busy={busy} feedback={feedback} onExpiry={setExpiry} onNote={setNote} onClose={close}
+    <InviteDialogView
+      outcome={outcome}
+      invitations={invitations}
+      contacts={contacts}
+      invitedContacts={invitedContacts}
+      expiry={expiry}
+      note={note}
+      busy={busy}
+      feedback={feedback}
+      onExpiry={setExpiry}
+      onNote={setNote}
+      onClose={close}
+      onInviteContact={(contactId) => {
+        void (async () => {
+          setBusy(true); setFeedback(null)
+          const r = await window.flybots.inviteContactToGroup(contactId, { groupId, expiresInDays: expiry, ...(note.trim() === "" ? {} : { note: note.trim() }) })
+          setBusy(false)
+          if (r.ok) {
+            setInvitedContacts((cur) => new Set([...cur, contactId]))
+            setFeedback({ tone: "ok", text: `Invited ${r.value.contactName}. They can accept directly in Network → Contacts.` })
+            await readList()
+          } else {
+            setFeedback({ tone: "warn", text: engineWords(r.error.message) })
+          }
+        })()
+      }}
       onCreate={() => { void (async () => { setBusy(true); setFeedback(null); const r = await window.flybots.inviteToGroup(botId, groupId, { expiresInDays: expiry, ...(note.trim() === "" ? {} : { note: note.trim() }) }); setBusy(false); if (r.ok) { setOutcome(r.value); await readList() } else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }}
       onCopy={() => { if (outcome?.status !== "ready") return; void (async () => { setBusy(true); const r = await window.flybots.copyGroupInvite(outcome.handle); setBusy(false); setFeedback(r.ok ? { tone: "ok", text: "Invitation copied to the clipboard." } : { tone: "warn", text: engineWords(r.error.message) }) })() }}
-      onRevoke={(id) => { void (async () => { setBusy(true); const r = await window.flybots.revokeGroupInvitation(botId, groupId, id); setBusy(false); if (r.ok) setInvitations(r.value.invitations); else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }} />
+      onRevoke={(id) => { void (async () => { setBusy(true); const r = await window.flybots.revokeGroupInvitation(botId, groupId, id); setBusy(false); if (r.ok) setInvitations(r.value.invitations); else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }}
+    />
   )
 }

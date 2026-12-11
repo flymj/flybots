@@ -6,8 +6,8 @@ import { dirname } from "node:path"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import type { SettingsPatch } from "../shared/ipc.ts"
-import { checkA2aHost, checkA2aPort, checkProxySettings } from "../shared/network-settings.ts"
-import type { A2aInterfaceOption, A2aSharingSettings, ProxySettings, SettingsView } from "../shared/model.ts"
+import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "../shared/network-settings.ts"
+import type { A2aInterfaceOption, A2aSharingSettings, P2pRelaySettings, ProxySettings, SettingsView } from "../shared/model.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { DEFAULT_THEME, type Theme } from "../shared/theme.ts"
@@ -20,6 +20,7 @@ export interface SettingsServiceDeps {
   defaultA2aSharingEnabled?: boolean
   listA2aInterfaces?: () => A2aInterfaceOption[]
   onProxyChanged?: (proxy: ProxySettings | undefined) => void
+  onP2pRelayChanged?: (p2pRelay: P2pRelaySettings | undefined) => void
   /** "Appear offline in groups" was changed: every engine is told now. */
   onAppearOfflineChanged?: (value: boolean) => void
   /** The colour theme was changed (and stored): the windows are told now. */
@@ -33,6 +34,7 @@ export class SettingsService {
   readonly #defaultA2aSharingEnabled: boolean
   readonly #listA2aInterfaces: () => A2aInterfaceOption[]
   readonly #onProxyChanged: ((proxy: ProxySettings | undefined) => void) | undefined
+  readonly #onP2pRelayChanged: ((p2pRelay: P2pRelaySettings | undefined) => void) | undefined
   readonly #onAppearOfflineChanged: ((value: boolean) => void) | undefined
   readonly #onThemeChanged: ((theme: Theme) => void) | undefined
 
@@ -43,6 +45,7 @@ export class SettingsService {
     this.#defaultA2aSharingEnabled = deps.defaultA2aSharingEnabled ?? false
     this.#listA2aInterfaces = deps.listA2aInterfaces ?? (() => [])
     this.#onProxyChanged = deps.onProxyChanged
+    this.#onP2pRelayChanged = deps.onP2pRelayChanged
     this.#onAppearOfflineChanged = deps.onAppearOfflineChanged
     this.#onThemeChanged = deps.onThemeChanged
   }
@@ -51,6 +54,7 @@ export class SettingsService {
     const settings = this.#store.read()
     const live = this.#desktop.shortcut()
     const a2a = settings.a2aSharing
+    const relay = settings.p2pRelay
     return {
       ...(this.#desktop.checkForUpdates ? { canCheckForUpdates: true as const } : {}),
       shortcut: live.state === "off" && live.accelerator === "" ? { accelerator: effectiveShortcut(settings) ?? "", state: "off" } : live,
@@ -69,6 +73,13 @@ export class SettingsService {
         port: a2a?.port ?? null,
         activeOrigin: this.#desktop.a2aSharing?.origin ?? null,
         interfaces: this.#listA2aInterfaces(),
+      },
+      p2pRelay: {
+        enabled: relay?.enabled ?? false,
+        url: relay?.url ?? null,
+        certPin: relay?.certPin ?? null,
+        configured: relay?.enabled === true && typeof relay.url === "string" && relay.url !== "",
+        connected: false,
       },
     }
   }
@@ -112,6 +123,31 @@ export class SettingsService {
       }
       nextA2a = { enabled, ...(host === undefined ? {} : { host }), ...(port === undefined ? {} : { port }) }
     }
+    let nextP2pRelay: P2pRelaySettings | undefined
+    if (patch.p2pRelay !== undefined) {
+      const prev = current.p2pRelay ?? { enabled: false }
+      const enabled = patch.p2pRelay.enabled ?? prev.enabled
+      let url = prev.url
+      if (patch.p2pRelay.url !== undefined) {
+        if (patch.p2pRelay.url === null) url = undefined
+        else {
+          const checked = checkP2pRelayUrl(patch.p2pRelay.url)
+          if (!checked.ok) throw new AgentApiError("invalid_request", checked.message, 0)
+          url = checked.value
+        }
+      }
+      let certPin = prev.certPin
+      if (patch.p2pRelay.certPin !== undefined) {
+        if (patch.p2pRelay.certPin === null) certPin = undefined
+        else {
+          const checked = checkP2pRelayCertPin(patch.p2pRelay.certPin)
+          if (!checked.ok) throw new AgentApiError("invalid_request", checked.message, 0)
+          certPin = checked.value
+        }
+      }
+      if (enabled && url === undefined) throw new AgentApiError("invalid_request", "Provide a P2P relay URL before enabling it.", 0)
+      nextP2pRelay = { enabled, ...(url === undefined ? {} : { url }), ...(certPin === undefined ? {} : { certPin }) }
+    }
     if (patch.voxloomBin !== undefined && patch.voxloomBin !== null && patch.voxloomBin !== current.voxloomBin) {
       if (!(await this.#desktop.confirmBinaryChange(patch.voxloomBin))) throw new AgentApiError("not_granted", "The change was not confirmed, so it was not applied.", 0)
     }
@@ -133,11 +169,13 @@ export class SettingsService {
       if (patch.dataDir !== undefined) { if (patch.dataDir === null) delete raw.dataDir; else raw.dataDir = patch.dataDir }
       if (nextProxy !== undefined) raw.proxy = nextProxy
       if (nextA2a !== undefined) raw.a2aSharing = nextA2a
+      if (nextP2pRelay !== undefined) raw.p2pRelay = nextP2pRelay
       if (patch.stripImageMetadata !== undefined) raw.stripImageMetadata = patch.stripImageMetadata
       if (patch.appearOffline !== undefined) { if (patch.appearOffline) raw.appearOffline = true; else delete raw.appearOffline }
       if (patch.theme !== undefined) { if (patch.theme === DEFAULT_THEME) delete raw.theme; else raw.theme = patch.theme }
     })
     if (nextProxy !== undefined) this.#onProxyChanged?.(saved.proxy)
+    if (nextP2pRelay !== undefined) this.#onP2pRelayChanged?.(saved.p2pRelay)
     if (patch.appearOffline !== undefined) this.#onAppearOfflineChanged?.(patch.appearOffline)
     if (patch.theme !== undefined) this.#onThemeChanged?.(saved.theme ?? DEFAULT_THEME)
     return this.view()

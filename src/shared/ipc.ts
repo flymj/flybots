@@ -26,10 +26,13 @@ import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSet
 import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, type PersonalMemoryListView, type PersonalMemoryMutationView, type PersonalMemoryScopeChoice, type PersonalMemoryUse } from "./personal-memory.ts"
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStopView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
-import { CONTACT_CODE, CONTACT_DAYS, CONTACT_HANDLE, CONTACT_ID, CONTACT_INVITE_ID, CONTACT_NOTE_MAX, type ContactCardOutcome, type ContactCardsView, type ContactPreviewOutcome, type ContactsView } from "./contacts.ts"
+import {
+  CONTACT_CODE, CONTACT_DAILY_RUNS_MAX, CONTACT_DAYS, CONTACT_GROUP_INVITE_ID, CONTACT_HANDLE, CONTACT_ID, CONTACT_INVITE_ID, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX,
+  type ContactCardOutcome, type ContactCardsView, type ContactChatOutcome, type ContactGrantsInput, type ContactGrantsView, type ContactGroupInviteAcceptOutcome, type ContactGroupInviteRowView, type ContactGroupInvitesView, type ContactPeerAgentView, type ContactPeerAskOutcome, type ContactPreviewOutcome, type ContactsView,
+} from "./contacts.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
-import { checkA2aHost, checkA2aPort, checkProxySettings } from "./network-settings.ts"
+import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "./network-settings.ts"
 import { isTheme, THEMES, type Theme } from "./theme.ts"
 import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloom-agent-client/src/constants.ts"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
@@ -289,6 +292,15 @@ export const CHANNELS = {
   contactsCardRevoke: "flybots:contacts.card.revoke",
   contactsPreview: "flybots:contacts.preview",
   contactsConnect: "flybots:contacts.connect",
+  contactsOpenChat: "flybots:contacts.openChat",
+  contactsGrantsGet: "flybots:contacts.grants.get",
+  contactsGrantsSet: "flybots:contacts.grants.set",
+  contactsPeerAgents: "flybots:contacts.peerAgents",
+  contactsPeerAsk: "flybots:contacts.peerAsk",
+  contactsGroupInvite: "flybots:contacts.groupInvite",
+  contactsGroupInvites: "flybots:contacts.groupInvites",
+  contactsGroupInviteAccept: "flybots:contacts.groupInvite.accept",
+  contactsGroupInviteDecline: "flybots:contacts.groupInvite.decline",
   groupsInvite: "flybots:groups.invite",
   groupsInviteCopy: "flybots:groups.invite.copy",
   groupsInviteDiscard: "flybots:groups.invite.discard",
@@ -507,6 +519,7 @@ const acpTarget = (raw: unknown): AcpTargetPayload => {
 }
 export type AddBotPayload = { name: string; agentUrl: string; key?: string } | { name: string; acp: AcpTargetPayload }
 export interface A2aSharingPatch { enabled?: boolean; host?: string | null; port?: number | null }
+export interface P2pRelayPatch { enabled?: boolean; url?: string | null; certPin?: string | null }
 export interface SettingsPatch {
   shortcut?: string
   voxloomBin?: string | null
@@ -514,6 +527,7 @@ export interface SettingsPatch {
   launchAtLogin?: boolean
   proxy?: ProxySettings
   a2aSharing?: A2aSharingPatch
+  p2pRelay?: P2pRelayPatch
   stripImageMetadata?: boolean
   appearOffline?: boolean
   theme?: Theme
@@ -747,6 +761,19 @@ export interface Payloads {
   [CHANNELS.contactsPreview]: { source: { mode: "clipboard" } | { mode: "text"; code: string } }
   /** `allowPrivate`: the person said yes to the sentence that names a private-network address (required when the preview said so). */
   [CHANNELS.contactsConnect]: { handle: string; allowPrivate: boolean }
+  /** 1-click direct chat (DM) with an active contact. */
+  [CHANNELS.contactsOpenChat]: { contactId: string }
+  /** C2: read or update per-contact Agent grants and group-invite permission. */
+  [CHANNELS.contactsGrantsGet]: { contactId: string }
+  [CHANNELS.contactsGrantsSet]: { contactId: string } & ContactGrantsInput
+  /** C2: list a contact's shared Agents and ask one over the signed contact link. */
+  [CHANNELS.contactsPeerAgents]: { contactId: string }
+  [CHANNELS.contactsPeerAsk]: { contactId: string; agentId: string; message: string; conversationId?: string }
+  /** C4: invite an active contact into a group, list contact group invites, accept or decline one. */
+  [CHANNELS.contactsGroupInvite]: { contactId: string; groupId: string; note?: string; expiresInDays?: number }
+  [CHANNELS.contactsGroupInvites]: undefined
+  [CHANNELS.contactsGroupInviteAccept]: { inviteId: string; agents: AgentTarget[]; asHumanOnly: boolean }
+  [CHANNELS.contactsGroupInviteDecline]: { inviteId: string }
   [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number }
   [CHANNELS.groupsInviteCopy]: { handle: string }
   [CHANNELS.groupsInviteDiscard]: { handle: string }
@@ -1003,6 +1030,15 @@ export interface Responses {
   [CHANNELS.contactsCardRevoke]: ContactCardsView
   [CHANNELS.contactsPreview]: ContactPreviewOutcome
   [CHANNELS.contactsConnect]: ContactsView
+  [CHANNELS.contactsOpenChat]: ContactChatOutcome
+  [CHANNELS.contactsGrantsGet]: ContactGrantsView
+  [CHANNELS.contactsGrantsSet]: ContactGrantsView
+  [CHANNELS.contactsPeerAgents]: ContactPeerAgentView[]
+  [CHANNELS.contactsPeerAsk]: ContactPeerAskOutcome
+  [CHANNELS.contactsGroupInvite]: ContactGroupInviteRowView
+  [CHANNELS.contactsGroupInvites]: ContactGroupInvitesView
+  [CHANNELS.contactsGroupInviteAccept]: ContactGroupInviteAcceptOutcome
+  [CHANNELS.contactsGroupInviteDecline]: ContactGroupInvitesView
   [CHANNELS.groupsInvite]: InviteOutcome
   [CHANNELS.groupsInviteCopy]: null
   [CHANNELS.groupsInviteDiscard]: null
@@ -1148,6 +1184,9 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.contactsList]: MAIN, [CHANNELS.contactsSync]: MAIN, [CHANNELS.contactsAccept]: MAIN, [CHANNELS.contactsDecline]: MAIN, [CHANNELS.contactsRemove]: MAIN,
   [CHANNELS.contactsCardCreate]: MAIN, [CHANNELS.contactsCardCopy]: MAIN, [CHANNELS.contactsCardDiscard]: MAIN, [CHANNELS.contactsCards]: MAIN, [CHANNELS.contactsCardRevoke]: MAIN,
   [CHANNELS.contactsPreview]: MAIN, [CHANNELS.contactsConnect]: MAIN,
+  [CHANNELS.contactsOpenChat]: MAIN, [CHANNELS.contactsGrantsGet]: MAIN, [CHANNELS.contactsGrantsSet]: MAIN,
+  [CHANNELS.contactsPeerAgents]: MAIN, [CHANNELS.contactsPeerAsk]: MAIN,
+  [CHANNELS.contactsGroupInvite]: MAIN, [CHANNELS.contactsGroupInvites]: MAIN, [CHANNELS.contactsGroupInviteAccept]: MAIN, [CHANNELS.contactsGroupInviteDecline]: MAIN,
   // Groups with other people: the chat window's. The invitation code never reaches any page; quick ask has none of this.
   [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
   [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
@@ -1800,7 +1839,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.settingsGet]: nothing,
   [CHANNELS.checkForUpdates]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
-    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "stripImageMetadata", "appearOffline", "theme"])
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "p2pRelay", "stripImageMetadata", "appearOffline", "theme"])
     const out: SettingsPatch = {}
     if (r.shortcut !== undefined) {
       const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
@@ -1842,6 +1881,31 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
         }
       }
       out.a2aSharing = patch
+    }
+    if (r.p2pRelay !== undefined) {
+      const p = record(r.p2pRelay, "p2pRelay", ["enabled", "url", "certPin"])
+      const patch: P2pRelayPatch = {}
+      if (p.enabled !== undefined) {
+        if (typeof p.enabled !== "boolean") throw new IpcValidationError("p2pRelay.enabled must be true or false")
+        patch.enabled = p.enabled
+      }
+      if (p.url !== undefined) {
+        if (p.url === null) patch.url = null
+        else {
+          const checked = checkP2pRelayUrl(p.url)
+          if (!checked.ok) throw new IpcValidationError(checked.message)
+          patch.url = checked.value ?? null
+        }
+      }
+      if (p.certPin !== undefined) {
+        if (p.certPin === null) patch.certPin = null
+        else {
+          const checked = checkP2pRelayCertPin(p.certPin)
+          if (!checked.ok) throw new IpcValidationError(checked.message)
+          patch.certPin = checked.value ?? null
+        }
+      }
+      out.p2pRelay = patch
     }
     return out
   },
@@ -2530,6 +2594,66 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
     return { handle: pattern(r.handle, "handle", CONTACT_HANDLE), allowPrivate: r.allowPrivate }
   },
+  [CHANNELS.contactsOpenChat]: (raw) => ({ contactId: pattern(record(raw, "contacts.openChat", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
+  [CHANNELS.contactsGrantsGet]: (raw) => ({ contactId: pattern(record(raw, "contacts.grants.get", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
+  [CHANNELS.contactsGrantsSet]: (raw) => {
+    const r = record(raw, "contacts.grants.set", ["contactId", "allowGroupInvites", "agents"])
+    if (typeof r.allowGroupInvites !== "boolean") throw new IpcValidationError("allowGroupInvites must be true or false")
+    if (!Array.isArray(r.agents) || r.agents.length > CONTACT_MAX_GRANTED_AGENTS) throw new IpcValidationError(`agents must be an array of at most ${CONTACT_MAX_GRANTED_AGENTS} items`)
+    const seen = new Set<string>()
+    const agents = r.agents.map((item, idx) => {
+      const entry = record(item, `agents[${idx}]`, ["agentId", "dailyRuns"])
+      const agentId = opaque(entry.agentId, `agents[${idx}].agentId`)
+      if (seen.has(agentId)) throw new IpcValidationError(`duplicate agentId ${agentId}`)
+      seen.add(agentId)
+      let dailyRuns: number | null = null
+      if (entry.dailyRuns !== null && entry.dailyRuns !== undefined) {
+        if (typeof entry.dailyRuns !== "number" || !Number.isInteger(entry.dailyRuns) || entry.dailyRuns < 0 || entry.dailyRuns > CONTACT_DAILY_RUNS_MAX) {
+          throw new IpcValidationError(`dailyRuns must be a whole number from 0 to ${CONTACT_DAILY_RUNS_MAX}, or null`)
+        }
+        dailyRuns = entry.dailyRuns
+      }
+      return { agentId, dailyRuns }
+    })
+    return { contactId: pattern(r.contactId, "contactId", CONTACT_ID), allowGroupInvites: r.allowGroupInvites, agents }
+  },
+  [CHANNELS.contactsPeerAgents]: (raw) => ({ contactId: pattern(record(raw, "contacts.peerAgents", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
+  [CHANNELS.contactsPeerAsk]: (raw) => {
+    const r = record(raw, "contacts.peerAsk", ["contactId", "agentId", "message", "conversationId"])
+    const contactId = pattern(r.contactId, "contactId", CONTACT_ID)
+    const agentId = opaque(r.agentId, "agentId")
+    const message = text(r.message, "message", LIMITS.input).trim()
+    if (message === "") throw new IpcValidationError("message must not be empty")
+    const conversationId = r.conversationId === undefined ? undefined : pattern(r.conversationId, "conversationId", CONVERSATION_ID)
+    return { contactId, agentId, message, ...(conversationId === undefined ? {} : { conversationId }) }
+  },
+  [CHANNELS.contactsGroupInvite]: (raw) => {
+    const r = record(raw, "contacts.groupInvite", ["contactId", "groupId", "note", "expiresInDays"])
+    if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < CONTACT_DAYS.min || r.expiresInDays > CONTACT_DAYS.max)) {
+      throw new IpcValidationError(`expiresInDays must be a whole number from ${CONTACT_DAYS.min} to ${CONTACT_DAYS.max}`)
+    }
+    let note: string | undefined
+    if (r.note !== undefined) {
+      note = text(r.note, "note", CONTACT_NOTE_MAX, { empty: true }).trim()
+      if (/[\u0000-\u001f\u007f]/u.test(note)) throw new IpcValidationError("note must be one line of text")
+    }
+    return {
+      contactId: pattern(r.contactId, "contactId", CONTACT_ID),
+      groupId: groupId(r.groupId),
+      ...(note === undefined || note === "" ? {} : { note }),
+      ...(r.expiresInDays === undefined ? {} : { expiresInDays: r.expiresInDays as number }),
+    }
+  },
+  [CHANNELS.contactsGroupInvites]: (raw) => { if (raw !== undefined) throw new IpcValidationError("contacts.groupInvites takes no payload"); return undefined },
+  [CHANNELS.contactsGroupInviteAccept]: (raw) => {
+    const r = record(raw, "contacts.groupInvite.accept", ["inviteId", "agents", "asHumanOnly"])
+    if (typeof r.asHumanOnly !== "boolean") throw new IpcValidationError("asHumanOnly must be true or false")
+    const agents = agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest, 0)
+    if (agents.length === 0 && !r.asHumanOnly) throw new IpcValidationError("Choose at least one of your Agents, or choose “Just me”.")
+    if (agents.length > 0 && r.asHumanOnly) throw new IpcValidationError("asHumanOnly is for joining without an Agent")
+    return { inviteId: pattern(r.inviteId, "inviteId", CONTACT_GROUP_INVITE_ID), agents, asHumanOnly: r.asHumanOnly }
+  },
+  [CHANNELS.contactsGroupInviteDecline]: (raw) => ({ inviteId: pattern(record(raw, "contacts.groupInvite.decline", ["inviteId"]).inviteId, "inviteId", CONTACT_GROUP_INVITE_ID) }),
   [CHANNELS.groupsInvite]: (raw) => {
     const r = record(raw, "groups.invite", ["botId", "groupId", "note", "expiresInDays"])
     if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < INVITE_DAYS.min || r.expiresInDays > INVITE_DAYS.max)) throw new IpcValidationError(`expiresInDays must be a whole number from ${INVITE_DAYS.min} to ${INVITE_DAYS.max}`)
@@ -3046,6 +3170,15 @@ export interface FlybotsApi {
   revokeContactCard(inviteId: string): Promise<Result<ContactCardsView>>
   previewContactCard(source: Payloads[typeof CHANNELS.contactsPreview]["source"]): Promise<Result<ContactPreviewOutcome>>
   connectContact(handle: string, allowPrivate: boolean): Promise<Result<ContactsView>>
+  openContactChat(contactId: string): Promise<Result<ContactChatOutcome>>
+  contactGrants(contactId: string): Promise<Result<ContactGrantsView>>
+  setContactGrants(contactId: string, input: ContactGrantsInput): Promise<Result<ContactGrantsView>>
+  contactPeerAgents(contactId: string): Promise<Result<ContactPeerAgentView[]>>
+  askContactPeerAgent(contactId: string, agentId: string, input: { message: string; conversationId?: string }): Promise<Result<ContactPeerAskOutcome>>
+  inviteContactToGroup(contactId: string, input: { groupId: string; note?: string; expiresInDays?: number }): Promise<Result<ContactGroupInviteRowView>>
+  contactGroupInvites(): Promise<Result<ContactGroupInvitesView>>
+  acceptContactGroupInvite(inviteId: string, input: { agents: AgentTarget[]; asHumanOnly: boolean }): Promise<Result<ContactGroupInviteAcceptOutcome>>
+  declineContactGroupInvite(inviteId: string): Promise<Result<ContactGroupInvitesView>>
   inviteToGroup(botId: string, groupId: string, input: { note?: string; expiresInDays?: number }): Promise<Result<InviteOutcome>>
   copyGroupInvite(handle: string): Promise<Result<null>>
   discardGroupInvite(handle: string): Promise<Result<null>>

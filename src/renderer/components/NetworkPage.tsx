@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { enginesKey, statusFor, type A2aInboundModeView, type A2aInboundPolicyOutcome, type A2aInboundPolicyPatchView, type A2aInvitesOutcome, type A2aMigrateOutcome, type AgentView, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
-import { checkA2aHost, checkA2aPort, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
+import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
 import { A2A_INBOUND_MODE_OPTIONS, buildNetworkAgents, DEFAULT_A2A_INBOUND_POLICY, defaultNetworkSelection, inviteStatus, type NetworkSelection } from "../state/network-agents.ts"
@@ -20,15 +20,16 @@ interface Props {
   readBots(): Promise<Result<BotView[]>>
   onAgentsChanged?: (() => void) | undefined
   onShareAgent?: ((agent: AgentView) => void) | undefined
+  onOpenGroup?: ((botId: string, groupId: string) => void) | undefined
 }
 
 /**
  * Compact one-screen Network workspace:
- *   - Top strip: global A2A LAN sharing + global outbound proxy + single Restart VoxLoom action.
+ *   - Top strip: global A2A LAN sharing + C3 P2P relay + global outbound proxy + single Restart VoxLoom action.
  *   - Bottom split: left rail (local Agents + Contacts / SSH / External A2A) and right detail pane,
  *     each independently scrollable so the page stays bounded to one viewport height.
  */
-export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, readBots, onAgentsChanged, onShareAgent }: Props) {
+export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, readBots, onAgentsChanged, onShareAgent, onOpenGroup }: Props) {
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [keyStorage, setKeyStorage] = useState<SettingsView["keyStorage"] | null>(null)
   const [listError, setListError] = useState<IpcError | null>(null)
@@ -47,6 +48,12 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
   const [a2aCustomHost, setA2aCustomHost] = useState("")
   const [a2aPort, setA2aPort] = useState("")
   const [a2aMessage, setA2aMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
+
+  // Global C3 P2P E2E Relay
+  const [relayEnabled, setRelayEnabled] = useState(false)
+  const [relayUrl, setRelayUrl] = useState("")
+  const [relayCertPin, setRelayCertPin] = useState("")
+  const [relayMessage, setRelayMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
   const [invites, setInvites] = useState<A2aInvitesOutcome | null>(null)
   const [invitesError, setInvitesError] = useState<string | null>(null)
   const [revokingId, setRevokingId] = useState<string | null>(null)
@@ -99,6 +106,11 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
       setA2aCustomHost(a2a.host)
     }
     setA2aPort(a2a.port === null ? "" : String(a2a.port))
+
+    const relay = view.p2pRelay
+    setRelayEnabled(relay?.enabled ?? false)
+    setRelayUrl(relay?.url ?? "")
+    setRelayCertPin(relay?.certPin ?? "")
   }
 
   const refreshBots = async (): Promise<void> => {
@@ -174,7 +186,41 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
     await refreshSettings()
     void refreshInvites()
     setProxyMessage(null)
+    setRelayMessage(null)
     setA2aMessage({ tone: "ok", text: "VoxLoom restarted with the updated network settings." })
+  }
+
+  const saveRelay = async (): Promise<void> => {
+    const rawUrl = relayUrl.trim()
+    let nextUrl: string | null = null
+    if (rawUrl !== "") {
+      const checked = checkP2pRelayUrl(rawUrl)
+      if (!checked.ok) { setRelayMessage({ tone: "warn", text: checked.message }); return }
+      nextUrl = checked.value ?? null
+    }
+    if (relayEnabled && nextUrl === null) {
+      setRelayMessage({ tone: "warn", text: "开启 P2P 中继前请先填写中继地址（例如 https://relay.example.com:47830）。" })
+      return
+    }
+    const rawPin = relayCertPin.trim()
+    let nextPin: string | null = null
+    if (rawPin !== "") {
+      const checked = checkP2pRelayCertPin(rawPin)
+      if (!checked.ok) { setRelayMessage({ tone: "warn", text: checked.message }); return }
+      nextPin = checked.value ?? null
+    }
+    setBusy(true); setRelayMessage(null)
+    const r = await window.flybots.updateSettings({
+      p2pRelay: { enabled: relayEnabled, url: nextUrl, certPin: nextPin },
+    })
+    setBusy(false)
+    if (r.ok) {
+      syncSettings(r.value)
+      setRestartNeeded(true)
+      setRelayMessage({ tone: "ok", text: "已保存 P2P 中继配置，点击右上角「重启 VoxLoom」生效。" })
+    } else {
+      setRelayMessage({ tone: "warn", text: r.error.message })
+    }
   }
 
   const saveProxy = async (): Promise<void> => {
@@ -351,6 +397,13 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
   const legacyCount = externalBots.length + acpBots.length
   const activeEndpointText = settings?.a2aSharing.activeOrigin
     ?? (settings?.a2aSharing.enabled ? "待重启生效" : "未开启")
+  const relayStatusText = settings?.p2pRelay?.connected
+    ? "已连接"
+    : settings?.p2pRelay?.configured
+      ? "重连中"
+      : settings?.p2pRelay?.enabled
+        ? "待重启生效"
+        : "未开启"
 
   return (
     <div className="network-page">
@@ -431,6 +484,23 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
             </div>
           )}
           {proxyMessage !== null && <p className={`network-inline-note ${proxyMessage.tone === "warn" ? "warn" : ""}`} role={proxyMessage.tone === "warn" ? "alert" : "status"}>{proxyMessage.text}</p>}
+        </form>
+
+        <form className="card network-global-card" onSubmit={(event) => { event.preventDefault(); void saveRelay() }} aria-label="P2P Relay settings">
+          <div className="network-global-head">
+            <strong>P2P 中继（NAT 穿透）</strong>
+            <span className={`chip${settings?.p2pRelay?.connected ? " network-chip-active" : ""}`}>{relayStatusText}</span>
+          </div>
+          <div className="network-inline-row">
+            <label className="network-inline-toggle">
+              <input type="checkbox" checked={relayEnabled} disabled={busy || restarting || settings === null} onChange={(event) => setRelayEnabled(event.target.checked)} />
+              <span>Enable P2P relay</span>
+            </label>
+            <input type="text" aria-label="P2P relay URL" className="network-relay-url-input" value={relayUrl} placeholder="https://relay.example.com:47830" autoComplete="off" spellCheck={false} disabled={busy || restarting || settings === null} onChange={(event) => setRelayUrl(event.target.value)} />
+            <input type="text" aria-label="P2P relay cert pin" className="network-relay-pin-input" value={relayCertPin} placeholder="SHA-256 cert pin (optional)" autoComplete="off" spellCheck={false} disabled={busy || restarting || settings === null} onChange={(event) => setRelayCertPin(event.target.value)} />
+            <button type="submit" className="primary" disabled={busy || restarting || settings === null}>Save relay</button>
+          </div>
+          {relayMessage !== null && <p className={`network-inline-note ${relayMessage.tone === "warn" ? "warn" : ""}`} role={relayMessage.tone === "warn" ? "alert" : "status"}>{relayMessage.text}</p>}
         </form>
       </section>
 
@@ -713,7 +783,7 @@ export function NetworkPage({ status, bots, agents = [], invitesRefreshKey = 0, 
 
           {activeSelection.kind === "contacts" && (
             <div className="network-detail-stack">
-              <ContactsPanel />
+              <ContactsPanel agents={agents} onOpenGroup={onOpenGroup} />
             </div>
           )}
 

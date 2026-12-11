@@ -8,13 +8,16 @@ export const CONTACT_CODE = /^vxc1_[!-~]{8,3000}$/u
 /** This computer's id of one contact (`ct_…`): local and opaque; it names nobody. */
 export const CONTACT_ID = /^ct_[A-Za-z0-9_-]{22}$/u
 export const CONTACT_INVITE_ID = /^ci_[A-Za-z0-9_-]{16}$/u
+export const CONTACT_GROUP_INVITE_ID = /^cgi_[A-Za-z0-9_-]{16}$/u
 export const CONTACT_DAYS = { min: 1, max: 30, default: 7 } as const
 export const CONTACT_NOTE_MAX = 280
+export const CONTACT_DAILY_RUNS_MAX = 10_000
+export const CONTACT_MAX_GRANTED_AGENTS = 64
 
 export const NO_CONTACTS_ENGINE = "This VoxLoom is too old for contacts. Update it (in Settings, Check for updates) to add people from other computers."
-/** Why this computer cannot hand out a contact card: its VoxLoom has no public address. The exact switch: Network, "Share Agents over A2A". */
-export const NO_CONTACT_ORIGIN = "This computer cannot hand out a contact card yet: its VoxLoom has no address other people's computers can reach. In Network → A2A sharing, turn on “Enable A2A LAN sharing”, press Save A2A sharing, then Restart VoxLoom. You can still add someone else with their card."
-export const CONTACT_NOTE = "A contact can see your name and your computer's fingerprint, nothing else yet. Removing a contact ends it on both computers."
+/** Why this computer cannot hand out a contact card: its VoxLoom has no public address or relay. */
+export const NO_CONTACT_ORIGIN = "This computer cannot hand out a contact card yet: its VoxLoom has no address other people's computers can reach. In Network, turn on “Enable A2A LAN sharing” or configure a P2P relay, press Save, then Restart VoxLoom. You can still add someone else with their card."
+export const CONTACT_NOTE = "Contacts can chat 1:1, invite each other to groups, and call Agents you explicitly share with them. Removing a contact ends it on both computers."
 
 /** Every refusal of a contact call in words (the engine's `toolCode`s). */
 export const CONTACT_REFUSALS: Readonly<Record<string, string>> = {
@@ -37,6 +40,13 @@ export const CONTACT_REFUSALS: Readonly<Record<string, string>> = {
   state_conflict: "That contact changed meanwhile. Look again.",
   signature_refused: "The other computer did not accept this computer's signature. Try again; if it keeps happening, ask for a new card.",
   not_found: "That contact is not here any more.",
+  not_active: "Only active contacts can do this. Wait until they accept your request.",
+  agent_not_granted: "This contact has not shared that Agent with you.",
+  budget_exceeded: "You have reached today's daily run budget for this shared Agent. Try again tomorrow (UTC).",
+  group_invites_disabled: "This contact does not accept group invitations or direct chats right now.",
+  groups_unavailable: "Group chat is not available on that VoxLoom engine.",
+  not_group_admin: "Only a group admin can invite contacts to this group.",
+  a2a_unavailable: "That Agent cannot be called over the contact link right now.",
   no_engine: NO_CONTACTS_ENGINE,
   unsupported: NO_CONTACTS_ENGINE,
 }
@@ -53,6 +63,8 @@ export interface ContactRowView {
   /** This side changed and the other computer was not told yet (it is retried). */
   noticePending: boolean
   updatedAt: number
+  /** Existing 1:1 direct-chat group id with this contact, when one has been opened. */
+  dmGroupId?: string
 }
 export interface ContactsView {
   supported: boolean
@@ -60,6 +72,85 @@ export interface ContactsView {
   /** This computer's own fingerprint (its VoxLoom's engine key), to read to the other person; null when the engine does not say. */
   yourFingerprint: string | null
   contacts: ContactRowView[]
+  /** Live C3 relay status of this computer's engine when available. */
+  relay?: { configured: boolean; connected: boolean }
+}
+
+/** 1-click direct chat (DM) with an active contact. */
+export interface ContactChatOutcome {
+  botId: string
+  groupId: string
+  created: boolean
+  pending: boolean
+}
+
+/** C2: one local Agent granted to a contact, with optional UTC daily run budget. */
+export interface ContactAgentGrantView {
+  agentId: string
+  dailyRuns: number | null
+  usedToday: number
+}
+
+export interface ContactGrantsView {
+  contactId: string
+  allowGroupInvites: boolean
+  agents: ContactAgentGrantView[]
+  updatedAt: number
+}
+
+export interface ContactGrantsInput {
+  allowGroupInvites: boolean
+  agents: Array<{ agentId: string; dailyRuns: number | null }>
+}
+
+/** C2: an Agent a contact has shared with this person over the signed contact link. */
+export interface ContactPeerAgentView {
+  agentId: string
+  name: string
+  description: string
+  dailyRuns: number | null
+  usedToday: number
+  remainingToday: number | null
+}
+
+/** C2: answer from asking a contact's shared Agent over A2A 1.0 on the signed contact link. */
+export interface ContactPeerAskOutcome {
+  taskId: string
+  conversationId: string
+  status: string
+  answer: string
+  question: string | null
+}
+
+export type ContactGroupInviteStateView = "pending" | "accepted" | "declined" | "revoked" | "expired"
+/** C4: a group or DM invitation delivered over the contact link (no invitation code crosses IPC). */
+export interface ContactGroupInviteRowView {
+  inviteId: string
+  contactId: string
+  contactName: string
+  contactFingerprint: string
+  direction: "in" | "out"
+  kind: "group" | "dm"
+  groupId: string
+  groupName: string
+  note: string | null
+  state: ContactGroupInviteStateView
+  expiresAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ContactGroupInvitesView {
+  supported: boolean
+  reason: string | null
+  invites: ContactGroupInviteRowView[]
+}
+
+export interface ContactGroupInviteAcceptOutcome {
+  botId: string
+  groupId: string
+  joinSeq: number
+  history: "from_join" | "all"
 }
 
 export type ContactCardStateView = "open" | "used" | "revoked" | "expired"

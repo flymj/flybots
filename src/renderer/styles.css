@@ -633,7 +633,7 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 
 .network-global {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr) minmax(0, 1.15fr);
   gap: 10px;
   flex: none;
 }
@@ -692,6 +692,29 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .network-inline-toggle input { margin: 0; accent-color: var(--accent); }
 .network-host-input { width: 132px; }
 .network-port-input { width: 78px; }
+.network-relay-url-input { flex: 1 1 170px; min-width: 140px; }
+.network-relay-pin-input { width: 148px; }
+.contact-active-item { list-style: none; border-bottom: 1px solid var(--line); padding: 4px 0; }
+.contact-active-item:last-child { border-bottom: none; }
+.contact-c2-panel {
+  margin: 8px 0 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.contact-c2-section { display: flex; flex-direction: column; gap: 6px; }
+.contact-peer-agent { list-style: none; display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+.contact-peer-ask { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); }
+.contact-peer-history { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; font-size: 12.5px; }
+.contact-peer-history p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.contact-ask-input { flex: 1 1 180px; min-width: 140px; }
+.contact-invite-card { list-style: none; display: flex; flex-direction: column; gap: 6px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.contact-invite-card:last-child { border-bottom: none; }
+.contact-invite-agents { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
 .network-proxy-manual {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

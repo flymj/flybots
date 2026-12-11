@@ -1,6 +1,6 @@
 # Contacts: people, not just Agents, connected peer to peer
 
-Status: C1 implemented (VoxLoom `capabilities.contacts`, SDK 1.5.1; Flybots Network → Contacts). C2 to C5 are proposed. Date: 2026-12-10.
+Status: 1-click Contact DM + C1–C4 implemented (VoxLoom `capabilities.contacts`, `contactChat`, `contactGrants`, `contactGroups`, `p2pRelay`, SDK 1.5.4; Flybots Network → Contacts + P2P Relay + InviteDialog). C5 (person key) remains proposed. Date: 2026-12-11.
 Scope: Flybots (this repository) and VoxLoom (`../voxloom`: `src/contacts`, Agent API `/contacts`, contact link `/api/contact-link/v1`).
 
 ## What was asked
@@ -14,9 +14,10 @@ decentralized, peer to peer and able to carry groups.
 | Step | What ships | What it proves |
 |---|---|---|
 | **C1** | A contact card, two-way pairing over today's public A2A listener, accept / decline / remove, signed engine-to-engine calls | Person to person, no new transport |
-| C2 | Per-contact grants: which of my Agents a contact sees and may call, budgets; A2A carried inside the contact link | Replaces per-Agent 14-day keys between contacts |
-| C3 | A link layer that dials by key (QUIC, hole punching, relay fallback; candidate: iroh 1.x) and a self-hostable relay | Works behind home routers and office firewalls |
-| C4 | Group invitations from the contact list; the group's home dialed by key; automatic takeover on by default | Rooms that depend on no single reachable machine |
+| **DM** | 1-click direct chat with any active contact (idempotent 2-person group, works symmetrically even if one side is NAT-only) | Zero-copy chat from the contact list |
+| **C2** | Per-contact grants: which of my Agents a contact sees and may call, daily UTC budgets, `allowGroupInvites`; A2A 1.0 carried inside the signed contact link | Replaces per-Agent 14-day keys between contacts |
+| **C3** | Key-dialed P2P transport (`vxp2p://<engineId>`), direct pinned TLS first → E2E-encrypted relay fallback (`voxloom relay`, SIGMA-I X25519+Ed25519 + AES-256-GCM) | Works behind home routers and office firewalls; relay sees only ciphertext |
+| **C4** | Group invitations from the contact list; key-dialed group home over C3 relay; automatic takeover on by default (300s lease) | Rooms that depend on no single reachable machine |
 | C5 | A person key above the engine keys: laptop, servers and phone as devices of one person | One identity everywhere |
 
 The group protocol already built (G1 to G6: a signed, replicated log; one home that orders it; automatic takeover) does not change. What

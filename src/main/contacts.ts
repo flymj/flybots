@@ -5,12 +5,16 @@
 // lived handle and copied to the clipboard here, exactly like a group invitation), and anything the engine knows about the other computer
 // beyond its name and fingerprint.
 import { randomBytes } from "node:crypto"
-import { AgentApiError, type AgentBackend, type ContactView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, type AgentBackend, type ContactGrantsView as SdkContactGrantsView, type ContactGroupInviteView as SdkContactGroupInviteView, type ContactPeerAgentView as SdkContactPeerAgentView, type ContactView } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 import { fingerprintOf } from "../shared/group-people.ts"
 import {
   CONTACT_CODE, CONTACT_DAYS, CONTACT_HANDLE, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACT_ORIGIN, NO_CONTACTS_ENGINE,
-  type ContactCardOutcome, type ContactCardsView, type ContactPreviewOutcome, type ContactRowView, type ContactsView, type ContactStateView,
+  type ContactCardOutcome, type ContactCardsView, type ContactChatOutcome, type ContactGrantsInput, type ContactGrantsView,
+  type ContactGroupInviteAcceptOutcome, type ContactGroupInviteRowView, type ContactGroupInviteStateView, type ContactGroupInvitesView,
+  type ContactPeerAgentView, type ContactPeerAskOutcome, type ContactPreviewOutcome, type ContactRowView, type ContactsView, type ContactStateView,
 } from "../shared/contacts.ts"
+import type { AgentTarget } from "../shared/ipc.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { ClipboardLike } from "./desktop.ts"
 import { line, seqOf } from "./project.ts"
@@ -32,6 +36,8 @@ export interface ContactsOptions {
   confirm?: ContactsConfirm
   clock?: Clock
   newHandle?: () => string
+  /** Signed-in account on the local VoxLoom engine (used when resolving C2 grant ownerAccountId). */
+  ownAccount?: () => string | null
   /** The bot whose engine holds this person's contacts (this computer's VoxLoom). */
   localBotId: string
 }
@@ -47,6 +53,7 @@ export function contactError(error: unknown): unknown {
 
 /** One contact as the page may see it. */
 export function contactRow(view: ContactView): ContactRowView {
+  const dmGroupId = typeof view.dmGroupId === "string" && view.dmGroupId !== "" ? view.dmGroupId : undefined
   return {
     contactId: typeof view.contactId === "string" ? view.contactId : "",
     state: STATES.includes(view.state as ContactStateView) ? view.state as ContactStateView : "removed",
@@ -56,6 +63,53 @@ export function contactRow(view: ContactView): ContactRowView {
     endedBy: view.endedBy === "you" || view.endedBy === "them" ? view.endedBy : null,
     noticePending: view.noticePending === true,
     updatedAt: seqOf(view.updatedAt),
+    ...(dmGroupId === undefined ? {} : { dmGroupId }),
+  }
+}
+
+const INVITE_STATES: readonly ContactGroupInviteStateView[] = ["pending", "accepted", "declined", "revoked", "expired"]
+
+function projectGrants(raw: SdkContactGrantsView): ContactGrantsView {
+  return {
+    contactId: typeof raw.contactId === "string" ? raw.contactId : "",
+    allowGroupInvites: raw.allowGroupInvites === true,
+    agents: (Array.isArray(raw.agents) ? raw.agents : []).slice(0, 64).map((entry) => ({
+      agentId: line(entry.agent?.agentId, 128),
+      dailyRuns: typeof entry.dailyRuns === "number" && Number.isFinite(entry.dailyRuns) ? Math.max(0, Math.floor(entry.dailyRuns)) : null,
+      usedToday: seqOf(entry.usedToday),
+    })).filter((entry) => entry.agentId !== ""),
+    updatedAt: seqOf(raw.updatedAt),
+  }
+}
+
+function projectPeerAgent(raw: SdkContactPeerAgentView): ContactPeerAgentView {
+  const dailyRuns = typeof raw.dailyRuns === "number" && Number.isFinite(raw.dailyRuns) ? Math.max(0, Math.floor(raw.dailyRuns)) : null
+  const usedToday = seqOf(raw.usedToday)
+  return {
+    agentId: line(raw.agentId, 128),
+    name: line(raw.name, 80, raw.agentId),
+    description: line(raw.description, 400),
+    dailyRuns,
+    usedToday,
+    remainingToday: dailyRuns === null ? null : Math.max(0, dailyRuns - usedToday),
+  }
+}
+
+function projectGroupInvite(raw: SdkContactGroupInviteView): ContactGroupInviteRowView {
+  return {
+    inviteId: typeof raw.inviteId === "string" ? raw.inviteId : "",
+    contactId: typeof raw.contactId === "string" ? raw.contactId : "",
+    contactName: line(raw.peer?.displayName, 80, "Someone"),
+    contactFingerprint: fingerprintOf(raw.peer?.engineFingerprint ?? ""),
+    direction: raw.direction === "in" ? "in" : "out",
+    kind: raw.kind === "dm" ? "dm" : "group",
+    groupId: typeof raw.groupId === "string" ? raw.groupId : "",
+    groupName: line(raw.groupName, 80, "Group"),
+    note: typeof raw.note === "string" ? line(raw.note, CONTACT_NOTE_MAX) || null : null,
+    state: INVITE_STATES.includes(raw.state as ContactGroupInviteStateView) ? raw.state as ContactGroupInviteStateView : "expired",
+    expiresAt: seqOf(raw.expiresAt),
+    createdAt: seqOf(raw.createdAt),
+    updatedAt: seqOf(raw.updatedAt),
   }
 }
 
@@ -91,23 +145,31 @@ export class Contacts {
     return held
   }
 
-  #yours: { value: string | null; at: number } | null = null
+  #yours: { value: string | null; relay: { configured: boolean; connected: boolean } | undefined; at: number } | null = null
 
   /**
-   * This computer's fingerprint, from its VoxLoom's engine identity. Kept for a minute only: a restart of VoxLoom on another data directory
-   * (Settings) is another engine with another key, and the panel must never show a stale one.
+   * This computer's fingerprint (and live relay status when reported), from its VoxLoom's engine identity. Kept for a minute only:
+   * a restart of VoxLoom on another data directory (Settings) is another engine with another key, and the panel must never show a stale one.
    */
-  async #yourFingerprint(): Promise<string | null> {
+  async #engineSnapshot(): Promise<{ fingerprint: string | null; relay: { configured: boolean; connected: boolean } | undefined }> {
     const now = this.#clock.now()
-    if (this.#yours !== null && now - this.#yours.at < 60_000) return this.#yours.value
+    if (this.#yours !== null && now - this.#yours.at < 60_000) return { fingerprint: this.#yours.value, relay: this.#yours.relay }
     let value: string | null = null
+    let relay: { configured: boolean; connected: boolean } | undefined
     try {
       const meta = await this.#o.registry.call(this.#o.localBotId, (backend) => backend.meta())
       const raw = meta.engine?.fingerprint
       value = typeof raw === "string" && raw !== "" ? fingerprintOf(raw) : null
-    } catch { value = null }
-    this.#yours = { value, at: now }
-    return value
+      if (meta.engine?.relay !== undefined) {
+        relay = { configured: meta.engine.relay.configured === true, connected: meta.engine.relay.connected === true }
+      }
+    } catch { value = null; relay = undefined }
+    this.#yours = { value, relay, at: now }
+    return { fingerprint: value, relay }
+  }
+
+  async #yourFingerprint(): Promise<string | null> {
+    return (await this.#engineSnapshot()).fingerprint
   }
 
   async #supported(): Promise<boolean> {
@@ -130,14 +192,16 @@ export class Contacts {
   async list(): Promise<ContactsView> {
     if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.listContacts?.())
-    return { supported: true, reason: null, yourFingerprint: await this.#yourFingerprint(), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    const snap = await this.#engineSnapshot()
+    return { supported: true, reason: null, yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
   }
 
   /** Asks the other computers now (requests sent, contacts that cannot tell this one about a change), then answers the list. */
   async sync(): Promise<ContactsView> {
     if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.syncContacts?.())
-    return { supported: true, reason: null, yourFingerprint: await this.#yourFingerprint(), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    const snap = await this.#engineSnapshot()
+    return { supported: true, reason: null, yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
   }
 
   async accept(contactId: string): Promise<ContactsView> {
@@ -244,5 +308,137 @@ export class Contacts {
     }
     this.discard(handle)
     return await this.list()
+  }
+
+  // ---------------------------------------------------------------- 1-click DM
+
+  /** Opens or creates the 1:1 direct-chat group with an active contact. */
+  async openChat(contactId: string): Promise<ContactChatOutcome> {
+    const result = await this.#call((backend) => backend.openContactChat?.(contactId))
+    return {
+      botId: this.#o.localBotId,
+      groupId: result.groupId,
+      created: result.created === true,
+      pending: result.pending === true,
+    }
+  }
+
+  // ---------------------------------------------------------------- C2 grants & peer Agents
+
+  async grants(contactId: string): Promise<ContactGrantsView> {
+    return projectGrants(await this.#call((backend) => backend.contactGrants?.(contactId)))
+  }
+
+  async setGrants(contactId: string, input: ContactGrantsInput): Promise<ContactGrantsView> {
+    return projectGrants(await this.#call(async (backend) => {
+      if (backend.setContactGrants === undefined) throw new AgentApiError("unsupported", NO_CONTACTS_ENGINE, 0)
+      let ownerAccountId = this.#o.ownAccount?.() ?? null
+      const agentOwners = new Map<string, string>()
+      if (ownerAccountId === null && input.agents.length > 0 && typeof backend.agents === "function") {
+        try {
+          for (const row of await backend.agents()) {
+            if (row.kind === "local" || row.kind === undefined) agentOwners.set(row.agentId, row.ownerAccountId)
+          }
+          ownerAccountId = agentOwners.values().next().value ?? null
+        } catch { /* fall back to empty */ }
+      }
+      return await backend.setContactGrants(contactId, {
+        allowGroupInvites: input.allowGroupInvites,
+        agents: input.agents.map((entry) => ({
+          ownerAccountId: agentOwners.get(entry.agentId) ?? ownerAccountId ?? "",
+          agentId: entry.agentId,
+          dailyRuns: entry.dailyRuns,
+        })),
+      })
+    }))
+  }
+
+  async peerAgents(contactId: string): Promise<ContactPeerAgentView[]> {
+    const rows = await this.#call((backend) => backend.contactPeerAgents?.(contactId))
+    return rows.slice(0, 128).map(projectPeerAgent).filter((row) => row.agentId !== "")
+  }
+
+  /** Calls a contact's shared Agent over A2A 1.0 carried inside the signed contact link (never exposes peer origin/key). */
+  async askPeerAgent(contactId: string, agentId: string, input: { message: string; conversationId?: string }): Promise<ContactPeerAskOutcome> {
+    const conversationId = input.conversationId ?? `c2-${randomBytes(6).toString("hex")}`
+    const card = await this.#call((backend) => backend.contactPeerAgentCard?.(contactId, agentId))
+    const rpcFetch: typeof fetch = (async (_url, init) => {
+      const rawBody = typeof init?.body === "string" ? init.body : "{}"
+      let parsedBody: Record<string, unknown> = {}
+      try {
+        const raw = JSON.parse(rawBody) as unknown
+        if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) parsedBody = raw as Record<string, unknown>
+      } catch { parsedBody = {} }
+      return await this.#call((backend) => backend.contactPeerAgentRpc?.(contactId, agentId, parsedBody, init?.signal ? { signal: init.signal } : undefined))
+    }) as typeof fetch
+    const peer = createA2aBackend({
+      agentUrl: `https://contact.invalid/a2a/agents/${encodeURIComponent(agentId)}`,
+      card,
+      fetch: rpcFetch,
+      pollIntervalMs: 200,
+    })
+    try {
+      const started = await peer.startRun({
+        agent: { ownerAccountId: "contact.invalid", agentId },
+        input: input.message,
+        conversation: conversationId,
+      })
+      let final = started
+      let lastCommitted = started.result?.text ?? ""
+      let lastQuestion = started.question
+      const settled = (status: string): boolean => status === "completed" || status === "failed" || status === "cancelled" || status === "waiting_for_input"
+      if (!settled(started.status)) {
+        for await (const logged of peer.events(started.taskId, { signal: AbortSignal.timeout(120_000) })) {
+          if (logged.event.kind === "body.commit" && typeof logged.event.text === "string" && logged.event.text !== "") lastCommitted = logged.event.text
+          if (logged.event.kind === "question" && typeof logged.event.text === "string") lastQuestion = logged.event.text
+        }
+        final = await peer.getRun(started.taskId).catch(() => started)
+      }
+      return {
+        taskId: final.taskId,
+        conversationId,
+        status: final.status,
+        answer: final.result?.text || lastCommitted || "",
+        question: final.question ?? lastQuestion ?? null,
+      }
+    } catch (error) {
+      throw contactError(error)
+    }
+  }
+
+  // ---------------------------------------------------------------- C4 contact group invitations
+
+  async inviteToGroup(contactId: string, input: { groupId: string; note?: string; expiresInDays?: number }): Promise<ContactGroupInviteRowView> {
+    const raw = await this.#call((backend) => backend.inviteContactToGroup?.(contactId, {
+      groupId: input.groupId,
+      ...(input.note === undefined || input.note === "" ? {} : { note: input.note }),
+      expiresInDays: input.expiresInDays ?? CONTACT_DAYS.default,
+    }))
+    return projectGroupInvite(raw)
+  }
+
+  async groupInvites(): Promise<ContactGroupInvitesView> {
+    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, invites: [] }
+    const rows = await this.#call((backend) => backend.contactGroupInvites?.())
+    return {
+      supported: true,
+      reason: null,
+      invites: rows.slice(0, 200).map(projectGroupInvite).filter((row) => row.inviteId !== ""),
+    }
+  }
+
+  async acceptGroupInvite(inviteId: string, input: { agents: AgentTarget[]; asHumanOnly: boolean }): Promise<ContactGroupInviteAcceptOutcome> {
+    const result = await this.#call((backend) => backend.acceptContactGroupInvite?.(inviteId, input))
+    return {
+      botId: this.#o.localBotId,
+      groupId: result.groupId,
+      joinSeq: seqOf(result.joinSeq),
+      history: result.history === "all" ? "all" : "from_join",
+    }
+  }
+
+  async declineGroupInvite(inviteId: string): Promise<ContactGroupInvitesView> {
+    await this.#call((backend) => backend.declineContactGroupInvite?.(inviteId))
+    return await this.groupInvites()
   }
 }

@@ -167,6 +167,16 @@ export interface BotCapabilities {
   runUploads?: boolean
   /** The server supports operator-configured image generation providers (`supportsImagegen`). */
   imagegen?: boolean
+  /** Contacts with people on other computers (`supportsContacts`). */
+  contacts?: boolean
+  /** 1-click direct chat with active contacts (`supportsContactChat`). */
+  contactChat?: boolean
+  /** Per-contact Agent grants and A2A over the contact link (`supportsContactGrants`). */
+  contactGrants?: boolean
+  /** Group invitations from the contact list (`supportsContactGroups`). */
+  contactGroups?: boolean
+  /** Key-dialed P2P relay transport (`supportsP2pRelay`). */
+  p2pRelay?: boolean
 }
 
 export interface HostEnvironmentToolView {
@@ -238,6 +248,21 @@ export interface A2aSharingView {
   interfaces: A2aInterfaceOption[]
 }
 
+export interface P2pRelaySettings {
+  enabled: boolean
+  url?: string
+  certPin?: string
+}
+
+export interface P2pRelayView {
+  enabled: boolean
+  url: string | null
+  certPin: string | null
+  /** Live relay state reported by the local VoxLoom engine when running. */
+  configured: boolean
+  connected: boolean
+}
+
 export interface SettingsView {
   canCheckForUpdates?: true
   shortcut: ShortcutStatus
@@ -251,6 +276,8 @@ export interface SettingsView {
   launchAtLogin: LaunchAtLoginView
   proxy: ProxySettings
   a2aSharing: A2aSharingView
+  /** C3 key-dialed P2P E2E relay setting and live status. */
+  p2pRelay?: P2pRelayView
   /** Remove location and camera data from JPEG and PNG pictures before they are sent (on by default). */
   stripImageMetadata: boolean
   /** "Appear offline in groups" (group chat G5): the people of a group see this person as offline whatever the app does. */
