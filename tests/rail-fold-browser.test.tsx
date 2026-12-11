@@ -1,40 +1,18 @@
-// What pressing does, in a real browser (skipped without Chrome): folding a rail section and keeping it folded, the "?" of the free-conversation control.
+// What pressing does, in a real browser (skipped without Chrome): folding a rail section and keeping it folded, the "?" of the free-conversation control,
+// AgentActions positioning & drag/click handling (including legacy Chromium without Popover API), strict viewport height lock & sidebar budgeting, and sticky drawer headers.
 import { expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { chromium } from "playwright-core"
 
 const chrome = process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/usr/bin/google-chrome"
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
   ?? (existsSync(chromium.executablePath()) ? chromium.executablePath() : chrome)
 
-async function withPage(scenario: (page: import("playwright-core").Page) => Promise<void>) {
+async function withBundledPage(entrySource: string, scenario: (page: import("playwright-core").Page) => Promise<void>, options?: { legacyNoPopover?: boolean; viewport?: { width: number; height: number } }) {
   const result = await Bun.build({
     entrypoints: [import.meta.path],
     plugins: [{ name: "rail-fold-test-app", setup(build) {
-      build.onLoad({ filter: /rail-fold-browser\.test\.tsx$/ }, () => ({ loader: "tsx", contents: `
-        import { createRoot } from "react-dom/client"
-        import { BotRail } from "../src/renderer/components/BotRail.tsx"
-        import { GroupRail } from "../src/renderer/components/GroupRail.tsx"
-        import { GroupFlowControl } from "../src/renderer/components/GroupFloor.tsx"
-        const noop = () => undefined
-        const agent = { ref: "o/a1", ownerAccountId: "o", agentId: "a1", name: "Builder", enabled: true, owned: true, callable: true, kind: "local" }
-        const bot = { id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { groups: true } }
-        const place = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
-        const row = { groupId: "G0000000000000000000000001", botId: "voxloom", place, name: "Crew", routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 3, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 2 }
-        const members = [
-          { kind: "you", name: "You", handle: "You", role: "admin", via: [], own: false },
-          { kind: "agent", agent: { ownerAccountId: "o", agentId: "a1" }, name: "Builder", handle: "Builder", role: "member" },
-        ]
-        const detail = { groupId: row.groupId, botId: "voxloom", place, name: "Crew", routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 3, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 0,
-          chain: { maxRuns: 12, maxRunsPerAgent: 3 }, openRouting: true, floor: "quiet", waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], people: { multiPerson: false, myRole: "admin", closed: null } }
-        window.routings = []
-        createRoot(document.getElementById("root")).render(<>
-          <BotRail bots={[bot]} selectedBotId="voxloom" groups={{ voxloom: { agents: [agent], error: null } }} selectedRef={null} status={null}
-            onSelectBot={noop} onReadGroup={async () => { window.reads = (window.reads ?? 0) + 1 }} onSelect={noop} onExport={noop} onPublish={noop} sharing={null} onImport={noop} onNewAgent={noop} />
-          <GroupRail bots={[bot]} list={{ status: "ok", rows: [row], error: null }} selectedGroupId={null} onSelect={noop} onNew={noop} />
-          <GroupFlowControl detail={detail} onRouting={async (routing) => { window.routings.push(routing); return null }} />
-        </>)
-      ` }))
+      build.onLoad({ filter: /rail-fold-browser\.test\.tsx$/ }, () => ({ loader: "tsx", contents: entrySource }))
     } }],
   })
   const output = result.outputs[0]
@@ -42,23 +20,103 @@ async function withPage(scenario: (page: import("playwright-core").Page) => Prom
   const script = await output.text()
   const browser = await chromium.launch({ executablePath })
   try {
-    const page = await browser.newPage()
+    const page = await browser.newPage(options?.viewport ? { viewport: options.viewport } : {})
+    if (options?.legacyNoPopover) await page.addInitScript(() => {
+      Object.defineProperty(HTMLElement.prototype, "showPopover", { value: undefined })
+      const supports = CSS.supports.bind(CSS)
+      CSS.supports = ((...args: Parameters<typeof CSS.supports>) => args[0] === "position-area" ? false : supports(...args)) as typeof CSS.supports
+    })
     page.setDefaultTimeout(2500)
     await page.route("http://localhost/**", (route) => route.request().url().endsWith("/app.js")
       ? route.fulfill({ contentType: "text/javascript", body: script })
-      : route.fulfill({ contentType: "text/html", body: '<div id="root"></div><script type="module" src="/app.js"></script>' }))
+      : route.fulfill({ contentType: "text/html", body: `<!doctype html><html><head><style>${readFileSync(new URL("../src/renderer/styles.css", import.meta.url), "utf8")}</style></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>` }))
     await page.goto("http://localhost/")
-    await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
     await scenario(page)
   } finally {
     await browser.close()
   }
 }
 
+const basicRailSource = `
+  import { createRoot } from "react-dom/client"
+  import { BotRail } from "../src/renderer/components/BotRail.tsx"
+  import { GroupRail } from "../src/renderer/components/GroupRail.tsx"
+  import { GroupFlowControl } from "../src/renderer/components/GroupFloor.tsx"
+  const noop = () => undefined
+  const agent = { ref: "o/a1", ownerAccountId: "o", agentId: "a1", name: "Builder", enabled: true, owned: true, callable: true, kind: "local" }
+  const second = { ref: "o/a2", ownerAccountId: "o", agentId: "a2", name: "Reviewer", enabled: true, owned: true, callable: true, kind: "local" }
+  const bot = { id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { groups: true } }
+  const place = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+  const row = { groupId: "G0000000000000000000000001", botId: "voxloom", place, name: "Crew", routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 3, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 2 }
+  const members = [
+    { kind: "you", name: "You", handle: "You", role: "admin", via: [], own: false },
+    { kind: "agent", agent: { ownerAccountId: "o", agentId: "a1" }, name: "Builder", handle: "Builder", role: "member" },
+  ]
+  const detail = { groupId: row.groupId, botId: "voxloom", place, name: "Crew", routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 3, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 0,
+    chain: { maxRuns: 12, maxRunsPerAgent: 3 }, openRouting: true, floor: "quiet", waitSeconds: 1800, members, activeTurns: [], waiting: [], queued: [], people: { multiPerson: false, myRole: "admin", closed: null } }
+  window.routings = []
+  createRoot(document.getElementById("root")).render(<>
+    <BotRail bots={[bot]} selectedBotId="voxloom" groups={{ voxloom: { agents: [agent, second], error: null } }} selectedRef={null} status={null}
+      onSelectBot={noop} onReadGroup={async () => { window.reads = (window.reads ?? 0) + 1 }} onSelect={noop} onExport={noop} onPublish={noop} sharing={null} onImport={noop} onNewAgent={noop} />
+    <GroupRail bots={[bot]} list={{ status: "ok", rows: [row], error: null }} selectedGroupId={null} onSelect={noop} onNew={noop} />
+    <GroupFlowControl detail={detail} onRouting={async (routing) => { window.routings.push(routing); return null }} />
+  </>)
+`
+
 const browserTest = existsSync(executablePath) ? test : test.skip
 
+for (const legacyNoPopover of [false, true]) browserTest(`an Agent's actions open anchored near the button, toggle closed, close with Escape or outside, and a drag does not open them${legacyNoPopover ? " without native popovers (CentOS 7 / legacy Chromium)" : ""}`, async () => {
+  await withBundledPage(basicRailSource, async (page) => {
+    await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
+    const more = page.getByRole("button", { name: "Actions for Builder" })
+    const menu = page.locator(".agent-actions")
+    await more.click()
+    await menu.waitFor({ state: "visible" })
+    expect(await more.getAttribute("aria-expanded")).toBe("true")
+    expect(await menu.getByRole("button", { name: "Share over A2A…" }).isVisible()).toBe(true)
+
+    // Verify the menu is actually anchored near the trigger button, never detached at (0, 4).
+    const btnBox = await more.boundingBox()
+    const menuBox = await menu.boundingBox()
+    expect(btnBox).not.toBeNull()
+    expect(menuBox).not.toBeNull()
+    expect(Math.abs(menuBox!.y - (btnBox!.y + btnBox!.height + 4))).toBeLessThanOrEqual(4)
+    expect(Math.abs((menuBox!.x + menuBox!.width) - (btnBox!.x + btnBox!.width))).toBeLessThanOrEqual(4)
+
+    // Clicking the trigger button a second time toggles it closed cleanly.
+    await more.click()
+    await menu.waitFor({ state: "hidden" })
+    expect(await more.getAttribute("aria-expanded")).toBe("false")
+
+    // Re-open and close via Escape.
+    await more.click()
+    await menu.waitFor({ state: "visible" })
+    await page.keyboard.press("Escape")
+    await menu.waitFor({ state: "hidden" })
+
+    // Re-open and close by clicking outside.
+    await more.click()
+    await menu.waitFor({ state: "visible" })
+    await page.mouse.click(700, 650)
+    await menu.waitFor({ state: "hidden" })
+
+    // Dragging the handle reorders without opening the menu, and a subsequent click still opens it.
+    const bounds = await more.boundingBox()
+    if (!bounds) throw new Error("the Agent actions trigger has no bounds")
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2 + 45, { steps: 4 })
+    await page.mouse.up()
+    expect(await more.getAttribute("aria-expanded")).toBe("false")
+    expect(await menu.count()).toBe(0)
+    await more.click()
+    await menu.waitFor({ state: "visible" })
+  }, { legacyNoPopover })
+}, 20000)
+
 browserTest("a rail section folds, shows its count and unread, keeps + working and stays folded after a reload", async () => {
-  await withPage(async (page) => {
+  await withBundledPage(basicRailSource, async (page) => {
+    await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
     const groups = page.getByRole("button", { name: /^Groups/u })
     await page.getByRole("button", { name: "Builder" }).first().waitFor()
     await groups.click()
@@ -81,7 +139,8 @@ browserTest("a rail section folds, shows its count and unread, keeps + working a
 }, 20000)
 
 browserTest("the free-conversation help is hidden, opens with '?', closes with Escape or a second press, and opens once by itself on the first enabling", async () => {
-  await withPage(async (page) => {
+  await withBundledPage(basicRailSource, async (page) => {
+    await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
     const more = page.getByRole("button", { name: "About free conversation" })
     expect(await page.locator(".group-flow-help").count()).toBe(0)
     await more.click()
@@ -102,3 +161,179 @@ browserTest("the free-conversation help is hidden, opens with '?', closes with E
     expect(await page.locator(".group-flow-help").count()).toBe(0)
   })
 }, 20000)
+
+const fullAppLayoutSource = `
+  import { useState } from "react"
+  import { createRoot } from "react-dom/client"
+  import { BotRail } from "../src/renderer/components/BotRail.tsx"
+  import { GroupRail } from "../src/renderer/components/GroupRail.tsx"
+  import { A2aInboxDrawer } from "../src/renderer/components/A2aInboxDrawer.tsx"
+  import { PersonalMemoryDrawer } from "../src/renderer/components/PersonalMemoryDrawer.tsx"
+  const noop = () => undefined
+  const bot = { id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { groups: true, bundles: true } }
+  const place = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+  const agents = Array.from({ length: 30 }, (_, i) => ({
+    ref: "o/a" + (i + 1), ownerAccountId: "o", agentId: "a" + (i + 1), name: "Agent " + (i + 1),
+    enabled: true, owned: true, callable: true, kind: "local",
+  }))
+  const groups = Array.from({ length: 10 }, (_, i) => ({
+    groupId: "G" + String(i + 1).padStart(25, "0"), botId: "voxloom", place, name: "Group " + (i + 1),
+    routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 3, lastActivityAt: 1, lastMessage: null, readSeq: 3, unread: 0,
+  }))
+  const inboxItems = Array.from({ length: 15 }, (_, i) => ({
+    taskId: "task-" + String(i + 1).padStart(8, "0"),
+    state: "completed",
+    createdAt: 1700000000000 + i * 1000,
+    updatedAt: 1700000000000 + i * 1000,
+    callerLabel: "Caller " + (i + 1),
+    requestChars: 120,
+    answerChars: 240,
+    requestExcerpt: "External request message #" + (i + 1) + " with enough content to make the drawer body scroll cleanly.",
+    answerExcerpt: "Agent reply summary #" + (i + 1) + " with extra details so the drawer exceeds its max height.",
+  }))
+  const memoryItems = Array.from({ length: 15 }, (_, i) => ({
+    candidateId: "mem-" + (i + 1),
+    shortCode: "M" + (i + 1),
+    tier: "confirmed",
+    kind: "fact",
+    use: "profile",
+    content: "Long-term memory item #" + (i + 1) + " to verify the memory drawer header stays locked while scrolling.",
+    revision: 1,
+  }))
+  function Harness() {
+    const [drawer, setDrawer] = useState("inbox")
+    return (
+      <div className="app">
+        <aside className="sidebar">
+          <div className="sidebar-navigation"><button type="button" className="qca-back">← QCA workspace</button></div>
+          <BotRail bots={[bot]} selectedBotId="voxloom" groups={{ voxloom: { agents, error: null } }} selectedRef="o/a1" status={null}
+            onSelectBot={noop} onReadGroup={async () => {}} onSelect={noop} onExport={noop} onPublish={noop} onDelete={noop} sharing={null} onImport={noop} onNewAgent={noop} />
+          <GroupRail bots={[bot]} list={{ status: "ok", rows: groups, error: null }} selectedGroupId={null} onSelect={noop} onNew={noop} />
+          <details className="views-menu">
+            <summary aria-label="Navigation">⋯</summary>
+            <nav className="views" aria-label="Views">
+              <button type="button" className="row selected">Chat</button>
+              <button type="button" className="row">Network</button>
+              <button type="button" className="row">Settings</button>
+            </nav>
+          </details>
+        </aside>
+        <main className="main">
+          <div className="conversation-layout">
+            <div className="conversation-chat">
+              <header className="conversation-header">
+                <span className="title">SLA大屎</span>
+                <button type="button" className="header-cap-toggle" onClick={() => setDrawer(d => d === "inbox" ? "none" : "inbox")}>外部动态</button>
+                <button type="button" className="header-cap-toggle" onClick={() => setDrawer(d => d === "memory" ? "none" : "memory")}>记忆</button>
+                {drawer === "inbox" && <A2aInboxDrawer agentName="SLA大屎" onClose={() => setDrawer("none")} api={{
+                  items: inboxItems, supported: true, unsupportedReason: null, loading: false, loadingMore: false, error: null,
+                  nextCursor: null, fullByTaskId: {}, loadingTaskId: null, detailErrorByTaskId: {},
+                  refresh: async () => {}, loadMore: async () => {}, loadFull: async () => {},
+                }} />}
+                {drawer === "memory" && <PersonalMemoryDrawer agentName="SLA大屎" onClose={() => setDrawer("none")} api={{
+                  data: { supported: true, agent: memoryItems, person: [], outcomes: [] }, loading: false, error: null, adding: false, addError: null, busyId: null,
+                  refresh: async () => {}, remember: async () => true, edit: async () => true, confirm: async () => true, forget: async () => true,
+                }} />}
+              </header>
+              <div className="chat">
+                {Array.from({ length: 30 }, (_, i) => <article className="turn" key={i}><div className="bubble user">Turn {i + 1}</div><div className="bubble agent">Reply {i + 1}</div></article>)}
+              </div>
+              <div className="composer"><div className="composer-row"><textarea rows={2} aria-label="Message" /><button type="button" className="primary">Send</button></div></div>
+            </div>
+          </div>
+        </main>
+        <footer className="status"><span className="dot" /><div className="status-body">Running</div></footer>
+      </div>
+    )
+  }
+  createRoot(document.getElementById("root")).render(<Harness />)
+`
+
+browserTest("fullscreen & compact layouts strictly lock viewport height, bound Agent list without crowding Groups or bottom menu, keep AgentActions unclipped, and lock drawer headers", async () => {
+  await withBundledPage(fullAppLayoutSource, async (page) => {
+    await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
+
+    for (const vp of [{ width: 1440, height: 900 }, { width: 1512, height: 982 }, { width: 800, height: 480 }]) {
+      await page.setViewportSize(vp)
+      const metrics = await page.evaluate(() => {
+        const rect = (sel: string) => {
+          const el = document.querySelector(sel)
+          if (!el) return null
+          const b = el.getBoundingClientRect()
+          return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, h: b.height, sh: el.scrollHeight, ch: el.clientHeight }
+        }
+        return {
+          innerH: window.innerHeight,
+          docSH: document.documentElement.scrollHeight,
+          sidebar: rect(".sidebar"),
+          agentsRail: rect(".rail-agents"),
+          agentsList: rect(".rail-agents > .agents"),
+          groupsRail: rect(".rail-groups"),
+          groupsList: rect(".rail-groups > .group-list"),
+          viewsMenu: rect(".views-menu"),
+          status: rect(".status"),
+        }
+      })
+
+      // 1. Strict viewport lock: zero vertical page overflow.
+      expect(metrics.docSH).toBeLessThanOrEqual(metrics.innerH)
+      // 2. Agents list has its own bounded height & internal scrollbar, and does not crowd out Groups.
+      expect(metrics.agentsList!.sh).toBeGreaterThan(metrics.agentsList!.ch)
+      expect(metrics.agentsRail!.h).toBeLessThanOrEqual(metrics.sidebar!.h * 0.51)
+      expect(metrics.groupsRail!.h).toBeGreaterThan(80)
+      expect(metrics.groupsList!.sh).toBeGreaterThan(metrics.groupsList!.ch)
+      expect(metrics.groupsRail!.top).toBeGreaterThanOrEqual(metrics.agentsRail!.bottom - 1)
+      // 3. Bottom navigation menu and status bar remain strictly inside the viewport and non-overlapping.
+      expect(metrics.viewsMenu!.bottom).toBeLessThanOrEqual(metrics.sidebar!.bottom)
+      expect(metrics.viewsMenu!.top).toBeGreaterThanOrEqual(metrics.groupsRail!.bottom - 1)
+      expect(metrics.status!.bottom).toBeLessThanOrEqual(metrics.innerH + 1)
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+
+    // 4. "外部动态" drawer header stays strictly locked while the body scrolls, and Close works without scrolling back up.
+    const inboxHead = page.locator(".a2a-inbox-drawer .memory-drawer-head")
+    const inboxBody = page.locator(".a2a-inbox-drawer .memory-drawer-body")
+    await inboxHead.waitFor({ state: "visible" })
+    const headBefore = await inboxHead.boundingBox()
+    const bodyScroll = await inboxBody.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      return { top: el.scrollTop, sh: el.scrollHeight, ch: el.clientHeight }
+    })
+    expect(bodyScroll.sh).toBeGreaterThan(bodyScroll.ch)
+    expect(bodyScroll.top).toBeGreaterThan(100)
+    const headAfter = await inboxHead.boundingBox()
+    expect(headAfter!.y).toBe(headBefore!.y)
+    await inboxHead.getByRole("button", { name: "关闭" }).click()
+    await expect(inboxHead.count()).resolves.toBe(0)
+
+    // 5. Same locked header behavior for "长期记忆" drawer.
+    await page.getByRole("button", { name: "记忆" }).click()
+    const memHead = page.locator(".memory-drawer .memory-drawer-head")
+    const memBody = page.locator(".memory-drawer .memory-drawer-body")
+    await memHead.waitFor({ state: "visible" })
+    const memHeadBefore = await memHead.boundingBox()
+    await memBody.evaluate((el) => { el.scrollTop = el.scrollHeight })
+    const memHeadAfter = await memHead.boundingBox()
+    expect(memHeadAfter!.y).toBe(memHeadBefore!.y)
+    await memHead.getByRole("button", { name: "关闭" }).click()
+    await expect(memHead.count()).resolves.toBe(0)
+
+    // 6. AgentActions menu inside scrollable Agents list opens unclipped, ignores unrelated chat scrolling, and closes when Agents list scrolls.
+    const agentMore = page.getByRole("button", { name: "Actions for Agent 1", exact: true })
+    const actionMenu = page.locator(".agent-actions")
+    await agentMore.click()
+    await actionMenu.waitFor({ state: "visible" })
+    await page.locator(".chat").evaluate((el) => { el.scrollTop = 300 })
+    expect(await actionMenu.isVisible()).toBe(true)
+    await page.locator(".rail-agents > .agents").evaluate((el) => { el.scrollTop = 120 })
+    await actionMenu.waitFor({ state: "hidden" })
+
+    // 7. Bottom Navigation menu opens upward cleanly inside the locked sidebar.
+    await page.locator("details.views-menu > summary").click()
+    const navBox = await page.locator("nav.views").boundingBox()
+    expect(navBox).not.toBeNull()
+    expect(navBox!.y).toBeGreaterThanOrEqual(0)
+    expect(navBox!.y + navBox!.height).toBeLessThanOrEqual(900)
+  }, { viewport: { width: 1440, height: 900 } })
+}, 25000)

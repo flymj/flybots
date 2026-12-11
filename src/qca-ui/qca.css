@@ -2,8 +2,8 @@
    mobile. Warm paper, hairline rules, compact rows; color comes from each
    Bot's identity accent. System fonts only, no remote assets. */
 
-html, body { margin: 0; height: 100%; }
-#root { height: 100%; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+#root { height: 100%; overflow: hidden; }
 .qca-mobile-host { overflow: hidden; }
 .qca-mobile-host #root { position: fixed; inset-inline: 0; top: var(--visible-top, 0px); height: var(--visible-height, 100dvh); }
 .qca-mobile-host #root > .qca { height: 100%; }
@@ -30,7 +30,9 @@ html, body { margin: 0; height: 100%; }
   --bot-accent: #3b6fb6;
   color-scheme: light;
   display: grid;
+  height: 100%;
   height: 100dvh;
+  overflow: hidden;
   background: var(--qbg);
   color: var(--qink);
   font: 14px/1.5 var(--qfont);

@@ -125,46 +125,48 @@ export function A2aInboxDrawer({
         </div>
       </div>
 
-      <p className="muted" style={{ margin: 0, fontSize: "12.5px" }}>
-        外部应用（如 QwenWork）通过 A2A 发给本 Agent 的消息记录。你在主对话里发下一条消息时会自动摘要告知，也可以直接让 Agent 调用 <code>a2a_inbox</code> 读取完整原文。可在「网络 → Active A2A invites」为调用方命名或开启自动唤醒。
-      </p>
+      <div className="memory-drawer-body">
+        <p className="muted" style={{ margin: 0, fontSize: "12.5px" }}>
+          外部应用（如 QwenWork）通过 A2A 发给本 Agent 的消息记录。你在主对话里发下一条消息时会自动摘要告知，也可以直接让 Agent 调用 <code>a2a_inbox</code> 读取完整原文。可在「网络 → Active A2A invites」为调用方命名或开启自动唤醒。
+        </p>
 
-      {api.error !== null && <p className="note warn" role="alert">{api.error}</p>}
+        {api.error !== null && <p className="note warn" role="alert">{api.error}</p>}
 
-      {api.loading && api.items.length === 0 && api.supported === null ? (
-        <p className="muted">正在读取外部动态…</p>
-      ) : api.supported === false ? (
-        <p className="muted">{api.unsupportedReason ?? "当前引擎暂不支持外部动态记录。"}</p>
-      ) : api.items.length === 0 ? (
-        <p className="muted memory-empty">暂无外部 A2A 调用记录。</p>
-      ) : (
-        <>
-          <ul className="memory-list">
-            {api.items.map((item) => (
-              <ExchangeRow
-                key={item.taskId}
-                item={item}
-                full={api.fullByTaskId[item.taskId]}
-                loading={api.loadingTaskId === item.taskId}
-                error={api.detailErrorByTaskId[item.taskId]}
-                onExpand={() => { void api.loadFull(item.taskId) }}
-                onAskAgent={onQuickFill === undefined ? undefined : (target) => {
-                  const who = target.callerLabel ?? "外部调用方"
-                  onQuickFill(`请读取外部动态里 ${who} 发来的完整记录（taskId: ${target.taskId}），并给我汇报完整内容和下一步建议。`)
-                  onClose()
-                }}
-              />
-            ))}
-          </ul>
-          {api.nextCursor !== null && (
-            <div className="memory-item-actions" style={{ justifyContent: "center" }}>
-              <button type="button" className="quiet" disabled={api.loadingMore} onClick={() => { void api.loadMore() }}>
-                {api.loadingMore ? "加载中…" : "加载更早记录"}
-              </button>
-            </div>
-          )}
-        </>
-      )}
+        {api.loading && api.items.length === 0 && api.supported === null ? (
+          <p className="muted">正在读取外部动态…</p>
+        ) : api.supported === false ? (
+          <p className="muted">{api.unsupportedReason ?? "当前引擎暂不支持外部动态记录。"}</p>
+        ) : api.items.length === 0 ? (
+          <p className="muted memory-empty">暂无外部 A2A 调用记录。</p>
+        ) : (
+          <>
+            <ul className="memory-list">
+              {api.items.map((item) => (
+                <ExchangeRow
+                  key={item.taskId}
+                  item={item}
+                  full={api.fullByTaskId[item.taskId]}
+                  loading={api.loadingTaskId === item.taskId}
+                  error={api.detailErrorByTaskId[item.taskId]}
+                  onExpand={() => { void api.loadFull(item.taskId) }}
+                  onAskAgent={onQuickFill === undefined ? undefined : (target) => {
+                    const who = target.callerLabel ?? "外部调用方"
+                    onQuickFill(`请读取外部动态里 ${who} 发来的完整记录（taskId: ${target.taskId}），并给我汇报完整内容和下一步建议。`)
+                    onClose()
+                  }}
+                />
+              ))}
+            </ul>
+            {api.nextCursor !== null && (
+              <div className="memory-item-actions" style={{ justifyContent: "center" }}>
+                <button type="button" className="quiet" disabled={api.loadingMore} onClick={() => { void api.loadMore() }}>
+                  {api.loadingMore ? "加载中…" : "加载更早记录"}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </section>
   )
 }

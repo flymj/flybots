@@ -65,7 +65,9 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
   const [order, setOrder] = useState(readOrder)
   const [orderError, setOrderError] = useState(false)
   const [preview, setPreview] = useState<{ key: string; target: string } | null>(null)
+  const listRef = useRef<HTMLUListElement>(null)
   const drag = useRef<{ key: string; pointerId: number; start: number; active: boolean } | null>(null)
+  const cleanupDrag = useRef<(() => void) | null>(null)
   const suppressClick = useRef(false)
   const selectedBot = bots.find(bot => bot.id === selectedBotId)
   const host = selectedBot?.kind === "voxloom" ? selectedBot : bots.find(bot => bot.id === "voxloom")
@@ -96,50 +98,80 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
     } catch { setOrderError(true) }
   }
 
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  const moveRef = useRef(move)
+  moveRef.current = move
+
+  useEffect(() => () => { cleanupDrag.current?.() }, [])
+
+  function destinationKey(clientY: number, draggedKey: string): string | undefined {
+    const list = listRef.current
+    if (!list) return undefined
+    const items = list.querySelectorAll<HTMLElement>("[data-agent-key]")
+    let destination = 0
+    for (const item of items) {
+      if (item.dataset.agentKey === draggedKey) continue
+      const rect = item.getBoundingClientRect()
+      if (clientY < rect.top + rect.height / 2) break
+      destination += 1
+    }
+    return rowsRef.current[destination]?.key
+  }
+
   function startDrag(event: PointerEvent<HTMLUListElement>) {
     if (event.button !== 0 || !event.isPrimary) return
     suppressClick.current = false
     const handle = (event.target as HTMLElement).closest<HTMLButtonElement>(".agent-more[data-reorder]")
     const key = handle?.closest<HTMLElement>("[data-agent-key]")?.dataset.agentKey
     if (!handle || key === undefined) return
-    handle.setPointerCapture(event.pointerId)
-    drag.current = { key, pointerId: event.pointerId, start: event.clientY, active: false }
-  }
+    cleanupDrag.current?.()
+    const gesture = { key, pointerId: event.pointerId, start: event.clientY, active: false }
+    drag.current = gesture
 
-  function updateDrag(event: PointerEvent<HTMLUListElement>) {
-    const gesture = drag.current
-    if (!gesture || gesture.pointerId !== event.pointerId) return
-    if (!gesture.active && Math.abs(event.clientY - gesture.start) < 5) return
-    gesture.active = true
-    const items = event.currentTarget.querySelectorAll<HTMLElement>("[data-agent-key]")
-    let destination = 0
-    for (const item of items) {
-      if (item.dataset.agentKey === gesture.key) continue
-      const rect = item.getBoundingClientRect()
-      if (event.clientY < rect.top + rect.height / 2) break
-      destination += 1
+    // Track via window listeners instead of eager setPointerCapture on pointerdown so plain clicks on ⋯ are never disrupted on X11/Linux.
+    const onMove = (moveEvent: globalThis.PointerEvent) => {
+      if (drag.current !== gesture || moveEvent.pointerId !== gesture.pointerId) return
+      if (!gesture.active && Math.abs(moveEvent.clientY - gesture.start) < 5) return
+      gesture.active = true
+      const target = destinationKey(moveEvent.clientY, gesture.key)
+      if (target !== undefined) setPreview({ key: gesture.key, target })
     }
-    const target = rows[destination]?.key
-    if (target === undefined) return
-    if (event.type === "pointerup") move(gesture.key, target)
-    else setPreview({ key: gesture.key, target })
-  }
-
-  function finishDrag(event: PointerEvent<HTMLUListElement>) {
-    if (drag.current?.pointerId !== event.pointerId) return
-    if (event.type === "pointerup") {
-      updateDrag(event)
-      suppressClick.current = drag.current.active
+    const stop = () => {
+      window.removeEventListener("pointermove", onMove)
+      window.removeEventListener("pointerup", onUp)
+      window.removeEventListener("pointercancel", onCancel)
+      cleanupDrag.current = null
+      if (drag.current === gesture) drag.current = null
+      setPreview(null)
     }
-    drag.current = null
-    setPreview(null)
+    const onUp = (upEvent: globalThis.PointerEvent) => {
+      if (drag.current !== gesture || upEvent.pointerId !== gesture.pointerId) return
+      if (!gesture.active && Math.abs(upEvent.clientY - gesture.start) >= 5) gesture.active = true
+      const wasActive = gesture.active
+      const target = wasActive ? destinationKey(upEvent.clientY, gesture.key) : undefined
+      stop()
+      if (wasActive) {
+        if (target !== undefined) moveRef.current(gesture.key, target)
+        suppressClick.current = true
+        setTimeout(() => { suppressClick.current = false }, 0)
+      }
+    }
+    const onCancel = (cancelEvent: globalThis.PointerEvent) => {
+      if (drag.current !== gesture || cancelEvent.pointerId !== gesture.pointerId) return
+      stop()
+    }
+    window.addEventListener("pointermove", onMove)
+    window.addEventListener("pointerup", onUp)
+    window.addEventListener("pointercancel", onCancel)
+    cleanupDrag.current = stop
   }
 
   // What a folded list hides: any row with new activity (the dot each row would show).
   const unreadOf = (bot: BotView, agent: AgentView | undefined) => agent !== undefined && unreadByBot?.[bot.id]?.includes(agent.ref) === true
   const hiddenUnread = rows.some(({ bot, agent }) => unreadOf(bot, agent))
   const draggedIndex = rows.findIndex(row => row.key === preview?.key)
-  return <section className="rail" aria-label="Agents">
+  return <section className="rail rail-agents" aria-label="Agents">
     <RailHeading label="Agents" listId={listId} collapsed={collapsed} onToggle={toggleFold} count={rows.length}
       hint={hiddenUnread && <span className="unread-dot" aria-label="New activity" />}>
       {host && <div>
@@ -148,8 +180,8 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
           title={availability.kind === "disabled" ? availability.reason : "New Agent"} onClick={() => onNewAgent(host)}>+</button>
       </div>}
     </RailHeading>
-    <ul id={listId} className="agents" onPointerDown={startDrag} onPointerMove={updateDrag} onPointerUp={finishDrag}
-      onPointerCancel={finishDrag} onLostPointerCapture={finishDrag} onClickCapture={event => {
+    <ul id={listId} ref={listRef} className="agents" onPointerDown={startDrag}
+      onClickCapture={event => {
         if (!suppressClick.current || event.detail === 0) return
         suppressClick.current = false
         event.preventDefault()
