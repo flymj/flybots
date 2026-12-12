@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="探索 Fly Family 产品。用 Flybots 和 AI 助手协作，用 Prism 阅读和写作，用 KnowLoom 管理本地知识。">
+  <title>Fly Family － Flybots、Prism 与 KnowLoom</title>
+  <link rel="icon" href="media/family.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body class="family" id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M10 8.4 15.6 12 10 15.6Z" fill="currentColor" stroke-width="1.4"/></symbol>
+  </svg>
+  <a class="skip" href="#intro">跳到正文</a>
+  <header class="topbar">
+    <nav class="nav wrap" aria-label="主导航">
+
+      <a href="#top" class="brand"><img src="media/family.svg" width="36" height="36" alt="">Fly Family</a>
+      <div class="nav-links" id="navigation">
+        <a href="flybots/">Flybots</a>
+        <a href="#prism">Prism</a>
+        <a href="#knowloom">KnowLoom</a>
+      </div>
+      <a class="pill nav-download" href="flybots/#download">下载 Flybots</a>
+      <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <h1 id="hero-heading"><img src="media/flybots-lg.png" alt="" width="92" height="92">Flybots</h1>
+        <p>你的 AI 助手，随你分享。</p>
+        <div class="actions">
+          <a class="pill primary" href="flybots/">进一步了解</a>
+          <a class="watch" href="media/flybots.mp4" data-watch="0"><svg aria-hidden="true"><use href="#play"/></svg>观看 1 分钟演示</a>
+        </div>
+      </div>
+      <figure class="devices" aria-label="Flybots 桌面和手机应用预览">
+        <div class="laptop">
+          <div class="lid">
+            <div class="display">
+              <div class="window">
+                <div class="titlebar" aria-hidden="true"><i></i><i></i><i></i>Flybots</div>
+                <img width="2260" height="1270" src="media/desktop.png" alt="桌面工作区中，旅行搭子给出西湖傍晚摄影路线和镜头建议" fetchpriority="high">
+              </div>
+            </div>
+          </div>
+          <div class="base"></div>
+        </div>
+        <div class="phone">
+          <div class="glass">
+            <div class="status" aria-hidden="true">9:41
+              <svg viewBox="0 0 73 14" fill="currentColor">
+                <path d="M0 9h3v4H0zm5-3h3v7H5zm5-3h3v10h-3zm5-3h3v13h-3zM23 4q10-8 20 0l-2.2 2.2q-7.8-6-15.6 0zm3.8 3.8q6.2-5 12.4 0l-2.3 2.3q-3.9-3.1-7.8 0zm3.9 3.8q2.3-2.2 4.6 0L33 14z"/>
+                <rect x="48.5" y="1.5" width="21" height="11" rx="3" fill="none" stroke="currentColor"/>
+                <rect x="50" y="3" width="18" height="8" rx="1.5"/><path d="M71 5q3 2 0 4z"/>
+              </svg>
+            </div>
+            <img width="780" height="1580" src="media/phone.png" alt="手机上的旅行搭子根据西湖日落画了一张明信片">
+          </div>
+        </div>
+      </figure>
+    </section>
+
+
+    <div class="collection" aria-label="更多产品">
+      <article id="prism" class="product">
+        <img src="media/prism.png" width="114" height="114" alt="">
+        <h2>Prism</h2>
+        <p>读 Markdown，用 AI 写下新想法。</p>
+        <button type="button" data-preview="prism-preview" aria-haspopup="dialog">产品预览 <span aria-hidden="true">＋</span></button>
+      </article>
+      <article id="knowloom" class="product">
+        <img src="media/knowloom.svg" width="114" height="114" alt="">
+        <h2>KnowLoom</h2>
+        <p>把本地文档变成能问答的知识库。</p>
+        <button type="button" data-preview="knowloom-preview" aria-haspopup="dialog">产品预览 <span aria-hidden="true">＋</span></button>
+      </article>
+    </div>
+  </main>
+  <footer>
+    <div class="wrap"><a class="brand" href="#top"><img src="media/family.svg" width="27" height="27" alt="">Fly Family</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
+  </footer>
+  <dialog class="preview" id="prism-preview" aria-labelledby="prism-name">
+    <button type="button" class="close" aria-label="关闭预览" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    <img src="media/prism.png" alt="" width="74" height="74">
+    <h2 id="prism-name">Prism</h2>
+    <p>在一处阅读 Markdown、编辑文章，用 AI 把零散的笔记整理成初稿。</p>
+    <h3>带着问题读原文</h3>
+    <p>把一组资料放入 Gems 知识库。阅读时直接提问，顺着回答里的出处回到原文。</p>
+    <small>产品预览 · 下载入口后续开放</small>
+  </dialog>
+  <dialog class="preview" id="knowloom-preview" aria-labelledby="knowloom-name">
+    <button type="button" class="close" aria-label="关闭预览" autofocus><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    <img src="media/knowloom.svg" alt="" width="74" height="74">
+    <h2 id="knowloom-name">KnowLoom</h2>
+    <p>将本地资料整理成以 Markdown 为基础的知识库，保留文档与原始材料之间的联系。</p>
+    <h3>从答案找到出处</h3>
+    <p>按文档结构检索，也能用关键词全文查找。向知识库提问后，回到对应的段落核对上下文。</p>
+    <small>产品预览 · 下载入口后续开放</small>
+  </dialog>
+  <dialog id="film" aria-label="Flybots 一分钟演示">
+    <button type="button" class="close" aria-label="关闭演示" autofocus>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+    <video controls playsinline preload="none" aria-label="Flybots 分享与导入助手，中文旁白和字幕" src="media/flybots.mp4">
+      <track label="中文" kind="captions" srclang="zh" src="media/flybots.vtt">
+    </video>
+    <p class="video-error" hidden>浏览器无法播放视频。<a href="media/flybots.mp4" download>下载 MP4 查看</a></p>
+  </dialog>
+</body>
+</html>

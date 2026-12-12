@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="Flybots 将本地与云端 AI 助手放在同一个工作区。通过 A2A 分享使用权，在另一台电脑上粘贴连接或用手机扫码。下载 macOS 和 Linux 桌面版。">
+  <title>Flybots － 你的 AI 助手，随你分享</title>
+  <link rel="icon" href="../media/flybots.png" type="image/png">
+  <link rel="apple-touch-icon" href="../media/flybots.png">
+  <link rel="stylesheet" href="../style.css">
+  <script defer src="../site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M10 8.4 15.6 12 10 15.6Z" fill="currentColor" stroke-width="1.4"/></symbol>
+  </svg>
+  <a class="skip" href="#intro">跳到正文</a>
+  <header class="topbar">
+    <nav class="nav wrap" aria-label="主导航">
+      <a href="../" class="back-family" aria-label="返回 Fly Family 首页"><img src="../media/family.svg" alt="" width="29" height="29"></a>
+      <a href="#top" class="brand">Flybots</a>
+      <div class="nav-links" id="navigation">
+        <a href="#intro">概览</a>
+        <a href="#sharing">A2A 共享</a>
+        <a href="#quick">快速提问</a>
+        <a href="#faq">常见问题</a>
+      </div>
+      <a class="pill nav-download" href="#download">下载</a>
+      <button id="menu" aria-label="打开导航" aria-controls="navigation" aria-expanded="false" type="button">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <h1 id="hero-heading">你的 AI 助手，<span>随你分享。</span></h1>
+        <p>在 Flybots 里，随时切换本地与云端助手。<br class="phone-break">通过 A2A，把好用的助手分享给朋友。</p>
+        <div class="actions">
+          <a class="pill primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg>下载 Flybots</a>
+          <a class="watch" href="../media/flybots.mp4" data-watch="0"><svg aria-hidden="true"><use href="#play"/></svg>观看 1 分钟演示</a>
+        </div>
+      </div>
+      <figure class="devices" aria-label="Flybots 桌面和手机应用预览">
+        <div class="laptop">
+          <div class="lid">
+            <div class="display">
+              <div class="window">
+                <div class="titlebar" aria-hidden="true"><i></i><i></i><i></i>Flybots</div>
+                <img width="2260" height="1270" src="../media/desktop.png" alt="桌面工作区中，旅行搭子给出西湖傍晚摄影路线和镜头建议" fetchpriority="high">
+              </div>
+            </div>
+          </div>
+          <div class="base"></div>
+        </div>
+        <div class="phone">
+          <div class="glass">
+            <div class="status" aria-hidden="true">9:41
+              <svg viewBox="0 0 73 14" fill="currentColor">
+                <path d="M0 9h3v4H0zm5-3h3v7H5zm5-3h3v10h-3zm5-3h3v13h-3zM23 4q10-8 20 0l-2.2 2.2q-7.8-6-15.6 0zm3.8 3.8q6.2-5 12.4 0l-2.3 2.3q-3.9-3.1-7.8 0zm3.9 3.8q2.3-2.2 4.6 0L33 14z"/>
+                <rect x="48.5" y="1.5" width="21" height="11" rx="3" fill="none" stroke="currentColor"/>
+                <rect x="50" y="3" width="18" height="8" rx="1.5"/><path d="M71 5q3 2 0 4z"/>
+              </svg>
+            </div>
+            <img width="780" height="1580" src="../media/phone.png" alt="手机上的旅行搭子根据西湖日落画了一张明信片">
+          </div>
+        </div>
+      </figure>
+    </section>
+
+    <section class="sharing section" id="sharing" aria-labelledby="sharing-heading">
+      <div class="wrap">
+        <p class="kicker">A2A 共享</p>
+        <h2 id="sharing-heading">分享使用权，<br class="phone-break">助手留在你的电脑上。</h2>
+        <div class="guide">
+          <div class="stages">
+            <details name="walkthrough" data-scene="invite" open>
+              <summary>从本机分享</summary>
+              <p>进入「Local agents」里的「连接」，在「网络设置」开启局域网共享，保存并按提示重启。然后在「我的分享」选中助手，点「分享 A2A」并确认发布。</p>
+              <p>连接和二维码都含有访问密钥，有效期 14 天。请只私发给你信任的人。</p>
+            </details>
+            <details name="walkthrough" data-scene="paste">
+              <summary>粘贴连接，或用手机扫码</summary>
+              <p>在同一局域网内，复制收到的连接，打开 Flybots，选择「Import agent」和「Paste connection」。在手机端，也可以选择「Scan QR」扫码导入。</p>
+              <p>使用共享助手无需登录 Qoder。分享方的电脑需要保持在线。</p>
+            </details>
+            <details name="walkthrough" data-scene="confirm">
+              <summary>随时撤销授权</summary>
+              <p>在「我的分享」里选择助手，找到对应的邀请，点击「撤销」并确认。使用这条连接的人将失去访问权限。</p>
+            </details>
+            <a class="watch watch-step" href="../media/flybots.mp4#t=13" data-watch="13"><svg aria-hidden="true"><use href="#play"/></svg>看共享演示</a>
+          </div>
+          <div class="stage" aria-live="polite">
+            <figure class="shot invite" id="invite">
+              <img alt="分享项目助手的示例弹窗，提供二维码、复制连接与保存文件选项" loading="lazy" width="3600" height="1980" src="../media/invite.png">
+            </figure>
+            <figure class="shot paste" id="paste" hidden>
+              <img alt="导入对话框中的 Paste connection 按钮" loading="lazy" width="3600" height="1980" src="../media/paste.png">
+            </figure>
+            <figure class="shot confirm" id="confirm" hidden>
+              <img alt="项目助手邀请列表中的确认撤销按钮" loading="lazy" width="3600" height="1980" src="../media/confirm.png">
+            </figure>
+            <small id="sample">演示二维码，不含有效密钥</small>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="quick section wrap" id="quick" aria-labelledby="quick-heading">
+      <figure class="quick-art">
+        <img src="../media/quick.png" width="1860" height="810" loading="lazy" alt="在快速提问窗口中，让写作助手把测试计划改成一句提醒">
+      </figure>
+      <div>
+        <p class="kicker">快速提问</p>
+        <h2 id="quick-heading">不切窗口，<br>随时问一句。</h2>
+        <p class="copy">写邮件时想换个说法？按下快捷键，唤起置顶小窗。按回车发送，再问一句就能接着聊。</p>
+        <dl class="keys">
+          <div><dt>Mac</dt><dd><kbd>⌘</kbd><kbd>Shift</kbd><kbd>空格</kbd></dd></div>
+          <div><dt>Linux</dt><dd><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>空格</kbd></dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="downloads section" id="download" aria-labelledby="download-heading">
+      <div class="narrow">
+        <img src="../media/flybots.png" width="72" height="72" alt="" loading="lazy">
+        <h2 id="download-heading">下载 Flybots</h2>
+        <p class="copy">选择适合这台电脑的版本。</p>
+        <ul class="packages">
+          <li>
+            <div><h3>macOS <span>内测版</span></h3><p>Apple 芯片 · macOS 15 或更高版本</p><small>0.1.5 · ZIP · 189 MB</small></div>
+            <div class="files">
+              <a class="pill" download href="../downloads/Flybots-0.1.5-macOS15-arm64.zip" aria-label="下载 macOS 内测版"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
+              <a class="checksum" download href="../downloads/Flybots-0.1.5-macOS15-arm64.zip.sha256" aria-label="下载 macOS 校验文件">SHA-256</a>
+            </div>
+            <p class="note">Mac 版尚未通过 Apple 公证。解压后将 Flybots 拖入「应用程序」，首次打开时系统可能会阻止运行。</p>
+          </li>
+          <li>
+            <div><h3>Ubuntu 20.04</h3><p>Linux · x86_64</p><small>0.1.6 · TAR.GZ · 197 MB</small></div>
+            <div class="files">
+              <a class="pill" download href="../downloads/Flybots-0.1.6-linux-x64-ubuntu2004.tar.gz" aria-label="下载 Ubuntu 20.04 版"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
+              <a class="checksum" download href="../downloads/Flybots-0.1.6-linux-x64-ubuntu2004.tar.gz.sha256" aria-label="下载 Ubuntu 校验文件">SHA-256</a>
+            </div>
+          </li>
+          <li>
+            <div><h3>CentOS 7</h3><p>Linux · x86_64</p><small>0.1.6 · TAR.GZ · 176 MB</small></div>
+            <div class="files">
+              <a class="pill" download href="../downloads/Flybots-0.1.6-linux-x64-centos7.tar.gz" aria-label="下载 CentOS 7 版"><svg aria-hidden="true"><use href="#down"/></svg>下载</a>
+              <a class="checksum" download href="../downloads/Flybots-0.1.6-linux-x64-centos7.tar.gz.sha256" aria-label="下载 CentOS 校验文件">SHA-256</a>
+            </div>
+          </li>
+        </ul>
+        <p class="note">Linux 需要 Python 3。解压后进入 <code>Flybots-0.1.6-linux-x64</code> 目录，运行 <code>./install.sh</code> 即可，无需 sudo。</p>
+      </div>
+    </section>
+
+    <section class="faq section narrow" id="faq" aria-labelledby="faq-heading">
+      <h2 id="faq-heading">常见问题</h2>
+      <details>
+        <summary>第一次使用，如何开始？</summary>
+        <p>打开 Flybots，选择「Local agents」使用本地 VoxLoom 助手。首次使用时先按提示添加模型服务。选择「Connect Qoder」可以连接云端工作区。如果已收到朋友的共享连接，直接选择「Import agent」即可。</p>
+      </details>
+      <details>
+        <summary>分享助手会把模型和配置复制给对方吗？</summary>
+        <p>通过 A2A 分享时，助手、模型和工具配置仍由分享方管理。对方的请求会发到运行助手的设备上处理。请根据助手可使用的工具和数据决定授权给谁。</p>
+      </details>
+      <details>
+        <summary>为什么导入后连不上助手？</summary>
+        <p>确认双方设备在同一局域网内，分享方已开启局域网共享并保持 Flybots 运行。点击「Refresh」重试。如果授权已过期或地址变更后仍无法连接，请对方重新分享，再用「Update connection」更新。</p>
+      </details>
+      <details>
+        <summary>可以在 iPhone 上使用吗？</summary>
+        <p>iPhone 版仍在测试中，暂未开放下载。页面和演示视频展示了移动端的对话和扫码导入功能。</p>
+      </details>
+      <details>
+        <summary>如何校验下载的安装包？</summary>
+        <p>将安装包和对应的 SHA-256 校验文件保存到同一目录。在该目录打开终端，把下面命令里的「文件名」换成安装包的完整文件名（含扩展名）。如果校验失败，请勿安装。</p>
+        <p>macOS　<code>shasum -a 256 -c 文件名.sha256</code><br>Linux　<code>sha256sum -c 文件名.sha256</code></p>
+      </details>
+    </section>
+  </main>
+  <footer>
+    <div class="wrap"><a class="brand" href="../"><img src="../media/family.svg" width="27" height="27" alt="">Fly Family</a>
+      <a href="#top">回到顶部 ↑</a>
+    </div>
+  </footer>
+  <dialog id="film" aria-label="Flybots 一分钟演示">
+    <button type="button" class="close" aria-label="关闭演示" autofocus>
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+    <video controls playsinline preload="none" aria-label="Flybots 分享与导入助手，中文旁白和字幕" src="../media/flybots.mp4">
+      <track label="中文" kind="captions" srclang="zh" src="../media/flybots.vtt">
+    </video>
+    <p class="video-error" hidden>浏览器无法播放视频。<a href="../media/flybots.mp4" download>下载 MP4 查看</a></p>
+  </dialog>
+</body>
+</html>
