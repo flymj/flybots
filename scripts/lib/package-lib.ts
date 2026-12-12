@@ -47,7 +47,7 @@ export function readVersion(binary: string, timeoutMs = 10_000): string | null {
  */
 export const BUNDLE_FEATURES = ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] as const
 /** flyclaw-runtime on alibaba/master, used by the default VoxLoom bundle. */
-export const BUNDLED_RUNTIME_REVISION = "402800bdd28bf77d9543be41a87eafe7613a0b82"
+export const BUNDLED_RUNTIME_REVISION = "73ea1e331675d1461394bfe88b36f84474ea65b1"
 /** How to build it, in VoxLoom's checkout. */
 export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join(",")} bun run compile`
 
