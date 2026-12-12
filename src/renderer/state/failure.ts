@@ -94,6 +94,10 @@ function describeModelFailure(failure: Failure): FailureDescription | null {
 }
 
 export function describeFailure(failure: Failure, dataDir: string | null, engine: EngineKind = "system"): FailureDescription {
+  if (failure.reasonCode === "workspace_busy" ||
+      (failure.reasonCode === "executor_run_failed" && /\bworkspace_busy\b/.test(failure.modelFailureLine ?? ""))) {
+    return { title: "工作区正被另一个运行占用。", fix: "请等占用工作区的运行结束后重试。" }
+  }
   switch (failure.reasonCode) {
     case "run_outcome_unknown":
       return { title: "The outcome of this earlier run is unavailable." }

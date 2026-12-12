@@ -50,6 +50,14 @@ describe("failure visibility across history reloads and model/executor errors", 
     })
   })
 
+  test("workspace contention gives the same actionable message on live events and history", () => {
+    const expected = { title: "工作区正被另一个运行占用。", fix: "请等占用工作区的运行结束后重试。" }
+    expect(describeFailure({ code: "failed", reasonCode: "workspace_busy" }, null)).toEqual(expected)
+    const run = toRunView(stubRun({ failure: { reasonCode: "executor_run_failed", modelFailureLine: "工作区正被另一个运行占用（workspace_busy）" } }))
+    const state = chatReducer(emptyChat, { type: "history", turns: [{ input: "hello", run }] })
+    expect(describeFailure(state.turns[0]!.failure!, null)).toEqual(expected)
+  })
+
   test("describeFailure gives actionable explanations for HTTP, network, timeout, and executor failures", () => {
     const auth = describeFailure({ code: "failed", reasonCode: "runtime_failed", modelFailureLine: "模型服务返回 HTTP 401（未重试）" }, null)
     expect(auth.title).toContain("API Key")
