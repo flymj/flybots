@@ -101,7 +101,8 @@ describe("A2A invitation audience", () => {
     const offline = prepareHosting(dir, undefined, 47822, () => undefined)!
     const invite = { agentRef: "a/b", agentName: "A", tokenId: "test", audience: old.origin, revokedAt: null,
       createdAt: Date.now(), lastUsedAt: null, expiresAt: Date.now() + 60_000 }
-    offline.upgrade!([invite, { ...invite, audience: "https://10.10.1.2:47823" }, { ...invite, audience: "https://non-lan.example:47822" }])
+    offline.upgrade!([{ ...invite, audience: "invalid" }, invite,
+      { ...invite, audience: "https://10.10.1.2:47823" }, { ...invite, audience: "https://non-lan.example:47822" }])
     const recovered = prepareHosting(dir, undefined, 47822, () => client.address)!
     expect(recovered.origin).toBe(old.origin)
     expect(recovered.liveOrigin!()).toBe("https://192.168.1.24:47822")

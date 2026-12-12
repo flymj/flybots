@@ -18,7 +18,7 @@ import {
   type A2aPreviewInput,
   type ChangeInfo,
 } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { checkAgentUrl } from "../shared/agent-url.ts"
+import { checkAgentUrl, parseAbsoluteUrl } from "../shared/agent-url.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import type {
   AgentView,
@@ -345,7 +345,7 @@ export class A2aTransferService {
       }
       current.onIssuing?.()
       const invite = await backend.createA2aInvite(ref, agent.revision)
-      const address = URL.parse(invite.address)
+      const address = parseAbsoluteUrl(invite.address)
       if (!address || address.origin !== sharing.origin || address.protocol !== "https:" ||
           address.href !== `${sharing.origin}/a2a/agents/${encodeURIComponent(ref.agentId)}` ||
           (invite.certPin !== undefined && invite.certPin !== sharing.pin)) {

@@ -8,6 +8,11 @@
 // Pure and free of Node/DOM APIs besides `URL`: it is used by the IPC validators, the settings reader and the form.
 export const AGENT_URL_MAX = 2_048
 
+/** Electron 28 on CentOS 7 has the URL constructor but lacks URL.parse. */
+export function parseAbsoluteUrl(value: string): URL | null {
+  try { return new URL(value) } catch { return null }
+}
+
 export const isQoderApiHost = (host: string | undefined): boolean => host === "api.qoder.com" || host === "api.qoder.com.cn"
 
 /** Qoder Forward PAT cards require one public identity selector, including on subsequent RPCs. */
@@ -38,8 +43,8 @@ export function checkAgentUrl(raw: unknown): AgentUrlCheck {
   if (value.length > AGENT_URL_MAX) return { ok: false, message: `The address is too long (at most ${AGENT_URL_MAX} characters).` }
   // eslint-disable-next-line no-control-regex
   if (/[\u0000- \u007f]/u.test(value)) return { ok: false, message: "The address must not contain spaces or control characters." }
-  let url: URL
-  try { url = new URL(value) } catch { return { ok: false, message: "This is not a valid address. Use the form https://host/path." } }
+  const url = parseAbsoluteUrl(value)
+  if (!url) return { ok: false, message: "This is not a valid address. Use the form https://host/path." }
   if (url.username !== "" || url.password !== "") return { ok: false, message: "Do not put a user name or password in the address; use the key field." }
   if (url.protocol === "http:") {
     if (!isLoopbackHost(url.hostname)) return { ok: false, message: "Only https addresses are accepted (http is allowed only for this machine: localhost or 127.0.0.1)." }

@@ -4,6 +4,7 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import type { A2aInviteInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { parseAbsoluteUrl } from "../shared/agent-url.ts"
 import { loadA2aCertificate, prepareA2aIdentity } from "./a2a-connection.ts"
 import { isA2aIPv4 } from "./a2a-dial.ts"
 import { a2aLanName, primaryLan } from "./a2a-lan.ts"
@@ -53,7 +54,7 @@ export function prepareHosting(directory: string, host: string | undefined, port
       }
       const prior = new Set<string>()
       for (const row of live) {
-        const url = URL.parse(row.audience)
+        const url = parseAbsoluteUrl(row.audience)
         if (url?.protocol === "https:" && url.origin === row.audience && url.port === String(port) && isA2aIPv4(url.hostname)) {
           prior.add(url.hostname)
         }

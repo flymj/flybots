@@ -257,6 +257,10 @@ test("A2aTransferService share holds bearer key out of renderer and supports cli
 
     transfer.cancelShare(share.handle)
     await expect(transfer.copyShare(share.handle)).rejects.toThrow("expired or closed")
+    backend.createA2aInvite = async () => ({ address: "/a2a/agents/a", key, expiresAt: Date.now() + 60_000 })
+    await expect(transfer.startShare({ ownerAccountId: "o", agentId: "a" })).rejects.toThrow("does not match this Flybots listener")
+    expect(transfer.shareHandles).toBe(0)
+    expect(copied).toHaveLength(1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

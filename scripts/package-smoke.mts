@@ -65,11 +65,19 @@ async function launch(extraArgs: string[] = []): Promise<{ app: ElectronApplicat
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: "", ...(process.env.FLYBOTS_NO_SANDBOX === undefined ? {} : { FLYBOTS_NO_SANDBOX: process.env.FLYBOTS_NO_SANDBOX }),
     },
   })
-  await app.firstWindow({ timeout: 60_000 })
-  let page: Page | undefined
-  for (let i = 0; i < 100 && page === undefined; i += 1) { page = app.windows().find((candidate) => candidate.url().endsWith("index.html")); if (page === undefined) await new Promise((r) => setTimeout(r, 200)) }
-  if (page === undefined) throw new Error("FAILED: no chat window")
-  return { app, page, userData }
+  try {
+    const page = await app.firstWindow({ timeout: 60_000 })
+    await page.waitForURL("**/renderer/qca.html")
+    // Switching to the local workspace makes the window visible. Preserve --hidden for the tray check.
+    if (!extraArgs.includes("--hidden")) {
+      await page.getByLabel("Local agents", { exact: true }).click()
+      await page.waitForURL("**/renderer/index.html")
+    }
+    return { app, page, userData }
+  } catch (error) {
+    await app.close().catch(() => undefined)
+    throw error
+  }
 }
 
 try {
@@ -93,6 +101,14 @@ try {
     check(welcomeText.includes("came with Flybots") && (await providerSetup.count()) === 1, `a fresh install offers model discovery and manual provider setup ("${welcomeText.slice(0, 160)}")`)
     const listed = await first.page.evaluate(async () => await (window as any).flybots.listModels("voxloom"))
     check(listed.ok === true && listed.value.status === "listed" && listed.value.models.length === 0, "the bundled VoxLoom lists its models, and there are none yet")
+    const workspace = first.page.getByRole("navigation", { name: "工作区" })
+    await workspace.getByRole("button", { name: "联系人" }).click()
+    await first.page.getByRole("heading", { name: "联系人", exact: true }).waitFor()
+    await workspace.getByRole("button", { name: "连接" }).click()
+    await first.page.getByRole("button", { name: "网络设置", exact: true }).click()
+    await first.page.getByRole("checkbox", { name: "开启局域网共享" }).waitFor()
+    await workspace.getByRole("button", { name: "会话" }).click()
+    check(await welcome.isVisible(), "contacts and A2A settings open from the installed app and return to the same workspace")
     await providerSetup.click()
     await first.page.waitForSelector("[role=dialog][aria-modal=true] input", { timeout: 30_000 })
     // The stored provider key is collected in the secure-input window, never here. The form may show one optional,
