@@ -6,6 +6,8 @@ import { useConversationHistory } from "../hooks/use-conversation-history.ts"
 import { useRunFollower } from "../hooks/use-run-follower.ts"
 import { useTurnActions } from "../hooks/use-turn-actions.ts"
 import { visibleTurns, type ChatAction } from "../state/chat.ts"
+import { ComposerDrafts } from "../state/composer-drafts.ts"
+import { useComposer } from "../hooks/use-composer.ts"
 import { shouldSend } from "../state/composer.ts"
 import { botOfConversation, currentChat, currentConversationId, hasRunningTurn, initialQuick, optionKey, quickBlocked, quickGate, quickReducer, selectedOption, startRequest, toPrefs, type QuickOption } from "../state/quick.ts"
 import { describeStatus } from "../state/status-text.ts"
@@ -18,7 +20,7 @@ export function QuickApp() {
   const dispatchConversationChat = useCallback((conversationId: string, action: ChatAction) => dispatch({ type: "chat", conversationId, action }), [])
   const hasHistoryTurns = useCallback((id: string) => (latest.current.chats[id]?.turns.length ?? 0) > 0, [])
   const readHistory = useConversationHistory(dispatchConversationChat, hasHistoryTurns)
-  const [text, setText] = useState("")
+  const [drafts] = useState(() => new ComposerDrafts())
   const input = useRef<HTMLTextAreaElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const savedPrefs = useRef<string | null>(null)
@@ -67,7 +69,10 @@ export function QuickApp() {
     if (shown !== null) void readHistory(shown.botId, shown.conversationId, true)
     input.current?.focus()
   }), [loadOptions, readHistory])
-  useEffect(() => { input.current?.focus() }, [])
+  useEffect(() => { input.current?.focus() }, [conversationId])
+  useEffect(() => {
+    if (gate.enabled && document.activeElement === document.body) input.current?.focus()
+  }, [gate.enabled])
 
   // ---- remember the selection and the conversation ids (never the clipboard toggle)
   const prefsJson = JSON.stringify(toPrefs(state))
@@ -78,7 +83,7 @@ export function QuickApp() {
     void window.flybots.quickSave(JSON.parse(prefsJson))
   }, [state.loaded, prefsJson])
 
-  // ---- earlier turns of the Agent's conversation (best effort: a bot that cannot list them just shows none)
+  // ---- earlier turns of the Agent's conversation
   const history = useRef(new Set<string>())
   useEffect(() => { current.current = option === null || conversationId === null ? null : { botId: option.botId, conversationId } }, [option, conversationId])
   useEffect(() => {
@@ -97,7 +102,9 @@ export function QuickApp() {
   // ---- clipboard: only its size is shown
   useEffect(() => {
     if (!state.clipboard.on) return
-    void window.flybots.quickClipboardChars().then((r) => dispatch({ type: "clipboard_chars", chars: r.ok ? r.value.chars : null }))
+    let current = true
+    void window.flybots.quickClipboardChars().then((r) => { if (current) dispatch({ type: "clipboard_chars", chars: r.ok ? r.value.chars : null }) })
+    return () => { current = false }
   }, [state.clipboard.on, state.selectedKey])
 
   // ---- the window follows its content (up to the main process's cap)
@@ -122,23 +129,28 @@ export function QuickApp() {
     if (option === null || conversationId === null) return
     void window.flybots.quickOpenInFlybots({ botId: option.botId, agent: { ownerAccountId: option.agent.ownerAccountId, agentId: option.agent.agentId }, conversationId })
   }
-  const { actions, busyKeys, cancel } = useTurnActions({ botId: option?.botId ?? null, conversationId, dispatchChat: chatDispatch, openInFlybots })
+  const { actions, busyKeys, cancel } = useTurnActions({
+    botId: option?.botId ?? null, conversationId, dispatchChat: chatDispatch, openInFlybots,
+    reload: () => { if (option && conversationId) void readHistory(option.botId, conversationId, true) },
+  })
 
   const counter = useRef(0)
-  const send = async (): Promise<void> => {
+  const deliver = async (text: string): Promise<boolean> => {
     const request = startRequest(state, text)
-    if (request === null || option === null) return
+    if (request === null || option === null) return false
     const id = request.conversation
     const key = `local:${counter.current += 1}`
     dispatch({ type: "chat", conversationId: id, action: { type: "sending", key, input: request.input } })
     history.current.add(id)
     const { botId, ...rest } = request
     const r = await window.flybots.startRun(botId, rest)
-    if (!r.ok) { dispatch({ type: "chat", conversationId: id, action: { type: "send_failed", key, error: r.error } }); return }
-    setText("")
-    dispatch({ type: "clipboard_consumed" })
+    if (!r.ok) { dispatch({ type: "chat", conversationId: id, action: { type: "send_failed", key, error: r.error } }); return false }
+    if (request.attachClipboard) dispatch({ type: "clipboard_consumed", key: option.key })
     dispatch({ type: "chat", conversationId: id, action: { type: "started", key, run: r.value } })
+    return true
   }
+  const { text, setText, send, canSend, problem } = useComposer(
+    drafts.get(JSON.stringify([state.selectedKey, conversationId])), gate.enabled && option !== null, undefined, deliver)
 
   const blocked = quickBlocked(state, describeStatus(state.status).text)
   const sessionNote = option?.kind === "a2a" ? "This bot does not keep conversation history." : null
@@ -158,14 +170,19 @@ export function QuickApp() {
       {blocked !== null
         ? <div className="quick-empty" role="status"><p>{blocked}</p><button className="primary" onClick={() => { void window.flybots.quickShowMain() }}>Open Flybots</button></div>
         : <>
-            {hasTurns && <Chat chat={chat} agentName={option?.agent.name ?? null} agentIcon={builtinAgentIcon(option?.agent.icon, option?.agent.ref ?? "")} status={state.status} busyKeys={busyKeys} actions={actions} approvals="handoff" compact />}
+            {(hasTurns || chat.historyError) && <Chat key={conversationId} chat={chat} agentName={option?.agent.name ?? null} agentIcon={builtinAgentIcon(option?.agent.icon, option?.agent.ref ?? "")} status={state.status} busyKeys={busyKeys} actions={actions} approvals="handoff" compact />}
+            {problem !== null && <p className="note warn" role="alert">{problem}</p>}
             {chat.notice !== null && <p className="note warn" role="alert">{chat.notice.message} ({chat.notice.code})</p>}
             {sessionNote !== null && hasTurns && <p className="note quiet">{sessionNote}</p>}
             <div className="quick-input" data-ime-anchor="">
-              <textarea ref={input} rows={1} value={text} disabled={!gate.enabled || option === null} aria-label="Ask" maxLength={64000}
-                placeholder={gate.enabled ? (option === null ? "Nothing to ask yet" : `Ask ${option.agent.name}…`) : (gate.reason ?? "")}
-                onChange={(event) => setText(event.target.value)}
-                onKeyDown={(event) => { if (shouldSend({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }, text, gate.enabled)) { event.preventDefault(); void send() } }} />
+              <div className="reply">
+                <textarea key={conversationId} ref={input} rows={1} value={text} disabled={!gate.enabled || option === null} aria-label="Ask" maxLength={64000}
+                  placeholder={gate.enabled ? (option === null ? "Nothing to ask yet" : `Ask ${option.agent.name}…`) : (gate.reason ?? "")}
+                  onChange={(event) => setText(event.target.value)}
+                  onKeyDown={(event) => { if (shouldSend({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }, text, gate.enabled)) { event.preventDefault(); if (!event.repeat) void send() } }} />
+                <button type="button" className="primary" disabled={!canSend} aria-keyshortcuts="Enter" title="Enter to send, Shift+Enter for a new line"
+                  onMouseDown={event => event.preventDefault()} onClick={() => void send()}>Send</button>
+              </div>
               <label className="clip">
                 <input type="checkbox" checked={state.clipboard.on} onChange={() => dispatch({ type: "toggle_clipboard" })} />
                 {state.clipboard.on ? ` Clipboard attached${state.clipboard.chars === null ? "" : ` (${state.clipboard.chars.toLocaleString("en-US")} characters)`}` : " Attach clipboard text"}

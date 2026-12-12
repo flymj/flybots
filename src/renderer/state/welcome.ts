@@ -10,8 +10,8 @@ export interface Welcome {
   /** The in-app Add a model provider button is offered (the server can take a model from Flybots). */
   addModel: boolean
   discoverModels: boolean
-  /** The terminal way: the only way when the button is not offered, and named as the alternative when it is. */
-  command: string
+  /** A shell command can only address a system installation. Bundled engines stay in-app. */
+  command: string | null
 }
 
 export const WELCOME_TITLE = "Welcome to Flybots"
@@ -30,14 +30,17 @@ export function welcome(
   if (sidecar.remote !== undefined) return null
   if ((sidecar.state !== "running" && sidecar.state !== "attached") || status.login === "not_logged_in") return null
   if (sidecar.ready?.model !== "missing") return null
-  const engine = sidecar.bundled !== undefined ? "VoxLoom, the engine your bots run on, came with Flybots and is running." : "VoxLoom, the engine your bots run on, is running."
-  const discoverModels = sidecar.state === "running" && sidecar.bundled !== undefined && bot.capabilities.changes && bot.capabilities.changeFields
+  const bundled = sidecar.bundled !== undefined
+  const engine = bundled ? "VoxLoom came with Flybots and is running." : "VoxLoom is running."
+  const discoverModels = sidecar.state === "running" && bundled && bot.capabilities.changes && bot.capabilities.changeFields
   const step = options.canAddModel
     ? discoverModels
-      ? "Enter a T-One API key in the secure window, or choose a model found on this computer."
+      ? "Choose a model on this computer or connect a provider. Enter API keys only in the secure window."
       : "Connect a model provider to start chatting. Enter its API key in the secure window when prompted."
-    : "One step is left: add a model provider. This VoxLoom cannot take one from Flybots, so run the command below in a terminal, then restart Flybots."
-  return { title: WELCOME_TITLE, text: `${engine} ${step}`, discoverModels, addModel: options.canAddModel, command: modelFixCommand(status.dataDir) }
+    : bundled
+      ? "This version can’t connect a model provider here. Update Flybots, then open Models."
+      : "Run the command below in a terminal to add a model provider, then restart Flybots."
+  return { title: WELCOME_TITLE, text: `${engine} ${step}`, discoverModels, addModel: options.canAddModel, command: bundled ? null : modelFixCommand(status.dataDir) }
 }
 
 /**

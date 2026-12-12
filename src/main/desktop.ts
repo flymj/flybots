@@ -25,7 +25,13 @@ export interface DesktopHooks {
   /** A native confirmation that the page cannot click: used before the app is pointed at another binary. */
   confirmBinaryChange(path: string): Promise<boolean>
   a2aSharing?: {
+    /** Fixed audience the engine uses to issue and authenticate this invite. */
     origin: string
+    /** Automatic mode only. Null while there is no address to advertise. */
+    liveOrigin?: () => string | null
+    /** Invalidate any in-progress check for unused legacy invite audiences. */
+    onIssuing?: () => void
+    discovery?: "off" | "offline" | "unavailable" | "active"
     pin: string
     confirm(agent: string): Promise<boolean>
     copy(text: string): Promise<void>

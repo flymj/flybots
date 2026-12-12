@@ -14,8 +14,8 @@ const config: CapacitorConfig = {
     // The workspace draws its own safe-area insets (viewport-fit=cover).
     contentInset: "never",
     allowsLinkPreview: false,
-    // Matches the workspace's warm light surface (--qbg in qca.css).
-    backgroundColor: "#f5f3ee",
+    // Matches the workspace's light surface (--qbg in qca.css).
+    backgroundColor: "#f3f5f9",
     preferredContentMode: "mobile",
   },
   server: {

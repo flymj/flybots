@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { LOCAL_ENGINE_ID, livesOnText, sameAgent, type GroupAuthorView, type GroupDetailView, type GroupSummaryView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
@@ -9,6 +9,7 @@ import { GroupFlowControl, GroupFloorBar } from "./GroupFloor.tsx"
 import { canStop, floorOf, stopWords } from "../state/group-flow.ts"
 import type { GroupsApi } from "../hooks/use-groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import type { ComposerDraft } from "../state/composer-drafts.ts"
 import { GroupComposer } from "./GroupComposer.tsx"
 import { Lightbox, type FileActions } from "./Attachments.tsx"
 import { NO_GROUP_FILES, type GroupAttachmentView } from "../../shared/attachments.ts"
@@ -31,6 +32,8 @@ import { managementProblem } from "../state/group-members.ts"
 import { pinStatusOf } from "../state/groups.ts"
 
 interface Props {
+  draft?: ComposerDraft
+  onAttachments?(present: boolean): void
   /** The group as the list knows it (shown while its detail is read). */
   summary: GroupSummaryView | null
   detail: GroupDetailView | undefined
@@ -46,7 +49,7 @@ interface Props {
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
-export function GroupView({ summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null, bots }: Props) {
+export function GroupView({ draft, onAttachments, summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null, bots }: Props) {
   const [showMembers, setShowMembers] = useState(false)
   const [showPins, setShowPins] = useState(false)
   const [pinBusy, setPinBusy] = useState<ReadonlySet<string>>(new Set())
@@ -101,6 +104,11 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
   const filesSupported = detail?.files.supported === true
   const retryHandles = new Set(tl.pending.flatMap(post => post.files?.map(file => file.handle) ?? []))
   const staging = useStaging(filesSupported && view !== null ? `group:${view.groupId}` : null, retryHandles)
+  const hasAttachments = staging.staged.length > 0
+  useEffect(() => {
+    onAttachments?.(hasAttachments)
+    return () => onAttachments?.(false)
+  }, [hasAttachments, onAttachments])
   const admin = detail?.members.some((member) => member.kind === "you" && member.role === "admin") === true
   const closeLightbox = useCallback(() => setLightbox(null), [])
   const fileCall = async (handle: string, call: () => Promise<{ ok: true; text: string | null } | { ok: false; message: string }>): Promise<void> => {
@@ -161,7 +169,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
       )}
       {detailError !== null && detail === undefined && <p className="note warn" role="alert">{detailError.message}</p>}
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
-      <GroupTimeline timeline={tl} detail={detail} everyone={everyone.length > 0} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: () => { void api.loadEarlier() }, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
+      <GroupTimeline timeline={tl} detail={detail} everyone={everyone.length > 0} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: api.loadEarlier, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
       {fileNote !== null && <p className={`note ${fileNote.tone === "warn" ? "warn" : ""} group-note file-note`} role={fileNote.tone === "warn" ? "alert" : "status"}>{fileNote.text} <button type="button" className="quiet" onClick={() => setFileNote(null)}>Dismiss</button></p>}
       {closed !== null && <p className="note warn group-closed-banner" role="status" data-closed={closed}>{LINK_CLOSED_WORDS[closed]} Earlier messages stay readable; nothing new arrives and you cannot post.</p>}
       {detail !== undefined && closed === null && <GroupFlowControl detail={detail} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} />}
@@ -174,7 +182,7 @@ export function GroupView({ summary, detail, detailError, timeline, agents, agen
       <GroupDraftDock rows={drafts.rows} onDecide={(agent, grantSeq, decision) => { void drafts.decide(agent, grantSeq, decision) }} />
       <GroupWaitingDock rows={waiting.rows} nameOf={nameOf} onDecide={waiting.decide} onReply={(wait, message) => { void waiting.reply(wait, message) }} />
       {pinActions !== undefined && memory !== undefined && <PinDock proposals={memory.proposals} nameOf={nameOf} actions={pinActions} />}
-      <GroupComposer everyone={everyone} freeConversation={freeConversation} key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null && closed === null} reason={closed !== null ? LINK_CLOSED_WORDS[closed] : gate.reason}
+      <GroupComposer draft={draft} everyone={everyone} freeConversation={freeConversation} key={summary?.groupId ?? detail?.groupId ?? "group"} members={members} groupName={name} enabled={gate.enabled && view !== null && closed === null} reason={closed !== null ? LINK_CLOSED_WORDS[closed] : gate.reason}
         iconOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.icon} iconSeedOf={(agent) => agents.find((candidate) => sameAgent(candidate, agent))?.ref ?? `${agent.ownerAccountId}/${agent.agentId}`}
         onSend={(text, mentions, files) => api.post(text, mentions, files)} {...(filesSupported && gate.enabled ? { staging } : {})} attachReason={filesSupported || detail === undefined ? null : engineWords(NO_GROUP_FILES)} />
       {showInvite && detail !== undefined && <InviteDialog botId={detail.botId} groupId={detail.groupId} onClose={() => setShowInvite(false)} />}

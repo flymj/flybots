@@ -10,6 +10,7 @@
 import type { AgentModelOption } from "../shared/agent-settings.ts"
 import type { QcaAttachment } from "../qca-ui/gateway.ts"
 import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import { verifyA2aImport } from "./a2a-transport.ts"
 import type { A2aFrame, A2aRequestInput, A2aRequestResult, A2aStreamInput } from "./a2a-transport.ts"
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
 import type {
@@ -47,6 +48,7 @@ export interface MobileQcaPlugin {
   a2aBots(): Promise<{ bots: A2aBot[] }>
   a2aScan(): Promise<A2aImportResult>
   a2aPaste(): Promise<A2aImportResult>
+  a2aFinishImport(options: { pendingId: string; accept: boolean }): Promise<void>
   a2aRemove(options: { botId: string }): Promise<void>
   a2aRequest(options: A2aRequestInput): Promise<A2aRequestResult>
   a2aStream(options: A2aStreamInput): Promise<void>
@@ -77,6 +79,7 @@ const ALLOWED_KEYS = {
   a2aBots: [],
   a2aScan: [],
   a2aPaste: [],
+  a2aFinishImport: ["pendingId", "accept"],
   a2aRemove: ["botId"],
   a2aRequest: ["botId", "path", "method", "body", "contentType"],
   a2aStream: ["botId", "path", "method", "body", "contentType", "streamId"],
@@ -121,8 +124,9 @@ export const FlybotsQca: MobileQcaPlugin = {
   attach: guarded("attach") as MobileQcaPlugin["attach"],
   detach: guarded("detach") as MobileQcaPlugin["detach"],
   a2aBots: guarded("a2aBots") as MobileQcaPlugin["a2aBots"],
-  a2aScan: guarded("a2aScan") as MobileQcaPlugin["a2aScan"],
-  a2aPaste: guarded("a2aPaste") as MobileQcaPlugin["a2aPaste"],
+  a2aScan: async () => verifyA2aImport(FlybotsQca, await native().a2aScan()),
+  a2aPaste: async () => verifyA2aImport(FlybotsQca, await native().a2aPaste()),
+  a2aFinishImport: guarded("a2aFinishImport") as MobileQcaPlugin["a2aFinishImport"],
   a2aRemove: guarded("a2aRemove") as MobileQcaPlugin["a2aRemove"],
   a2aRequest: guarded("a2aRequest") as MobileQcaPlugin["a2aRequest"],
   a2aStream: guarded("a2aStream") as MobileQcaPlugin["a2aStream"],

@@ -253,6 +253,25 @@ describe("native failures become actionable errors", () => {
 })
 
 describe("attach and detach", () => {
+  test("waits for the listener before opening a stream and ignores late frames after unsubscribe", async () => {
+    let release!: (handle: { remove: () => Promise<void> }) => void
+    const pending = new Promise<{ remove: () => Promise<void> }>(resolve => { release = resolve })
+    let receive!: ListenerSink["fn"]
+    handlers.set("addListener", (_name, sink) => { receive = sink as ListenerSink["fn"]; return pending })
+    const seen: QcaEvent[] = []
+    const off = mobileGateway().attach("sess_a", "evt_0", event => seen.push(event))
+    await flush()
+    expect(calls.map(call => call.method)).toEqual(["addListener"])
+    release({ remove: async () => {} })
+    await flush()
+    expect(payloadOf("attach")).toEqual({ sessionId: "sess_a", after: "evt_0" })
+    receive({ sessionId: "sess_a", event: eventRow })
+    off()
+    off()
+    receive({ sessionId: "sess_a", event: { ...eventRow, id: "evt_late" } })
+    expect(seen).toEqual([eventRow])
+    expect(calls.filter(call => call.method === "detach")).toHaveLength(1)
+  })
   test("attach opens the native stream with the cursor and reports health", async () => {
     const reports: Array<{ sessionId: string; message: string } | undefined> = []
     const gateway = mobileGateway(failure => reports.push(failure))
@@ -306,7 +325,7 @@ describe("attach and detach", () => {
     await flush()
   })
 
-  test("a listener that never registered is reported even when attach succeeds", async () => {
+  test("a listener that never registered is reported without starting an orphaned stream", async () => {
     const reports: Array<{ sessionId: string; message: string } | undefined> = []
     handlers.set("addListener", () => Promise.reject(new Error("listener boom")))
     const gateway = mobileGateway(failure => reports.push(failure))
@@ -317,6 +336,7 @@ describe("attach and detach", () => {
     expect(live[0]!.sessionId).toBe("sess_a")
     expect(live[0]!.message).toContain("Live updates could not be opened.")
     expect(live[0]!.message).toContain("listener boom")
+    expect(calls.some(call => call.method === "attach")).toBe(false)
     off()
   })
 
@@ -343,6 +363,7 @@ describe("attach and detach", () => {
     release({ remove: () => { removed = true; return Promise.resolve() } })
     await flush()
     expect(removed).toBe(true)
+    expect(calls.map(call => call.method)).toEqual(["addListener"])
   })
 })
 

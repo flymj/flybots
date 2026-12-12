@@ -61,13 +61,51 @@ enum A2aConnection {
         return Parsed(botId: botId(forAgentUrl: agentUrl), name: name, agentUrl: agentUrl, key: key, pin: pin)
     }
 
-    /// Stable id: the same address always lands on the same Keychain accounts,
-    /// so a re-import replaces the key and pin in place.
+    /// Initial id only. A later move retains the original Keychain accounts.
     static func botId(forAgentUrl agentUrl: String) -> String {
         "a2a-" + String(A2aPin.sha256Hex(Data(agentUrl.utf8)).prefix(32))
     }
 
     static func isBotId(_ value: String) -> Bool { QcaIds.matches(value, "^a2a-[a-f0-9]{32}\\z") }
+
+    static func agentPath(_ address: String) -> String? {
+        guard let url = URLComponents(string: address), url.scheme == "https",
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              QcaIds.matches(url.percentEncodedPath, "^/a2a/agents/[A-Za-z0-9_.-]{1,128}\\z"),
+              url.path != "/a2a/agents/.", url.path != "/a2a/agents/.." else { return nil }
+        return url.percentEncodedPath
+    }
+
+    /// Never let a replacement QR bind an existing conversation to another
+    /// certificate. Only Flybots agent paths identify a peer across origins.
+    static func destination(_ input: Parsed, records: [A2aStore.Record],
+                            readPin: (String) throws -> String?) throws -> Parsed {
+        let path = agentPath(input.agentUrl)
+        var matches = [String]()
+        for record in records {
+            let exact = record.agentUrl == input.agentUrl
+            guard exact || (path != nil && agentPath(record.agentUrl) == path) else { continue }
+            let pinned = try readPin(record.id)
+            guard pinned == input.pin else {
+                if exact {
+                    throw QcaFailure(code: "pin_mismatch",
+                        message: "This address belongs to a different or missing certificate. Verify the new connection with its owner before removing the old Bot and importing again.", status: 0)
+                }
+                continue
+            }
+            if exact { return Parsed(botId: record.id, name: input.name, agentUrl: input.agentUrl, key: input.key, pin: input.pin) }
+            matches.append(record.id)
+        }
+        guard matches.count <= 1 else {
+            throw QcaFailure(code: "invalid_request", message: "Multiple Bots match this connection. Remove duplicate Bots and scan again.", status: 0)
+        }
+        // A moved peer can still own the id derived from a now-reused IP.
+        var id = matches.first ?? input.botId
+        if matches.isEmpty && records.contains(where: { $0.id == id }) {
+            id = "a2a-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        }
+        return Parsed(botId: id, name: input.name, agentUrl: input.agentUrl, key: input.key, pin: input.pin)
+    }
 
     /// A request path is "" or starts with "/" — never a relative reference,
     /// never a protocol-relative "//host", never whitespace, a query or a
@@ -101,7 +139,37 @@ enum A2aConnection {
     }
 }
 
-// MARK: - bot metadata (no secrets; key and pin live in the Keychain only)
+// An opaque handle lets the vendored SDK check a replacement without
+// exposing it to normal traffic or overwriting a working Keychain record.
+final class A2aReplacement {
+    let id = "a2a-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    let candidate: A2aConnection.Parsed
+    private(set) var verified = false
+
+    init(_ candidate: A2aConnection.Parsed) { self.candidate = candidate }
+
+    func permits(method: String, path: String, body: String?) -> Bool {
+        if method == "GET" { return path == "/.well-known/agent-card.json" && body == nil }
+        guard method == "POST", path.isEmpty, let body, body.utf8.count <= 2048,
+              let rpc = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+              rpc["method"] as? String == "ListTasks",
+              let params = rpc["params"] as? [String: Any],
+              params["contextId"] as? String == "flybots-key-check", params["pageSize"] as? Int == 1 else { return false }
+        return true
+    }
+
+    func observeCheck(status: Int, data: Data) {
+        verified = false
+        guard (200..<300).contains(status),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["error"] == nil, let result = object["result"] as? [String: Any],
+              let tasks = result["tasks"] as? [[String: Any]],
+              tasks.allSatisfy({ ($0["id"] as? String)?.isEmpty == false }) else { return }
+        verified = true
+    }
+}
+
+// MARK: - bot metadata (only non-secret records reach the file)
 
 final class A2aStore {
     struct Record {
@@ -112,6 +180,7 @@ final class A2aStore {
     }
 
     private var records: [String: Record] = [:]
+    var replacement: A2aReplacement?
     private let fileURL: URL
 
     init() {
@@ -125,12 +194,16 @@ final class A2aStore {
     func all() -> [Record] { records.keys.sorted().compactMap { records[$0] } }
     func record(_ id: String) -> Record? { records[id] }
 
-    func upsert(_ record: Record) {
-        records[record.id] = record
-        persist()
+    func replace(_ record: Record) throws {
+        let old = records.updateValue(record, forKey: record.id)
+        do { try save() } catch {
+            records[record.id] = old
+            throw QcaFailure(code: "unavailable", message: "Could not save this connection. Check available storage and try again.", status: 0)
+        }
     }
 
     func remove(_ id: String) {
+        if replacement?.candidate.botId == id { replacement = nil }
         records.removeValue(forKey: id)
         persist()
     }
@@ -144,10 +217,12 @@ final class A2aStore {
         return named
     }
 
-    /// The only shape JavaScript ever sees: no key, no pin.
+    /// The vendored client needs a stable URL to scope relative paths. Only
+    /// native transport knows which physical endpoint the bot connects to.
     static func view(_ record: Record) -> [String: Any] {
-        ["id": record.id, "kind": "a2a", "name": record.name, "host": host(of: record.agentUrl),
-         "agentUrl": record.agentUrl, "description": record.description, "streaming": false, "state": "ready"]
+        let path = A2aConnection.agentPath(record.agentUrl) ?? "/agent"
+        return ["id": record.id, "kind": "a2a", "name": record.name, "host": "Bot " + record.id.suffix(8),
+                "agentUrl": "https://\(record.id).invalid\(path)", "description": record.description, "streaming": false, "state": "ready"]
     }
 
     private func load() {
@@ -162,14 +237,14 @@ final class A2aStore {
         }
     }
 
-    private func persist() {
+    private func persist() { try? save() }
+
+    private func save() throws {
         let payload: [String: Any] = ["version": 1, "bots": all().map {
             ["id": $0.id, "name": $0.name, "agentUrl": $0.agentUrl, "description": $0.description]
         }]
-        // A full disk must not break the import list; it rebuilds on next read.
-        if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        try data.write(to: fileURL, options: .atomic)
     }
 }
 
@@ -185,15 +260,50 @@ final class A2aImportService {
     init(store: A2aStore) { self.store = store }
 
     func importConnection(_ text: String) throws -> [String: Any] {
-        let parsed = try A2aConnection.parse(text)
-        // A re-import of the same address replaces the key and pin in place
-        // (the Keychain set updates in place; the old key is never echoed).
-        try keys.set(parsed.key, for: KeychainStore.a2aKeyAccount(parsed.botId))
-        try keys.set(parsed.pin, for: KeychainStore.a2aPinAccount(parsed.botId))
-        let description = store.record(parsed.botId)?.description ?? ""
-        let record = A2aStore.Record(id: parsed.botId, name: parsed.name, agentUrl: parsed.agentUrl, description: description)
-        store.upsert(record)
+        let parsed = try A2aConnection.destination(A2aConnection.parse(text), records: store.all()) { id in
+            try self.keys.string(for: KeychainStore.a2aPinAccount(id))
+        }
+        let existing = store.record(parsed.botId)
+        let record = A2aStore.Record(id: parsed.botId, name: parsed.name, agentUrl: parsed.agentUrl, description: existing?.description ?? "")
+        store.replacement = nil
+        if let existing {
+            let current = try keys.string(for: KeychainStore.a2aKeyAccount(parsed.botId))
+            if existing.agentUrl != parsed.agentUrl || current != parsed.key {
+                let change = A2aReplacement(parsed)
+                store.replacement = change
+                let id = change.id
+                DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(75)) { [weak self] in
+                    if self?.store.replacement?.id == id { self?.store.replacement = nil }
+                }
+                return ["bot": A2aStore.view(record), "pendingId": id]
+            }
+        } else {
+            try keys.set(parsed.key, for: KeychainStore.a2aKeyAccount(parsed.botId))
+            try keys.set(parsed.pin, for: KeychainStore.a2aPinAccount(parsed.botId))
+        }
+        try store.replace(record)
         return ["bot": A2aStore.view(record)]
+    }
+
+    func finish(_ id: String, accept: Bool) throws {
+        let invalid = QcaFailure(code: "invalid_request", message: "The new connection was not verified. Your previous connection was kept. Ask the owner for a current connection and try again.", status: 0)
+        guard let change = store.replacement, change.id == id else { throw invalid }
+        store.replacement = nil
+        guard accept else { return }
+        let parsed = change.candidate
+        guard change.verified, let old = store.record(parsed.botId),
+              try keys.string(for: KeychainStore.a2aPinAccount(old.id)) == parsed.pin else { throw invalid }
+        let account = KeychainStore.a2aKeyAccount(old.id)
+        let previous = try keys.string(for: account)
+        if previous != parsed.key { try keys.set(parsed.key, for: account) }
+        do {
+            try store.replace(A2aStore.Record(id: old.id, name: parsed.name, agentUrl: parsed.agentUrl, description: old.description))
+        } catch {
+            if previous != parsed.key {
+                if let previous { try keys.set(previous, for: account) } else { try keys.remove(account) }
+            }
+            throw error
+        }
     }
 
     func paste() throws -> [String: Any] {

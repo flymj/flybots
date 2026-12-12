@@ -11,6 +11,7 @@ import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { createA2aBackend, type A2aBackendOptions } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 import type { AgentBackend, Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
+import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
 import type { BotTestResult, BotView } from "../shared/model.ts"
 import type { Bot, BackendRegistry } from "./backends.ts"
 import type { CollabGrants } from "./collab-grants.ts"
@@ -20,7 +21,7 @@ import { redact } from "./origin.ts"
 import type { Runs } from "./runs.ts"
 import { MAX_BOTS, type AcpBotRecord, type BotRecord, type SettingsStore } from "./settings.ts"
 import { AcpBot, presetOf, testAcpAgent, type AcpBotDeps, type AcpTestOptions, type AcpPresetId } from "./acp.ts"
-import { pinnedFetch } from "./a2a-connection.ts"
+import { A2A_PIN, pinnedFetch, type A2aConnection, type A2aLookup } from "./a2a-connection.ts"
 
 export type A2aBackendFactory = (options: A2aBackendOptions) => AgentBackend
 export type FetchLike = (input: Request | string | URL, init?: RequestInit) => Promise<Response>
@@ -102,11 +103,51 @@ export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike 
     const controller = new AbortController()
     const signals = [controller.signal, ...(init?.signal == null ? [] : [init.signal]), ...(options.signal === undefined ? [] : [options.signal])]
     const timer = options.headersMs === undefined ? null : setTimeout(() => controller.abort(new Error(`The bot did not answer within ${Math.round(options.headersMs! / 1000)} seconds.`)), options.headersMs)
-    try { return await base(input, { ...init, headers, redirect: "error", signal: AbortSignal.any(signals) }) } finally { if (timer !== null) clearTimeout(timer) }
+    try {
+      const response = await base(input, { ...init, headers, redirect: "error", signal: AbortSignal.any(signals) })
+      return await checkA2aProbeResponse(init?.body, response)
+    } finally { if (timer !== null) clearTimeout(timer) }
   }
 }
 
 const isKeyStoreError = (error: unknown): error is KeyStoreError => error instanceof KeyStoreError
+
+type Connection = { agentUrl: string; key?: string; pin?: string }
+
+/** The SDK's agent ref contains the original host. Bind the encrypted physical
+ *  route to that exact bot and path, even across a restart or a failed upgrade. */
+function savedConnection(keys: BotKeyStore, record: BotRecord): Connection {
+  const invalid = () => new KeyStoreError("unreadable", "The pinned connection is missing or does not match this bot. Restore the key store or remove this bot and paste a fresh share.")
+  const sealed = keys.getPinned(record.id)
+  if (sealed !== undefined) {
+    let data: Partial<A2aConnection> & { id?: unknown; logicalUrl?: unknown }
+    try { data = JSON.parse(sealed) } catch { throw invalid() }
+    if (data?.id !== record.id || data.logicalUrl !== record.agentUrl ||
+        typeof data.key !== "string" || !data.key || typeof data.pin !== "string" || !A2A_PIN.test(data.pin) ||
+        (record.pin !== undefined && record.pin !== data.pin)) throw invalid()
+    const checked = checkAgentUrl(data.agentUrl)
+    if (!checked.ok || !checked.url.startsWith("https:") || !sameAgentPath(record.agentUrl, checked.url)) throw invalid()
+    return { agentUrl: checked.url, key: data.key, pin: data.pin }
+  }
+  if (record.pinned) throw invalid()
+  const key = keys.get(record.id)
+  return { agentUrl: record.agentUrl, ...(key === undefined ? {} : { key }), ...(record.pin === undefined ? {} : { pin: record.pin }) }
+}
+
+function sameAgentPath(first: string, second: string): boolean {
+  if (first === second) return true
+  const a = new URL(first), b = new URL(second)
+  return a.protocol === "https:" && b.protocol === "https:" && !a.search && !b.search &&
+    /^\/a2a\/agents\/[A-Za-z0-9._-]{1,128}$/u.test(a.pathname) && a.pathname === b.pathname
+}
+
+function savePinned(keys: BotKeyStore, record: BotRecord, input: A2aConnection): void {
+  const { key, pin, agentUrl } = input
+  if (!A2A_PIN.test(pin) || !key || !agentUrl.startsWith("https:") || !sameAgentPath(record.agentUrl, agentUrl)) {
+    throw new AgentApiError("invalid_request", "Copy a valid pinned connection from this Agent’s owner.", 0)
+  }
+  keys.setPinned(record.id, JSON.stringify({ id: record.id, logicalUrl: record.agentUrl, agentUrl, key, pin }))
+}
 
 export interface A2aBotDeps {
   manageQca?: (record: BotRecord, backend: AgentBackend) => AgentBackend
@@ -114,6 +155,7 @@ export interface A2aBotDeps {
   grants?: CollabGrants
   createBackend?: A2aBackendFactory
   fetch?: FetchLike
+  lookup?: A2aLookup
   headersMs?: number
   describeTimeoutMs?: number
   /** Milliseconds a successful description is reused. */
@@ -130,16 +172,47 @@ export class A2aBot implements Bot {
   readonly id: string
   readonly name: string
   readonly agentUrl: string
-  readonly pin: string | undefined
   readonly #deps: A2aBotDeps
   readonly #record: BotRecord
   #ordinary: Promise<AgentBackend> | null = null
   #managed: AgentBackend | null = null
   #described: { at: number; view: BotView } | null = null
+  #pinned: { address: URL; key: string | undefined; fetch: ReturnType<typeof pinnedFetch> } | undefined
+  #probe?: (signal: AbortSignal) => Promise<AgentBackend>
+  #checking: Promise<BotView> | null = null
 
-  constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.pin = record.pin; this.#deps = deps; this.#record = record }
+  constructor(record: BotRecord, deps: A2aBotDeps) { this.id = record.id; this.name = record.name; this.agentUrl = record.agentUrl; this.#deps = deps; this.#record = record }
 
-  get host(): string { return new URL(this.agentUrl).host }
+  get host(): string {
+    const address = new URL(this.#pinned?.address ?? this.agentUrl)
+    const verified = this.#pinned?.fetch.verifiedAddress()
+    if (verified) address.hostname = verified
+    return address.host
+  }
+
+  connection(): Connection { return savedConnection(this.#deps.keys, this.#record) }
+
+  /** Swap only the verified transport. The SDK instance owns live tasks,
+   *  input-required replies and conversation history for the original agent. */
+  reconnect(input: A2aConnection): void {
+    this.#pinned = { address: new URL(input.agentUrl), key: input.key, fetch: pinnedFetch(input.pin, this.#deps.lookup) }
+    this.#record.pinned = true
+    delete this.#record.pin
+    this.#described = null
+    this.#checking = null
+  }
+
+  /** Called inside guardedFetch, after the SDK's logical origin was checked.
+   *  The bearer and destination switch together for each new request. */
+  readonly #sendPinned: FetchLike = (input, init) => {
+    const route = this.#pinned!
+    const url = new URL(input instanceof Request ? input.url : input)
+    url.hostname = route.address.hostname
+    url.port = route.address.port
+    const headers = new Headers(init?.headers)
+    if (route.key !== undefined) headers.set("authorization", `Bearer ${route.key}`)
+    return route.fetch(url, { ...init, headers })
+  }
 
   async backend(): Promise<AgentBackend> {
     const ordinary = await this.#ordinaryBackend()
@@ -158,13 +231,24 @@ export class A2aBot implements Bot {
 
   async #ordinaryBackend(): Promise<AgentBackend> {
     if (this.#ordinary !== null) return this.#ordinary
-    let key: string | undefined
-    try { key = this.#deps.keys.get(this.id) } catch (error) {
+    let connection: Connection
+    try { connection = this.connection() } catch (error) {
       if (isKeyStoreError(error)) throw new AgentApiError("unauthorized", error.message, 401)
       throw error
     }
-    const fetchImpl = guardedFetch(this.pin === undefined ? (this.#deps.fetch ?? fetch) : pinnedFetch(this.pin), { origin: new URL(this.agentUrl).origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
-    const pending = connectBackend(this.#deps.createBackend ?? createA2aBackend, this.agentUrl, key, fetchImpl)
+    const { agentUrl, pin } = connection
+    if (pin !== undefined) this.#pinned = { address: new URL(agentUrl), key: connection.key, fetch: pinnedFetch(pin, this.#deps.lookup) }
+    const base = pin === undefined ? (this.#deps.fetch ?? fetch) : this.#sendPinned
+    const key = pin === undefined ? connection.key : undefined
+    const origin = new URL(this.agentUrl).origin
+    const factory = this.#deps.createBackend ?? createA2aBackend
+    const fetchImpl = guardedFetch(base, { origin, headersMs: this.#deps.headersMs ?? HEADERS_TIMEOUT_MS })
+    // SDK meta() is cached for the backend's lifetime. A fresh read-only card
+    // probe after the UI cache expires must not replace the live backend.
+    if (!isQcaCard(new URL(this.agentUrl))) {
+      this.#probe = signal => connectBackend(factory, this.agentUrl, key, guardedFetch(base, { origin, signal }))
+    }
+    const pending = connectBackend(factory, this.agentUrl, key, fetchImpl)
     this.#ordinary = pending
     try { return await pending } catch (error) {
       if (this.#ordinary === pending) this.#ordinary = null
@@ -183,23 +267,44 @@ export class A2aBot implements Bot {
   }
 
   async describe(cachedOnly = false): Promise<BotView> {
-    if (cachedOnly) return this.#described?.view ?? this.summary()
     const ttl = this.#deps.describeTtlMs ?? 30_000
-    if (this.#described !== null && Date.now() - this.#described.at < ttl) return { ...this.#described.view, hasKey: this.#deps.keys.has(this.id) }
+    if (this.#described !== null && Date.now() - this.#described.at < ttl) return { ...this.#described.view, host: this.host, hasKey: this.#deps.keys.has(this.id) }
+    if (cachedOnly) return this.summary()
+    if (this.#checking) return this.#checking
+    const checking = this.#describeFresh()
+    this.#checking = checking
+    try {
+      const view = await checking
+      if (this.#checking === checking && view.capabilities !== null) this.#described = { at: Date.now(), view }
+      return view
+    } finally { if (this.#checking === checking) this.#checking = null }
+  }
+
+  async #describeFresh(): Promise<BotView> {
     const base = this.summary()
+    const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const meta = await Promise.race([
-        this.backend().then((backend) => backend.meta()),
+        (this.#probe?.(controller.signal) ?? this.backend()).then(async backend => {
+          const result = await backend.meta()
+          // Flybots cards are public. The read-only check also catches a
+          // revoked or expired invitation without ever submitting a message.
+          if (this.#pinned?.key && !await verifyKey(backend)) {
+            throw new AgentApiError("unavailable", "The Agent did not verify this connection. Check the network and retry.", 0)
+          }
+          return result
+        }),
         new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new AgentApiError("unavailable", "The bot did not answer in time.", 0)), this.#deps.describeTimeoutMs ?? DESCRIBE_TIMEOUT_MS) }),
       ])
       if (meta.backend !== "a2a") return { ...base, problem: "This address did not answer as an A2A agent." }
-      const view: BotView = { ...base, capabilities: capabilitiesOf(meta) }
-      this.#described = { at: Date.now(), view }
-      return view
+      return { ...base, host: this.host, capabilities: capabilitiesOf(meta) }
     } catch (error) {
+      if (this.#pinned && error instanceof AgentApiError && (error.code === "unauthorized" || error.code === "not_granted")) {
+        return { ...base, problem: "The Agent refused this key. Ask the owner for a new share and paste it to reconnect." }
+      }
       return { ...base, problem: error instanceof AgentApiError ? redact(error.message) : "The bot could not be reached." }
-    } finally { if (timer !== undefined) clearTimeout(timer) }
+    } finally { controller.abort(); if (timer !== undefined) clearTimeout(timer) }
   }
 }
 
@@ -211,6 +316,7 @@ export interface TestOptions {
   pin?: string
   createBackend?: A2aBackendFactory
   fetch?: FetchLike
+  lookup?: A2aLookup
   timeoutMs?: number
 }
 
@@ -225,15 +331,12 @@ function explain(error: unknown, hadKey: boolean): { code: string; message: stri
   }
 }
 
-/**
- * The card of an A2A agent is usually public, so reading it proves nothing about the key. One side-effect-free
- * authenticated call (ListTasks for a conversation id nobody uses) does: 401/403 are failures of the key, anything else
- * (not found, unsupported) means the key was not refused. Returns whether the peer positively accepted it.
- */
+/** Reading a public card never suffices. A refused key fails the test, while
+ * an unavailable or unsupported ListTasks leaves the key unverified. */
 async function verifyKey(backend: AgentBackend): Promise<boolean> {
-  try { await backend.conversationRuns("flybots-key-check", { limit: 1 }); return true } catch (error) {
+  try { await checkA2aKey(backend); return true } catch (error) {
     if (error instanceof AgentApiError && (error.code === "unauthorized" || error.code === "not_granted")) throw error
-    return error instanceof AgentApiError && error.code === "not_found"
+    return false
   }
 }
 
@@ -247,7 +350,7 @@ export async function testAgent(options: TestOptions): Promise<BotTestResult> {
   const deadline = new Promise<BotTestResult>((resolve) => {
     timer = setTimeout(() => { resolve({ ok: false, code: "timeout", message: `The bot did not answer within ${Math.round(timeoutMs / 1000)} seconds.` }); controller.abort(new Error("deadline")) }, timeoutMs)
   })
-  const fetchImpl = guardedFetch(options.pin === undefined ? (options.fetch ?? fetch) : pinnedFetch(options.pin), { origin: new URL(checked.url).origin, signal: controller.signal })
+  const fetchImpl = guardedFetch(options.pin === undefined ? (options.fetch ?? fetch) : pinnedFetch(options.pin, options.lookup), { origin: new URL(checked.url).origin, signal: controller.signal })
   const check = (async (): Promise<BotTestResult> => {
     try {
       const backend = await connectBackend(options.createBackend ?? createA2aBackend, checked.url, options.key, fetchImpl)
@@ -284,6 +387,54 @@ export class BotsService {
   }
 
   keyStorageAvailable(): boolean { return this.#deps.keys.available() }
+
+  /** For the main-process transfer service only. Never project these fields to the page. */
+  connectionFor(record: BotRecord): Connection { return savedConnection(this.#deps.keys, record) }
+
+  /** Only after a successful authenticated test of a parsed Flybots share.
+   *  A reused IP cannot take over another Agent's conversation. */
+  connectVerified(input: A2aConnection): BotView {
+    const { store, keys, registry } = this.#deps
+    let match: BotRecord | undefined
+    for (const record of store.read().bots) {
+      if (!sameAgentPath(record.agentUrl, input.agentUrl)) continue
+      if (!record.pinned && !record.pin) {
+        if (record.agentUrl === input.agentUrl) throw new AgentApiError("conflict", "This address already belongs to a manually added bot. Review it in Network before connecting.", 0)
+        continue
+      }
+      let saved: Connection
+      try { saved = this.connectionFor(record) } catch (error) {
+        if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)
+        throw error
+      }
+      if (saved.pin !== input.pin) {
+        if (record.agentUrl === input.agentUrl || saved.agentUrl === input.agentUrl) {
+          throw new AgentApiError("conflict", "This address belongs to a different certificate. Verify the owner and remove the old bot before replacing it.", 0)
+        }
+        continue
+      }
+      if (match !== undefined) throw new AgentApiError("conflict", "More than one saved bot matches this Agent. Remove the duplicate in Network and reconnect.", 0)
+      match = record
+    }
+    if (!match) return this.add(input)
+    const bot = registry.get(match.id)
+    if (!(bot instanceof A2aBot) || bot.agentUrl !== match.agentUrl) throw new AgentApiError("conflict", "This saved connection changed. Reopen Flybots and reconnect.", 0)
+    try { savePinned(keys, match, input) } catch (error) {
+      if (error instanceof ProfileSyncError) bot.reconnect(input)
+      if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)
+      throw error
+    }
+    bot.reconnect(input)
+    // If this upgrade write fails the encrypted connection still works. The
+    // legacy pin, if present, must match the encrypted pin on the next read.
+    if (match.pin !== undefined) store.update(raw => {
+      for (const row of Array.isArray(raw.bots) ? raw.bots : []) if (row?.id === bot.id) {
+        row.pinned = true
+        delete row.pin
+      }
+    })
+    return bot.summary()
+  }
 
   /** Whether the standing QCA <-> VoxLoom collaboration authorization is held (both directions, all assistants, until revoked). */
   collabGrant(): boolean { return this.#deps.bot.grants?.has() === true }
@@ -353,9 +504,13 @@ export class BotsService {
     const existing = settings.bots.find((bot) => bot.agentUrl === input.agentUrl)
     if (existing !== undefined) throw new AgentApiError("invalid_request", `This address is already added as "${existing.name}".`, 0)
     if (input.key !== undefined && !keys.available()) throw new AgentApiError("key_storage_unavailable", KEY_STORAGE_UNAVAILABLE, 0)
-    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.managedQca ? { managedQca: true } : {}), ...(input.qcaGroupOnly ? { qcaGroupOnly: true } : {}), ...(input.pin === undefined ? {} : { pin: input.pin }) }
+    if (input.pin !== undefined && input.key === undefined) throw new AgentApiError("invalid_request", "Copy a complete pinned connection with an access key.", 0)
+    const record: BotRecord = { id: `a2a-${crypto.randomUUID()}`, name: input.name, agentUrl: input.agentUrl, ...(input.managedQca ? { managedQca: true } : {}), ...(input.qcaGroupOnly ? { qcaGroupOnly: true } : {}), ...(input.pin === undefined ? {} : { pinned: true }) }
     if (input.key !== undefined) {
-      try { keys.set(record.id, input.key) } catch (error) {
+      try {
+        if (input.pin === undefined) keys.set(record.id, input.key)
+        else savePinned(keys, record, { ...input, pin: input.pin, key: input.key })
+      } catch (error) {
         // The new id belongs to this attempt alone. Drop a visible key if its sync failed before saving the bot.
         if (error instanceof ProfileSyncError) keys.remove(record.id)
         if (isKeyStoreError(error)) throw new AgentApiError("key_storage_unavailable", error.message, 0)
@@ -415,15 +570,16 @@ export class BotsService {
     const createBackend = this.#deps.test?.createBackend ?? this.#deps.bot.createBackend
     const fetchImpl = this.#deps.test?.fetch ?? this.#deps.bot.fetch
     const timeoutMs = this.#deps.test?.timeoutMs
-    const options = { ...(createBackend === undefined ? {} : { createBackend }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), ...(timeoutMs === undefined ? {} : { timeoutMs }) }
+    const lookup = this.#deps.bot.lookup
+    const options = { ...(createBackend === undefined ? {} : { createBackend }), ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }), ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(lookup === undefined ? {} : { lookup }) }
     if ("acp" in target) return await testAcpAgent({ ...this.#deps.acpTest, ...target.acp })
     if ("botId" in target) {
       const bot = this.#deps.registry.get(target.botId)
       if (bot instanceof AcpBot) return await testAcpAgent({ ...this.#deps.acpTest, preset: bot.preset, ...(bot.command === undefined ? {} : { command: bot.command }) })
       if (!(bot instanceof A2aBot)) return { ok: false, code: "invalid_request", message: "Only an added bot can be tested here." }
-      let key: string | undefined
-      try { key = this.#deps.keys.get(bot.id) } catch (error) { return { ok: false, code: "unauthorized", message: isKeyStoreError(error) ? error.message : "The stored key could not be read." } }
-      return await testAgent({ ...options, agentUrl: bot.agentUrl, ...(key === undefined ? {} : { key }), ...(bot.pin === undefined ? {} : { pin: bot.pin }) })
+      let connection: Connection
+      try { connection = bot.connection() } catch (error) { return { ok: false, code: "unauthorized", message: isKeyStoreError(error) ? error.message : "The stored key could not be read." } }
+      return await testAgent({ ...options, ...connection })
     }
     return await testAgent({ ...options, ...target })
   }

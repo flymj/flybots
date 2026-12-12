@@ -141,3 +141,20 @@ describe("quick-ask state", () => {
     expect(quickBlocked(loaded([opt("voxloom", "voxloom")]), "x")).toBeNull()
   })
 })
+
+test("a Quick Ask clipboard attachment never follows a recipient switch, including an automatic fallback", () => {
+  const alice = opt("voxloom", "voxloom")
+  const bob = opt("a2a-1", "a2a", { ref: "p/x", agentId: "x" })
+  const initial = apply(loaded([alice, bob]), { type: "toggle_clipboard" }, { type: "clipboard_chars", chars: 231 })
+  const fallback = apply(initial, { type: "options", options: [bob], error: null })
+  const switched = apply(initial, { type: "select", key: bob.key })
+  for (const state of [fallback, switched]) {
+    expect(state.selectedKey).toBe(bob.key)
+    expect(state.clipboard).toEqual({ on: false, chars: null })
+    expect(startRequest(state, "hi")).not.toHaveProperty("attachClipboard")
+    const attached = apply(state, { type: "toggle_clipboard" })
+    expect(apply(attached, { type: "clipboard_consumed", key: alice.key })).toBe(attached)
+    expect(apply(attached, { type: "clipboard_consumed", key: bob.key }).clipboard.on).toBe(false)
+  }
+  expect(apply(initial, { type: "options", options: [alice, bob], error: null }).clipboard).toBe(initial.clipboard)
+})

@@ -155,3 +155,29 @@ test("group retry handles stay out of the composer even if discarded while a lis
   session.close()
   expect(removed).toEqual(["failed-post"])
 })
+
+test("neither the message nor its file leaves while adding or confirming file privacy", async () => {
+  const { bridge, ownership } = fixture()
+  const privacy = Promise.withResolvers<Result<StagedView>>()
+  const session = new StagingSession("group:A", { ...bridge, attachPrivate: () => privacy.promise }, ownership)
+  const adding = Promise.withResolvers<Result<StageResultView>>()
+  const work = session.stage(() => adding.promise)
+  let calls = 0
+  const deliver = async () => { calls++; return true }
+  expect(await session.submit([], deliver)).toBe(false)
+  const file = staged("confidential")
+  adding.resolve(added([file]))
+  await work
+  const changing = session.setPrivate(file.handle, true)
+  expect(session.snapshot().busy).toBe(true)
+  await session.stage(async () => added([]))
+  expect(session.snapshot().busy).toBe(true)
+  expect(await session.submit([file], deliver)).toBe(false)
+  expect(calls).toBe(0)
+  privacy.resolve(ok({ ...file, private: true }))
+  await changing
+  expect(session.snapshot().busy).toBe(false)
+  expect(session.snapshot().staged[0]?.private).toBe(true)
+  expect(await session.submit(session.snapshot().staged, deliver)).toBe(true)
+  expect(calls).toBe(1)
+})

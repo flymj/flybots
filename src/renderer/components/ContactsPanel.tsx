@@ -1,24 +1,83 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { Icon } from "../../shared/Icon.tsx"
+import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
 import {
-  CONTACT_DAILY_RUNS_MAX, CONTACT_NOTE, CONTACT_NOTE_MAX,
+  CONTACT_DAILY_RUNS_MAX, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACTS_ENGINE,
   type ContactCardOutcome, type ContactCardRow, type ContactGrantsView, type ContactGroupInviteRowView,
   type ContactPeerAgentView, type ContactPreviewView, type ContactRowView, type ContactsView,
 } from "../../shared/contacts.ts"
 import { INVITE_EXPIRIES, type InviteExpiry } from "../../shared/group-people.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import type { AgentView } from "../../shared/model.ts"
+import type { AgentView, Result } from "../../shared/model.ts"
+import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
 
 type Feedback = { tone: "ok" | "warn"; text: string } | null
-const CARD_STATE_WORDS: Record<ContactCardRow["state"], string> = { open: "open", used: "used", revoked: "taken back", expired: "expired" }
-
-function endedWords(row: ContactRowView): string {
-  if (row.state === "declined") return row.endedBy === "you" ? "You declined their request." : "They declined your request."
-  return row.endedBy === "you" ? "You removed this contact." : "They removed this contact."
+const CARD_STATES = { open: "可使用", used: "已使用", revoked: "已撤回", expired: "已过期" }
+const CONTACT_STATES = { active: "已添加", pending_in: "申请添加你", pending_out: "等待对方接受", declined: "已拒绝", removed: "已移除" }
+const ERRORS: Record<string, string> = {
+  invalid_code: "名片不完整，请重新复制整张名片。",
+  own_code: "这是你的名片，请发给需要添加的联系人。",
+  invite_invalid: "名片无效，请对方重新生成。",
+  invite_locked: "名片已锁定，请对方重新生成。",
+  invite_expired: "名片已过期，请对方重新生成。",
+  invite_used: "这张名片已经用过，请对方重新生成。",
+  invite_revoked: "对方已撤回名片，请索取新名片。",
+  invites_full: "已有 20 张未使用的名片，请先撤回旧名片。",
+  pending_full: "对方的待处理申请过多，请稍后再试。",
+  contacts_full: "联系人与申请数量已达上限，请先清理。",
+  engine_key_mismatch: "对方的设备与名片不符，已停止连接。请通过其他渠道核对设备指纹。",
+  peer_unreachable: "暂时无法连接对方。请检查网络并确认对方的 Flybots 正在运行，然后重试。",
+  peer_unsupported: "对方的 VoxLoom 暂不支持联系人，请对方更新。",
+  private_address: "这是内网设备，请确认你认识对方再继续。",
+  invalid_link: "无法连接名片中的地址，请对方检查网络设置并重新生成。",
+  no_public_origin: "本机还没有可供对方连接的地址。请在网络设置中启用 A2A 局域网共享或配置 P2P 中继，保存后重启 VoxLoom。你也可以使用对方的名片添加联系人。",
+  state_conflict: "联系人状态已变化，请刷新后重试。",
+  signature_refused: "对方未接受本机签名，请重试或索取新名片。",
+  not_found: "该联系人已不存在，请刷新联系人列表。",
+  not_active: "请先等对方接受联系人申请。",
+  agent_not_granted: "对方未共享这个 Agent，请刷新列表或联系对方。",
+  budget_exceeded: "今日次数已用尽，请在 UTC 次日再试。",
+  group_invites_disabled: "对方已关闭群聊邀请和私聊，请联系对方开启。",
+  groups_unavailable: "对方的 VoxLoom 暂不支持群聊，请对方检查设置。",
+  not_group_admin: "请联系群管理员邀请联系人。",
+  a2a_unavailable: "这个 Agent 暂时无法通过联系人连接调用，请稍后重试。",
+  no_engine: "当前 VoxLoom 不支持联系人，请在设置中检查更新。",
 }
 
-interface ListProps {
+function words(message: string) {
+  if (message === "That contact card is no longer held here. Make a new one, or copy theirs again.") {
+    return "名片的临时凭证已过期。请重新生成名片，或再次读取对方的名片。"
+  }
+  const key = Object.keys(CONTACT_REFUSALS).find((k) => CONTACT_REFUSALS[k] === message)
+  return (key && ERRORS[key]) || engineWords(message)
+}
+function alertFor(message: string): Feedback { return { tone: "warn", text: words(message) } }
+function Notice({ value }: { value: Feedback }) {
+  return value && <p className="ct-notice" role={value.tone === "warn" ? "alert" : "status"}>{value.text}</p>
+}
+
+function dateTime(ms: number) {
+  return new Date(ms).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })
+}
+function shareable(agent: AgentView) { return agent.owned && agent.enabled && agent.kind !== "a2a" }
+function Portrait({ name }: { name: string }) {
+  const first = Array.from(name.trim())[0] ?? "?"
+  return <span className="ct-portrait" data-tint={first.codePointAt(0)! % 4} aria-hidden="true">{first.toUpperCase()}</span>
+}
+function Fingerprint({ value, mine = false }: { value: string; mine?: boolean }) {
+  return <div className="ct-print"><Icon name="scan" size={17} />{mine ? "本机指纹" : "对方的设备指纹"}<code>{value || "暂不可用"}</code></div>
+}
+
+interface ContactsPanelProps {
+  threads?: ContactThreads | undefined
+  agents?: readonly AgentView[] | undefined
+  onOpenGroup?: ((botId: string, groupId: string) => void) | undefined
+  onOpenNetwork?: (() => void) | undefined
+}
+
+interface ListProps extends Pick<ContactsPanelProps, "onOpenNetwork" | "threads"> {
   view: ContactsView | null
   busy: boolean
   feedback: Feedback
@@ -29,456 +88,538 @@ interface ListProps {
   onDecline(contactId: string): void
   onRemove(contactId: string): void
   onChat?: ((contactId: string) => void) | undefined
-  expandedContactId?: string | null | undefined
-  onToggleContact?: ((contactId: string) => void) | undefined
-  renderContactDetail?: ((row: ContactRowView) => ReactNode) | undefined
   groupInvites?: readonly ContactGroupInviteRowView[] | undefined
   localAgents?: readonly AgentView[] | undefined
   onAcceptGroupInvite?: ((inviteId: string, agents: AgentTarget[], asHumanOnly: boolean) => void) | undefined
   onDeclineGroupInvite?: ((inviteId: string) => void) | undefined
 }
 
-/** Incoming C4 group invitation row with local Agent selection (or "Just me"). */
-function PendingGroupInviteRow({
-  invite, localAgents, busy, onAccept, onDecline,
-}: {
-  invite: ContactGroupInviteRowView
-  localAgents: readonly AgentView[]
-  busy: boolean
-  onAccept(inviteId: string, agents: AgentTarget[], asHumanOnly: boolean): void
-  onDecline(inviteId: string): void
-}) {
-  const owned = localAgents.filter((a) => a.owned && a.enabled && a.kind !== "a2a")
+function Invitation({ invite, actions }: { invite: ContactGroupInviteRowView; actions: ListProps }) {
+  const { busy, onAcceptGroupInvite, onDeclineGroupInvite } = actions
+  const owned = invite.kind === "group" ? actions.localAgents?.filter(shareable) ?? [] : []
   const [selected, setSelected] = useState<string[]>([])
-  const toggle = (ref: string): void => {
-    setSelected((cur) => (cur.includes(ref) ? cur.filter((r) => r !== ref) : [...cur, ref]))
-  }
-  const accept = (): void => {
-    const picked = owned
-      .filter((a) => selected.includes(a.ref))
-      .map((a) => ({ ownerAccountId: a.ownerAccountId, agentId: a.agentId }))
-    onAccept(invite.inviteId, picked, picked.length === 0)
-  }
+  const picked = owned.filter((a) => selected.includes(a.ref)).map(({ ownerAccountId, agentId }) => ({ ownerAccountId, agentId }))
+  const incoming = invite.direction === "in"
   return (
-    <li className="contact-invite-card" data-state={invite.state}>
-      <div className="member-row">
-        <span className="member-name">
-          <strong>{invite.groupName}</strong>
-          <span className="muted"> · from {invite.contactName} (<code>{invite.contactFingerprint}</code>)</span>
-          {invite.kind === "dm" && <span className="chip">1:1</span>}
-          {invite.note !== null && <span className="muted"> — “{invite.note}”</span>}
-        </span>
-        <button type="button" className="primary" disabled={busy} onClick={accept}>
-          {selected.length > 0 ? `Join (${selected.length} Agent${selected.length === 1 ? "" : "s"})` : "Join"}
-        </button>
-        <button type="button" className="quiet" disabled={busy} onClick={() => onDecline(invite.inviteId)}>Decline</button>
+    <div className="ct-stack">
+      <div className="ct-profile">
+        <span className="ct-portrait"><Icon name={invite.kind === "group" ? "users" : "message"} size={24} /></span>
+        <div>
+          <h2>{invite.kind === "group" ? invite.groupName : "私聊邀请"}</h2>
+          <p>{incoming ? "来自 " : "已邀请 "}{invite.contactName} · {dateTime(invite.expiresAt)} 到期</p>
+        </div>
       </div>
-      {owned.length > 0 && invite.kind === "group" && (
-        <div className="contact-invite-agents">
-          <span className="muted">Bring your Agents (leave unchecked for “Just me”):</span>
-          {owned.map((a) => (
-            <label key={a.ref} className="network-inline-toggle">
-              <input type="checkbox" checked={selected.includes(a.ref)} disabled={busy} onChange={() => toggle(a.ref)} />
-              <span>{a.name}</span>
-            </label>
-          ))}
+      {invite.note && <p className="ct-note">{invite.note}</p>}
+      <Fingerprint value={invite.contactFingerprint} />
+      {incoming ? (
+        <>
+          {owned.length > 0 && (
+            <fieldset className="ct-options" disabled={busy}>
+              <legend>一起加入的 Agent</legend>
+              <p className="ct-dim">留空即可仅以本人身份加入。</p>
+              {owned.map((agent) => (
+                <label key={agent.ref} className="ct-check">
+                  <input type="checkbox" checked={selected.includes(agent.ref)} onChange={(e) => {
+                    setSelected(e.target.checked ? [...selected, agent.ref] : selected.filter((id) => id !== agent.ref))
+                  }} />
+                  {agent.name}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          <div className="ct-actions">
+            <button type="button" className="primary" disabled={busy || !onAcceptGroupInvite}
+              onClick={() => onAcceptGroupInvite?.(invite.inviteId, picked, picked.length === 0)}>
+              {invite.kind === "dm" ? "接受私聊" : picked.length ? "加入群聊（含 " + picked.length + " 个 Agent）" : "加入群聊"}
+            </button>
+            <button type="button" disabled={busy || !onDeclineGroupInvite} onClick={() => onDeclineGroupInvite?.(invite.inviteId)}>拒绝邀请</button>
+          </div>
+        </>
+      ) : <p className="ct-dim">邀请已发出，正在等待对方接受。</p>}
+    </div>
+  )
+}
+
+type Thread = {
+  draft: string
+  history: { message: string; reply: string }[]
+  conversationId?: string
+  sending: boolean
+  error: string | null
+}
+const emptyThread: Thread = { draft: "", history: [], sending: false, error: null }
+
+// Per-window memory, held by the app across navigation. No messages or drafts are written to disk.
+// A late reply must still belong to the exact request that started it, even after removing a contact.
+export class ContactThreads {
+  #data = new Map<string, Thread>()
+  #fingerprint: string | null = null
+  #listeners = new Set<() => void>()
+  subscribe = (listen: () => void) => {
+    this.#listeners.add(listen)
+    return () => { this.#listeners.delete(listen) }
+  }
+  snapshot = (): ReadonlyMap<string, Thread> => this.#data
+  hasUnsent = () => Array.from(this.#data.values()).some(thread => thread.sending || thread.draft.trim() !== "")
+  #publish(next: Map<string, Thread>) {
+    this.#data = next
+    for (const listener of this.#listeners) listener()
+  }
+  reconcile(view: ContactsView) {
+    const changedDevice = this.#fingerprint && view.yourFingerprint && this.#fingerprint !== view.yourFingerprint
+    if (view.yourFingerprint) this.#fingerprint = view.yourFingerprint
+    const active = new Set(view.contacts.filter((row) => row.state === "active").map((row) => row.contactId))
+    const next = new Map(this.#data)
+    for (const key of next.keys()) if (changedDevice || !active.has(key.split("/")[0]!)) next.delete(key)
+    if (this.#data.size !== next.size) this.#publish(next)
+  }
+  write(key: string, value: Thread, expected: Thread | undefined) {
+    if (this.#data.get(key) !== expected) return false
+    this.#publish(new Map(this.#data).set(key, value))
+    return true
+  }
+}
+
+function useThreads(contacts: ContactsView | null, store?: ContactThreads) {
+  const [memory] = useState(() => store ?? new ContactThreads())
+  const threads = useSyncExternalStore(memory.subscribe, memory.snapshot, memory.snapshot)
+  useEffect(() => { if (contacts) memory.reconcile(contacts) }, [memory, contacts])
+
+  const sessions = (contactId: string, agentId: string) => {
+    const key = contactId + "/" + agentId
+    const existing = threads.get(key)
+    const thread = existing ?? emptyThread
+    const write = (next: Thread, expected = existing) => memory.write(key, next, expected)
+    async function send() {
+      const message = thread.draft.trim()
+      if (thread.sending || !message) return
+      const pending = { ...thread, sending: true, error: null }
+      if (!write(pending)) return
+      const result = await window.flybots.askContactPeerAgent(contactId, agentId, {
+        message, ...(thread.conversationId ? { conversationId: thread.conversationId } : {}),
+      })
+      if (!result.ok) {
+        write({ ...thread, error: words(result.error.message) }, pending)
+        return
+      }
+      const { status, question, answer, conversationId } = result.value
+      if (["failed", "cancelled", "rejected", "expired"].includes(status)) {
+        write({ ...thread, error: (status === "cancelled" ? "任务已取消。" : "任务未完成。") + (answer || question || "请检查后重试。") }, pending)
+        return
+      }
+      const reply = [answer, question !== answer ? question : null].filter(Boolean).join("\n\n")
+        || (status === "completed" ? "任务已完成，没有返回文本。" : "当前任务状态为 " + status)
+      write({ ...emptyThread, conversationId, history: [...thread.history, { message, reply }] }, pending)
+    }
+    return { thread, write, send }
+  }
+  const summaries = new Map<string, { turns: number; sending: boolean; draft: boolean; failed: boolean }>()
+  for (const [key, thread] of threads) {
+    const id = key.split("/")[0]!
+    const item = summaries.get(id) ?? { turns: 0, sending: false, draft: false, failed: false }
+    item.turns += thread.history.length
+    item.sending ||= thread.sending
+    item.draft ||= !!thread.draft
+    item.failed ||= !!thread.error
+    summaries.set(id, item)
+  }
+  return { sessions, summaries }
+}
+
+type Threads = ReturnType<typeof useThreads>["sessions"]
+
+function Conversation({ agent, session }: { agent: ContactPeerAgentView; session: ReturnType<Threads> }) {
+  const { thread, write, send } = session
+  const log = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight
+  }, [thread.history, thread.sending])
+  const exhausted = agent.remainingToday === 0
+  const blocked = exhausted || thread.sending
+  return (
+    <div className="ct-conversation">
+      <div className="ct-log" role="log" aria-label={"与 " + agent.name + " 的对话"} ref={log}>
+        {thread.history.map(({ message, reply }, index) => (
+          <div key={index}>
+            <p className="ct-outbound" aria-label="我">{message}</p>
+            <p className="ct-inbound" aria-label={agent.name}>{reply}</p>
+          </div>
+        ))}
+        {thread.sending && <><p className="ct-outbound">{thread.draft}</p><p className="ct-dim">等待 {agent.name} 回复…</p></>}
+      </div>
+      {thread.error && <Notice value={{ tone: "warn", text: thread.error }} />}
+      {exhausted && <p className="ct-dim">今日次数已用尽，请在 UTC 次日刷新后重试。</p>}
+      <form className="ct-composer" onSubmit={(event) => { event.preventDefault(); if (!blocked) void send() }}>
+        <textarea rows={2} autoFocus aria-label={"给 " + agent.name + " 发消息"} placeholder={"输入给 " + agent.name + " 的消息"}
+          value={thread.draft} disabled={blocked} maxLength={64000}
+          onChange={(e) => write({ ...thread, draft: e.target.value, error: null })}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+            e.preventDefault()
+            e.currentTarget.form?.requestSubmit()
+          }} />
+        <div className="ct-actions">
+          {thread.history.length > 0 && (
+            <button type="button" disabled={thread.sending} onClick={() => write({ ...emptyThread, draft: thread.draft })}>新对话</button>
+          )}
+          <span className="ct-spacer" />
+          <small>Shift + Enter 换行</small>
+          <button type="submit" className="primary" disabled={blocked || !thread.draft.trim()}>
+            <Icon name="send" size={15} />{thread.sending ? "发送中…" : thread.error ? "重试" : "发送"}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+function PeerAgents({ contact, sessions, turns }: { contact: ContactRowView; sessions: Threads; turns: number }) {
+  const [agents, setAgents] = useState<ContactPeerAgentView[] | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
+  const [updated, setUpdated] = useState<string | null>(null)
+  const [error, setError] = useState<Feedback>(null)
+  const [checking, setChecking] = useState(true)
+  const sequence = useRef(0)
+  const current = open === null ? null : sessions(contact.contactId, open)
+  async function refresh() {
+    const request = ++sequence.current
+    setChecking(true)
+    setError(null)
+    const result = await window.flybots.contactPeerAgents(contact.contactId)
+    if (request !== sequence.current) return
+    setChecking(false)
+    if (!result.ok) { setError(alertFor(result.error.message)); return }
+    setAgents(result.value)
+    setUpdated(new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }))
+  }
+  // Refresh the remaining quota when a reply arrives, even while its thread is collapsed.
+  useEffect(() => {
+    void refresh()
+    // The app can regain connectivity after an address change. Re-read the live list without replaying any messages.
+    const retry = () => { if (!document.hidden) void refresh() }
+    window.addEventListener("online", retry)
+    return () => { sequence.current++; window.removeEventListener("online", retry) }
+  }, [contact.contactId, turns])
+  return (
+    <div className="ct-stack">
+      <div className="ct-actions">
+        <strong>共享给我的 Agent{agents !== null && " · " + agents.length}</strong>
+        <span className="ct-spacer" />
+        {updated && <small>{error ? "上次获取 " : "更新于 "}{updated}</small>}
+        <button type="button" disabled={checking} onClick={() => void refresh()}><Icon name="refresh" size={14} />{error ? "重试" : "刷新"}</button>
+      </div>
+      {checking && agents === null && <p role="status" className="ct-dim">正在获取 {contact.name} 共享的 Agent…</p>}
+      <Notice value={error} />
+      {!error && agents?.length === 0 && (
+        <div className="ct-empty">
+          <Icon name="layers" size={26} />
+          <strong>{contact.name} 暂未共享 Agent</strong>
+          <p>请对方在「我的授权」中勾选要共享的 Agent 并保存，然后在这里刷新。</p>
         </div>
       )}
-    </li>
-  )
-}
-
-/** The contacts card: requests to answer, contacts (with 1-click Chat & C2 drawer), C4 group invitations, requests sent, and ended. */
-export function ContactsListView({
-  view, busy, feedback, onShare, onAdd, onSync, onAccept, onDecline, onRemove,
-  onChat, expandedContactId = null, onToggleContact, renderContactDetail,
-  groupInvites = [], localAgents = [], onAcceptGroupInvite, onDeclineGroupInvite,
-}: ListProps) {
-  const rows = view?.contacts ?? []
-  const requests = rows.filter((row) => row.state === "pending_in")
-  const active = rows.filter((row) => row.state === "active")
-  const sent = rows.filter((row) => row.state === "pending_out")
-  const ended = rows.filter((row) => row.state === "declined" || row.state === "removed")
-  const incomingInvites = groupInvites.filter((inv) => inv.direction === "in" && inv.state === "pending")
-  const outgoingInvites = groupInvites.filter((inv) => inv.direction === "out" && inv.state === "pending")
-  const fingerprint = (row: ContactRowView) => <span className="muted"> · computer <code>{row.fingerprint}</code></span>
-  const relayLabel = view?.relay === undefined
-    ? null
-    : view.relay.connected
-      ? "P2P Relay connected"
-      : view.relay.configured
-        ? "P2P Relay reconnecting"
-        : "Direct LAN only"
-  return (
-    <section className="card" aria-label="Contacts">
-      <div className="network-global-head">
-        <p className="card-title">Contacts</p>
-        {relayLabel !== null && (
-          <span className={`chip${view?.relay?.connected ? " network-chip-active" : ""}`}>{relayLabel}</span>
-        )}
-      </div>
-      <p className="muted">People on other computers. Hand someone your contact card, or add someone with theirs. {CONTACT_NOTE}</p>
-      {view === null && feedback === null && <p className="muted" role="status">Reading contacts…</p>}
-      {view !== null && !view.supported && view.reason !== null && <p className="muted">{view.reason}</p>}
-      {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
-      {view?.supported === true && (
-        <>
-          {view.yourFingerprint !== null && <p className="muted">Your computer's fingerprint: <code>{view.yourFingerprint}</code>. Read it to someone who adds you, so they can check it is you.</p>}
-          <div className="choices">
-            <button type="button" className="primary" disabled={busy} onClick={onShare}>Share my contact card…</button>
-            <button type="button" disabled={busy} onClick={onAdd}>Add a contact…</button>
-            <button type="button" className="quiet" disabled={busy} onClick={onSync}>Check now</button>
+      {agents?.map((agent) => {
+        const expanded = agent.agentId === open
+        const { thread } = sessions(contact.contactId, agent.agentId)
+        const action = thread.sending ? "等待回复" : thread.error ? "发送失败" : thread.draft ? "草稿" : thread.history.length ? "继续对话" : "发消息"
+        return (
+          <div className="ct-peer" key={agent.agentId}>
+            <div className="ct-actions">
+              <AgentAvatar icon={builtinAgentIcon(null, agent.agentId)} />
+              <div className="ct-agent-name">
+                <strong>{agent.name}</strong>
+                <small>{agent.dailyRuns === null ? "每日不限次" : "今日剩余 " + agent.remainingToday + " / " + agent.dailyRuns + " 次"}</small>
+              </div>
+              <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : agent.agentId)}>
+                <Icon name="message" size={15} />{expanded ? "收起对话" : action}
+              </button>
+            </div>
+            {agent.description && <p className="ct-dim">{agent.description}</p>}
+            {expanded && current && <Conversation agent={agent} session={current} />}
           </div>
-          {requests.length > 0 && (
-            <>
-              <h3 className="card-title">Waiting for your answer</h3>
-              <p className="muted">Before you accept, ask the person to read you their computer's fingerprint and compare it with the one here.</p>
-              <ul className="member-list" aria-label="Contact requests">
-                {requests.map((row) => (
-                  <li key={row.contactId} className="member-row" data-state={row.state}>
-                    <span className="member-name">{row.name}{fingerprint(row)}{row.note !== null && <span className="muted"> — used your card “{row.note}”</span>}</span>
-                    <button type="button" className="primary" disabled={busy} onClick={() => onAccept(row.contactId)}>Accept</button>
-                    <button type="button" className="quiet" disabled={busy} onClick={() => onDecline(row.contactId)}>Decline</button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {incomingInvites.length > 0 && onAcceptGroupInvite !== undefined && onDeclineGroupInvite !== undefined && (
-            <>
-              <h3 className="card-title">Group invitations from contacts</h3>
-              <ul className="member-list" aria-label="Group invitations from contacts">
-                {incomingInvites.map((inv) => (
-                  <PendingGroupInviteRow
-                    key={inv.inviteId}
-                    invite={inv}
-                    localAgents={localAgents}
-                    busy={busy}
-                    onAccept={onAcceptGroupInvite}
-                    onDecline={onDeclineGroupInvite}
-                  />
-                ))}
-              </ul>
-            </>
-          )}
-          <h3 className="card-title">Your contacts</h3>
-          {active.length === 0 ? <p className="muted">No contacts yet.</p> : (
-            <ul className="member-list" aria-label="Active contacts">
-              {active.map((row) => {
-                const expanded = expandedContactId === row.contactId
-                return (
-                  <li key={row.contactId} className="contact-active-item" data-state={row.state}>
-                    <div className="member-row">
-                      <span className="member-name">{row.name}{fingerprint(row)}</span>
-                      {onChat !== undefined && (
-                        <button type="button" className="primary" disabled={busy} aria-label={`Chat with ${row.name}`} onClick={() => onChat(row.contactId)}>
-                          Chat
-                        </button>
-                      )}
-                      {onToggleContact !== undefined && (
-                        <button type="button" disabled={busy} aria-expanded={expanded} onClick={() => onToggleContact(row.contactId)}>
-                          {expanded ? "Hide Agents" : "Agents & permissions"}
-                        </button>
-                      )}
-                      <button type="button" className="quiet" disabled={busy} aria-label={`Remove ${row.name}`} onClick={() => onRemove(row.contactId)}>Remove</button>
-                    </div>
-                    {expanded && renderContactDetail?.(row)}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-          {outgoingInvites.length > 0 && (
-            <>
-              <h3 className="card-title">Group invitations you sent</h3>
-              <ul className="member-list" aria-label="Group invitations you sent">
-                {outgoingInvites.map((inv) => (
-                  <li key={inv.inviteId} className="member-row" data-state={inv.state}>
-                    <span className="member-name">
-                      Invited <strong>{inv.contactName}</strong> to “{inv.groupName}”
-                      <span className="muted"> · waiting for them</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {sent.length > 0 && (
-            <>
-              <h3 className="card-title">Requests you sent</h3>
-              <ul className="member-list" aria-label="Requests you sent">
-                {sent.map((row) => (
-                  <li key={row.contactId} className="member-row" data-state={row.state}>
-                    <span className="member-name">{row.name}{fingerprint(row)}<span className="muted"> · waiting for them to accept</span></span>
-                    <button type="button" className="quiet" disabled={busy} aria-label={`Withdraw the request to ${row.name}`} onClick={() => onRemove(row.contactId)}>Withdraw</button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-          {rows.some((row) => row.noticePending) && <p className="muted">Some changes are not delivered yet: the other computer is offline. Flybots keeps trying.</p>}
-          {ended.length > 0 && (
-            <details>
-              <summary className="muted">Ended ({ended.length})</summary>
-              <ul className="member-list" aria-label="Ended contacts">
-                {ended.map((row) => <li key={row.contactId} className="member-row" data-state={row.state}><span className="member-name">{row.name} <span className="muted">· {endedWords(row)}</span></span></li>)}
-              </ul>
-            </details>
-          )}
-        </>
-      )}
-    </section>
+        )
+      })}
+    </div>
   )
 }
 
-/** C2 expandable detail panel per active contact: manage what you share with them + inspect/call Agents they shared with you. */
-export function ContactC2Panel({
-  contact, localAgents,
-}: {
-  contact: ContactRowView
-  localAgents: readonly AgentView[]
-}) {
-  const owned = localAgents.filter((a) => a.owned && a.enabled && a.kind !== "a2a")
-  const [grants, setGrants] = useState<ContactGrantsView | null>(null)
-  const [allowGroupInvites, setAllowGroupInvites] = useState(true)
-  const [grantedMap, setGrantedMap] = useState<Record<string, { enabled: boolean; dailyRuns: string; usedToday: number }>>({})
-  const [grantsBusy, setGrantsBusy] = useState(false)
-  const [grantsNote, setGrantsNote] = useState<Feedback>(null)
+function Grants({ contact, agents }: { contact: ContactRowView; agents: readonly AgentView[] }) {
+  const [saved, setSaved] = useState<ContactGrantsView | null>(null)
+  const [allowInvites, setAllowInvites] = useState(false)
+  const [limits, setLimits] = useState(new Map<string, string>())
+  const [busy, setBusy] = useState(true)
+  const [feedback, setFeedback] = useState<Feedback>(null)
+  const eligible = agents.filter(shareable)
+  const missing = saved?.agents.filter((grant) => !eligible.some((a) => a.agentId === grant.agentId)) ?? []
+  async function apply(request: Promise<Result<ContactGrantsView>>, saving = false) {
+    setBusy(true)
+    setFeedback(null)
+    const result = await request
+    setBusy(false)
+    if (!result.ok) { setFeedback(alertFor(result.error.message)); return }
+    setSaved(result.value)
+    setAllowInvites(result.value.allowGroupInvites)
+    setLimits(new Map(result.value.agents.map((grant) => [grant.agentId, String(grant.dailyRuns ?? "")])))
+    if (saving) setFeedback({ tone: "ok", text: "已保存对 " + contact.name + " 的授权。" })
+  }
+  const load = () => apply(window.flybots.contactGrants(contact.contactId))
+  useEffect(() => { void load() }, [contact.contactId])
 
-  const [peerAgents, setPeerAgents] = useState<ContactPeerAgentView[] | null>(null)
-  const [peerBusy, setPeerBusy] = useState(false)
-  const [peerNote, setPeerNote] = useState<Feedback>(null)
-
-  const [askingAgentId, setAskingAgentId] = useState<string | null>(null)
-  const [askInput, setAskInput] = useState("")
-  const [askBusy, setAskBusy] = useState(false)
-  const [askConvByAgent, setAskConvByAgent] = useState<Record<string, string>>({})
-  const [askHistoryByAgent, setAskHistoryByAgent] = useState<Record<string, Array<{ role: "you" | "agent"; text: string }>>>({})
-
-  const syncGrantForm = (view: ContactGrantsView): void => {
-    setGrants(view)
-    setAllowGroupInvites(view.allowGroupInvites)
-    const next: Record<string, { enabled: boolean; dailyRuns: string; usedToday: number }> = {}
-    for (const row of view.agents) {
-      next[row.agentId] = {
-        enabled: true,
-        dailyRuns: row.dailyRuns === null ? "" : String(row.dailyRuns),
-        usedToday: row.usedToday,
-      }
-    }
-    setGrantedMap(next)
+  function change(agentId: string, value?: string) {
+    const next = new Map(limits)
+    if (value === undefined) next.delete(agentId)
+    else next.set(agentId, value)
+    setLimits(next)
+    setFeedback(null)
   }
 
-  const loadGrants = async (): Promise<void> => {
-    setGrantsBusy(true)
-    const r = await window.flybots.contactGrants(contact.contactId)
-    setGrantsBusy(false)
-    if (r.ok) { syncGrantForm(r.value); setGrantsNote(null) }
-    else setGrantsNote({ tone: "warn", text: engineWords(r.error.message) })
-  }
-
-  const loadPeerAgents = async (): Promise<void> => {
-    setPeerBusy(true)
-    setPeerNote(null)
-    const r = await window.flybots.contactPeerAgents(contact.contactId)
-    setPeerBusy(false)
-    if (r.ok) setPeerAgents(r.value)
-    else setPeerNote({ tone: "warn", text: engineWords(r.error.message) })
-  }
-
-  useEffect(() => {
-    void loadGrants()
-    void loadPeerAgents()
-  }, [contact.contactId])
-
-  const saveGrants = async (): Promise<void> => {
-    const entries: Array<{ agentId: string; dailyRuns: number | null }> = []
-    for (const [agentId, entry] of Object.entries(grantedMap)) {
-      if (!entry.enabled) continue
-      const trimmed = entry.dailyRuns.trim()
-      if (trimmed === "") {
-        entries.push({ agentId, dailyRuns: null })
-      } else {
-        const parsed = Number(trimmed)
-        if (!Number.isInteger(parsed) || parsed < 0 || parsed > CONTACT_DAILY_RUNS_MAX) {
-          setGrantsNote({ tone: "warn", text: `Daily run limit for ${agentId} must be 0..${CONTACT_DAILY_RUNS_MAX} or empty.` })
-          return
-        }
-        entries.push({ agentId, dailyRuns: parsed })
-      }
-    }
-    setGrantsBusy(true); setGrantsNote(null)
-    const r = await window.flybots.setContactGrants(contact.contactId, { allowGroupInvites, agents: entries })
-    setGrantsBusy(false)
-    if (r.ok) {
-      syncGrantForm(r.value)
-      setGrantsNote({ tone: "ok", text: "Saved permissions for this contact." })
-    } else {
-      setGrantsNote({ tone: "warn", text: engineWords(r.error.message) })
-    }
-  }
-
-  const sendAsk = async (agentId: string): Promise<void> => {
-    const text = askInput.trim()
-    if (text === "") return
-    setAskBusy(true); setPeerNote(null)
-    setAskInput("")
-    setAskHistoryByAgent((cur) => ({
-      ...cur,
-      [agentId]: [...(cur[agentId] ?? []), { role: "you", text }],
-    }))
-    const convId = askConvByAgent[agentId]
-    const r = await window.flybots.askContactPeerAgent(contact.contactId, agentId, {
-      message: text,
-      ...(convId === undefined ? {} : { conversationId: convId }),
-    })
-    setAskBusy(false)
-    if (!r.ok) {
-      setPeerNote({ tone: "warn", text: engineWords(r.error.message) })
+  function save() {
+    if (limits.size > CONTACT_MAX_GRANTED_AGENTS) {
+      setFeedback({ tone: "warn", text: "最多可共享 " + CONTACT_MAX_GRANTED_AGENTS + " 个 Agent，请减少选择。" })
       return
     }
-    setAskConvByAgent((cur) => ({ ...cur, [agentId]: r.value.conversationId }))
-    const replyText = r.value.answer || r.value.question || `(status: ${r.value.status})`
-    setAskHistoryByAgent((cur) => ({
-      ...cur,
-      [agentId]: [...(cur[agentId] ?? []), { role: "agent", text: replyText }],
-    }))
-    void loadPeerAgents()
+    const entries = []
+    for (const [agentId, limit] of limits) {
+      const dailyRuns = limit === "" ? null : Number(limit)
+      if (dailyRuns !== null && (!/^\d+$/u.test(limit) || dailyRuns < 1 || dailyRuns > CONTACT_DAILY_RUNS_MAX)) {
+        setFeedback({ tone: "warn", text: "每日次数需为 1 至 " + CONTACT_DAILY_RUNS_MAX + " 的整数，不限次数请留空。" })
+        return
+      }
+      // Do not silently create a grant if the Agent was disabled or changed ownership mid-edit.
+      if (!eligible.some((a) => a.agentId === agentId) && !missing.some((a) => a.agentId === agentId)) {
+        setFeedback({ tone: "warn", text: "可共享的 Agent 已变化，请重新打开此联系人的授权后再试。" })
+        return
+      }
+      entries.push({ agentId, dailyRuns })
+    }
+    void apply(window.flybots.setContactGrants(contact.contactId, { agents: entries, allowGroupInvites: allowInvites }), true)
   }
 
+  if (!saved) return busy ? <p className="ct-dim" role="status">正在读取授权…</p> : (
+    <div className="ct-stack"><Notice value={feedback} /><div><button type="button" onClick={() => void load()}>重试</button></div></div>
+  )
   return (
-    <div className="contact-c2-panel" aria-label={`Agents and permissions for ${contact.name}`}>
-      <div className="contact-c2-section">
-        <div className="network-global-head">
-          <strong>What you share with {contact.name}</strong>
-          <button type="button" className="primary network-row-btn" disabled={grantsBusy || grants === null} onClick={() => { void saveGrants() }}>
-            {grantsBusy ? "Saving…" : "Save permissions"}
-          </button>
-        </div>
-        <label className="network-inline-toggle">
-          <input type="checkbox" checked={allowGroupInvites} disabled={grantsBusy} onChange={(e) => setAllowGroupInvites(e.target.checked)} />
-          <span>Allow {contact.name} to invite me to groups and start 1:1 chats</span>
-        </label>
-        {owned.length === 0 ? (
-          <p className="muted">No enabled local Agents to share.</p>
-        ) : (
-          <ul className="member-list" aria-label={`Share local Agents with ${contact.name}`}>
-            {owned.map((a) => {
-              const entry = grantedMap[a.agentId] ?? { enabled: false, dailyRuns: "", usedToday: 0 }
-              return (
-                <li key={a.agentId} className="member-row">
-                  <label className="network-inline-toggle member-name">
-                    <input
-                      type="checkbox"
-                      checked={entry.enabled}
-                      disabled={grantsBusy}
-                      onChange={(e) => setGrantedMap((cur) => ({
-                        ...cur,
-                        [a.agentId]: { ...entry, enabled: e.target.checked },
-                      }))}
-                    />
-                    <span>{a.name}</span>
-                    {entry.usedToday > 0 && <span className="muted"> · used today: {entry.usedToday}</span>}
-                  </label>
-                  {entry.enabled && (
-                    <input
-                      type="number"
-                      className="network-port-input"
-                      aria-label={`Daily run limit for ${a.name}`}
-                      min={0}
-                      max={CONTACT_DAILY_RUNS_MAX}
-                      placeholder="Unlimited"
-                      value={entry.dailyRuns}
-                      disabled={grantsBusy}
-                      onChange={(e) => setGrantedMap((cur) => ({
-                        ...cur,
-                        [a.agentId]: { ...entry, dailyRuns: e.target.value },
-                      }))}
-                    />
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-        {grantsNote !== null && <p className={`network-inline-note ${grantsNote.tone === "warn" ? "warn" : ""}`} role={grantsNote.tone === "warn" ? "alert" : "status"}>{grantsNote.text}</p>}
-      </div>
-
-      <div className="contact-c2-section">
-        <div className="network-global-head">
-          <strong>Agents {contact.name} shared with you</strong>
-          <button type="button" className="network-row-btn" disabled={peerBusy} onClick={() => { void loadPeerAgents() }}>
-            {peerBusy ? "Checking…" : "Refresh"}
-          </button>
-        </div>
-        {peerNote !== null && <p className={`network-inline-note ${peerNote.tone === "warn" ? "warn" : ""}`} role="alert">{peerNote.text}</p>}
-        {peerAgents === null && peerBusy && <p className="muted">Asking {contact.name}'s computer…</p>}
-        {peerAgents !== null && peerAgents.length === 0 && (
-          <p className="muted">{contact.name} has not shared any Agents with you yet.</p>
-        )}
-        {peerAgents !== null && peerAgents.length > 0 && (
-          <ul className="member-list" aria-label={`Agents shared by ${contact.name}`}>
-            {peerAgents.map((agent) => {
-              const budgetText = agent.dailyRuns === null
-                ? "Unlimited"
-                : `${agent.remainingToday ?? Math.max(0, agent.dailyRuns - agent.usedToday)}/${agent.dailyRuns} left today`
-              const open = askingAgentId === agent.agentId
-              const history = askHistoryByAgent[agent.agentId] ?? []
-              return (
-                <li key={agent.agentId} className="contact-peer-agent">
-                  <div className="member-row">
-                    <span className="member-name">
-                      <strong>{agent.name}</strong>
-                      {agent.description !== "" && <span className="muted"> — {agent.description}</span>}
-                      <span className="chip">{budgetText}</span>
-                    </span>
-                    <button type="button" className="network-row-btn" onClick={() => setAskingAgentId(open ? null : agent.agentId)}>
-                      {open ? "Close" : "Ask"}
-                    </button>
-                  </div>
-                  {open && (
-                    <div className="contact-peer-ask">
-                      {history.length > 0 && (
-                        <div className="contact-peer-history">
-                          {history.map((turn, idx) => (
-                            <p key={idx} className={turn.role === "you" ? "muted" : ""}>
-                              <strong>{turn.role === "you" ? "You" : agent.name}:</strong> {turn.text}
-                            </p>
-                          ))}
-                        </div>
-                      )}
-                      <form className="network-inline-row" onSubmit={(e) => { e.preventDefault(); void sendAsk(agent.agentId) }}>
-                        <input
-                          type="text"
-                          className="contact-ask-input"
-                          aria-label={`Ask ${agent.name}`}
-                          placeholder={`Message ${agent.name} over signed contact link…`}
-                          value={askInput}
-                          disabled={askBusy}
-                          onChange={(e) => setAskInput(e.target.value)}
-                        />
-                        <button type="submit" className="primary" disabled={askBusy || askInput.trim() === ""}>
-                          {askBusy ? "Sending…" : "Send"}
-                        </button>
-                        {history.length > 0 && (
-                          <button type="button" className="quiet" disabled={askBusy} onClick={() => {
-                            setAskConvByAgent((cur) => { const next = { ...cur }; delete next[agent.agentId]; return next })
-                            setAskHistoryByAgent((cur) => ({ ...cur, [agent.agentId]: [] }))
-                          }}>New thread</button>
-                        )}
-                      </form>
-                    </div>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
+    <div className="ct-stack">
+      <label className="ct-check ct-box">
+        <input type="checkbox" disabled={busy} checked={allowInvites} onChange={(e) => { setAllowInvites(e.target.checked); setFeedback(null) }} />
+        允许 {contact.name} 发起私聊或邀请我加入群聊
+      </label>
+      <fieldset className="ct-options" disabled={busy}>
+        <legend>共享我的 Agent</legend>
+        <p className="ct-dim">仅共享勾选的 Agent。每日次数按 UTC 重置，留空表示不限次数。取消勾选并保存即可收回授权。</p>
+        {eligible.length === 0 && <p className="ct-note">暂无可共享的本地 Agent，请先创建或启用一个。</p>}
+        {eligible.map((agent) => {
+          const grant = saved.agents.find((entry) => entry.agentId === agent.agentId)
+          const limit = limits.get(agent.agentId)
+          return (
+            <div className="ct-grant" key={agent.ref}>
+              <label className="ct-check">
+                <input type="checkbox" checked={limit !== undefined} onChange={(e) => change(agent.agentId, e.target.checked ? String(grant?.dailyRuns ?? "") : undefined)} />
+                <AgentAvatar icon={builtinAgentIcon(null, agent.ref)} />
+                {agent.name}
+              </label>
+              {limit !== undefined && <div className="ct-actions">
+                {grant && <small>今日已用 {grant.usedToday} 次</small>}
+                <label>每日次数 <input value={limit} aria-label={agent.name + " 每日次数"} type="text" inputMode="numeric"
+                  placeholder="不限" onChange={(e) => change(agent.agentId, e.target.value)} /></label>
+              </div>}
+            </div>
+          )
+        })}
+        {missing.map((grant) => (
+          <label key={grant.agentId} className="ct-check">
+            <input type="checkbox" checked={limits.has(grant.agentId)} onChange={(e) => change(grant.agentId, e.target.checked ? String(grant.dailyRuns ?? "") : undefined)} />
+            {grant.agentId}（当前不可用，取消勾选可撤回已有授权）
+          </label>
+        ))}
+      </fieldset>
+      <Notice value={feedback} />
+      <div className="ct-actions">
+        <button type="button" className="primary" disabled={busy} onClick={save}>{busy ? "正在保存…" : "保存授权"}</button>
+        <small>已勾选 {limits.size} 个 Agent</small>
       </div>
     </div>
   )
 }
 
+function ContactDetail({ row, actions, sessions, turns }: { row: ContactRowView; actions: ListProps; sessions: Threads; turns: number }) {
+  const { busy, onChat, onAccept, onDecline, onRemove, onOpenNetwork, view, localAgents } = actions
+  const [section, setSection] = useState("对方的 Agent")
+  const [showGrants, setShowGrants] = useState(false)
+  const active = row.state === "active"
+  const relay = view?.relay
+  return (
+    <div className="ct-stack">
+      <div className="ct-profile">
+        <Portrait name={row.name} />
+        <div className="ct-spacer">
+          <h2>{row.name}</h2>
+          <p>{CONTACT_STATES[row.state]}{row.note ? " · " + row.note : ""}</p>
+        </div>
+        {active && onChat && (
+          <button type="button" className="primary" disabled={busy} onClick={() => onChat(row.contactId)} aria-label={"与 " + row.name + " 私聊"}>
+            <Icon name="message" size={16} />私聊
+          </button>
+        )}
+      </div>
+      {row.noticePending && <p role="status" className="ct-note">变更尚未送达对方，Flybots 会自动重试。</p>}
+      {active ? (
+        <>
+          <div className="ct-sections" role="group" aria-label="联系人详情">
+            {["对方的 Agent", "我的授权", "连接详情"].map((tab) => (
+              <button key={tab} type="button" aria-pressed={section === tab} onClick={() => {
+                setSection(tab)
+                if (tab === "我的授权") setShowGrants(true)
+              }}>{tab}</button>
+            ))}
+          </div>
+          <div hidden={section !== "对方的 Agent"}><PeerAgents contact={row} sessions={sessions} turns={turns} /></div>
+          {showGrants && <div hidden={section !== "我的授权"}><Grants contact={row} agents={localAgents ?? []} /></div>}
+          {section === "连接详情" && (
+            <div className="ct-stack">
+              <strong>核对设备身份</strong>
+              <p className="ct-dim">请通过电话等可信渠道互相核对设备指纹。地址发生变化时，指纹仍可用于确认设备身份。</p>
+              <Fingerprint value={row.fingerprint} />
+              {view?.yourFingerprint && <Fingerprint mine value={view.yourFingerprint} />}
+              <div className="ct-actions">
+                <strong>本机 P2P 中继</strong>
+                <span>{!relay ? "状态未知" : relay.connected ? "已连接" : relay.configured ? "未连接" : "未配置"}</span>
+                <span className="ct-spacer" />
+                {onOpenNetwork && <button type="button" onClick={onOpenNetwork}>网络设置</button>}
+              </div>
+              <div className="ct-actions ct-separate">
+                <p className="ct-dim ct-spacer">移除后，双方将解除联系人关系，重新添加需要新名片。</p>
+                <button type="button" className="ct-remove" disabled={busy} onClick={() => onRemove(row.contactId)}>移除联系人</button>
+              </div>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {row.state === "pending_in" && <p>接受前，请通过其他可信渠道向对方核对设备指纹。</p>}
+          <Fingerprint value={row.fingerprint} />
+          {row.state === "pending_in" ? (
+            <div className="ct-actions">
+              <button type="button" className="primary" disabled={busy} onClick={() => onAccept(row.contactId)}>接受申请</button>
+              <button type="button" disabled={busy} onClick={() => onDecline(row.contactId)}>拒绝</button>
+            </div>
+          ) : row.state === "pending_out" ? (
+            <div><button type="button" disabled={busy} onClick={() => onRemove(row.contactId)}>撤回申请</button></div>
+          ) : (
+            <p className="ct-dim">{row.endedBy === "you" ? "你" : row.endedBy === "them" ? "对方" : ""}
+              {row.state === "declined" ? "已拒绝申请" : "已移除联系人"}。如需重新添加，请交换新名片。</p>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+type Entry = ContactRowView | ContactGroupInviteRowView
+const keyOf = (entry: Entry) => "inviteId" in entry ? entry.inviteId : entry.contactId
+const titleOf = (entry: Entry) => "inviteId" in entry ? entry.kind === "dm" ? entry.contactName : entry.groupName : entry.name
+
+/** People and invitations share a single directory. Only the selected contact opens a peer connection. */
+export function ContactsListView(props: ListProps) {
+  const { view, groupInvites = [], busy, feedback, onShare, onAdd, onSync, onOpenNetwork } = props
+  const [query, setQuery] = useState("")
+  const [selected, setSelected] = useState<string | null>(null)
+  const [inDetail, setInDetail] = useState(false)
+  const { sessions, summaries } = useThreads(view, props.threads)
+  const rows = view?.contacts ?? []
+  const pending = groupInvites.filter((invite) => invite.state === "pending")
+  const active = rows.filter((row) => row.state === "active")
+  const groups: [string, Entry[]][] = [
+    ["联系人申请", rows.filter((row) => row.state === "pending_in")],
+    ["收到的邀请", pending.filter((invite) => invite.direction === "in")],
+    ["我的联系人", active],
+    ["已发出", [...rows.filter((row) => row.state === "pending_out"), ...pending.filter((invite) => invite.direction === "out")]],
+    ["已结束", rows.filter((row) => row.state === "removed" || row.state === "declined")],
+  ]
+  const search = query.trim().toLowerCase()
+  const filtered = groups.map(([name, entries]) => ({
+    name, entries: entries.filter((item) =>
+      [titleOf(item), item.note, "inviteId" in item ? item.contactName : ""].some((s) => s?.toLowerCase().includes(search))),
+  })).filter((group) => group.entries.length)
+  const current = filtered.flatMap((group) => group.entries).find((item) => keyOf(item) === selected)
+    ?? (search ? undefined : active[0] ?? filtered[0]?.entries[0])
+  const currentId = current && keyOf(current)
+  useEffect(() => { if (currentId) setSelected(currentId) }, [currentId])
+  const ready = !!view?.supported
+  const open = ready && !!current && currentId === selected && inDetail
+  const showEmpty = ready && rows.length + pending.length === 0
+  const returnToList = () => setInDetail(false)
+  return (
+    <section className="contacts-workspace" aria-label="联系人" data-detail={open}>
+      <header className="ct-toolbar">
+        {open && <button className="ct-back" type="button" onClick={returnToList} aria-label="返回联系人列表"><Icon name="arrow-left" /></button>}
+        <h1>联系人</h1>
+        <span className="ct-spacer" />
+        <button type="button" disabled={busy} onClick={onSync} aria-label="同步联系人和邀请" title="同步联系人和邀请"><Icon name="refresh" size={16} /></button>
+        <button type="button" disabled={busy || !ready} onClick={onShare}>我的名片</button>
+        <button type="button" className="primary" disabled={busy || !ready} onClick={onAdd}><Icon name="plus" size={16} />添加联系人</button>
+      </header>
+      <Notice value={feedback} />
+      {!ready ? (
+        <div className="ct-empty">
+          {view ? <p role="alert">{words(view.reason || NO_CONTACTS_ENGINE)}</p>
+            : feedback?.tone !== "warn" && <p role="status">正在读取联系人…</p>}
+          {(view || feedback?.tone === "warn") && <button type="button" disabled={busy} onClick={onSync}>重试</button>}
+        </div>
+      ) : showEmpty ? (
+        <div className="ct-empty ct-welcome">
+          <span className="ct-portrait"><Icon name="users" size={30} /></span>
+          <h2>添加第一位联系人</h2>
+          <p>收到名片后，从剪贴板读取并核对设备指纹。你也可以先生成自己的名片，私发给对方。</p>
+          <div className="ct-actions">
+            <button type="button" className="primary" disabled={busy} onClick={onAdd}>我有对方的名片</button>
+            <button type="button" disabled={busy} onClick={onShare}>生成我的名片</button>
+          </div>
+          {onOpenNetwork && <button type="button" className="ct-link" onClick={onOpenNetwork}>网络设置</button>}
+        </div>
+      ) : (
+        <div className="ct-body">
+          <aside className="ct-directory" aria-label="联系人列表">
+            <label className="ct-search">
+              <Icon name="search" size={16} />
+              <input type="search" aria-label="搜索联系人、备注或群聊" placeholder="搜索联系人、备注或群聊" value={query}
+                onChange={(e) => { setQuery(e.target.value); returnToList() }} />
+            </label>
+            <div className="ct-scroll">
+              {!filtered.length && <div className="ct-empty"><p>没有匹配的联系人或邀请</p><button type="button" onClick={() => setQuery("")}>清除搜索</button></div>}
+              {filtered.map(({ name, entries }) => (
+                <section key={name} aria-label={name}>
+                  <h3>{name}<span>{entries.length}</span></h3>
+                  {entries.map((item) => {
+                    const id = keyOf(item)
+                    const title = titleOf(item)
+                    const info = summaries.get(id)
+                    const chat = info?.sending ? "等待 Agent 回复" : info?.failed ? "消息发送失败" : info?.draft ? "有未发送的草稿" : null
+                    const subtitle = "inviteId" in item
+                      ? (item.kind === "dm" ? "私聊" : "群聊") + " · " + (item.direction === "in" ? "来自 " : "已邀请 ") + item.contactName
+                      : item.noticePending ? "变更待送达" : item.state === "active" ? chat || item.note || CONTACT_STATES.active : CONTACT_STATES[item.state]
+                    return (
+                      <button className="ct-entry" type="button" key={id} aria-pressed={!!current && id === keyOf(current)}
+                        onClick={() => { setSelected(id); setInDetail(true) }}>
+                        {"inviteId" in item ? <span className="ct-portrait"><Icon name={item.kind === "dm" ? "message" : "users"} /></span> : <Portrait name={title} />}
+                        <span className="ct-label"><strong>{title}</strong><small>{subtitle}</small></span>
+                      </button>
+                    )
+                  })}
+                </section>
+              ))}
+            </div>
+            {onOpenNetwork && <button type="button" className="ct-link" onClick={onOpenNetwork}><Icon name="network" size={15} />网络设置</button>}
+          </aside>
+          <div className="ct-detail" key={current && keyOf(current)}>
+            {!current ? <div className="ct-empty">请选择联系人或邀请</div>
+              : "inviteId" in current ? <Invitation invite={current} actions={props} />
+                : <ContactDetail row={current} actions={props} sessions={sessions} turns={summaries.get(current.contactId)?.turns ?? 0} />}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
 interface ShareProps {
   outcome: ContactCardOutcome | null
   cards: ContactCardRow[] | null
@@ -494,262 +635,285 @@ interface ShareProps {
   onClose(): void
 }
 
-/** Your contact card: made on this computer's VoxLoom, shown by its fingerprint, copied by the main process. The card itself never reaches this page. */
-export function ShareCardDialogView({ outcome, cards, expiry, note, busy, feedback, onExpiry, onNote, onCreate, onCopy, onRevoke, onClose }: ShareProps) {
+export function ShareCardDialogView({
+  outcome, cards, expiry, note, busy, feedback, fingerprint, onExpiry, onNote, onCreate, onCopy, onRevoke, onClose, onOpenNetwork,
+}: ShareProps & Pick<ContactsPanelProps, "onOpenNetwork"> & { fingerprint?: string | null }) {
+  const mine = outcome?.status === "ready" ? outcome.yourFingerprint : fingerprint
   return (
-    <Modal title="Share my contact card" busy={busy} onClose={onClose}>
-      {outcome?.status === "no_public_origin" ? (
-        <p className="note warn" role="alert">{outcome.reason}</p>
-      ) : outcome?.status === "ready" ? (
-        <>
-          <p>Your card is ready. Press Copy and send it to one person in a private message. It works once, until <strong>{new Date(outcome.expiresAt).toLocaleString()}</strong>.</p>
-          <p className="muted">Flybots does not show the card itself.{outcome.yourFingerprint !== null && <> When they add you, they see your computer's fingerprint: <code>{outcome.yourFingerprint}</code>. Read it to them so they can check.</>}</p>
-          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCopy}>Copy my contact card</button></div>
-        </>
-      ) : (
-        <>
-          <label className="field">
-            <span>Valid for</span>
-            <select aria-label="Valid for" value={expiry} disabled={busy} onChange={(event) => onExpiry(Number(event.target.value) as InviteExpiry)}>
-              {INVITE_EXPIRIES.map((item) => <option key={item.days} value={item.days}>{item.label}</option>)}
-            </select>
-          </label>
-          <label className="field"><span>A note for them (optional)</span><input value={note} maxLength={CONTACT_NOTE_MAX} disabled={busy} onChange={(event) => onNote(event.target.value)} /></label>
-          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCreate}>Make my contact card</button></div>
-        </>
-      )}
-      {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
-      <h3 className="card-title">Your cards</h3>
-      {cards === null ? <p className="muted" role="status">Reading your cards…</p> : cards.length === 0 ? <p className="muted">You have not handed out a card yet.</p> : (
-        <ul className="member-list">
-          {cards.map((card) => (
-            <li key={card.inviteId} className="member-row" data-state={card.state}>
-              <span className="member-name">{CARD_STATE_WORDS[card.state]} · until {new Date(card.expiresAt).toLocaleDateString()}{card.note !== null && <span className="muted"> — “{card.note}”</span>}</span>
-              {card.state === "open" && <button type="button" className="quiet" disabled={busy} aria-label="Take this card back" onClick={() => onRevoke(card.inviteId)}>Take back</button>}
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="choices"><button type="button" disabled={busy} onClick={onClose}>Close</button></div>
+    <Modal title="我的名片" busy={busy} onClose={onClose}>
+      <div className="ct-dialog ct-stack">
+        {mine && <Fingerprint mine value={mine} />}
+        {outcome?.status === "no_public_origin" ? (
+          <>
+            <Notice value={alertFor(outcome.reason)} />
+            {onOpenNetwork && <div><button type="button" onClick={onOpenNetwork}>打开网络设置</button></div>}
+          </>
+        ) : outcome?.status === "ready" ? (
+          <>
+            <p>名片已生成，有效期至 {dateTime(outcome.expiresAt)}。请仅私发给一位联系人，并通过其他渠道与对方核对本机指纹。</p>
+            <div><button type="button" className="primary" disabled={busy} onClick={onCopy}><Icon name="copy" size={15} />复制名片</button></div>
+          </>
+        ) : (
+          <>
+            <p className="ct-dim">每张名片仅可使用一次。对方发来申请后，由你决定是否接受及共享哪些 Agent。</p>
+            <label className="ct-field">有效期
+              <select value={expiry} disabled={busy} onChange={(event) => onExpiry(Number(event.target.value) as InviteExpiry)}>
+                {INVITE_EXPIRIES.map(({ days }) => <option key={days} value={days}>{days} 天</option>)}
+              </select>
+            </label>
+            <label className="ct-field">给对方的备注（选填）
+              <input value={note} maxLength={CONTACT_NOTE_MAX} disabled={busy} onChange={(event) => onNote(event.target.value)} />
+            </label>
+            <div><button type="button" className="primary" disabled={busy} onClick={onCreate}>生成名片</button></div>
+          </>
+        )}
+        <Notice value={feedback} />
+        {cards && cards.length > 0 && (
+          <div className="ct-stack ct-separate">
+            <strong>名片记录</strong>
+            {cards.map((card) => (
+              <div key={card.inviteId} className="ct-actions">
+                <span>{CARD_STATES[card.state]}</span>
+                <small className="ct-spacer">{card.note && card.note + " · "}{dateTime(card.expiresAt)} 到期</small>
+                {card.state === "open" && <button type="button" disabled={busy} onClick={() => onRevoke(card.inviteId)}>撤回名片</button>}
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="ct-actions"><span className="ct-spacer" /><button type="button" disabled={busy} onClick={onClose}>关闭</button></div>
+      </div>
     </Modal>
   )
 }
 
 interface AddProps {
   preview: ContactPreviewView | null
-  text: string
   trustPrivate: boolean
   busy: boolean
   feedback: Feedback
-  onText(text: string): void
   onPaste(): void
-  onRead(): void
   onTrustPrivate(value: boolean): void
   onConnect(): void
   onClose(): void
 }
 
-/** Someone else's card: this computer's VoxLoom reads it (nothing is sent), then you send the request. */
-export function AddContactDialogView({ preview, text, trustPrivate, busy, feedback, onText, onPaste, onRead, onTrustPrivate, onConnect, onClose }: AddProps) {
+export function AddContactDialogView({ preview, trustPrivate, busy, feedback, onPaste, onTrustPrivate, onConnect, onClose }: AddProps) {
+  const state = preview?.existing?.state
   return (
-    <Modal title="Add a contact" busy={busy} onClose={onClose}>
-      {preview === null ? (
-        <>
-          <p>Copy the contact card the person sent you, then press the button. Or paste it into the field.</p>
-          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onPaste}>Read the card from the clipboard</button></div>
-          <label className="field"><span>Contact card</span><input value={text} disabled={busy} placeholder="vxc1_…" onChange={(event) => onText(event.target.value)} /></label>
-          <div className="choices"><button type="button" disabled={busy || text.trim() === ""} onClick={onRead}>Read this card</button></div>
-        </>
-      ) : (
-        <>
-          <p>This card is from <strong>{preview.name}</strong>.{preview.note !== null && <> Their note: “{preview.note}”.</>}</p>
-          <p className="muted">Their computer's fingerprint: <code>{preview.fingerprint}</code>. Ask them to read theirs to you (in Network, Contacts) and check that it is the same.</p>
-          {preview.existing !== null && <p className="note">{preview.existing.state === "active" ? `${preview.name} is already one of your contacts.` : preview.existing.state === "pending_in" ? `${preview.name} already asked you: sending this accepts their request.` : `You already sent ${preview.name} a request.`}</p>}
-          {preview.privateAddress && (
-            <label className="toggle">
-              <input type="checkbox" checked={trustPrivate} disabled={busy} onChange={(event) => onTrustPrivate(event.target.checked)} />
-              <span>The card's address is on a private network (an office or home network). I know whose computer that is.</span>
-            </label>
-          )}
-          <div className="choices">
-            <button type="button" className="primary" disabled={busy || (preview.privateAddress && !trustPrivate) || preview.existing?.state === "active" || preview.existing?.state === "pending_out"} onClick={onConnect}>
-              {preview.existing?.state === "pending_in" ? "Accept their request" : "Send the request"}
-            </button>
-          </div>
-        </>
-      )}
-      {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
-      <div className="choices"><button type="button" disabled={busy} onClick={onClose}>Close</button></div>
+    <Modal title="添加联系人" busy={busy} onClose={onClose}>
+      <div className="ct-dialog ct-stack">
+        {preview === null ? (
+          <>
+            <p>复制对方私发的 Flybots 名片，读取后先核对身份。此时不会发送申请。</p>
+            <div><button type="button" className="primary" disabled={busy} onClick={onPaste}><Icon name="copy" size={16} />从剪贴板读取</button></div>
+          </>
+        ) : (
+          <>
+            <div className="ct-profile">
+              <Portrait name={preview.name} />
+              <div><strong>{preview.name}</strong>{preview.note && <p>{preview.note}</p>}</div>
+            </div>
+            <Fingerprint value={preview.fingerprint} />
+            <p>请通过可信渠道与对方核对「我的名片」中的设备指纹，一致后再继续。</p>
+            {state === "active" || state === "pending_out" ? (
+              <p className="ct-note">{state === "active" ? "对方已是你的联系人。" : "已向对方发送申请，请等待对方接受。"}</p>
+            ) : (
+              <>
+                {state === "pending_in" && <p className="ct-note">对方也已申请添加你。接受后，你们将成为联系人。</p>}
+                {preview.privateAddress && (
+                  <label className="ct-check ct-box">
+                    <input type="checkbox" checked={trustPrivate} disabled={busy} onChange={(event) => onTrustPrivate(event.target.checked)} />
+                    该设备位于家庭或办公内网。我确认认识这台设备的所有者，并同意连接。
+                  </label>
+                )}
+                <div><button type="button" className="primary" disabled={busy || (preview.privateAddress && !trustPrivate)} onClick={onConnect}>
+                  {state === "pending_in" ? "接受申请" : "发送申请"}
+                </button></div>
+              </>
+            )}
+          </>
+        )}
+        <Notice value={feedback} />
+        <div className="ct-actions"><span className="ct-spacer" /><button type="button" disabled={busy} onClick={onClose}>关闭</button></div>
+      </div>
     </Modal>
   )
 }
 
-function ShareCardDialog({ onClose }: { onClose(): void }) {
+// Also discard a handle received after an account change or after leaving the page.
+function useHeldCard() {
+  const held = useRef<string | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (held.current) void window.flybots.discardContactCard(held.current)
+      held.current = null
+    }
+  }, [])
+  return (handle: string | null) => {
+    if (held.current && held.current !== handle) void window.flybots.discardContactCard(held.current)
+    if (handle && !mounted.current) void window.flybots.discardContactCard(handle)
+    else held.current = handle
+  }
+}
+
+function ShareCardDialog({ onClose, onOpenNetwork, fingerprint }: Pick<ContactsPanelProps, "onOpenNetwork"> & { onClose(): void; fingerprint: string | null }) {
   const [outcome, setOutcome] = useState<ContactCardOutcome | null>(null)
   const [cards, setCards] = useState<ContactCardRow[] | null>(null)
   const [expiry, setExpiry] = useState<InviteExpiry>(7)
   const [note, setNote] = useState("")
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(true)
   const [feedback, setFeedback] = useState<Feedback>(null)
-  const readCards = async (): Promise<void> => {
+  const hold = useHeldCard()
+  async function readCards() {
     const result = await window.flybots.contactCards()
-    if (result.ok) { setCards(result.value.cards); if (!result.value.supported && result.value.reason !== null) setFeedback({ tone: "warn", text: result.value.reason }) }
-    else setFeedback({ tone: "warn", text: engineWords(result.error.message) })
+    setBusy(false)
+    if (!result.ok) { setFeedback(alertFor(result.error.message)); return }
+    setCards(result.value.cards)
+    if (!result.value.supported) setFeedback(alertFor(result.value.reason || NO_CONTACTS_ENGINE))
   }
   useEffect(() => { void readCards() }, [])
-  // The card is dropped in the main process when the dialog closes.
-  const close = (): void => { if (outcome?.status === "ready") void window.flybots.discardContactCard(outcome.handle); onClose() }
-  return (
-    <ShareCardDialogView outcome={outcome} cards={cards} expiry={expiry} note={note} busy={busy} feedback={feedback} onExpiry={setExpiry} onNote={setNote} onClose={close}
-      onCreate={() => { void (async () => { setBusy(true); setFeedback(null); const r = await window.flybots.createContactCard({ expiresInDays: expiry, ...(note.trim() === "" ? {} : { note: note.trim() }) }); setBusy(false); if (r.ok) { setOutcome(r.value); await readCards() } else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }}
-      onCopy={() => { if (outcome?.status !== "ready") return; void (async () => { setBusy(true); const r = await window.flybots.copyContactCard(outcome.handle); setBusy(false); setFeedback(r.ok ? { tone: "ok", text: "Your contact card is on the clipboard." } : { tone: "warn", text: engineWords(r.error.message) }) })() }}
-      onRevoke={(id) => { void (async () => { setBusy(true); const r = await window.flybots.revokeContactCard(id); setBusy(false); if (r.ok) setCards(r.value.cards); else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }} />
-  )
+
+  async function create() {
+    setBusy(true)
+    setFeedback(null)
+    const result = await window.flybots.createContactCard({ expiresInDays: expiry, ...(note.trim() && { note: note.trim() }) })
+    if (!result.ok) { setBusy(false); setFeedback(alertFor(result.error.message)); return }
+    if (result.value.status === "ready") hold(result.value.handle)
+    setOutcome(result.value)
+    await readCards()
+  }
+  async function copy() {
+    if (outcome?.status !== "ready") return
+    setBusy(true)
+    const result = await window.flybots.copyContactCard(outcome.handle)
+    setBusy(false)
+    setFeedback(result.ok ? { tone: "ok", text: "名片已复制，请通过私信发送给对方。" } : alertFor(result.error.message))
+  }
+  async function revoke(id: string) {
+    setBusy(true)
+    const result = await window.flybots.revokeContactCard(id)
+    setBusy(false)
+    if (!result.ok) { setFeedback(alertFor(result.error.message)); return }
+    setCards(result.value.cards)
+    if (outcome?.status === "ready" && outcome.inviteId === id) { hold(null); setOutcome(null) }
+    setFeedback({ tone: "ok", text: "名片已撤回。" })
+  }
+  return <ShareCardDialogView outcome={outcome} cards={cards} expiry={expiry} note={note} busy={busy} feedback={feedback}
+    fingerprint={fingerprint} onExpiry={setExpiry} onNote={setNote} onClose={onClose}
+    onOpenNetwork={onOpenNetwork} onCreate={create} onCopy={copy} onRevoke={revoke} />
 }
 
 function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view: ContactsView, message: string): void }) {
   const [preview, setPreview] = useState<ContactPreviewView | null>(null)
-  const [text, setText] = useState("")
   const [trustPrivate, setTrustPrivate] = useState(false)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<Feedback>(null)
-  const read = (source: { mode: "clipboard" } | { mode: "text"; code: string }): void => {
-    void (async () => {
-      setBusy(true); setFeedback(null)
-      const r = await window.flybots.previewContactCard(source)
-      setBusy(false)
-      if (!r.ok) { setFeedback({ tone: "warn", text: engineWords(r.error.message) }); return }
-      if (r.value.status === "empty") { setFeedback({ tone: "warn", text: r.value.reason }); return }
-      setPreview(r.value.preview); setTrustPrivate(false)
-    })()
+  const hold = useHeldCard()
+  async function read() {
+    setBusy(true)
+    setFeedback(null)
+    const result = await window.flybots.previewContactCard({ mode: "clipboard" })
+    setBusy(false)
+    if (!result.ok) { setFeedback(alertFor(result.error.message)); return }
+    if (result.value.status === "empty") { setFeedback(alertFor("没有读到名片，请复制完整名片后重试。")); return }
+    hold(result.value.preview.handle)
+    setPreview(result.value.preview)
+    setTrustPrivate(false)
   }
-  // A card read for a preview is dropped in the main process when the dialog closes without sending.
-  const close = (): void => { if (preview !== null) void window.flybots.discardContactCard(preview.handle); onClose() }
-  return (
-    <AddContactDialogView preview={preview} text={text} trustPrivate={trustPrivate} busy={busy} feedback={feedback} onText={setText} onTrustPrivate={setTrustPrivate} onClose={close}
-      onPaste={() => read({ mode: "clipboard" })}
-      onRead={() => read({ mode: "text", code: text })}
-      onConnect={() => {
-        if (preview === null) return
-        void (async () => {
-          setBusy(true); setFeedback(null)
-          const r = await window.flybots.connectContact(preview.handle, preview.privateAddress && trustPrivate)
-          setBusy(false)
-          if (r.ok) {
-            // Both people asked: sending accepted their waiting request, so they are contacts already.
-            onAdded(r.value, preview.existing?.state === "pending_in" ? `Accepted. You and ${preview.name} are now contacts.` : "Request sent. You become contacts when they accept.")
-            onClose()
-            return
-          }
-          setFeedback({ tone: "warn", text: engineWords(r.error.message) })
-          if (r.error.code !== "unavailable") setPreview(null)
-        })()
-      }} />
-  )
+  async function connect() {
+    if (!preview || (preview.privateAddress && !trustPrivate)) return
+    setBusy(true)
+    setFeedback(null)
+    const result = await window.flybots.connectContact(preview.handle, preview.privateAddress && trustPrivate)
+    setBusy(false)
+    if (!result.ok) {
+      setFeedback(alertFor(result.error.message))
+      if (result.error.code !== "unavailable") { hold(null); setPreview(null) }
+      return
+    }
+    onAdded(result.value, preview.existing?.state === "pending_in" ? "已接受 " + preview.name + " 的申请。" : "申请已发送，等待对方接受。")
+    onClose()
+  }
+  return <AddContactDialogView preview={preview} trustPrivate={trustPrivate} busy={busy} feedback={feedback}
+    onTrustPrivate={setTrustPrivate} onClose={onClose}
+    onPaste={() => void read()} onConnect={connect} />
 }
 
-interface ContactsPanelProps {
-  agents?: readonly AgentView[] | undefined
-  onOpenGroup?: ((botId: string, groupId: string) => void) | undefined
-}
-
-/** Network → Contacts: reads contacts + C4 group invites, handles 1-click DM, C2 grants/peer Agents, and contact card dialogs. */
-export function ContactsPanel({ agents = [], onOpenGroup }: ContactsPanelProps = {}) {
+export function ContactsPanel({ agents = [], onOpenGroup, onOpenNetwork, threads }: ContactsPanelProps = {}) {
   const [view, setView] = useState<ContactsView | null>(null)
-  const [groupInvites, setGroupInvites] = useState<ContactGroupInviteRowView[]>([])
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [groupInvites, setInvites] = useState<ContactGroupInviteRowView[]>([])
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<Feedback>(null)
   const [dialog, setDialog] = useState<"share" | "add" | null>(null)
-  const apply = (result: Awaited<ReturnType<typeof window.flybots.listContacts>>): void => {
-    if (result.ok) setView(result.value)
-    else setFeedback({ tone: "warn", text: engineWords(result.error.message) })
+  const revision = useRef(0)
+  const generation = useRef(0)
+
+  async function readInvites(token: number) {
+    const result = await window.flybots.contactGroupInvites()
+    if (token !== revision.current) return
+    if (result.ok) setInvites(result.value.supported ? result.value.invites : [])
+    else setFeedback(alertFor(result.error.message))
   }
-  const readInvites = async (): Promise<void> => {
-    const r = await window.flybots.contactGroupInvites()
-    if (r.ok && r.value.supported) setGroupInvites(r.value.invites)
-  }
-  const read = async (): Promise<void> => {
-    apply(await window.flybots.listContacts())
-    await readInvites()
+  async function read() {
+    const token = ++revision.current
+    const result = await window.flybots.listContacts()
+    if (token !== revision.current) return
+    if (!result.ok) { setFeedback(alertFor(result.error.message)); return }
+    setView(result.value)
+    if (result.value.supported) await readInvites(token)
   }
   useEffect(() => {
     void read()
-    return window.flybots.onAccountChanged((hint) => {
+    const cancel = window.flybots.onAccountChanged((hint) => {
       if (hint.kind === "contacts" || hint.kind === "groups" || hint.kind === "reset") void read()
     })
+    return () => { cancel(); revision.current++; generation.current++ }
   }, [])
-  const act = (run: () => Promise<Awaited<ReturnType<typeof window.flybots.listContacts>>>, done?: string): void => {
-    void (async () => {
-      setBusy(true); setFeedback(null)
-      const result = await run()
-      setBusy(false)
-      apply(result)
-      await readInvites()
-      if (result.ok && done !== undefined) setFeedback({ tone: "ok", text: done })
-    })()
+  function apply(next: ContactsView, message?: string) {
+    setView(next)
+    setFeedback(message ? { tone: "ok", text: message } : null)
+    void readInvites(++revision.current)
   }
+  async function act<T>(operation: () => Promise<Result<T>>, done: (result: T) => void) {
+    const token = generation.current
+    setBusy(true)
+    setFeedback(null)
+    const result = await operation()
+    if (token !== generation.current) return
+    setBusy(false)
+    if (result.ok) done(result.value)
+    else setFeedback(alertFor(result.error.message))
+  }
+  const close = () => setDialog(null)
   return (
     <>
       <ContactsListView
-        view={view}
-        busy={busy}
-        feedback={feedback}
-        groupInvites={groupInvites}
-        localAgents={agents}
-        expandedContactId={expandedId}
-        onToggleContact={(id) => setExpandedId((cur) => (cur === id ? null : id))}
-        renderContactDetail={(row) => <ContactC2Panel contact={row} localAgents={agents} />}
-        onChat={(contactId) => {
-          void (async () => {
-            setBusy(true); setFeedback(null)
-            const r = await window.flybots.openContactChat(contactId)
-            setBusy(false)
-            if (!r.ok) { setFeedback({ tone: "warn", text: engineWords(r.error.message) }); return }
-            if (r.value.pending) {
-              setFeedback({ tone: "ok", text: "1:1 chat opened. Their computer is offline right now — they will join automatically when it reconnects." })
-            }
-            onOpenGroup?.(r.value.botId, r.value.groupId)
-          })()
-        }}
-        onAcceptGroupInvite={(inviteId, selectedAgents, asHumanOnly) => {
-          void (async () => {
-            setBusy(true); setFeedback(null)
-            const r = await window.flybots.acceptContactGroupInvite(inviteId, { agents: selectedAgents, asHumanOnly })
-            setBusy(false)
-            if (!r.ok) { setFeedback({ tone: "warn", text: engineWords(r.error.message) }); return }
-            await readInvites()
-            onOpenGroup?.(r.value.botId, r.value.groupId)
-          })()
-        }}
-        onDeclineGroupInvite={(inviteId) => {
-          void (async () => {
-            setBusy(true); setFeedback(null)
-            const r = await window.flybots.declineContactGroupInvite(inviteId)
-            setBusy(false)
-            if (r.ok) setGroupInvites(r.value.invites)
-            else setFeedback({ tone: "warn", text: engineWords(r.error.message) })
-          })()
-        }}
-        onShare={() => setDialog("share")}
-        onAdd={() => setDialog("add")}
-        onSync={() => act(() => window.flybots.syncContacts())}
-        onAccept={(id) => act(() => window.flybots.acceptContact(id), "Accepted. You are now contacts.")}
-        onDecline={(id) => act(() => window.flybots.declineContact(id))}
-        onRemove={(id) => {
-          void (async () => {
-            setBusy(true); setFeedback(null)
-            const result = await window.flybots.removeContact(id)
-            setBusy(false)
-            if (!result.ok) { setFeedback({ tone: "warn", text: engineWords(result.error.message) }); return }
-            if ("cancelled" in result.value) return
-            if (expandedId === id) setExpandedId(null)
-            setView(result.value)
-          })()
-        }}
+        view={view} busy={busy} feedback={feedback} threads={threads} localAgents={agents} groupInvites={groupInvites}
+        onShare={() => setDialog("share")} onAdd={() => setDialog("add")} onOpenNetwork={onOpenNetwork}
+        onSync={() => void act(() => window.flybots.syncContacts(), (next) => apply(next, "联系人已同步。"))}
+        onAccept={(id) => void act(() => window.flybots.acceptContact(id), (next) => apply(next, "已接受申请。"))}
+        onDecline={(id) => void act(() => window.flybots.declineContact(id), (next) => apply(next, "已拒绝申请。"))}
+        onRemove={(id) => void act(() => window.flybots.removeContact(id), (next) => { if (!("cancelled" in next)) apply(next) })}
+        onChat={(contactId) => void act(() => window.flybots.openContactChat(contactId), (chat) => {
+          if (chat.pending) setFeedback({ tone: "ok", text: "私聊已创建，等待对方连接后加入。" })
+          onOpenGroup?.(chat.botId, chat.groupId)
+        })}
+        onAcceptGroupInvite={(id, picked, asHumanOnly) => void act(
+          () => window.flybots.acceptContactGroupInvite(id, { agents: picked, asHumanOnly }),
+          (chat) => { void readInvites(++revision.current); onOpenGroup?.(chat.botId, chat.groupId) },
+        )}
+        onDeclineGroupInvite={(id) => void act(() => window.flybots.declineContactGroupInvite(id), (next) => {
+          revision.current++
+          setInvites(next.invites)
+          setFeedback({ tone: "ok", text: "已拒绝邀请。" })
+        })}
       />
-      {dialog === "share" && <ShareCardDialog onClose={() => setDialog(null)} />}
-      {dialog === "add" && <AddContactDialog onClose={() => setDialog(null)} onAdded={(next, message) => { setView(next); setFeedback({ tone: "ok", text: message }) }} />}
+      {dialog === "share" && <ShareCardDialog onClose={close} fingerprint={view?.yourFingerprint ?? null}
+        onOpenNetwork={onOpenNetwork && (() => { close(); onOpenNetwork() })} />}
+      {dialog === "add" && <AddContactDialog onClose={close} onAdded={apply} />}
     </>
   )
 }

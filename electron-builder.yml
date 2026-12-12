@@ -21,6 +21,8 @@ mac:
   target:
     - dir
   category: public.app-category.productivity
+  extendInfo:
+    NSLocalNetworkUsageDescription: Find shared Agents on this network when their address changes and let people you invite reconnect.
   icon: assets/icon.icns
   identity: null
   hardenedRuntime: false

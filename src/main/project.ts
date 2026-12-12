@@ -345,7 +345,6 @@ export function toA2aInviteView(invite: A2aInviteInfo): A2aInviteView {
     agentName: typeof invite.agentName === "string" && invite.agentName !== "" ? invite.agentName.slice(0, 120) : null,
     label: cleanLabel === "" ? null : cleanLabel,
     wakeOnInbound: invite.wakeOnInbound === true,
-    audience: text(invite.audience, 128),
     createdAt: num(invite.createdAt),
     expiresAt: num(invite.expiresAt),
     lastUsedAt: typeof invite.lastUsedAt === "number" && Number.isFinite(invite.lastUsedAt) ? invite.lastUsedAt : null,

@@ -111,28 +111,31 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
     },
     attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
       let closed = false
-      let listenerFailed = false
       let handle: PluginListenerHandle | undefined
       // Listen first, then open the native stream; native owns reconnect recovery.
       // A listener that never registered means no event can ever arrive: that
       // failure is reported even when the stream itself opens cleanly.
       void FlybotsQca.addListener("qcaEvent", frame => {
-        if (frame.sessionId === sessionId) onEvent(frame.event)
+        if (!closed && frame.sessionId === sessionId && frame.event.sessionId === sessionId) onEvent(frame.event)
       }).then(listener => {
+        if (closed) {
+          void listener.remove().catch(() => {})
+          return
+        }
         handle = listener
-        if (closed) void listener.remove()
+        void FlybotsQca.attach({ sessionId, ...(after !== undefined ? { after } : {}) }).then(
+          () => { if (!closed) reportStream?.(undefined) },
+          (error: unknown) => { if (!closed) reportStream?.({ sessionId, message: bridgeError(error).message }) },
+        )
       }, (error: unknown) => {
-        listenerFailed = true
         if (!closed) reportStream?.({ sessionId, message: `Live updates could not be opened. ${bridgeError(error).message}` })
       })
-      void FlybotsQca.attach({ sessionId, ...(after !== undefined ? { after } : {}) }).then(
-        () => { if (!closed && !listenerFailed) reportStream?.(undefined) },
-        (error: unknown) => { if (!closed) reportStream?.({ sessionId, message: bridgeError(error).message }) },
-      )
       return () => {
+        if (closed) return
         closed = true
-        if (handle) void handle.remove()
         reportStream?.(undefined)
+        if (!handle) return // no attach issued, so no detach can race the next subscription
+        void handle.remove().catch(() => {})
         void FlybotsQca.detach({ sessionId }).catch(() => { /* the stream is already gone */ })
       }
     },

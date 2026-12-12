@@ -21,7 +21,7 @@ import {
 } from "./agent-settings.ts"
 import { ATTACHMENT_HANDLE, ATTACH_LIMITS, ATTACH_SCOPE, FILE_BOUNDS, FILE_RETENTIONS, type GroupFilesPatch, type StageResultView, type StagedView, type UploadProgressView } from "./attachments.ts"
 import { isAgentIcon } from "./agent-icons.ts"
-import type { AgentExchangeView, PeerConnectionsView, ProxySettings } from "./model.ts"
+import type { A2aShareFrame, AgentExchangeView, PeerConnectionsView, ProxySettings } from "./model.ts"
 import { MEMORY_ID, type GroupMemoryPolicy, type PromoteSetting, type OnLeaveSetting, type DreamDecisionInput, GROUP_MEMORY_POLICIES, PROMOTE_SETTINGS, ON_LEAVE_SETTINGS, type DreamDecisionView, type DreamReportView, type ForgetView, type GroupMemoryOverview } from "./group-memory.ts"
 import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, type PersonalMemoryListView, type PersonalMemoryMutationView, type PersonalMemoryScopeChoice, type PersonalMemoryUse } from "./personal-memory.ts"
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStopView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
@@ -150,6 +150,7 @@ export const CHANNELS = {
   peersSetQcaHost: "flybots:peers.setQcaHost",
   botsTest: "flybots:bots.test",
   a2aPublish: "flybots:a2a.publish",
+  a2aShareRefresh: "flybots:a2a.shareRefresh",
   a2aShareCopy: "flybots:a2a.shareCopy",
   a2aShareSaveFile: "flybots:a2a.shareSaveFile",
   a2aShareCancel: "flybots:a2a.shareCancel",
@@ -592,6 +593,7 @@ export interface Payloads {
   [CHANNELS.botsRevokeCollab]: { botId: string }
   [CHANNELS.botsTest]: BotTestPayload
   [CHANNELS.a2aPublish]: AgentTarget
+  [CHANNELS.a2aShareRefresh]: { handle: string; revision: number }
   [CHANNELS.a2aShareCopy]: { handle: string }
   [CHANNELS.a2aShareSaveFile]: { handle: string }
   [CHANNELS.a2aShareCancel]: { handle: string }
@@ -893,6 +895,7 @@ export interface Responses {
   [CHANNELS.serversAdd]: BotView
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
+  [CHANNELS.a2aShareRefresh]: A2aShareFrame | null
   [CHANNELS.a2aShareCopy]: null
   [CHANNELS.a2aShareSaveFile]: A2aShareSaveOutcome
   [CHANNELS.a2aShareCancel]: null
@@ -1132,7 +1135,7 @@ const SECURE: readonly Surface[] = ["secure"]
 /** The two pages the main window can show. The QCA workspace gets the QCA shell and the page switch, never the management channels. */
 const WORKSPACE: readonly Surface[] = ["main", "qca"]
 export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
-  [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
+  [CHANNELS.a2aPublish]: MAIN, [CHANNELS.a2aShareRefresh]: MAIN, [CHANNELS.a2aShareCopy]: MAIN, [CHANNELS.a2aShareSaveFile]: MAIN, [CHANNELS.a2aShareCancel]: MAIN,
   [CHANNELS.a2aImport]: MAIN, [CHANNELS.a2aImportPreview]: MAIN, [CHANNELS.a2aImportConfirm]: MAIN, [CHANNELS.a2aImportCancel]: MAIN,
   [CHANNELS.a2aRefreshAgent]: MAIN, [CHANNELS.a2aRemoveAgent]: MAIN, [CHANNELS.a2aInvitesList]: MAIN, [CHANNELS.a2aInvitesUpdate]: MAIN, [CHANNELS.a2aInvitesRevoke]: MAIN, [CHANNELS.a2aInboxList]: MAIN, [CHANNELS.a2aInboxGet]: MAIN, [CHANNELS.a2aInboundPolicyGet]: MAIN, [CHANNELS.a2aInboundPolicySet]: MAIN, [CHANNELS.a2aMigrateLegacy]: MAIN,
   [CHANNELS.appStatus]: BOTH, [CHANNELS.appPage]: WORKSPACE, [CHANNELS.unreadReport]: MAIN, [CHANNELS.botsList]: BOTH, [CHANNELS.agentsList]: BOTH, [CHANNELS.pzone]: MAIN, [CHANNELS.conversationsList]: BOTH, [CHANNELS.conversationsRuns]: BOTH,
@@ -1926,6 +1929,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.a2aPublish]: (raw) => {
     const agent = record(raw, "a2a.publish", ["ownerAccountId", "agentId"])
     return { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") }
+  },
+  [CHANNELS.a2aShareRefresh]: (raw) => {
+    const r = record(raw, "a2a.shareRefresh", ["handle", "revision"])
+    return { handle: bundleHandle(r.handle), revision: revision(r.revision) }
   },
   [CHANNELS.a2aShareCopy]: (raw) => ({ handle: bundleHandle(record(raw, "a2a.shareCopy", ["handle"]).handle) }),
   [CHANNELS.a2aShareSaveFile]: (raw) => ({ handle: bundleHandle(record(raw, "a2a.shareSaveFile", ["handle"]).handle) }),
@@ -3043,6 +3050,7 @@ export interface FlybotsApi {
   /** Asks the main process to save the Agent as a `.vxagent` file through a native save dialog: the page gets the outcome, not the bytes. */
   exportAgent(payload: BundleExportPayload): Promise<Result<BundleExportOutcome>>
   publishA2a(agent: AgentTarget): Promise<Result<A2aPublishOutcome>>
+  refreshA2aShare(handle: string, revision: number): Promise<Result<A2aShareFrame | null>>
   copyA2aShare(handle: string): Promise<Result<null>>
   saveA2aShareFile(handle: string): Promise<Result<A2aShareSaveOutcome>>
   cancelA2aShare(handle: string): Promise<Result<null>>

@@ -1,10 +1,9 @@
 # Releasing Flybots
 
 Linux x64 packages are produced and smoke-tested here. Maintainers explicitly publish releases to the family share and
-users choose when to install them. The macOS package is **unverified** and signed ad hoc. No packages have release signing
-or notarization. There is no Windows build. The mobile
-(iOS) app builds its web workspace and syncs the Capacitor host here, but has **never been compiled or run** — see
-[Mobile / iOS](#mobile--ios-qca-workspace) below for the exact boundaries.
+users choose when to install them. The macOS arm64 ZIP has passed archive and ad hoc signature checks. Launch on a
+clean Mac, Developer ID signing and notarization are still pending. There is no Windows build. The iOS device target
+has compiled and linked in an unsigned Debug configuration. See [Mobile / iOS](#mobile--ios-qca-workspace).
 
 ## Mobile / iOS (QCA workspace)
 
@@ -28,13 +27,11 @@ What works here:
   `FlybotsRelayURL` (HTTPS only) in `ios/App/App/Info.plist`; it is empty in this checkout, so a build reports
   notifications as *unavailable* until it is set to a deployed relay.
 
-Exact blockers and unverified boundaries:
+### Native build and outstanding device checks
 
-- **No full Xcode on the build machine.** `xcodebuild` refuses to run (`tool 'xcodebuild' requires Xcode, but active
-  developer directory '/Library/Developer/CommandLineTools' is a command line tools instance`) and the `iphoneos` SDK
-  is absent (`xcrun: error: SDK "iphoneos" cannot be located`). The app has therefore never been compiled for iOS,
-  signed or installed. Native verification here is limited to `swiftc -parse` (syntax) of the Swift sources;
-  UIKit/Capacitor type-checking, linking and runtime behaviour are **unverified**.
+- **Unsigned Debug build.** The 2026-12-12 workspace review compiled the Pods and App schemes with the iPhoneOS
+  SDK and validated the arm64 app bundle, including the embedded web assets. The build used separate Xcode project
+  invocations and a shared products directory. No device or simulator was launched.
 - **Signing needs an Apple Developer team** whose App ID (`family.fly.flybots`) has Push Notifications enabled; no team
   or provisioning profile is configured in this checkout.
 - **Device APNs end-to-end is unverified**: no signed device build, no deployed relay with an Apple `.p8` provider key,
@@ -114,6 +111,7 @@ latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) 
    a custom binary and overrides the Runtime pin.
    - Linux: `bun run package:linux` (takes the binary of step 4 from `../voxloom/dist/` by default; `--voxloom PATH` names another)
    - macOS (on an Apple-silicon Mac, macOS 15): `bun run package:macos` (or `--voxloom <darwin-arm64 voxloom>`)
+     Use `bun run package:macos --zip-only` for the signed app and ZIP with SHA-256 when disk image creation is unavailable.
    The script checks `version --json` for `a2a`, `group-memory-basic`, `outcome-memory`, and `personal-memory`.
    Pass `--allow-no-a2a` to bypass the feature check or `--no-voxloom` to omit the binary. It prints the bundled VoxLoom's version and sha256,
    and says loudly when none is bundled.

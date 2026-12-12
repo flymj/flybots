@@ -26,7 +26,9 @@ export function useConversationHistory(
         if (result?.ok && (!skipEmpty || result.value.length > 0)) {
           dispatchChat(conversationId, { type: "history", request, turns: result.value })
         } else {
-          dispatchChat(conversationId, { type: "history_failed", request })
+          // Quick ask deliberately ignores an empty snapshot. That is not a failed read.
+          const error = result?.ok ? undefined : result?.error ?? { code: "unavailable", message: "The app did not answer." }
+          dispatchChat(conversationId, { type: "history_failed", request, error })
         }
         // A joined caller may know about a newer turn. Apply the first useful view
         // immediately and take one fresh snapshot for the joined request.

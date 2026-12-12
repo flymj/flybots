@@ -518,7 +518,7 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       view.outcome = idleOutcome(event.stopReason, draft.interrupted)
       draft.interrupted = false
       if (view.outcome === "failed") {
-        view.error = event.text ?? "Qoder ended this turn with an error. Check the session before retrying."
+        view.error = event.text ?? "The agent ended this turn with an error. Check the session before retrying."
       } else if (view.outcome === "complete" || view.outcome === "cancelled") {
         delete view.error
       }
@@ -534,7 +534,7 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
         delete view.error
       } else {
         view.outcome = "failed"
-        view.error = event.text ?? "Qoder reported an error during this turn. Check the session before retrying."
+        view.error = event.text ?? "The agent reported an error during this turn. Check the session before retrying."
       }
       break
     case "user.interrupt":

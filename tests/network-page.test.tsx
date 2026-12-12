@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { A2aInviteView, AgentView } from "../src/shared/model.ts"
-import { buildNetworkAgents, defaultNetworkSelection, inviteStatus, sortA2aInvites } from "../src/renderer/state/network-agents.ts"
+import { buildNetworkAgents, inviteStatus, sortA2aInvites } from "../src/renderer/state/network-agents.ts"
 import { NetworkPage } from "../src/renderer/components/NetworkPage.tsx"
 
 const NOW = 1_700_000_000_000
@@ -24,7 +24,6 @@ const invite = (tokenId: string, agentId: string, agentName: string, overrides: 
   agentName,
   label: null,
   wakeOnInbound: false,
-  audience: "a2a",
   createdAt: NOW - 10_000,
   expiresAt: NOW + 100_000,
   lastUsedAt: null,
@@ -32,7 +31,7 @@ const invite = (tokenId: string, agentId: string, agentName: string, overrides: 
   ...overrides,
 })
 
-describe("Compact NetworkPage — agent grouping, invite sorting and one-screen layout", () => {
+describe("NetworkPage — agent grouping, invite sorting and navigation", () => {
   test("sortA2aInvites orders active most-recently-used first, then expired, then revoked", () => {
     const rows: A2aInviteView[] = [
       invite("tok-revoked", "sla", "SLA大屎", { revokedAt: NOW - 100, lastUsedAt: NOW - 50 }),
@@ -68,18 +67,18 @@ describe("Compact NetworkPage — agent grouping, invite sorting and one-screen 
     expect(entries.map((e) => e.name)).toEqual(["SLA大屎", "历史助手", "Alpha"])
     expect(entries[0]).toMatchObject({ activeCount: 2, wakeCount: 1, latestUsedAt: NOW - 500, effectiveMode: "thread", modeSource: "override" })
     expect(entries[2]).toMatchObject({ activeCount: 0, wakeCount: 0, effectiveMode: "context", modeSource: "default" })
-    expect(defaultNetworkSelection(entries)).toEqual({ kind: "agent", agentRef: "acct-1/sla" })
-    expect(defaultNetworkSelection([])).toEqual({ kind: "contacts" })
+    expect(entries[0]?.agentRef).toBe("acct-1/sla")
+    expect(buildNetworkAgents([], [], NOW)).toEqual([])
   })
 
-  test("NetworkPage SSR renders compact global settings strip, left Agent rail, and right Agent config pane", () => {
+  test("opens sharing first and keeps configuration out of the way", () => {
     const html = renderToStaticMarkup(
       <NetworkPage
         status={null}
         bots={[]}
         agents={[agent("sla", "SLA大屎"), agent("code", "代码大屎")]}
         readBots={async () => ({ ok: true, value: [] })}
-        onShareAgent={() => undefined}
+        onOpenContacts={() => undefined} onShareAgent={() => undefined}
       />,
     )
     expect(html).toContain("network-page")
@@ -90,8 +89,9 @@ describe("Compact NetworkPage — agent grouping, invite sorting and one-screen 
     expect(html).toContain("本地 Agents")
     expect(html).toContain("SLA大屎")
     expect(html).toContain("代码大屎")
-    expect(html).toContain("联系人（Contacts）")
-    expect(html).toContain("远端机器（SSH &amp; Peers）")
+    for (const label of ["联系人", "我的分享", "已添加", "远程机器", "网络设置", "搜索本地 Agent"]) expect(html).toContain(label)
+    expect(html).toMatch(/class="network-global"[^>]+hidden/)
+    expect(html).not.toContain("acct-1/sla")
     expect(html).toContain("分享 A2A…")
     expect(html).toContain("外部消息汇入主对话")
     expect(html).toContain("仅记录在「外部动态」")
@@ -99,4 +99,18 @@ describe("Compact NetworkPage — agent grouping, invite sorting and one-screen 
     expect(html).toContain("直接进入主对话")
     expect(html).toContain("全局默认汇入")
   })
+})
+
+test("Saved connections distinguish direct Bots from imported Agents and keep manual setup closed", () => {
+  const html = renderToStaticMarkup(<NetworkPage initialSection="external" status={null}
+    bots={[{ id: "direct", kind: "a2a", name: "Direct", capabilities: null, removable: true, hasKey: true }]}
+    agents={[agent("remote", "Imported", { kind: "a2a" })]} onOpenBot={() => {}} onImport={() => {}}
+    readBots={async () => ({ ok: true, value: [] })} />)
+  expect(html).toContain("Direct")
+  expect(html).toContain("Imported")
+  expect(html).toContain("已保存 · A2A")
+  expect(html).toContain("粘贴直连链接")
+  expect(html.match(/打开会话/g)).toHaveLength(2)
+  expect(html).toContain('class="card advanced"')
+  expect(html).not.toMatch(/<details[^>]+open/)
 })

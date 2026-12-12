@@ -62,7 +62,6 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
     // process; the page gets bot views and the vendored backend over IPC.
     ...(api.a2aShell && typeof api.a2aShell.bots === "function" ? {
       a2aBots: () => unwrap(api.a2aShell.bots()),
-      a2aScan: (): Promise<never> => Promise.reject(new Error("Scanning a QR needs the phone camera. On this computer, copy the connection from the owner's Share card and use Paste.")),
       a2aPaste: () => unwrap(api.a2aShell.paste()),
       a2aRemove: async (input: { botId: string }) => { await unwrap(api.a2aShell.remove(input.botId)) },
       a2aBackend: (input: { botId: string }) => Promise.resolve(createA2aBackendProxy(api, input.botId)),
@@ -72,7 +71,9 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
       const off = api.onQcaSession(sessionId, onEvent)
       let detached = false
       void shell.attach(sessionId, after).then(result => {
-        if (detached) { void shell.detach(sessionId); return }
+        // The cleanup already sent detach. A late acknowledgement must not
+        // tear down a newer stream if the user reopened this session.
+        if (detached) return
         if (result.ok) reportStream(undefined)
         else reportStream({ sessionId, message: result.error.message })
       }, (error: unknown) => {

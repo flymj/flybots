@@ -361,8 +361,9 @@ async function caseReal(): Promise<void> {
 
     // ---------------------------------------------------------------- F2: the Bots view with an A2A bot
     await openView(page, "Network")
+    await page.click(".network-sections button:has-text('已添加')")
     // The old "Bots" view is the Network page now: the address form of an external A2A bot is its folded "advanced" section.
-    check((await page.locator("details.advanced > summary").innerText()).includes("external A2A"), "the Network page offers connecting an external A2A bot as an advanced section")
+    check((await page.locator("details.advanced > summary").innerText()).includes("独立 A2A"), "the Network page offers connecting an external A2A bot as an advanced section")
     check(!(await page.locator("form[aria-label='Add an A2A Agent']").isVisible()), "the address form of a bot hosted elsewhere is folded away until asked for")
     await page.click("details.advanced > summary")
     await page.waitForSelector("form[aria-label='Add an A2A Agent']")
@@ -370,18 +371,18 @@ async function caseReal(): Promise<void> {
     await until("the key field to reflect safeStorage", async () => (await page.locator("input[type='password']").isDisabled()) === !storageUsable)
     const keyDisabled = !storageUsable
     check(true, `the key field is ${keyDisabled ? "disabled with the keyring explanation" : "enabled"} to match safeStorage`)
-    if (keyDisabled) check((await page.locator("form[aria-label='Add an A2A Agent']").innerText()).includes("no secure storage"), "without secure storage the form says why a key cannot be saved")
-    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Name') input", "Fake")
-    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Agent address') input", "http://example.com/a2a")
-    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('Add bot')")
+    if (keyDisabled) check((await page.locator("form[aria-label='Add an A2A Agent']").innerText()).includes("密钥存储不可用"), "without secure storage the form says why a key cannot be saved")
+    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('名称') input", "Fake")
+    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Agent 地址') input", "http://example.com/a2a")
+    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('添加连接')")
     check((await page.locator("form[aria-label='Add an A2A Agent'] [role='alert']").innerText()).includes("https"), "a plain-http remote address is refused with the reason")
-    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Agent address') input", fake.url)
+    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Agent 地址') input", fake.url)
     if (!keyDisabled) await page.fill("input[type='password']", "e2e-secret-key-value")
-    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('Test')")
+    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('测试连接')")
     await page.waitForSelector("form[aria-label='Add an A2A Agent'] [role='status']:has-text('Fake Agent')", { timeout: 15_000 })
     check(true, "Test reads the agent card of the local fake agent")
-    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('Add bot')")
-    await page.waitForSelector(".bot-list .card:has-text('Fake') .chip:has-text('Connected')", { timeout: 15_000 })
+    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('添加连接')")
+    await page.waitForSelector(".bot-list .card:has-text('Fake') .chip:has-text('已保存')", { timeout: 15_000 })
     check((await page.locator("input[type='password']").inputValue()) === "", "the key field is cleared after submit")
     const settingsText = readFileSync(join(userData, "settings.json"), "utf8")
     check(settingsText.includes(fake.url) && !settingsText.includes("e2e-secret-key-value"), "the bot is in settings.json and no key is")
@@ -389,8 +390,9 @@ async function caseReal(): Promise<void> {
       const keysText = readFileSync(join(userData, "bot-keys.json"), "utf8")
       check(!keysText.includes("e2e-secret-key-value") && (statSync(join(userData, "bot-keys.json")).mode & 0o777) === 0o600, "the key is only in bot-keys.json, encrypted, mode 0600")
     }
-    await page.click(".bot-list .card:has-text('Fake') button:has-text('Test')")
+    await page.click(".bot-list .card:has-text('Fake') button:has-text('测试连接')")
     await page.waitForSelector(".bot-list .card:has-text('Fake') [role='status']:has-text('Reached')", { timeout: 15_000 })
+    await page.click(".bot-list .card:has-text('Fake') .network-extra summary")
     check((await page.locator(".bot-list .card:has-text('Fake')").innerText()).includes("whole messages"), "the bot's capabilities are described from its card: whole messages, no approvals")
 
     // Chat with it from the chat window.
@@ -433,9 +435,10 @@ async function caseReal(): Promise<void> {
 
     // Removal needs a confirmation and removes the key and the settings entry.
     await openView(page, "Network")
-    await page.click(".bot-list .card:has-text('Fake') button:has-text('Remove')")
+    await page.click(".network-sections button:has-text('已添加')")
+    await page.click(".bot-list .card:has-text('Fake') button:has-text('移除')")
     check((await page.locator(".bot-list .card:has-text('Fake')").count()) === 1, "Remove asks first")
-    await page.click(".bot-list .card:has-text('Fake') button:has-text('Yes, remove')")
+    await page.click(".bot-list .card:has-text('Fake') button:has-text('确认移除')")
     await until("bot removed", async () => (await page.locator(".bot-list .card:has-text('Fake')").count()) === 0)
     check(!readFileSync(join(userData, "settings.json"), "utf8").includes(fake.url), "removing a bot removes it from settings.json")
     const listed = await page.evaluate(async () => (await (window as any).flybots.bots("voxloom")).value as Array<{ id: string; kind: string; removable: boolean }>)

@@ -1,21 +1,19 @@
 # Flybots
 
-Desktop app for talking to your personal agents. It opens on the **QCA workspace** — the Grok-Bot-style home for your
-Qoder Cloud Agents (Bots, conversations, streamed answers, inline approvals) — and keeps the complete local
-[VoxLoom](../voxloom) app one click away under **Local agents · 本地助手**. The Electron shell starts its own VoxLoom as a
+Flybots brings personal agents to desktop and iPhone. The desktop app opens on the **QCA workspace** with recent
+conversations and pending decisions. **Local agents** opens the complete local [VoxLoom](../voxloom) app. The Electron shell starts its own VoxLoom as a
 sidecar and speaks to it only through the published Agent API, via the vendored `@voxloom/agent-client`; the QCA workspace
 talks to Qoder Forward through the main process. The design is in `docs/design/2026-11-14-flybots-design.md` and
 `docs/superpowers/specs/2026-11-23-flybots-cross-platform-qca-design.md`; the binding rules are in `AGENTS.md`.
 
 The main window has two pages, switched only through a typed IPC call (`app.page`), never a URL the page chooses: the QCA
-workspace (`qca.html`, the default) and the local VoxLoom app (`index.html`). The workspace's **Local agents · 本地助手**
+workspace (`qca.html`, the default) and the local VoxLoom app (`index.html`). The workspace's **Local agents**
 entry opens the local app; the local app's **← QCA workspace** button returns. Quick ask, *Open in Flybots* and the tray
 still land a VoxLoom conversation on the local page. Each page is its own IPC surface: the QCA page gets the QCA shell and
 the page switch, never the management channels (`CHANNEL_SURFACES` in `src/shared/ipc.ts`).
 
 Status: slices F1 (chat window), F2 (quick-ask window with a global shortcut, tray, A2A bots with encrypted keys, Bots and
-Settings views) and F3 (Linux package with a bundled VoxLoom, launch at login, Agent import/export). The macOS package is
-configured but **unverified**. Linux x64 users can update on demand from the family's shared directory. There is no
+Settings views) and F3 (Linux package with a bundled VoxLoom, launch at login, Agent import/export). The macOS arm64 ZIP has passed integrity checks. Launch on a clean Mac remains unverified. Linux x64 users can update on demand from the family's shared directory. There is no
 Windows build or Developer ID signing and notarization. See [the release guide](docs/release.md).
 
 ## Prerequisites
@@ -55,12 +53,13 @@ account registry, it stops and reports how to recover. Check the mount and selec
 
 ## What it does
 
-- **QCA workspace (default).** Bots on the left with their latest conversation and a live activity dot; a centered
-  conversation with dark user bubbles, quiet agent bubbles, collapsible execution steps and inline Allow/Deny approvals;
-  an inspector on the right (desktop) or a drawer (tablet). Responsive: one column on phone, Bots+Chat on tablet, all three
-  on desktop. Search, per-session drafts, New bot and New conversation are real actions against Qoder Forward. The Qoder
-  PAT is entered in the secure window and kept by the OS keyring; it never reaches the page. **Local agents · 本地助手**
-  (bottom left) opens the complete local VoxLoom app.
+- **QCA workspace (default).** Open an older conversation directly from *Recent*, or use *Waiting* for decisions across
+  all listed conversations. Search matches words in bot names, titles and previews. The desktop home puts waiting
+  conversations first. Open a conversation to read replies, inspect steps and handle supported approvals. The header
+  lets you expand the conversation or return home. *Local agents* at bottom left opens VoxLoom.
+- **Quick switch.** Press ⌘K on Mac or Ctrl+K on Windows and Linux. In QCA this focuses search. In the local app it
+  finds Agents, groups, recent conversations and pages across machines. Try `draft` or `unread`, then use ↑, ↓ and Return.
+  Text drafts live in this window. They are cleared on a page switch or window close.
 - **Agent settings.** Open *Agent settings* in a QCA Bot’s details or in the conversation header of an owned VoxLoom Agent.
   Both show model and thinking effort, skills, MCP servers, WebFetch, and connections. The controls follow the selected
   backend’s capabilities. QCA Bot defaults apply to new conversations for its runtime identity. *New conversation*
@@ -79,11 +78,14 @@ account registry, it stops and reports how to recover. Check the mount and selec
 
 - **Chat window (local app).** Reached via *Local agents*; **← QCA workspace** returns. Bots on the left (the local VoxLoom
   and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
-  The rail's *Chat / Bots / Settings* switch the view.
-- **Contacts (desktop).** *Local agents → Network → Contacts*: people on other computers. *Share my contact card…* makes a one-time card on
-  this computer's VoxLoom and copies it (Flybots never shows the card); *Add a contact…* reads someone's card from the clipboard, shows who it is
-  from and their computer's fingerprint, and sends the request; they accept or decline. Compare fingerprints out of band before accepting. A
-  contact grants nothing else yet. Handing out a card needs *Share Agents over A2A* on. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
+  The *Navigation* menu changes views. A failed queued message can be retried or removed in its original conversation.
+- **Contacts (desktop).** Choose *Local agents → 联系人*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
+  The recipient uses *添加联系人 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
+  Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
+  Drafts and replies in this panel follow the contact and Agent across local views for this window only. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
+- **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
+  *已添加* opens saved peers and imports new ones. *远程机器* manages SSH. *网络设置* controls LAN sharing, relay and proxy settings.
+  Search for *联系人* or *连接与分享* with ⌘K. See [A2A address changes and cross-network pairing](docs/design/2026-12-12-a2a-roaming.md).
 - **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. Choose the DingTalk organization, or name it directly with `/值守 [平头哥半导体] 群名`. DWS can return several organizations for one login.
   Choose a business group within that organization. Each group has its own instructions, triggers, reply policy and pause switch.
   See [how to assign a group and choose its role](docs/design/2026-12-05-dingtalk-group-duties.md).
@@ -109,8 +111,7 @@ account registry, it stops and reports how to recover. Check the mount and selec
   only ever chosen from the list VoxLoom gives, never typed), and no address and no key. Its first conversation opens in setup mode, and what it
   is for, how it talks and what it may use are settled there. The icon is this app's own (one of a fixed list, kept in
   `settings.json`); press it in the conversation header to pick another. The header's *Model* changes an
-  Agent's model later: *Default* follows your default model, also when it changes; any other choice pins that model. A bot that runs somewhere else is connected under *Connect a bot that runs somewhere else (advanced)*, which is the
-  only place an A2A address is asked for. *Bots* lists them, adds a connected one (name, address, optional key), tests (reads the agent card, bounded to 10 s; with
+  Agent's model later: *Default* follows your default model, also when it changes; any other choice pins that model. A bot that runs somewhere else is connected under *连接 → 已添加 → 手动添加独立 A2A 连接（高级）*. This page lists existing connections, adds a connected one (name, address, optional key), tests (reads the agent card, bounded to 10 s; with
   a key it also makes one harmless authenticated call, because most cards are public) and removes (with confirmation;
   the key goes too). An A2A bot shows what its card allows: answers arrive as whole messages (no token streaming), there is
   no approval card (a question card works), no conversation list: chats live in the window for this session and the bot
@@ -210,7 +211,7 @@ FlyBots encrypts the binding and recovery code with the system keyring. VoxLoom 
 ## Bots on another machine
 
 When the machine you sit at (a login server with a display) is not the machine with your code, add the other one on the
-**Local agents → Network** page under *Remote SSH servers*: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
+**Local agents → 连接 → 远程机器** page: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
 an alias from `~/.ssh/config`) and confirm it in the system dialog. It appears in the left panel next to the bots on this
 machine; its **+** creates a bot that works in that machine's files, with your rights there.
 
@@ -224,7 +225,7 @@ path of a `voxloom` already on the server.
 ### Ask another Agent for help
 
 - **Two Agents on one server.** In Local agents, open the first Agent’s chat and ask it to delegate a task to the second Agent by name. Expand **Show steps** to see the child task and its result.
-- **Agents on two SSH servers.** Open **Local agents → Network → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
+- **Agents on two SSH servers.** Open **Local agents → 连接 → 远程机器 → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
 - **A shared conversation.** Create a group, choose the remote Agents or connected Qoder Bots, then mention a member by its group handle. A group hosted on this computer can have only remote Agents. Members and replies stay visible in the group history.
 
 ## Qoder Cloud Agents
@@ -240,14 +241,20 @@ In a local VoxLoom chat with management enabled, type **帮我连 Qoder，建一
 ### Mobile (iOS)
 
 The same QCA workspace ships as a Capacitor iOS app (`ios/App`, deployment target iOS/iPadOS 17.0, iPhone and iPad).
+On a phone, Return inserts a newline. Tap Send or press ⌘/Ctrl+Return to submit. Supported conversations show
+attachment, model and dictation controls below the text. Tap an image to inspect it or use its separate remove button.
 `bun run mobile:build` builds the shared workspace and syncs it into the native host; the Qoder PAT is entered in a
 native SwiftUI sheet and stays in the device Keychain — it never reaches the web view. Attention notifications go
 through the minimal relay (`relay/README.md`) and need `FlybotsRelayURL` set in the iOS build; APNs entitlements
-(development/production) are wired into both build configurations. The native app has **not been compiled or run**:
-the build machine has only CommandLineTools (no Xcode, no iOS SDK), and device APNs delivery is unverified. See
-[docs/release.md → Mobile / iOS](docs/release.md#mobile--ios-qca-workspace) for the exact blockers.
+(development/production) are wired into both build configurations. The [workspace review](docs/design/2026-12-12-workspace-review.md)
+covers the unsigned device build and outstanding device checks. See [the iOS release guide](docs/release.md#mobile--ios-qca-workspace)
+for signing and notification setup.
 
 ### A2A agents on desktop and mobile
+
+Choose **A2A** to filter the shared workspace, then select a peer and use **Refresh** to reconcile an existing task or **Update connection** for a fresh share.
+An open desktop share updates its QR on a LAN address change. A copied link or file is a snapshot. Automatic rediscovery requires a reachable multicast LAN and a matching certificate.
+For separate networks, pair desktop contacts and grant access through a configured relay.
 
 A2A agents (a VoxLoom Agent shared over A2A, or any A2A 1.0 peer) live in the **same Bots list** as QCA Bots on both
 platforms, with a kind badge. Import is by **QR or paste**: the desktop *Share over A2A…* dialog shows a scannable QR
@@ -400,14 +407,21 @@ store decides, as for any CA-signed address).
 
 ### A2A bots and their keys
 
-- **Share an Agent.** Open **⋯ → Share over A2A…** next to your own VoxLoom Agent. The native confirmation copies a connection
-  containing its HTTPS address, a 14-day key scoped to that Agent and the server's certificate fingerprint. Send the
-  connection to the intended recipient. In Flybots they copy it, open **Bots → Connect a bot that runs somewhere else
-  (advanced)**, and choose **Paste Flybots connection**. The clipboard contents include a credential.
-- **Local hosting.** With the A2A-enabled bundled VoxLoom, Flybots serves A2A on `0.0.0.0:47822` over TLS and advertises
-  its local IPv4 address. The Console remains on loopback. Keep Flybots running while others use the Agent. If your
-  address changes, restart Flybots and create a new connection. The owner can revoke an issued key under **My Account →
-  Access Keys** in the VoxLoom Console.
+- **Share an Agent.** Open **⋯ → Share over A2A…** next to your own VoxLoom Agent. After native confirmation,
+  scan the QR on the other device, or choose **Copy connection** or **Save .a2a.json file…**. Each copy includes the
+  address, a certificate fingerprint and a 14-day key for that Agent. Share it privately. Manage or revoke it in **Network**.
+- **Changing IP addresses.** Under **Network → A2A LAN 共享**, select **Auto (LAN)** and keep Flybots running.
+  On an IPv4 LAN that allows mDNS, a compatible desktop or iPhone can find the same pinned device after its IP changes.
+  The open QR refreshes within a polling interval (about two seconds). Copy and Save read the latest address.
+  A desktop direct Bot or iPhone can also accept a new share for the same certificate and Agent without losing its local ID.
+  The Console stays on loopback. A manually configured host is fixed.
+- **Recovery.** If multicast is blocked, allow local network access or paste a fresh share. Changing the port, certificate,
+  or invitation scope may require a fresh share. Old Agents imported into VoxLoom with a fixed IP need a new import.
+  See [LAN discovery and migration](docs/design/2026-12-12-a2a-roaming.md) for the scope and verification commands.
+- **Across networks.** A direct share has no automatic NAT traversal. For ongoing access across separate networks,
+  configure the same self-hosted VoxLoom P2P relay, pair in **Network → Contacts** and grant access to individual Agents.
+  To pair for the first time from different LANs, disable LAN sharing on both sides before restarting VoxLoom and creating
+  a relay-only contact card. A contact capability and a direct A2A share are separate grants.
 
 - **Where keys live.** A bot's key is encrypted with Electron `safeStorage` (the OS keychain / DPAPI / a Linux keyring)
   and stored as base64 ciphertext in `bot-keys.json` in the user-data directory, mode 0600. It is never in `settings.json`,

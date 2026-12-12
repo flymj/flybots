@@ -1,4 +1,5 @@
 import { useId, useState } from "react"
+import { Icon } from "../../shared/Icon.tsx"
 import { RailHeading, useRailFold } from "./RailHeading.tsx"
 import { engineWords } from "../../shared/engine-words.ts"
 import { NO_PEOPLE_ENGINE } from "../../shared/group-people.ts"
@@ -16,6 +17,8 @@ interface Props {
   onNew(): void
   /** "Join with an invitation…" (groups with other people). */
   onJoin?(): void
+  onRetry?(): Promise<void>
+  hasDraft?(groupId: string): boolean
   /** Replies of your Agents held for you, by group id (a badge on a group that is not open). */
   held?: Readonly<Record<string, number>>
 }
@@ -27,8 +30,9 @@ export const countLabel = (n: number): string => (n > 99 ? "99+" : String(n))
  * The Groups section of the rail, under Agents: the person's groups (one row each, whichever engine they live on), each with its unread
  * count and, for a group that lives on a server, the machine; and the + that opens New group (disabled, with the reason, where no engine can do groups).
  */
-export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin, held = {} }: Props) {
+export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin, onRetry, hasDraft, held = {} }: Props) {
   const availability = groupsAvailable(bots)
+  const [retrying, setRetrying] = useState(false)
   const [menu, setMenu] = useState(false)
   const joinable = bots.some((bot) => bot.capabilities?.groupInvitations === true)
   const empty = availability.kind === "enabled" && list.status === "ok" && list.rows.length === 0
@@ -61,10 +65,11 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
           return (
             <li key={row.groupId} className="agent-line">
               <button className={`row group-row ${selected ? "selected" : ""}`} aria-current={selected || undefined} title={row.place.away ? `${row.place.homeName ?? "Its home"} is away. ${row.place.reason ?? ""}`.trim() : row.lastMessage?.text === undefined || row.lastMessage.text === "" ? row.name : row.lastMessage.text} onClick={() => onSelect(row.botId, row.groupId)}>
-                <span className="group-glyph" aria-hidden="true">#</span>
+                <span className="group-glyph" aria-hidden="true"><Icon name="users" size={16} /></span>
                 <span className="agent-name">{row.name}</span>
                 {machine !== null && <span className="chip group-machine">{machine}</span>}
                 {row.place.away && <span className="chip group-away" aria-label="home is away">away</span>}
+                {hasDraft?.(row.groupId) && <span className="draft-mark" title="Your unsent message">Draft</span>}
                 {!selected && (held[row.groupId] ?? 0) > 0 && <span className="badge group-draft-badge" aria-label={`${held[row.groupId]} drafted ${held[row.groupId] === 1 ? "reply" : "replies"} waiting for you`} title="A reply of your Agent is waiting for your approval">draft</span>}
                 {unread > 0 && <span className="badge group-unread" aria-label={`${unread} unread`}>{countLabel(unread)}</span>}
               </button>
@@ -72,8 +77,14 @@ export function GroupRail({ bots, list, selectedGroupId, onSelect, onNew, onJoin
           )
         })}
       </ul>
-      {list.status === "failed" && list.error !== null && <p className="note warn" role="alert">{list.error.message}</p>}
-      {empty && <p className="note quiet">No groups yet. Press + to start one with your Agents.</p>}
+      {list.status === "failed" && list.error !== null && <p className="note warn" role="alert">
+        {list.error.message}
+        {onRetry && <button className="quiet" type="button" disabled={retrying} onClick={() => {
+          setRetrying(true)
+          void onRetry().finally(() => setRetrying(false))
+        }}>{retrying ? "Refreshing…" : "Refresh groups"}</button>}
+      </p>}
+      {empty && !collapsed && <p className="note quiet">No groups yet. Press + to start one with your Agents.</p>}
     </section>
   )
 }

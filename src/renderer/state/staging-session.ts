@@ -61,6 +61,10 @@ export class StagingSession {
     this.#withdrawn.clear()
   }
 
+  #updateBusy(): void {
+    this.#dispatch({ type: "busy", busy: this.#adding > 0 || this.#privacy.size > 0 })
+  }
+
   #belongs(handle: string): boolean {
     return !this.#closed && !this.ownership.sending().has(handle) && !this.exclusions().has(handle)
       && this.#state.staged.some(file => file.handle === handle)
@@ -96,7 +100,7 @@ export class StagingSession {
   stage(call: (scope: string) => Promise<Result<StageResultView>>): Promise<void> {
     if (this.#closed) return Promise.resolve()
     this.#adding += 1
-    this.#dispatch({ type: "busy", busy: true })
+    this.#updateBusy()
     const work = (async () => {
       try {
         const result = await call(this.scope)
@@ -113,7 +117,7 @@ export class StagingSession {
         this.#dispatch({ type: "problem", text: "Could not attach the files. Try again." })
       } finally {
         this.#adding -= 1
-        this.#dispatch({ type: "busy", busy: this.#adding > 0 })
+        this.#updateBusy()
         this.#clearWithdrawn()
       }
     })()
@@ -133,6 +137,7 @@ export class StagingSession {
     if (!this.#belongs(handle)) return
     const request = {}
     this.#privacy.set(handle, request)
+    this.#updateBusy()
     const current = () => this.#privacy.get(handle) === request && this.#belongs(handle)
     try {
       const result = await this.bridge.attachPrivate(handle, value)
@@ -142,7 +147,10 @@ export class StagingSession {
     } catch {
       if (current()) this.#dispatch({ type: "problem", text: "Could not change the file’s privacy. Try again." })
     } finally {
-      if (this.#privacy.get(handle) === request) this.#privacy.delete(handle)
+      if (this.#privacy.get(handle) === request) {
+        this.#privacy.delete(handle)
+        this.#updateBusy()
+      }
     }
   }
 
@@ -151,7 +159,7 @@ export class StagingSession {
   /** Reserve exactly what the user submitted until its sender settles or transfers it to a group retry. */
   async submit(files: readonly StagedView[], deliver: () => Promise<boolean>): Promise<boolean> {
     const handles = files.map(file => file.handle)
-    if (this.#closed || handles.some(handle => !this.#belongs(handle))) return false
+    if (this.#closed || this.#state.busy || handles.some(handle => !this.#belongs(handle))) return false
     const problems = this.#state.problems
     this.ownership.markSending(handles)
     let accepted = false

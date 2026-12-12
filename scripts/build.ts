@@ -60,7 +60,7 @@ export async function build(): Promise<void> {
   // The built-in fonts: only the font files travel with the pages (licences stay in vendor/fonts).
   mkdirSync(join(dist, "renderer", "fonts"), { recursive: true })
   for (const file of readdirSync(join(root, "vendor/fonts"))) if (file.endsWith(".woff2")) copyFileSync(join(root, "vendor/fonts", file), join(dist, "renderer", "fonts", file))
-  for (const file of ["index.html", "fonts.css", "styles.css", "desktop-window.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
+  for (const file of ["index.html", "fonts.css", "styles.css", "navigation.css", "conversation.css", "contacts.css", "sharing.css", "network.css", "desktop-window.css"]) copyFileSync(join(root, "src/renderer", file), join(dist, "renderer", file))
   copyFileSync(join(root, "src/renderer/quick/index.html"), join(dist, "renderer", "quick.html"))
   copyFileSync(join(root, "src/renderer/secure/index.html"), join(dist, "renderer", "secure.html"))
   copyFileSync(join(root, "src/renderer/qca.html"), join(dist, "renderer", "qca.html"))

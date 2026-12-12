@@ -91,7 +91,7 @@ export interface CoreOptions {
   onThemeChanged?: (theme: Theme) => void
   restartSidecar?: () => Promise<void>
   /** Injection points of the A2A bots (tests): the backend factory and `fetch`. */
-  a2a?: Pick<A2aBotDeps, "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
+  a2a?: Pick<A2aBotDeps, "lookup" | "createBackend" | "fetch" | "headersMs" | "describeTimeoutMs" | "describeTtlMs"> & Pick<TestOptions, "timeoutMs">
   openExternal(url: string): void | Promise<void>
   log?: (message: string, error: unknown) => void
   /** Timing of the account event streams (tests). */
@@ -181,6 +181,7 @@ export function createCore(options: CoreOptions): Core {
   const bots = new BotsService({
     store, keys: keyStore, registry, runs,
     bot: { keys: keyStore, grants,
+      ...(a2a.lookup ? { lookup: a2a.lookup } : {}),
       ...(options.qcaHistory && desktop.confirmCloud ? { manageQca: (record, backend) => managedQcaBackend(record, backend, {
         registry, keys: keyStore, owner: () => keys.current()?.account.accountId,
         confirm: desktop.confirmCloud!, history: options.qcaHistory!, grants, peers: qcaPeers,
@@ -221,9 +222,10 @@ export function createCore(options: CoreOptions): Core {
 
   const a2aTransfer = new A2aTransferService({
     registry, sidecar, keys, bots, clipboard,
-    secure, store, botKeys: keyStore,
+    secure, store,
     files: options.a2aFiles ?? noA2aFiles,
     getSharing: () => desktop.a2aSharing,
+    ...(a2a.lookup ? { lookup: a2a.lookup } : {}),
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }),
     ...(options.bundles?.ttlMs === undefined ? {} : { ttlMs: options.bundles.ttlMs }),
     ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),

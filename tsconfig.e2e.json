@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2023", "DOM"], "types": ["node"], "allowImportingTsExtensions": true },
-  "include": ["scripts/e2e-smoke.mts", "scripts/e2e-files.mts", "scripts/package-smoke.mts"]
+  "include": ["scripts/e2e-smoke.mts", "scripts/e2e-files.mts", "scripts/package-smoke.mts", "scripts/qca-ui-smoke.mts"]
 }

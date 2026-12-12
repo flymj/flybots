@@ -11,7 +11,7 @@ import type { AgentBackend, LoggedRunEvent, RunEvent, RunView } from "../vendor/
 import { accentInk } from "../src/qca-ui/accent.ts"
 import {
   a2aEventsOf, a2aReconcileEvents, a2aSessionOfRun,
-  canSend, initialWorkspace, isoTime, layoutOf, relativeTime, useQcaWorkspace, visibleBotRows, workspaceInitial, workspaceReducer,
+  canSend, filterBotRows, initialWorkspace, isoTime, layoutOf, relativeTime, useQcaWorkspace, visibleBotRows, workspaceInitial, workspaceReducer,
   type WorkspaceAction, type WorkspaceApi, type WorkspaceGateway, type WorkspaceState,
 } from "../src/qca-ui/useQcaWorkspace.ts"
 
@@ -278,6 +278,35 @@ describe("confirmation and cancellation busy states", () => {
 })
 
 describe("search", () => {
+  test("filtering precomputed rows preserves order and matches the full selector", () => {
+    const state = loaded()
+    const rows = visibleBotRows(state)
+    expect(filterBotRows(rows, "  ")).toBe(rows)
+    for (const search of ["beta", "  AT WORK ", "talk sess_alpha", "preview of sess_beta", "no matches"]) {
+      expect(filterBotRows(rows, search)).toEqual(visibleBotRows({ ...state, search }))
+    }
+    expect(rows.map(row => row.bot.name)).toEqual(["Beta", "Alpha"])
+  })
+  test("a phone search hit opens the exact session even when the list reloads with a newer one", () => {
+    const older = session("sess_earlier", "qca-alpha", 500)
+    const latest = session("sess_alpha", "qca-alpha", 2_000)
+    const state = run(loaded(), { type: "viewport", width: 390 }, { type: "back" },
+      { type: "search", value: "earlier" },
+      { type: "sessions", botId: "qca-alpha", rows: [latest, older] },
+      { type: "openConversation", botId: "qca-alpha", sessionId: older.id },
+      { type: "sessions", botId: "qca-alpha", rows: [latest, older] })
+    expect(state).toMatchObject({ selectedBotId: "qca-alpha", selectedSessionId: older.id, phoneScreen: "chat", search: "earlier" })
+    expect(run(state, { type: "openConversation", botId: "qca-beta", sessionId: older.id })).toBe(state)
+    const switched = run(state, { type: "region", region: "cn" })
+    expect(run(switched, { type: "openConversation", botId: "qca-alpha", sessionId: older.id })).toBe(switched)
+  })
+  test("a reopened chat keeps its cached text while blocking stale sends until history returns", () => {
+    const state = run(loaded(),
+      { type: "openConversation", botId: "qca-alpha", sessionId: "sess_alpha" },
+      { type: "openConversation", botId: "qca-beta", sessionId: "sess_beta" })
+    expect(state.conversations.sess_beta?.projection?.conversation.messages.at(-1)?.text).toBe("hi there")
+    expect(canSend(state, "sess_beta")).toBe(false)
+  })
   test("rows are ordered by latest conversation and filtered locally, case-insensitively", () => {
     const state = loaded()
     expect(visibleBotRows(state).map(row => row.bot.name)).toEqual(["Beta", "Alpha"])
@@ -322,6 +351,18 @@ describe("responsive route", () => {
 })
 
 describe("stale and offline projections", () => {
+  test("a failed refresh settles its loading flag and later history updates the home preview", () => {
+    const stale = run(loaded(),
+      { type: "refresh", sessionId: "sess_beta" },
+      { type: "historyError", sessionId: "sess_beta", message: "offline" })
+    expect(stale.conversations.sess_beta).toMatchObject({ load: "ready", stale: true, error: "offline" })
+    expect(canSend(stale, "sess_beta")).toBe(false)
+    const fresh = run(stale, { type: "history", sessionId: "sess_beta", session: session("sess_beta", "qca-beta", 9_000), events: [
+      ev("evt_latest", "sess_beta", "agent.message", { text: "Recovered reply", at: 12_000 }),
+      ev("evt_end", "sess_beta", "session.status_idle", { stopReason: "end_turn", at: 12_001 }),
+    ] })
+    expect(visibleBotRows(fresh)[0]?.latest).toMatchObject({ preview: "Recovered reply", outcome: "complete", updatedAt: 12_001 })
+  })
   test("a failed refresh keeps cached content, marks it stale and blocks sending", () => {
     let state = run(loaded(), { type: "historyError", sessionId: "sess_beta", message: "offline" })
     const entry = state.conversations["sess_beta"]
@@ -530,6 +571,29 @@ describe("blocked custom tools (I3)", () => {
 })
 
 describe("region switching races (I4)", () => {
+  test("a send acknowledged while away clears only the matching original draft", () => {
+    const away = run(loaded(), { type: "draft", sessionId: "sess_beta", text: "send this" },
+      { type: "region", region: "cn" }, { type: "draft", sessionId: "sess_beta", text: "send this" },
+      { type: "sentWhileAway", region: "global", sessionId: "sess_beta", text: "send this" })
+    expect(away.drafts.sess_beta).toBe("send this")
+    expect(run(away, { type: "region", region: "global" }).drafts.sess_beta).toBe("")
+    const edited = run(away, { type: "draft", sessionId: "sess_beta", text: "next message" },
+      { type: "sentWhileAway", region: "cn", sessionId: "sess_beta", text: "send this" })
+    expect(edited.drafts.sess_beta).toBe("next message")
+  })
+  test("same-id text drafts are private to each region and disconnect forgets only that account", () => {
+    const china = run(loaded(),
+      { type: "draft", sessionId: "sess_beta", text: "Global draft" },
+      { type: "region", region: "cn" })
+    expect(china.drafts.sess_beta).toBeUndefined()
+    const back = run(china,
+      { type: "draft", sessionId: "sess_beta", text: "China draft" },
+      { type: "region", region: "global" })
+    expect(back.drafts.sess_beta).toBe("Global draft")
+    const disconnected = run(back, { type: "disconnected", region: "cn" }, { type: "region", region: "cn" })
+    expect(disconnected.drafts.sess_beta).toBeUndefined()
+    expect(run(disconnected, { type: "region", region: "global" }).drafts.sess_beta).toBe("Global draft")
+  })
   test("a catalog read from another region never replaces the active one", () => {
     const state = loaded()
     const cn: QcaCatalogView = { ...catalog([bot("qca-cn", "Yuan", "#c2255c")]), region: "cn" }
@@ -717,6 +781,14 @@ function a2aSent(): WorkspaceState {
 }
 
 describe("a2a bots in the shared Bots list", () => {
+  test("A2A drafts and search hits survive both switching and disconnecting Qoder", () => {
+    const moved = run(a2aLoaded(),
+      { type: "draft", sessionId: "a2a-sess", text: "A2A draft" },
+      { type: "region", region: "cn" }, { type: "disconnected", region: "cn" }, { type: "back" },
+      { type: "openConversation", botId: "a2a-peer", sessionId: "a2a-sess" })
+    expect(moved.phoneScreen).toBe("chat")
+    expect(moved.drafts["a2a-sess"]).toBe("A2A draft")
+  })
   test("a2a bots merge into the rows with their kind badge and are searchable by host", () => {
     const state = a2aLoaded()
     const rows = visibleBotRows(state)
@@ -791,6 +863,57 @@ describe("a2a import sheet", () => {
 })
 
 describe("a2a conversation: send, stream, reconcile, question", () => {
+  test("an answer is scoped to its session, run and question and survives reopening only the same question", () => {
+    const sessionId = "a2a-sess"
+    const answer = { type: "a2aAnswerDraft", sessionId, runId: "task-1", question: "Which branch?", text: "  feature  " } as const
+    const asking = run(a2aSent(),
+      { type: "a2aEvents", sessionId, events: [], question: answer.question }, answer,
+      { type: "selectSession", sessionId: "other" })
+    expect(asking.conversations.other?.a2a).toBeUndefined()
+    expect(asking.drafts[sessionId]).toBe("")
+    const reopened = run(asking, { type: "selectSession", sessionId },
+      { type: "a2aReconcile", sessionId, session: a2aSession(sessionId, 7_000), events: [], question: answer.question },
+      { type: "a2aEvents", sessionId, events: [], seq: 7 })
+    expect(reopened.conversations[sessionId]?.a2a?.answerDraft).toBe(answer.text)
+    const changed = run(reopened, { type: "a2aEvents", sessionId, events: [], question: "Which tag?" }, answer)
+    expect(changed.conversations[sessionId]?.a2a?.answerDraft).toBeUndefined()
+    const replaced = run(reopened, { type: "a2aRunStarted", sessionId, runId: "task-2", revision: 1 },
+      { type: "a2aEvents", sessionId, events: [], question: answer.question }, answer)
+    expect(replaced.conversations[sessionId]?.a2a?.answerDraft).toBeUndefined()
+    const removed = run(reopened, { type: "a2aRemoved", botId: "a2a-peer" }, answer)
+    expect(removed.conversations[sessionId]).toBeUndefined()
+  })
+  test("A2A receipts start the next turn immediately without waiting for a nonexistent echo", () => {
+    const state = run(a2aSent(),
+      { type: "a2aEvents", sessionId: "a2a-sess", events: [
+        ev("trace", "a2a-sess", "session.stage", { text: "Earlier progress" }),
+        ev("done", "a2a-sess", "session.status_idle", { stopReason: "end_turn" }),
+      ] },
+      { type: "sendStarted", sessionId: "a2a-sess", submission: "sub-next", sentText: "next" },
+      { type: "sendOk", sessionId: "a2a-sess", session: a2aSession("a2a-sess", 7_000),
+        acceptedMessage: ev("a2a:task-2:user", "a2a-sess", "user.message", { text: "next", at: 8_000 }) })
+    const entry = state.conversations["a2a-sess"]
+    expect(entry?.projection?.conversation.trace).toBeUndefined()
+    expect(entry?.acceptedMessages).toBeUndefined()
+    expect(entry?.session).toMatchObject({ preview: "next", updatedAt: 8_000 })
+  })
+  test("a recovered final answer replaces the interrupted bubble, even when the last delta had all the text", () => {
+    const completed = runView({ status: "completed", revision: 3, result: { text: "the answer", completedAt: 9_000 } })
+    for (const delta of ["the ", "the answer"]) {
+      const interrupted = run(a2aSent(), {
+        type: "a2aEvents", sessionId: "a2a-sess",
+        events: a2aEventsOf("a2a-sess", "task-1", logged(1, { kind: "body.delta", outputId: "out1", delta })),
+      })
+      const held = interrupted.conversations["a2a-sess"]?.projection?.conversation.messages ?? []
+      const resumed = run(interrupted, {
+        type: "a2aReconcile", sessionId: "a2a-sess", session: a2aSessionOfRun(a2aSession("a2a-sess", 6_000), completed),
+        events: a2aReconcileEvents("a2a-sess", completed, held),
+      })
+      const messages = resumed.conversations["a2a-sess"]?.projection?.conversation.messages
+      expect(messages?.map(message => message.text)).toEqual(["go", "the answer"])
+      expect(messages?.at(-1)?.streaming).toBe(false)
+    }
+  })
   test("send records the run; committed bodies and the terminal fold through the projection", () => {
     let state = a2aSent()
     expect(state.conversations["a2a-sess"]?.a2a?.runId).toBe("task-1")
@@ -1163,6 +1286,179 @@ async function withForegroundWorkspace(scenario: (context: ForegroundContext) =>
   }
 }
 
+describe("workspace recovery", () => {
+  test("waking after a network move refreshes an unreachable peer once and keeps the active draft", async () => {
+    let reads = 0
+    await withForegroundWorkspace(async ({ api, doc, win }) => {
+      expect(api().state.a2a?.bots[0]?.state).toBe("unreachable")
+      api().dispatch({ type: "draft", sessionId: "a2a-sess", text: "Keep this draft" })
+      doc.visibilityState = "hidden"
+      win.fire("focus")
+      expect(reads).toBe(1)
+      doc.visibilityState = "visible"
+      doc.fire("visibilitychange")
+      win.fire("focus")
+      await settle()
+      expect(reads).toBe(2)
+      expect(api().state.a2a?.bots[0]?.state).toBe("ready")
+      expect(api().state.selectedSessionId).toBe("a2a-sess")
+      expect(api().state.drafts["a2a-sess"]).toBe("Keep this draft")
+      win.fire("focus")
+      await settle()
+      expect(reads).toBe(2)
+    }, { a2aBots: async () => ++reads === 1 ? [{ ...peer, state: "unreachable", problem: "Offline" }] : [peer] })
+  })
+
+  test("a failed catalog reloads on reconnect without reloading an already healthy list", async () => {
+    let calls = 0
+    await withForegroundWorkspace(async ({ api, win }) => {
+      expect(api().state.catalog.error).toBe("Offline")
+      win.fire("online")
+      await settle()
+      expect(api().state.catalog.load).toBe("ready")
+      expect(api().state.catalog.error).toBeUndefined()
+      win.fire("online")
+      await settle()
+      expect(calls).toBe(2)
+    }, {
+      credentialState: async ({ region }) => ({ region, state: "connected" }),
+      catalog: async () => {
+        if (++calls === 1) throw new Error("Offline")
+        return catalog([bot("qca-alpha", "Alpha")])
+      },
+    })
+  })
+  test("startup checks both regions and chooses the only connected account", async () => {
+    await withForegroundWorkspace(async ({ api }) => {
+      expect(api().state.credentials.global?.state).toBe("missing")
+      expect(api().state.credentials.cn?.state).toBe("connected")
+      expect(api().state.region).toBe("cn")
+      expect(api().state.catalog.view?.region).toBe("cn")
+      api().dispatch({ type: "region", region: "global" })
+      await settle()
+      expect(api().state.region).toBe("global")
+    }, { credentialState: async ({ region }) => ({ region, state: region === "global" ? "missing" : "connected" }) })
+  })
+
+  test("going online retries failed history once, keeps drafts, and leaves a healthy stream alone", async () => {
+    let reads = 0
+    let attaches = 0
+    await withForegroundWorkspace(async ({ api, win, doc }) => {
+      api().dispatch({ type: "openConversation", botId: "qca-alpha", sessionId: "sess_alpha" })
+      await settle()
+      expect(api().state.conversations.sess_alpha?.load).toBe("error")
+      expect(attaches).toBe(0)
+      api().dispatch({ type: "draft", sessionId: "sess_alpha", text: "unsent" })
+      win.fire("online")
+      win.fire("focus")
+      doc.fire("visibilitychange")
+      await settle()
+      expect(api().state.conversations.sess_alpha?.load).toBe("ready")
+      expect(api().state.drafts.sess_alpha).toBe("unsent")
+      expect(attaches).toBe(1)
+      win.fire("online")
+      await settle()
+      expect(reads).toBe(2)
+    }, {
+      history: async ({ sessionId }) => {
+        if (++reads === 1) throw new Error("Offline")
+        return { sessionId, events: [ev("evt_end", sessionId, "session.status_idle", { stopReason: "end_turn" })], lastEventId: "evt_end", hasMore: false }
+      },
+      attach: () => { attaches += 1; return () => {} },
+    })
+  })
+
+  test("disconnect prevents a late page from continuing history and reopening the account", async () => {
+    let resume!: () => void
+    const pending = new Promise<void>(resolve => { resume = resolve })
+    let reads = 0
+    await withForegroundWorkspace(async ({ api }) => {
+      api().dispatch({ type: "openConversation", botId: "qca-alpha", sessionId: "sess_alpha" })
+      api().dispatch({ type: "draft", sessionId: "sess_alpha", text: "before disconnect" })
+      await settle()
+      api().disconnect("global")
+      await settle()
+      resume()
+      await settle()
+      expect(reads).toBe(1)
+      expect(api().state.selectedSessionId).toBeUndefined()
+      expect(api().state.catalog.view).toBeUndefined()
+      expect(api().state.conversations.sess_alpha).toBeUndefined()
+      expect(api().state.drafts.sess_alpha).toBeUndefined()
+      expect(api().state.conversations["a2a-sess"]).toBeDefined()
+    }, { history: async ({ sessionId }) => {
+      reads++
+      await pending
+      return { sessionId, events: [], lastEventId: "evt_1", hasMore: true }
+    } })
+  })
+
+  test("a decision needs a fresh selected conversation and the exact pending tool", async () => {
+    const sessionId = "sess_alpha"
+    const calls: string[] = []
+    const events = [
+      ev("evt_tool", sessionId, "agent.tool_use", { tool: { toolUseId: "tool-a", status: "waiting", kind: "builtin", name: "Search", input: {} } }),
+      ev("evt_idle", sessionId, "session.status_idle", { stopReason: "requires_action" }),
+    ]
+    await withForegroundWorkspace(async ({ api }) => {
+      api().dispatch({ type: "openConversation", botId: "qca-alpha", sessionId })
+      await settle()
+      api().confirm(sessionId, "another-tool", "deny")
+      api().dispatch({ type: "refresh", sessionId })
+      api().confirm(sessionId, "tool-a", "allow")
+      await settle()
+      api().dispatch({ type: "historyError", sessionId, message: "Offline" })
+      api().confirm(sessionId, "tool-a", "deny")
+      expect(calls).toEqual([])
+      api().dispatch({ type: "refresh", sessionId })
+      await settle()
+      api().confirm(sessionId, "tool-a", "allow")
+      api().confirm(sessionId, "tool-a", "deny")
+      expect(calls).toEqual(["allow"])
+    }, {
+      history: async () => ({ sessionId, events, hasMore: false, lastEventId: "evt_idle" }),
+      confirm: async ({ decision }) => { calls.push(decision); return session(sessionId, "qca-alpha", 3_000) },
+    })
+  })
+
+  test("an A2A answer survives failure, cannot submit stale or loading, and clears independently on success", async () => {
+    const completed = runView({ status: "completed", revision: 3, result: { text: "done", completedAt: 9_000 } })
+    const calls: string[] = []
+    const sessionId = "a2a-sess"
+    const question = "Ready?"
+    await withForegroundWorkspace(async ({ api }) => {
+      api().dispatch({ type: "draft", sessionId, text: "yes" })
+      api().dispatch({ type: "a2aEvents", sessionId, events: [], question })
+      api().dispatch({ type: "a2aAnswerDraft", sessionId, runId: "task-1", question, text: "yes" })
+      api().dispatch({ type: "historyError", sessionId, message: "Disconnected" })
+      api().a2aReply!(sessionId)
+      api().dispatch({ type: "refresh", sessionId })
+      api().a2aReply!(sessionId)
+      await settle()
+      expect(calls).toEqual([])
+      api().a2aReply!(sessionId)
+      await settle()
+      expect(calls).toEqual(["yes"])
+      expect(api().state.conversations[sessionId]?.a2a?.answerDraft).toBe("yes")
+      expect(api().state.conversations[sessionId]?.actionError).toBe("Try again")
+      api().a2aReply!(sessionId)
+      await settle()
+      expect(calls).toEqual(["yes", "yes"])
+      expect(api().state.conversations[sessionId]?.a2a?.question).toBeUndefined()
+      expect(api().state.conversations[sessionId]?.a2a?.answerDraft).toBeUndefined()
+      expect(api().state.drafts[sessionId]).toBe("yes")
+    }, { a2aBackend: async () => ({
+      getRun: async () => calls.length === 2 ? completed : runView({ status: "waiting_for_input", question }),
+      events: async function* () {},
+      reply: async (_id: string, { message }: { message: string }) => {
+        calls.push(message)
+        if (calls.length === 1) throw new Error("Try again")
+        return completed
+      },
+    } as unknown as AgentBackend) })
+  })
+})
+
 describe("a2a foreground reconcile (Task 4 spec)", () => {
   test("becoming visible reconciles the open run once, even when focus arrives with it", async () => {
     await withForegroundWorkspace(async ({ api, gets, doc, win }) => {
@@ -1225,6 +1521,17 @@ describe("a2a foreground reconcile (Task 4 spec)", () => {
 })
 
 describe("a2a import navigation guard (hook)", () => {
+  test("refreshing the selected peer resumes its existing task and preserves the draft", async () => {
+    await withForegroundWorkspace(async ({ api }) => {
+      api().dispatch({ type: "draft", sessionId: "a2a-sess", text: "continue here" })
+      api().dispatch({ type: "a2aImport", open: true })
+      api().a2aImport?.("paste")
+      await settle()
+      expect(api().state.selectedSessionId).toBe("a2a-sess")
+      expect(api().state.sessionsByBot[peer.id]?.rows.map(row => row.id)).toEqual(["a2a-sess"])
+      expect(api().state.drafts["a2a-sess"]).toBe("continue here")
+    }, { a2aPaste: async () => ({ bot: peer }) })
+  })
   test("a paste that resolves after Back adds the bot without selecting it or opening a conversation", async () => {
     const pasted: A2aBot = { ...peer, id: "a2a-late", name: "Late", host: "late.example" }
     let resolvePaste!: (result: { bot: A2aBot }) => void

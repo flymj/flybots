@@ -5,7 +5,7 @@
 //  - quick ask talks to the Agent itself: its conversation is the Agent's one long-term conversation (shared/agent-thread.ts),
 //    the same one the chat window shows, so nothing here invents or remembers a conversation id (an id saved by an older
 //    version is ignored, and that conversation stays on the bot as an earlier one);
-//  - the clipboard toggle is OFF by default, is switched off again once a send was accepted and whenever the window is
+//  - the clipboard toggle is OFF by default, is switched off again once a send was accepted, on recipient changes and whenever the window is
 //    shown, and is never part of what is saved. The page only ever learns the clipboard's character count;
 //  - hiding the window changes nothing here: a run in progress keeps streaming into its chat.
 import type { AgentView, AppStatus, BotView, IpcError, QuickPrefs } from "../../shared/model.ts"
@@ -41,7 +41,7 @@ export type QuickAction =
   | { type: "select"; key: string }
   | { type: "toggle_clipboard" }
   | { type: "clipboard_chars"; chars: number | null }
-  | { type: "clipboard_consumed" }
+  | { type: "clipboard_consumed"; key?: string }
   | { type: "shown" }
   | { type: "chat"; conversationId: string; action: ChatAction }
 
@@ -61,12 +61,16 @@ export function quickReducer(state: QuickState, action: QuickAction): QuickState
     }
     case "options": {
       const keep = state.selectedKey !== null && action.options.some((option) => option.key === state.selectedKey && option.agent.callable)
-      return { ...state, options: action.options, optionsError: action.error, selectedKey: keep ? state.selectedKey : (state.loaded ? defaultSelection(action.options, state.rememberedKey) : null) }
+      const selectedKey = keep ? state.selectedKey : (state.loaded ? defaultSelection(action.options, state.rememberedKey) : null)
+      return { ...state, options: action.options, optionsError: action.error, selectedKey,
+        clipboard: selectedKey === state.selectedKey ? state.clipboard : initialQuick.clipboard }
     }
-    case "select": return state.options.some((option) => option.key === action.key) ? { ...state, selectedKey: action.key, rememberedKey: action.key } : state
+    case "select": return state.options.some((option) => option.key === action.key)
+      ? { ...state, selectedKey: action.key, rememberedKey: action.key, clipboard: action.key === state.selectedKey ? state.clipboard : initialQuick.clipboard }
+      : state
     case "toggle_clipboard": return { ...state, clipboard: { on: !state.clipboard.on, chars: null } }
     case "clipboard_chars": return state.clipboard.on ? { ...state, clipboard: { on: true, chars: action.chars } } : state
-    case "clipboard_consumed": return state.clipboard.on ? { ...state, clipboard: { on: false, chars: null } } : state
+    case "clipboard_consumed": return state.clipboard.on && (action.key === undefined || action.key === state.selectedKey) ? { ...state, clipboard: initialQuick.clipboard } : state
     // The window was (re)shown: the toggle never carries over; chats, runs and the selection stay.
     case "shown": return state.clipboard.on ? { ...state, clipboard: { on: false, chars: null } } : state
     case "chat": return { ...state, chats: { ...state.chats, [action.conversationId]: chatReducer(state.chats[action.conversationId] ?? emptyChat, action.action) } }

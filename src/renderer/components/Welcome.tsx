@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { Icon } from "../../shared/Icon.tsx"
 import type { LocalModelChoice } from "../../shared/model.ts"
 import type { Welcome } from "../state/welcome.ts"
 
@@ -15,6 +16,7 @@ function DiscoveredModels({ onEnabled }: { onEnabled(): void }) {
     void window.flybots.discoverLocalModels().then(result => {
       if (!active) return
       setModels(result.ok ? result.value : [])
+      if (result.ok && result.value.length === 1) setSelected("0")
       if (!result.ok) setProblem(result.error.message)
     }).catch(() => {
       if (active) {
@@ -46,6 +48,7 @@ function DiscoveredModels({ onEnabled }: { onEnabled(): void }) {
     }
   }
   return <section aria-label="Local models" className="welcome-models">
+    <h3><Icon name="monitor" size={17} /> On this computer</h3>
     {models === null && <p role="status">Looking for models in Ollama and LM Studio…</p>}
     {models?.length === 0 && problem === null && <p role="status">No models found. Start Ollama or the LM Studio local server with a model available, then scan again.</p>}
     {models !== null && models.length > 0 && <label className="field">Models found on this computer
@@ -66,15 +69,21 @@ export function WelcomeCard({ welcome, onAddModel, onConnectTOne, onModelEnabled
   const button = welcome.addModel && onAddModel !== undefined
   return (
     <section className="card welcome" aria-label={welcome.title}>
+      <div className="welcome-symbol"><Icon name="message" size={24} /></div>
       <h2>{welcome.title}</h2>
       <p className="card-text">{welcome.text}</p>
-      {onConnectTOne !== undefined && <div className="choices"><button className="primary" onClick={onConnectTOne}>Connect T-One…</button></div>}
+      {(button || onConnectTOne) && <section className="welcome-providers">
+        <h3><Icon name="cloud" size={17} /> Model provider</h3>
+        <div className="choices">
+          {onConnectTOne && <button className="primary" onClick={onConnectTOne}>Connect T-One…</button>}
+          {button && <button className={onConnectTOne ? "" : "primary"} onClick={onAddModel}>{welcome.discoverModels ? "Connect a provider manually…" : "Add a model provider…"}</button>}
+        </div>
+      </section>}
       {welcome.discoverModels && <DiscoveredModels onEnabled={onModelEnabled} />}
-      {button && <div className="choices"><button className={welcome.discoverModels ? "quiet" : "primary"} onClick={onAddModel}>{welcome.discoverModels ? "Connect a provider manually…" : "Add a model provider…"}</button></div>}
-      <details className="welcome-terminal" open={!button}>
+      {welcome.command !== null && <details className="welcome-terminal" open={!button}>
         <summary>{button ? "Or add it in a terminal" : "In a terminal"}</summary>
         <pre className="command">{welcome.command}</pre>
-      </details>
+      </details>}
     </section>
   )
 }

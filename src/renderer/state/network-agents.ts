@@ -53,12 +53,6 @@ export interface NetworkAgentEntry {
   modeSource: "default" | "override"
 }
 
-export type NetworkSelection =
-  | { kind: "agent"; agentRef: string }
-  | { kind: "contacts" }
-  | { kind: "servers" }
-  | { kind: "external" }
-
 export function inviteStatus(invite: A2aInviteView, now = Date.now()): InviteStatus {
   if (invite.revokedAt !== null) return "revoked"
   if (invite.expiresAt <= now) return "expired"
@@ -157,9 +151,4 @@ export function buildNetworkAgents(
     if (b.activeCount !== a.activeCount) return b.activeCount - a.activeCount
     return a.name.localeCompare(b.name)
   })
-}
-
-export function defaultNetworkSelection(entries: readonly NetworkAgentEntry[]): NetworkSelection {
-  if (entries.length > 0) return { kind: "agent", agentRef: entries[0]!.agentRef }
-  return { kind: "contacts" }
 }

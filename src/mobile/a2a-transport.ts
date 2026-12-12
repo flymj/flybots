@@ -10,8 +10,10 @@
 // smuggled body or header bag) is dropped here even if the type system was
 // bypassed.
 import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
+import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
 import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.ts"
-import type { A2aBot } from "../qca-ui/a2a-model.ts"
+import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
 
 /** One SSE frame from the native transport, routed by the stream it belongs to. */
 export type A2aFrame = {
@@ -19,6 +21,7 @@ export type A2aFrame = {
   kind: "chunk" | "end" | "fail"
   chunkBase64?: string
   message?: string
+  code?: string
 }
 
 /** The only fields a one-shot A2A request may ever carry across the bridge. */
@@ -157,7 +160,8 @@ export function createA2aFetch(plugin: A2aTransportPlugin, bot: A2aBot): A2aFetc
     const result = await raceAbort(prepared.signal, plugin.a2aRequest(payloadOf(bot, prepared)))
     const bytes = decodeBase64(result.bodyBase64)
     const nullBody = result.status === 204 || result.status === 205 || result.status === 304
-    return new Response(nullBody || bytes.length === 0 ? null : bytes, { status: result.status, headers: result.headers })
+    const response = new Response(nullBody || bytes.length === 0 ? null : bytes, { status: result.status, headers: result.headers })
+    return checkA2aProbeResponse(prepared.body, response)
   }
 }
 
@@ -201,9 +205,11 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A
       teardown()
       cancelNative()
     }
-    const failBody = (message: string): void => {
+    const failBody = (message: string, code?: string): void => {
       settled = true
-      controller.error(new Error(message))
+      // The SDK resumes its existing task projector only on "unavailable".
+      // Missing codes, pin refusals and cancellations must stay terminal.
+      controller.error(code === "unavailable" ? new AgentApiError("unavailable", message, 0) : new Error(message))
       teardown()
     }
     const onFrame = (frame: A2aFrame): void => {
@@ -219,7 +225,7 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A
         }
         controller.enqueue(bytes)
       } else if (frame.kind === "end") { settled = true; controller.close(); teardown() }
-      else failBody(frame.message ?? "The A2A stream failed. Reopen the conversation to reconcile the task.")
+      else failBody(frame.message ?? "The A2A stream failed. Reopen the conversation to reconcile the task.", frame.code)
     }
     const stream = new ReadableStream<Uint8Array>({
       start(c) { controller = c },
@@ -239,11 +245,12 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A
     try {
       await plugin.a2aStream({ ...payloadOf(bot, prepared), streamId })
     } catch (error) {
-      settled = true
-      teardown()
-      // An abort already settled this fetch as AbortError; a late native
-      // failure must not replace that reason.
-      throw aborted ? abortError(signal) : error
+      // The SDK wraps a rejected fetch as unavailable, even for a pin
+      // refusal. Surface native open errors on the body like a fail frame.
+      if (!settled) {
+        const failure = error as { code?: string; message?: string } | null
+        failBody(failure?.message ?? "The A2A stream could not open. Check the connection and try again.", failure?.code)
+      }
     }
     if (aborted) throw abortError(signal)
     return response()
@@ -257,4 +264,24 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A
  */
 export function createMobileA2aBackend(plugin: A2aTransportPlugin, bot: A2aBot): AgentBackend {
   return createA2aBackend({ agentUrl: bot.agentUrl, fetch: createA2aFetch(plugin, bot) as typeof fetch })
+}
+
+/** Replacements are staged natively so a rejected key cannot break the
+ * existing Bot. Only the vendored SDK builds the read-only ListTasks RPC. */
+export async function verifyA2aImport(
+  plugin: A2aTransportPlugin & { a2aFinishImport(input: { pendingId: string; accept: boolean }): Promise<void> },
+  result: A2aImportResult & { pendingId?: string },
+): Promise<A2aImportResult> {
+  const { pendingId, bot } = result
+  if (!pendingId) return result
+  const backend = createMobileA2aBackend(plugin, { ...bot, id: pendingId })
+  try {
+    await checkA2aKey(backend)
+  } catch (error) {
+    await plugin.a2aFinishImport({ pendingId, accept: false }).catch(() => {})
+    const reason = error instanceof Error ? error.message : "The new connection could not be verified."
+    throw new Error(reason + " Your previous connection was kept. Ask the owner for a current connection and try again.")
+  }
+  await plugin.a2aFinishImport({ pendingId, accept: true })
+  return { bot }
 }

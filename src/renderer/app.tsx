@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type AgentView, type IpcError, type Result } from "../shared/model.ts"
 import { engineKind, engineWords, setEngineKind } from "../shared/engine-words.ts"
+import { Icon } from "../shared/Icon.tsx"
+import { QuickSwitch } from "./components/QuickSwitch.tsx"
+import { WorkspacePlaceholder } from "./components/WorkspacePlaceholder.tsx"
+import { navigationPages, type Destination } from "./state/navigation.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
@@ -25,6 +29,7 @@ import { VoxAgentSettings } from "./components/VoxAgentSettings.tsx"
 import { AgentSettingsDialog } from "./components/AgentSettingsDialog.tsx"
 import { PZoneSettings } from "./components/PZoneSettings.tsx"
 import { ConversationHeader, ConversationSidebar, type HeaderEffortProps } from "./components/ConversationHeader.tsx"
+import { ComposerDrafts } from "./state/composer-drafts.ts"
 import { Composer, type ComposerHandle } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
 import { GroupRail } from "./components/GroupRail.tsx"
@@ -35,6 +40,7 @@ import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
 import { ExtensionsPage } from "./components/ExtensionsPage.tsx"
+import { ContactsPanel, ContactThreads } from "./components/ContactsPanel.tsx"
 import { NetworkPage } from "./components/NetworkPage.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
@@ -81,7 +87,7 @@ import { showWelcome, welcome } from "./state/welcome.ts"
 import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
 import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLevels, effortValue, showsEffortControl } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
-import type { AccountHint } from "../shared/ipc.ts"
+import { LIMITS, type AccountHint } from "../shared/ipc.ts"
 import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ScheduleView, SecureEndedView } from "../shared/model.ts"
 
 /** After a change of the model catalog, when the lists are read again (VoxLoom settles within seconds; a busy executor swaps later). */
@@ -91,7 +97,11 @@ const AGENTS_REREAD_MS = 2_000
 
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
+const draftKey = (id: string | null, ref: string | undefined, thread: string | null) => JSON.stringify([id, ref, thread])
+
 export function App() {
+  const [contactThreads] = useState(() => new ContactThreads())
+  const [networkSettings, setNetworkSettings] = useState(false)
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
   const [invitesRefreshKey, setInvitesRefreshKey] = useState(0)
@@ -104,7 +114,24 @@ export function App() {
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
   const [deleteDialog, setDeleteDialog] = useState<{ bot: BotView; agent?: AgentView | undefined; busy: boolean; error: string | null } | null>(null)
-  const [sidebarOpen, setSidebarOpen] = useState(true)
+  // On compact windows the inspector floats above the chat. Keep the
+  // user's wide-window preference independent of the temporary overlay.
+  const [compact, setCompact] = useState(() => window.innerWidth < 1040)
+  const [wideDetails, setWideDetails] = useState(true)
+  const [overlay, setOverlay] = useState(false)
+  const layoutRef = useRef<HTMLDivElement>(null)
+  const restoreDetailsFocus = useRef(false)
+  const sidebarOpen = compact ? overlay : wideDetails
+  const setSidebarOpen = compact ? setOverlay : setWideDetails
+  const closeDetails = useCallback(() => {
+    restoreDetailsFocus.current = true
+    setSidebarOpen(false)
+  }, [setSidebarOpen])
+  useEffect(() => {
+    const resize = () => setCompact(window.innerWidth < 1040)
+    window.addEventListener("resize", resize)
+    return () => window.removeEventListener("resize", resize)
+  }, [])
   const [dutyRequest, setDutyRequest] = useState<(DutySearch & { key: string; nonce: number }) | null>(null)
   const [dutyRefreshKey, setDutyRefreshKey] = useState(0)
   const clearDutyRequest = useCallback((nonce: number) => setDutyRequest(current => current?.nonce === nonce ? null : current), [])
@@ -136,8 +163,9 @@ export function App() {
   // ---- group chat: the lists, the selected group's live subscription, the calls of its view and dialogs
   const heldDrafts = useHeldDrafts(state.groups.list.rows.map((row) => `${row.groupId}:${row.headSeq}`).join(","), state.bots.some((bot) => bot.capabilities?.groupInvitations === true))
   const readingGroup = !state.settingsOpen && showsGroup(state)
+  const visibleGroupId = readingGroup ? state.groups.selected : null
   const groups = useGroups({ state, status: state.status, dispatch, watching: readingGroup })
-  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: state.settingsOpen ? null : state.groups.selected, held: heldDrafts, pendingTwinDrafts: pendingTwinDrafts.length }))
+  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: visibleGroupId, held: heldDrafts, pendingTwinDrafts: pendingTwinDrafts.length }))
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [joining, setJoining] = useState(false)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
@@ -159,12 +187,24 @@ export function App() {
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
 
   // ---- status: initial value, then pushes from the main process
+  const [statusError, setStatusError] = useState<string | null>(null)
+  const statusRevision = useRef(0)
+  const refreshStatus = useCallback(async () => {
+    const revision = ++statusRevision.current
+    const result = await window.flybots.status().catch(() => null)
+    // A newer status push takes precedence over a slower initial read.
+    if (revision !== statusRevision.current) return
+    if (result?.ok) dispatch({ type: "status", status: result.value })
+    else setStatusError(result?.error.message ?? "Could not check the engine. Try again or reopen Flybots.")
+  }, [dispatch])
   useEffect(() => {
-    let live = true
-    void unwrap(window.flybots.status()).then((r) => { if (live && r.ok) dispatch({ type: "status", status: r.value }) })
-    const off = window.flybots.onStatus((next) => dispatch({ type: "status", status: next }))
-    return () => { live = false; off() }
-  }, [])
+    const off = window.flybots.onStatus((next) => {
+      ++statusRevision.current
+      dispatch({ type: "status", status: next })
+    })
+    void refreshStatus()
+    return () => { ++statusRevision.current; off() }
+  }, [dispatch, refreshStatus])
 
   // ---- setup mode: the conversations the main process holds as in setup (it attaches the interview note to their runs)
   const refreshOnboarding = useCallback(async () => { const r = await unwrap(window.flybots.onboarding()); if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) }, [])
@@ -178,11 +218,16 @@ export function App() {
   }), [readHistory])
 
   // ---- bots (the list also carries each bot's capabilities, which is what the UI offers)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const botReads = useRef({ next: 0, accepted: 0 })
   const readBots = useCallback(async (id?: string) => {
     const reads = botReads.current
     const request = ++reads.next
-    const r = await unwrap(window.flybots.bots(id))
+    const r = await unwrap(window.flybots.bots(id)).catch((): Result<BotView[]> => ({
+      ok: false, error: { code: "unavailable", message: "Could not load the workspace. Try again or reopen Flybots." },
+    }))
+    if (request === reads.next) setCatalogError(!r.ok ? r.error.message : !r.value.length ? "No connections were found. Check your engine settings and try again." : null)
     if (r.ok && request > reads.accepted) {
       reads.accepted = request
       dispatch({ type: "bots", bots: r.value })
@@ -345,9 +390,12 @@ export function App() {
   const composerRef = useRef<ComposerHandle>(null)
   // The composer is remounted per conversation, so its draft lives here: switching to another Agent and back keeps what was typed,
   // and no conversation ever sees another's draft.
-  const composerKey = JSON.stringify([botId, agent?.ref, conversationId])
-  const drafts = useRef(new Map<string, string>())
-  const onDraft = useCallback((value: string) => { drafts.current.set(composerKey, value) }, [composerKey])
+  const composerKey = draftKey(botId, agent?.ref, conversationId)
+  const [drafts] = useState(() => new ComposerDrafts())
+  const [groupAttachments, setGroupAttachments] = useState(false)
+  useSyncExternalStore(drafts.subscribe, drafts.revision, drafts.revision)
+  const agentDraft = (id: string, entry: AgentView) => drafts.hasText(draftKey(id, entry.ref, agentThreadId(entry, id)))
+  const groupDraft = (groupId: string) => drafts.hasText(`group:${groupId}`)
   const schedulesSupported = bot?.kind === "voxloom" && bot.capabilities?.schedules === true
   const scheduleKey = botId === null || agent === null ? null : JSON.stringify([botId, agent.agentId])
   const activeSchedules = scheduleList?.key === scheduleKey ? scheduleList : null
@@ -473,7 +521,7 @@ export function App() {
   }, [])
   useEffect(() => () => { for (const timer of modelSettle.current) clearTimeout(timer) }, [])
   const reloadAfterModel = () => {
-    void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
+    void refreshStatus()
     void refreshBots()
     settleModels()
   }
@@ -514,7 +562,7 @@ export function App() {
   const onAccountHint = (hint: AccountHint): void => {
     const reads = readsForHint(hint, latest.current.selectedBotId)
     if (reads.models) {
-      void unwrap(window.flybots.status()).then((r) => { if (r.ok) dispatch({ type: "status", status: r.value }) })
+      void refreshStatus()
       void refreshBots()
       setModelsRefreshKey((k) => k + 1)
       void agentModelRef.current?.reload()
@@ -720,23 +768,25 @@ export function App() {
     return true
   }
 
-  const flushing = useRef(false)
+  // Each queue owns its handoff. A delayed failure can neither overwrite a
+  // newer draft nor put a private message into another Agent's composer.
+  const flushing = useRef(new Set<string>())
   useEffect(() => {
-    if (conversationId === null || flushing.current) return
+    if (conversationId === null || !ready || !agent || flushing.current.has(conversationId)) return
     const queued = nextQueued(latest.current.chats[conversationId] ?? emptyChat)
     if (queued === null) return
-    flushing.current = true
+    flushing.current.add(conversationId)
+    chatDispatch({ type: "queue_status", id: queued.id, status: "sending" })
     void (async () => {
-      try {
-        chatDispatch({ type: "dequeued", id: queued.id })
-        const sent = await send(queued.input)
-        if (!sent) {
-          composerRef.current?.fill(queued.input)
-          chatDispatch({ type: "notice", error: { code: "queued_not_sent", message: "Your queued message could not be sent. It is back in the input box." } })
-        }
-      } finally { flushing.current = false }
+      let accepted = false
+      try { accepted = await send(queued.input) }
+      catch { chatDispatch({ type: "notice", error: { code: "queued_not_sent", message: "Could not confirm delivery. Check the conversation before sending again." } }) }
+      finally {
+        flushing.current.delete(conversationId)
+        chatDispatch(accepted ? { type: "dequeued", id: queued.id } : { type: "queue_status", id: queued.id, status: "failed" })
+      }
     })()
-  }, [chat, conversationId, send])
+  }, [chat, conversationId, ready, agent, send, chatDispatch])
 
   // Another Agent that answers in its own voice in this chat: its icon and Qoder origin, from the Agent lists the app already holds (else the app's default look for it).
   const peerLook: PeerLookup = (target) => {
@@ -755,7 +805,21 @@ export function App() {
   const firstRun = welcome(status, bot, { canAddModel: openAddModel !== undefined, hasConfiguredModels: modelsConfigured })
   const showingWelcome = showWelcome(firstRun, { conversationId, earlier, turnsCount: visibleTurns(chat).length, agent, modelsLoading: agentModel.loading })
   const showingComposer = showingConversation && conversationId !== null && !showingWelcome
-  const quickFill = showingComposer && gate.enabled ? (text: string) => composerRef.current?.fill(text) : undefined
+  const floatingDetails = compact && overlay && showingComposer && ownedSettingsTarget !== null
+  const quickFill = showingComposer && gate.enabled ? (prompt: string) => {
+    if (!composerRef.current) return
+    const { text } = drafts.get(composerKey).snapshot()
+    const combined = text ? `${text}\n\n${prompt}` : prompt
+    const limit = activeTurn(chat)?.status === "waiting_input" ? LIMITS.reply : LIMITS.input
+    if (combined.length > limit) {
+      window.alert(`Adding this prompt would exceed the ${limit} character limit. Shorten your draft and try again.`)
+      return
+    }
+    // Composer.fill focuses the text after its covering panels have closed.
+    setSettingsTarget(null)
+    setOverlay(false)
+    composerRef.current.fill(combined)
+  } : undefined
   const [pictureNote, setPictureNote] = useState<{ scope: string; text: string } | null>(null)
   const dropScope = showingConversation ? `run:${conversationId}` : `${state.view}:${state.groups.selected ?? ""}`
   const canDropAttachments = showingComposer && imagesOk && gate.enabled
@@ -775,7 +839,8 @@ export function App() {
     void unwrap(window.flybots.setOnboarding(conversationId, false)).then((r) => { if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) })
   }
   const askAgain = { askAgain: () => { void send(ONBOARDING_ASK_AGAIN_INPUT) }, canAskAgain: gate.enabled && activeTurn(chat) === null }
-  const show = (view: View | "settings"): void => {
+  const show = (view: View | "settings", settings = false): void => {
+    if (view === "network") setNetworkSettings(settings)
     if (viewMenu.current !== null) {
       // The menu item is hidden after selection. The native dialog returns focus to its visible trigger.
       if (view === "settings") viewMenu.current.querySelector("summary")?.focus()
@@ -836,52 +901,119 @@ export function App() {
     setDeleteDialog(null)
   }
 
+  const openQca = async () => {
+    const unsent = drafts.hasAnyText() || contactThreads.hasUnsent() || staging.staged.length > 0 || groupAttachments
+      || Object.values(state.chats).some(chat => chat.queued?.length)
+      || Object.values(state.groups.timelines).some(timeline => timeline.pending.some(post => post.status !== "queued"))
+    if (unsent && !window.confirm("Switch to the QCA workspace? Unsent drafts, queued messages and attachments in this workspace will be discarded.")) return
+    const result = await window.flybots.appPage("qca").catch(() => null)
+    if (!result?.ok) setWorkspaceError(result?.error.message ?? "Could not switch workspaces. Try again or reopen Flybots.")
+  }
+  const openAgent = (id: string, ref: string | undefined) => {
+    if (id !== botId || ref === undefined) dispatch({ type: "select_bot", id })
+    if (ref !== undefined) { dispatch({ type: "select_agent", ref }); show("chat") }
+    else if (id === botId && state.groups.selected !== null) dispatch({ type: "open_thread", now: Date.now() })
+  }
+  const openGroup = (id: string, groupId: string) => dispatch({ type: "select_group", botId: id, groupId })
+  const openEarlier = (id: string) => { dispatch({ type: "select_conversation", id }); show("chat") }
+  const openDestination = (target: Destination) => {
+    switch (target.kind) {
+      case "agent": return openAgent(target.botId, target.ref)
+      case "group": return openGroup(target.botId, target.groupId)
+      case "earlier": return openEarlier(target.id)
+      case "page": return show(target.view)
+    }
+  }
+  const createAgent = (host: BotView) => {
+    dispatch({ type: "select_bot", id: host.id })
+    newAgent.open(host.id, false, host.capabilities?.changeFields === true)
+  }
+  const importAgent = (host: BotView) => {
+    dispatch({ type: "select_bot", id: host.id })
+    setImportTarget({ host, navigation: navigation.current })
+  }
+  useLayoutEffect(() => { setOverlay(false) }, [compact, state.view, conversationId, state.groups.selected, ownedSettingsTarget])
+  useLayoutEffect(() => {
+    if (floatingDetails) {
+      layoutRef.current?.querySelector<HTMLButtonElement>(".sidebar-close")?.focus({ preventScroll: true })
+    } else if (restoreDetailsFocus.current) {
+      // An explicit dismissal returns to the toggle once React has removed inert.
+      // Navigation and prompt insertion have their own focus destinations.
+      restoreDetailsFocus.current = false
+      layoutRef.current?.querySelector<HTMLButtonElement>(".header-sidebar-toggle")?.focus({ preventScroll: true })
+    }
+  }, [floatingDetails, sidebarOpen])
+  useEffect(() => {
+    if (!floatingDetails) return
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.target instanceof Element && event.target !== document.body && !layoutRef.current?.contains(event.target)) return
+      if (document.querySelector('dialog[open], [role="dialog"]:not([hidden])')) return
+      closeDetails()
+    }
+    document.addEventListener("keydown", close)
+    return () => document.removeEventListener("keydown", close)
+  }, [floatingDetails, closeDetails])
+  const pages = navigationPages(bot)
+  const localHost = state.bots.find(entry => entry.id === "voxloom")
+  const localAgents = state.railGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
+  const openContacts = () => show("contacts")
+  const publishAgent = (target: AgentView) => {
+    if (sharingInProgress.current) return
+    sharingInProgress.current = true
+    setSharing({ message: `正在为 ${target.name} 生成分享链接…`, error: false })
+    void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
+      setSharing(result.ok ? null : { message: `${target.name} · ${result.error.message}`, error: true })
+      if (result.ok && result.value.status === "ready") {
+        setA2aShare(result.value)
+        setInvitesRefreshKey((k) => k + 1)
+      }
+    }).finally(() => { sharingInProgress.current = false })
+  }
   const totalChangesBadge = pendingCount(state.changes, now) + pendingTwinDrafts.length
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="sidebar-navigation">
-          <button type="button" className="qca-back" onClick={() => { void window.flybots.appPage("qca") }} title="Back to the QCA workspace">
-          <span aria-hidden="true">←</span> QCA workspace
+          <button type="button" className="qca-back" onClick={() => { void openQca() }} title="Back to the QCA workspace">
+            <Icon name="arrow-left" size={16} /> QCA workspace
           </button>
           <ExitFullscreen api={window.flybots} />
         </div>
-        <BotRail bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
-          onSelectBot={(id) => dispatch({ type: "select_bot", id })} onReadGroup={readAgentGroup} onReadThreads={readConversations}
-          onSelect={(id, ref) => { if (id !== botId) dispatch({ type: "select_bot", id }); dispatch({ type: "select_agent", ref }); show("chat") }}
-          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={host => {
-            dispatch({ type: "select_bot", id: host.id })
-            setImportTarget({ host, navigation: navigation.current })
-          }}
+        <QuickSwitch onPick={openDestination} source={{
+          bots: state.bots, agents: state.railGroups, groups: state.groups.list.rows, selectedGroup: visibleGroupId,
+          unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
+        }} />
+        <nav className="workspace-sections" aria-label="工作区">
+          {(["chat", "contacts", "network"] as const).map(view => (
+            <button key={view} type="button" aria-current={state.view === view ? "page" : undefined}
+              onClick={() => show(view)} title={view === "network" ? "连接与分享" : undefined}>
+              <Icon name={view === "chat" ? "message" : view === "contacts" ? "users" : "network"} size={15} />
+              {view === "chat" ? "会话" : view === "contacts" ? "联系人" : "连接"}
+            </button>
+          ))}
+        </nav>
+        <BotRail hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
+          onSelectBot={id => openAgent(id, undefined)} onReadGroup={readAgentGroup} onReadThreads={readConversations}
+          onSelect={openAgent}
+          onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={importAgent}
           onNewGroup={(owner, target) => openNewGroup(startFromAgent(state.bots, owner, target)?.host ?? undefined, [target.ref])}
-          onNewAgent={host => { dispatch({ type: "select_bot", id: host.id }); newAgent.open(host.id, false, host.capabilities?.changeFields === true) }}
+          onNewAgent={createAgent}
           onDelete={(targetBot, targetAgent) => { setDeleteDialog({ bot: targetBot, agent: targetAgent, busy: false, error: null }) }}
-          sharing={sharing} onPublish={(target) => {
-            if (sharingInProgress.current) return
-            sharingInProgress.current = true
-            setSharing(null)
-            void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
-              if (!result.ok) setSharing({ message: result.error.message, error: true })
-              else if (result.value.status === "ready") {
-                setA2aShare(result.value)
-                setInvitesRefreshKey((k) => k + 1)
-              }
-            }).finally(() => { sharingInProgress.current = false })
-          }} />
-        <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={state.groups.selected}
-          onSelect={(id, groupId) => { dispatch({ type: "select_group", botId: id, groupId }) }}
+          sharing={sharing} onPublish={publishAgent} />
+        <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={visibleGroupId}
+          onSelect={openGroup} onRetry={groups.readList} hasDraft={groupDraft}
           onJoin={() => setJoining(true)}
           onNew={() => openNewGroup(defaultGroupHost(state.bots))} />
-        {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={(id) => dispatch({ type: "select_conversation", id })} onThread={() => dispatch({ type: "open_thread", now: Date.now() })} />}
+        {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
-          <summary aria-label="Navigation">⋯{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}</summary>
+          <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}</summary>
           <nav className="views" aria-label="Views">
-          {(["chat", "changes", "models", "extensions", "network", "settings"] as const).filter((view) => (view !== "changes" && view !== "models" && view !== "extensions") || bot?.kind === "voxloom").map((view) => {
+          {pages.map(({ view, label, icon }) => {
             const waiting = view === "changes" ? totalChangesBadge : 0
-            const label = view === "chat" ? "Chat" : view === "changes" ? "Changes" : view === "models" ? "Models" : view === "extensions" ? "Skills & MCP" : view === "network" ? "Network" : "Settings"
             return (
               <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} aria-haspopup={view === "settings" ? "dialog" : undefined} onClick={() => show(view)}>
-                {label}
+                <Icon name={icon} size={16} />{label}
                 {waiting > 0 && <span className="badge" aria-label={`${waiting} waiting`}>{waiting}</span>}
               </button>
             )
@@ -892,36 +1024,26 @@ export function App() {
       <main className={`main${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
         {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{canDropAttachments ? "Drop to attach to your message" : "Files cannot be attached here"}</span></div>}
         {!showingComposer && dropNotice}
+        {workspaceError && <div role="alert" className="note warn">{workspaceError} <button onClick={() => setWorkspaceError(null)}>Dismiss</button></div>}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
         <A2aApprovalBanner items={a2aApprovals} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? null} onDismiss={(item) => setA2aApprovals((items) => items.filter((i) => !(i.botId === item.botId && i.taskId === item.taskId)))} />
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "network" && <NetworkPage
-          status={state.status}
-          bots={state.bots}
-          agents={state.railGroups["voxloom"]?.agents ?? (botId === "voxloom" ? state.agents : [])}
-          invitesRefreshKey={invitesRefreshKey}
-          readBots={readBots}
-          onAgentsChanged={() => { void refreshAgents() }}
-          onOpenGroup={(targetBotId, groupId) => {
-            void groups.readList()
-            dispatch({ type: "select_group", botId: targetBotId, groupId })
-          }}
-          onShareAgent={(target) => {
-            if (sharingInProgress.current) return
-            sharingInProgress.current = true
-            setSharing(null)
-            void unwrap(window.flybots.publishA2a({ ownerAccountId: target.ownerAccountId, agentId: target.agentId })).then((result) => {
-              if (!result.ok) setSharing({ message: result.error.message, error: true })
-              else if (result.value.status === "ready") {
-                setA2aShare(result.value)
-                setInvitesRefreshKey((k) => k + 1)
-              }
-            }).finally(() => { sharingInProgress.current = false })
-          }}
+        {state.view === "contacts" && <ContactsPanel agents={localAgents} threads={contactThreads}
+          onOpenNetwork={() => show("network", true)}
+          onOpenGroup={(targetBotId, groupId) => { void groups.readList(); openGroup(targetBotId, groupId) }} />}
+        {state.view === "network" && <NetworkPage initialSection={networkSettings ? "settings" : "mine"}
+          status={state.status} bots={state.bots} agents={localAgents}
+          invitesRefreshKey={invitesRefreshKey} readBots={readBots}
+          onAgentsChanged={() => { void readAgentGroup("voxloom") }}
+          onOpenContacts={openContacts}
+          onOpenBot={(id, ref) => openAgent(id, ref ?? state.railGroups[id]?.agents[0]?.ref)}
+          onImport={localHost && (() => setImportTarget({ host: localHost, navigation: navigation.current }))}
+          onCreateAgent={localHost && (() => createAgent(localHost))}
+          sharingNotice={sharing} onShareAgent={publishAgent}
         />}
-        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
             {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
             <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
@@ -931,10 +1053,16 @@ export function App() {
           : conversationId === null
             ? <>
               {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
-              <p className="empty">{agent === null ? (ready ? "Waiting for the agent…" : "Waiting for VoxLoom…") : "Pick an Agent to talk to."}</p>
+              <WorkspacePlaceholder bot={bot} status={status} catalog={bot ? state.railGroups[bot.id] : undefined} error={status === null ? statusError ?? catalogError : catalogError}
+                onRetry={async () => {
+                  if (status === null) await refreshStatus()
+                  await refreshBots()
+                  if (bot && ready) await readAgents(bot.id, true, true)
+                }}
+                onNew={createAgent} onImport={importAgent} onSettings={() => show("settings")} onNetwork={() => show("network")} />
             </>
-          : <div className="conversation-layout">
-            <div className="conversation-chat">
+          : <div className="conversation-layout" ref={layoutRef}>
+            <div className="conversation-chat" inert={floatingDetails}>
               <ConversationHeader
                 publicProfile={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? undefined : agent?.publicProfile}
                 newGroup={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? undefined : headerNewGroup}
@@ -969,7 +1097,8 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
-              <Chat peers={peerLook} chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onContinue={gate.enabled ? (prompt) => { void send(prompt) } : undefined} onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
+              <Chat key={`chat:${composerKey}`} peers={peerLook} readOnly={earlier}
+                onQueuedAction={(id, action) => chatDispatch(action === "retry" ? { type: "queue_status", id, status: "waiting" } : { type: "dequeued", id })} chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onContinue={gate.enabled ? (prompt) => { void send(prompt) } : undefined} onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
               {botId !== null && watchAgentId !== null && <WatchDock
                 watches={watchScope.rows} now={now} pending={watchScope.pending} feedback={watchScope.feedback} listError={watchScope.listError}
@@ -981,10 +1110,12 @@ export function App() {
               <ApprovalDock agentName={agent?.name} decidesApprovals={bot?.kind !== "a2a"} chat={chat} now={now} busyKeys={busyKeys} turnActions={actions} changes={bot?.kind === "voxloom" ? { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } : undefined} twinDrafts={bot?.kind === "voxloom" && (agentTwinDrafts.length > 0 || agentTwinActive.length > 0) ? { drafts: agentTwinDrafts, active: agentTwinActive, busyIds: twinDrafts.busyIds, feedbackById: twinDrafts.feedbackById, onDecide: twinDrafts.decide } : undefined} />
               <DreamCard state={dream.state} agentName={agent?.name ?? "The Agent"} actions={dream} />
               {dropNotice}
-              <Composer key={composerKey} ref={composerRef} draft={drafts.current.get(composerKey) ?? ""} onDraft={onDraft} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
+              <Composer key={composerKey} ref={composerRef} draft={drafts.get(composerKey)} gate={gate} agentName={agent?.name ?? null} notice={chat.notice === null ? null : noticeText(chat.notice)} onSend={send} {...(imagesOk ? { staging } : {})} imagesReason={imagesReason} onCancel={() => cancel(chat)} onDismissNotice={() => chatDispatch({ type: "dismiss_notice" })} />
             </div>
             {sidebarOpen && bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" && (
-              <ConversationSidebar agentName={agent.name} agentRef={agent.ref} icon={agent.icon} onClose={() => setSidebarOpen(false)}
+              <>
+              {compact && <button type="button" className="details-scrim" tabIndex={-1} aria-label="Dismiss agent details" onClick={closeDetails} />}
+              <ConversationSidebar agentName={agent.name} agentRef={agent.ref} icon={agent.icon} onClose={closeDetails}
                 newGroup={headerNewGroup}
                 onOpenSettings={ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 publicProfile={agent.publicProfile}
@@ -999,6 +1130,7 @@ export function App() {
                     .map((serverId) => ({ serverId, entry: mcpOAuth.entries[serverId] })),
                   onAuthorizeOAuth: (serverId: string) => { void mcpOAuth.authorize(serverId) },
                 } : {})} />
+              </>
             )}
           </div>)}
       </main>
@@ -1013,7 +1145,7 @@ export function App() {
             modelNote={settingsModelNote} canAttach={bot?.capabilities?.changes === true} canListLibrary={bot?.capabilities?.librarySkills === true}
             onRefreshAgents={refreshAgents}
             onOpenExtensions={bot?.kind === "voxloom" ? () => { setSettingsTarget(null); show("extensions") } : undefined}
-            onQuickFill={quickFill === undefined ? undefined : (prompt) => { setSettingsTarget(null); quickFill(prompt) }}
+            onQuickFill={quickFill}
             oauthServers={mcpOAuthSupported ? oauthServerIds.map(serverId => ({ serverId, entry: mcpOAuth.entries[serverId] })) : []}
             onAuthorizeOAuth={serverId => { void mcpOAuth.authorize(serverId) }}
             onDelete={bot?.kind === "voxloom" && bot.capabilities?.changes === true && agent.owned && agent.kind !== "a2a"
@@ -1041,11 +1173,11 @@ export function App() {
         </Modal>
       )}
       <BundleDialogs bundles={bundles} />
-      <A2aShareDialog share={a2aShare} onClose={() => { setA2aShare(null); setInvitesRefreshKey((k) => k + 1) }} />
+      <A2aShareDialog onOpenContacts={openContacts} share={a2aShare} onClose={() => { setA2aShare(null); setInvitesRefreshKey((k) => k + 1) }} />
       {qoderRequest !== null && <Modal title="添加 Qoder 云助手" busy={qoderBusy} onClose={() => setQoderRequest(null)}>
         <QcaSetupForm busy={qoderBusy} setBusy={setQoderBusy} suggestedName={qoderRequest.name} suggestedPurpose={qoderRequest.purpose} onClose={() => setQoderRequest(null)} onConnected={openQoder} />
       </Modal>}
-      <ImportAgentDialog open={importTarget !== null} bot={importTarget?.host ?? null}
+      <ImportAgentDialog onOpenContacts={openContacts} open={importTarget !== null} bot={importTarget?.host ?? null}
         onClose={() => setImportTarget(null)}
         onChooseLocalBundle={(targetBotId) => { if (importTarget !== null) void bundles.startImport(targetBotId, importTarget.navigation) }}
         onRemoteImported={(outcome, targetBotId) => {
@@ -1074,7 +1206,10 @@ export function App() {
         }} />}
       <AddModelDialogView state={addModel} />
       <AddImagegenDialog open={addImagegenOpen} botId={botId} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />
-      <StatusLine status={status} onRetry={() => { void window.flybots.retrySidecar(botId ?? undefined) }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} modelLoading={bot?.kind === "voxloom" && agentModel.executorLoading} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
+      <StatusLine status={status} onRetry={async () => {
+        const result = await window.flybots.retrySidecar(botId ?? undefined).catch(() => null)
+        if (!result?.ok) setWorkspaceError(result?.error.message ?? "Could not restart the engine. Reopen Flybots and try again.")
+      }} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} hasConfiguredModels={modelsConfigured} modelLoading={bot?.kind === "voxloom" && agentModel.executorLoading} onOpenModels={bot?.kind === "voxloom" ? () => show("models") : undefined} />
       <BuiltinIme />
     </div>
   )

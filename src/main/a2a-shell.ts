@@ -1,14 +1,15 @@
 // The desktop A2A gateway (mobile-A2A plan, Task 3): the shared workspace's `A2aGateway` implemented over the
 // existing BotsService/A2aBot, plus the run streams behind the a2aShell IPC channels.
 //
-// Credential boundary: nothing here reads or returns a key or a pin. `A2aBot.backend()` already builds the vendored
+// Credential boundary: no key, pin or callable URL is returned. `A2aBot.backend()` already builds the vendored
 // `createA2aBackend` with the keyring key and the origin-guarded, certificate-pinned fetch; this service only names
 // bots and runs. Import (`a2aPaste`) reads the clipboard in the main process, parses it with `readConnection` and
-// hands it to `BotsService.add` — the page gets the bot view only.
+// hands it to `BotsService.connectVerified` — the page gets the bot view only.
 //
 // Streams follow the run-channel pattern of runs.ts: one channel per run (`flybots:a2aRun:<runId>`), the vendored
 // logged events forwarded as they are, one end frame (the final RunView, or the error). A stream nobody watches
 // stops; a window that navigates or closes detaches everywhere.
+import { createHash } from "node:crypto"
 import { AgentApiError, type AgentBackend, type ConversationHistory, type LoggedRunEvent, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
 import type { A2aBot as A2aBotView, A2aImportResult } from "../qca-ui/a2a-model.ts"
@@ -52,6 +53,13 @@ export interface A2aShellDeps {
  */
 const INVALID_PROBLEM = /refused|needs a key|not granted|endpoint was not found|certificate|did not answer as an A2A|secure storage|could not be read/iu
 
+/** The desktop gateway routes by bot id. The shared workspace only needs a
+ *  stable, non-callable scope, including for legacy ids that are not DNS labels. */
+function logicalAddress(id: string): string {
+  const label = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/u.test(id) ? id : createHash("sha256").update(id).digest("hex").slice(0, 32)
+  return `https://${label}.invalid/agent`
+}
+
 class LiveRun {
   readonly sinks = new Set<A2aFrameSink>()
   readonly abort = new AbortController()
@@ -90,7 +98,7 @@ export class A2aShellService implements A2aGateway {
       const view = await bot.describe()
       const state = view.capabilities !== null ? "ready" as const : view.problem !== undefined && INVALID_PROBLEM.test(view.problem) ? "invalid" as const : "unreachable" as const
       return {
-        id: bot.id, kind: "a2a" as const, name: bot.name, host: bot.host, agentUrl: bot.agentUrl,
+        id: bot.id, kind: "a2a" as const, name: bot.name, host: bot.host, agentUrl: logicalAddress(bot.id),
         description: "", streaming: view.capabilities?.streaming === true, state,
         ...(view.problem === undefined ? {} : { problem: view.problem }),
       }
@@ -110,8 +118,8 @@ export class A2aShellService implements A2aGateway {
     const checked = await this.#deps.bots.test(connection)
     if (!checked.ok) throw new AgentApiError(checked.code, checked.message, 0)
     if (!checked.keyVerified) throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)
-    const view = this.#deps.bots.add(connection)
-    return { bot: { id: view.id, kind: "a2a", name: view.name, host: new URL(connection.agentUrl).host, agentUrl: connection.agentUrl, description: checked.description, streaming: checked.streaming, state: "ready" } }
+    const view = this.#deps.bots.connectVerified(connection)
+    return { bot: { id: view.id, kind: "a2a", name: view.name, host: new URL(connection.agentUrl).host, agentUrl: logicalAddress(view.id), description: checked.description, streaming: checked.streaming, state: "ready" } }
   }
 
   async a2aRemove({ botId }: { botId: string }): Promise<void> {

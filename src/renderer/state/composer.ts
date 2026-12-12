@@ -3,8 +3,8 @@
 // report that with `isComposing`, and some report keyCode 229 for the keydown that ends a composition.
 export interface KeyInfo { key: string; shiftKey: boolean; isComposing: boolean; keyCode?: number; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }
 
-export function shouldSend(event: KeyInfo, text: string, enabled: boolean): boolean {
+export function shouldSend(event: KeyInfo, text: string, enabled: boolean, hasFiles = false): boolean {
   if (!enabled || event.key !== "Enter" || event.shiftKey) return false
   if (event.isComposing || event.keyCode === 229) return false
-  return text.trim() !== ""
+  return hasFiles || text.trim() !== ""
 }

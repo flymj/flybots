@@ -242,8 +242,9 @@ export interface A2aSharingView {
   enabled: boolean
   host: string | null
   port: number | null
-  /** Currently active LAN/custom A2A origin when sharing is running on this instance; null otherwise. */
-  activeOrigin: string | null
+  /** The automatic listener's canonical and live origins stay in main. */
+  activePort: number | null
+  discovery?: "off" | "offline" | "unavailable" | "active"
   /** Non-loopback local IPv4 interfaces detected on this machine. */
   interfaces: A2aInterfaceOption[]
 }
@@ -900,9 +901,16 @@ export interface A2aShareQrPixels {
   data: Uint8ClampedArray
 }
 
+/** Address changes stay in main. The revision only identifies which QR the dialog has painted. */
+export interface A2aShareFrame {
+  revision: number
+  online: boolean
+  qrPixels?: A2aShareQrPixels
+}
+
 export type A2aPublishOutcome =
   | { status: "cancelled" }
-  | { status: "ready"; handle: string; tokenId?: string; agentName: string; host: string; origin: string; pinFingerprint: string; expiresAt: number; qrPixels?: A2aShareQrPixels }
+  | ({ status: "ready"; handle: string; tokenId?: string; agentName: string; automatic: boolean; pinFingerprint: string; expiresAt: number } & A2aShareFrame)
 
 export type A2aShareSaveOutcome = { saved: false } | { saved: true; fileName: string }
 
@@ -931,7 +939,6 @@ export interface A2aInviteView {
   agentName: string | null
   label: string | null
   wakeOnInbound: boolean
-  audience: string
   createdAt: number
   expiresAt: number
   lastUsedAt: number | null
@@ -1010,7 +1017,8 @@ export interface A2aImportPreviewView {
   name: string
   description: string
   host: string
-  cardUrl: string
+  directOnly?: true
+  roaming?: true
   skills: A2aImportSkillView[]
   streaming: boolean
   auth: "none" | "bearer"

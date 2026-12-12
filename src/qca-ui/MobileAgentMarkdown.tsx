@@ -1,5 +1,6 @@
 import MarkdownIt from "markdown-it"
-import { useMemo } from "react"
+import { useMemo, useState } from "react"
+import { ImageViewer } from "./MessageImages.tsx"
 
 const SVG_LIMIT = 96 * 1024
 const PNG_LIMIT = 1_400_000
@@ -113,8 +114,22 @@ function externalLink(value: unknown, httpsOnly = false): string | undefined {
   } catch { /* Relative and invalid links are not rendered as anchors. */ }
 }
 
-function image(src: string, alt: string): string {
-  return `<img class="qca-mobile-answer-image" src="${escapeXml(src)}" alt="${escapeXml(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable="false">`
+type Preview = { src: string; label: string }
+
+function image(src: string, label: string, previews?: unknown): string {
+  const img = `<img class="qca-mobile-answer-image" src="${escapeXml(src)}" alt="${escapeXml(label)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable="false">`
+  if (!Array.isArray(previews)) return img
+  const id = previews.push({ src, label }) - 1
+  return `<button type="button" class="qca-image-button" data-preview="${id}" aria-label="View ${escapeXml(label)}">${img}</button>`
+}
+
+function insideLink(tokens: readonly { type: string }[], index: number): boolean {
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const type = tokens[cursor]!.type
+    if (type === "link_close") break
+    if (type === "link_open") return true
+  }
+  return false
 }
 
 markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
@@ -128,20 +143,16 @@ markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => 
   return renderer.renderToken(tokens, index, options)
 }
 
-markdown.renderer.rules.image = (tokens, index) => {
+markdown.renderer.rules.image = (tokens, index, _options, env) => {
   const token = tokens[index]!
   const alt = token.content || "Image"
   const value = token.attrGet("src") ?? ""
   const png = typeof value === "string" ? mobilePngSource(value) : undefined
-  if (png) return image(png, alt)
+  if (png) return image(png, alt, insideLink(tokens, index) ? undefined : env?.previews)
   const external = externalLink(value, true)
   if (!external) return escapeXml(alt)
   // An image inside a link already has a destination. Keep its label and avoid nested anchors.
-  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-    const type = tokens[cursor]!.type
-    if (type === "link_close") break
-    if (type === "link_open") return escapeXml(alt)
-  }
+  if (insideLink(tokens, index)) return escapeXml(alt)
   return `<a class="qca-mobile-external-image" href="${escapeXml(external)}" target="_blank" rel="noopener noreferrer">Open image · ${escapeXml(alt)}</a>`
 }
 
@@ -149,13 +160,13 @@ const defaultFence = markdown.renderer.rules.fence!
 markdown.renderer.rules.fence = (tokens, index, options, env, renderer) => {
   const token = tokens[index]!
   const source = /^svg(?:\s|$)/iu.test(token.info.trim()) ? mobileSvgSource(token.content) : undefined
-  return source ? image(source, "SVG illustration") : defaultFence(tokens, index, options, env, renderer)
+  return source ? image(source, "SVG illustration", env?.previews) : defaultFence(tokens, index, options, env, renderer)
 }
 
-markdown.renderer.rules.mobile_svg = (tokens, index) => {
+markdown.renderer.rules.mobile_svg = (tokens, index, _options, env) => {
   const token = tokens[index]!
   const source = mobileSvgSource(token.content)
-  if (source) return image(source, "SVG illustration")
+  if (source) return image(source, "SVG illustration", insideLink(tokens, index) ? undefined : env?.previews)
   const code = `<code>${escapeXml(token.content)}</code>`
   return token.block ? `<pre>${code}</pre>` : code
 }
@@ -163,6 +174,18 @@ markdown.renderer.rules.mobile_svg = (tokens, index) => {
 export function MobileAgentMarkdown({ text }: { text: string }) {
   // Raw HTML is disabled. markdown-it emits the markup; custom renderers escape
   // every attribute and use author content only in text and the image context.
-  const html = useMemo(() => markdown.render(text), [text])
-  return <div className="qca-markdown qca-mobile-markdown" dangerouslySetInnerHTML={{ __html: html }} />
+  const [preview, setPreview] = useState<Preview>()
+  const { html, previews } = useMemo(() => {
+    const previews: Preview[] = []
+    return { html: markdown.render(text, { previews }), previews }
+  }, [text])
+  return <>
+    <div className="qca-markdown qca-mobile-markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
+      // The DOM supplies only a list index. Image sources come from the
+      // renderer's validated PNG and static SVG paths, never an anchor.
+      const button = (event.target as Element).closest<HTMLButtonElement>("button[data-preview]")
+      if (button) setPreview(previews[Number(button.dataset.preview)])
+    }} />
+    {preview && <ImageViewer {...preview} onClose={() => setPreview(undefined)} />}
+  </>
 }

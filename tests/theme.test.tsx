@@ -31,8 +31,8 @@ describe("the theme mapping (pure)", () => {
   test("the background a window starts on, per theme and surface; `system` asks the system", () => {
     expect(themeBackground("dracula", false)).toBe("#282a36")
     expect(themeBackground("nord", true, "qca")).toBe("#2e3440")
-    expect(themeBackground("light", true)).toBe("#fafaf8")
-    expect(themeBackground("dark", false, "qca")).toBe("#191713")
+    expect(themeBackground("light", true)).toBe("#ffffff")
+    expect(themeBackground("dark", false, "qca")).toBe("#1e242d")
     expect(themeBackground("system", true)).toBe(themeBackground("dark", false))
     expect(themeBackground("system", false, "qca")).toBe(themeBackground("light", true, "qca"))
   })

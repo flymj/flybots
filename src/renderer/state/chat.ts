@@ -70,19 +70,20 @@ export interface ChatState {
   turns: readonly Turn[]
   /** A refused send (for example `conversation_busy`), shown by the composer. */
   notice: IpcError | null
+  historyError?: IpcError | undefined
   historyRead?: { request: symbol; startedWith: readonly Turn[] } | undefined
   /** Messages typed while the run waits for an approval, held until it works again (oldest first). */
   queued?: readonly QueuedMessage[]
 }
 
 /** A message the page holds while an approval is open; it goes out through the normal send path once the run resumes. */
-export interface QueuedMessage { id: string; input: string; at: number }
+export interface QueuedMessage { id: string; input: string; at: number; status?: "waiting" | "sending" | "failed" }
 
 export const emptyChat: ChatState = { turns: [], notice: null }
 
 export type ChatAction =
   | { type: "history_started"; request: symbol }
-  | { type: "history_failed"; request: symbol }
+  | { type: "history_failed"; request: symbol; error?: IpcError | undefined }
   | { type: "history"; request?: symbol; turns: readonly TurnView[] }
   | { type: "sending"; key: string; input: string; images?: readonly RunImageView[]; files?: readonly RunFileView[] }
   | { type: "started"; key: string; run: RunViewModel }
@@ -113,7 +114,9 @@ export type ChatAction =
   | { type: "settled"; runId: string; run: RunViewModel }
   /** A message typed while an approval is open: held here until the run works again. */
   | { type: "queued"; id: string; input: string; at: number }
-  /** The held message was handed to the send path (or dropped back into the composer). */
+  /** A failed handoff pauses this queue until the user chooses to retry or remove it. */
+  | { type: "queue_status"; id: string; status: "waiting" | "sending" | "failed" }
+  /** The held message was accepted or removed by the user. */
   | { type: "dequeued"; id: string }
 
 const PHASES: Record<string, string> = {
@@ -295,9 +298,9 @@ function knownTerminal(turn: Turn): boolean {
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "history_started":
-      return { ...state, historyRead: { request: action.request, startedWith: state.turns } }
+      return { ...state, historyError: undefined, historyRead: { request: action.request, startedWith: state.turns } }
     case "history_failed":
-      return state.historyRead?.request === action.request ? { ...state, historyRead: undefined } : state
+      return state.historyRead?.request === action.request ? { ...state, historyError: action.error, historyRead: undefined } : state
     case "history": {
       if (action.request !== undefined && state.historyRead?.request !== action.request) return state
       const startedWith = action.request === undefined ? undefined : new Map(
@@ -359,7 +362,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ...(steers.length ? { steers } : {}),
         }
       })
-      return { ...state, turns: [...loaded, ...local], historyRead: action.request === undefined ? state.historyRead : undefined }
+      return { ...state, turns: [...loaded, ...local], historyError: undefined, historyRead: action.request === undefined ? state.historyRead : undefined }
     }
     case "sending": return { ...state, notice: null, turns: [...state.turns, { ...blank(action.key, action.input), ...(action.images === undefined || action.images.length === 0 ? {} : { images: action.images }), ...(action.files === undefined || action.files.length === 0 ? {} : { files: action.files }) }] }
     case "started": return mapTurn(state, (turn) => turn.key === action.key, (turn) => applyView({ ...turn, runId: action.run.runId }, action.run))
@@ -400,6 +403,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     })
     case "settled": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => settleSuperseded(turn, action.run))
     case "queued": return { ...state, notice: null, queued: [...(state.queued ?? []).filter(item => item.id !== action.id), { id: action.id, input: action.input, at: action.at }] }
+    case "queue_status": {
+      const [head, ...rest] = state.queued ?? []
+      if (head === undefined || head.id !== action.id) return state
+      return { ...state, queued: [{ ...head, status: action.status }, ...rest] }
+    }
     case "dequeued": {
       const queued = (state.queued ?? []).filter(item => item.id !== action.id)
       return queued.length === (state.queued ?? []).length ? state : { ...state, queued }
@@ -432,7 +440,7 @@ export const runsAwaitingOutcome = (state: ChatState): string[] => state.turns.f
 /** The oldest held message, when it can go now: no interactive turn is in the way, or the run is working (a steer can take it). */
 export function nextQueued(state: ChatState): QueuedMessage | null {
   const first = state.queued?.[0]
-  if (first === undefined) return null
+  if (first === undefined || first.status === "sending" || first.status === "failed") return null
   const active = activeTurn(state)
   return active === null || active.status === "running" ? first : null
 }

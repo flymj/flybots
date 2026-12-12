@@ -93,6 +93,7 @@ const api: FlybotsApi = {
   quickShowMain: () => call(CHANNELS.quickShowMain),
   exportAgent: (payload) => call(CHANNELS.bundlesExport, payload),
   publishA2a: (agent) => call(CHANNELS.a2aPublish, agent),
+  refreshA2aShare: (handle, revision) => call(CHANNELS.a2aShareRefresh, { handle, revision }),
   copyA2aShare: (handle) => call(CHANNELS.a2aShareCopy, { handle }),
   saveA2aShareFile: (handle) => call(CHANNELS.a2aShareSaveFile, { handle }),
   cancelA2aShare: (handle) => call(CHANNELS.a2aShareCancel, { handle }),

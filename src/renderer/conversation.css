@@ -1,0 +1,67 @@
+/* Content sizing follows edits, restored drafts, pasted text and changes of
+   column width without pixel measurements or inline style changes. */
+.composer-row textarea {
+  field-sizing: content;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 2.5em;
+  max-height: min(12em, 28vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.composer .note, .queue-failed { overflow-wrap: anywhere; }
+.composer .attach-problems { max-height: 15vh; overflow-y: auto; }
+.chat { overscroll-behavior: contain; }
+.chat-timeline { display: flow-root; }
+.chat-jump {
+  position: sticky;
+  bottom: 0;
+  height: 0;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+}
+.chat-jump button {
+  pointer-events: auto;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  padding: 6px 12px 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  color: var(--accent);
+  background: var(--agent);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 3px 14px rgb(0 0 0 / 12%);
+}
+.chat-jump button:hover { background: var(--user); }
+.queue-failed { text-align: right; font-size: 13px; }
+.group-earlier .note { display: block; }
+.chat .history-error { max-width: 820px; margin: 8px auto; font-size: 13px; overflow-wrap: anywhere; }
+.chat-timeline:has(> .chat-intro:only-child) {
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+}
+.chat-intro { margin: 16px; min-width: 0; max-width: 100%; }
+.chat-intro .agent-avatar { width: 52px; border-radius: 15px; }
+.chat-intro .agent-avatar > span { border-width: 2px; }
+.chat-intro h2 {
+  color: var(--text);
+  font-size: clamp(20px, 2vw, 25px);
+  line-height: 1.32;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  margin: 14px 0;
+}
+.chat-intro p { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 18px; font-size: 13px; margin: 0; }
+.chat-intro kbd {
+  font: 500 12px var(--font);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 2px 5px;
+}

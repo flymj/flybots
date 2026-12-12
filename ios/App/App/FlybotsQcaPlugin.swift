@@ -43,6 +43,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "a2aBots", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aScan", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aPaste", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aFinishImport", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aRemove", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aRequest", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aStream", returnType: CAPPluginReturnPromise),
@@ -501,6 +502,18 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         run(call) { try self.a2aImport.paste() }
     }
 
+    @objc func a2aFinishImport(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let id = call.getString("pendingId"), let accept = call.getBool("accept") else {
+            call.reject("The A2A verification is missing. Scan the connection again.", "invalid_request")
+            return
+        }
+        run(call) {
+            try self.a2aImport.finish(id, accept: accept)
+            return [:]
+        }
+    }
+
     @objc func a2aRemove(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
         guard let botId = call.getString("botId") else {
@@ -535,7 +548,13 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         let body = call.getString("body")
         let contentType = call.getString("contentType")
         run(call) {
-            try self.a2aTransport.stream(botId: botId, path: path, method: method, body: body, contentType: contentType, streamId: streamId)
+            do {
+                try await self.a2aTransport.stream(botId: botId, path: path, method: method, body: body, contentType: contentType, streamId: streamId)
+            } catch let failure as KeychainStore.KeychainFailure {
+                throw QcaFailure(code: "secure_storage", message: failure.message, status: 0)
+            } catch is CancellationError {
+                throw QcaFailure(code: "cancelled", message: "The A2A stream was cancelled.", status: 0)
+            }
             return [:]
         }
     }

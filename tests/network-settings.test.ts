@@ -125,7 +125,7 @@ describe("settings & IPC wiring for proxy, a2aSharing, and sidecarRestart", () =
       ok: true,
       value: {
         proxy: { mode: "system" },
-        a2aSharing: { enabled: false, host: null, port: null, activeOrigin: "https://10.0.0.5:48000", interfaces: [{ name: "en0", address: "10.0.0.5" }] },
+        a2aSharing: { enabled: false, host: null, port: null, activePort: 48000, interfaces: [{ name: "en0", address: "10.0.0.5" }] },
       },
     })
 

@@ -26,7 +26,7 @@ function fail(message: string): never { console.error(`package: ${message}`); pr
 
 const args = process.argv.slice(2)
 const platform = args[0] as TargetPlatform | undefined
-if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--validate-only]")
+if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--validate-only] [--zip-only]")
 const valueOf = (flag: string): string | undefined => { const at = args.indexOf(flag); return at >= 0 ? args[at + 1] : undefined }
 const voxloomArg = valueOf("--voxloom") ?? (process.env.FLYBOTS_VOXLOOM_BINARY?.trim() || undefined)
 if (args.includes("--voxloom") && voxloomArg === undefined) fail("--voxloom needs a path")
@@ -36,6 +36,8 @@ const buildVoxloom = args.includes("--build-voxloom")
 if (buildVoxloom && (noVoxloom || voxloomArg !== undefined)) fail("--build-voxloom requires the default VoxLoom input")
 const allowNoA2a = args.includes("--allow-no-a2a")
 const validateOnly = args.includes("--validate-only")
+const zipOnly = args.includes("--zip-only")
+if (zipOnly && platform !== "macos") fail("--zip-only requires macos")
 const onMac = process.platform === "darwin"
 const identity = process.env.FLYBOTS_CODESIGN_IDENTITY?.trim() || "-"
 
@@ -134,10 +136,13 @@ if (platform === "linux") {
   writeFileSync(join(folder, "Read me.txt"), `Flybots ${version}\nmacOS 15+ - Apple silicon\n\nInstall: drag Flybots.app into Applications. The app is signed ad hoc (not notarized): the first time, open it with right-click, Open.\nSettings, bot keys and logs: ~/Library/Application Support/Flybots.\n`)
   const zip = join(release, `${name}.zip`)
   const dmg = join(release, `${name}.dmg`)
-  rmSync(zip, { force: true }); rmSync(dmg, { force: true })
+  rmSync(zip, { force: true })
   run("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", folder, zip])
-  run("/bin/ln", ["-s", "/Applications", join(folder, "Applications")])
-  run("/usr/bin/hdiutil", ["create", "-volname", "Flybots", "-srcfolder", folder, "-format", "UDZO", "-ov", dmg])
-  for (const file of [zip, dmg]) { const hash = sha256(file); writeFileSync(`${file}.sha256`, `${hash}  ${file.split("/").pop()}\n`); console.log(`package: ${file}\npackage: sha256 ${hash}`) }
+  if (!zipOnly) {
+    rmSync(dmg, { force: true })
+    run("/bin/ln", ["-s", "/Applications", join(folder, "Applications")])
+    run("/usr/bin/hdiutil", ["create", "-volname", "Flybots", "-srcfolder", folder, "-format", "UDZO", "-ov", dmg])
+  }
+  for (const file of zipOnly ? [zip] : [zip, dmg]) { const hash = sha256(file); writeFileSync(`${file}.sha256`, `${hash}  ${file.split("/").pop()}\n`); console.log(`package: ${file}\npackage: sha256 ${hash}`) }
   console.log(`package: ${manifest === null ? "WITHOUT a bundled VoxLoom" : `with the bundled VoxLoom ${manifest.version ?? "(version unknown)"}`}; signed ad hoc, not notarized`)
 }

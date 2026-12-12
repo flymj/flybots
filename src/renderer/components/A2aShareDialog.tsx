@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react"
-import type { A2aPublishOutcome } from "../../shared/model.ts"
+import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { Icon } from "../../shared/Icon.tsx"
+import { engineWords } from "../../shared/engine-words.ts"
+import type { A2aPublishOutcome, A2aShareFrame } from "../../shared/model.ts"
 import { paintShareQr, type ShareQrPixels } from "../state/a2a-share-qr.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
@@ -8,111 +10,196 @@ export type A2aShareMetadata = Extract<A2aPublishOutcome, { status: "ready" }>
 interface Props {
   share: A2aShareMetadata | null
   onClose(): void
+  onOpenContacts?: (() => void) | undefined
 }
 
-/**
- * Hardened A2A export modal: displays only non-secret connection metadata, paints the QR pixels the main
- * process encoded from the `flybots.a2a.v1` connection (the renderer never holds the connection string),
- * and asks the main process to copy that same connection or write a private `0600` `.a2a.json` file.
- */
-export function A2aShareDialog({ share, onClose }: Props) {
-  const [busy, setBusy] = useState(false)
+/** The main process keeps the scoped credential. Only an opaque handle, a
+ * short fingerprint and pre-rendered QR pixels reach this dialog. */
+export function A2aShareDialog({ share, onClose, onOpenContacts }: Props) {
+  return share === null ? null : <OpenShare key={share.handle} share={share} onClose={onClose} onOpenContacts={onOpenContacts} />
+}
+
+function OpenShare({ share, onClose, onOpenContacts }: Props & { share: A2aShareMetadata }) {
+  const [pending, setPending] = useState<"label" | "copy" | "save" | "contacts" | null>(null)
+  const busy = pending !== null
   const [label, setLabel] = useState("")
-  const [savedLabel, setSavedLabel] = useState<string | null>(null)
-  const [feedback, setFeedback] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
-  const qrPixels = share?.qrPixels ?? null
+  const [savedLabel, setSavedLabel] = useState("")
+  const [feedback, setFeedback] = useState<{ warn?: true; text: string } | null>(null)
+  const [labelFeedback, setLabelFeedback] = useState<{ warn?: true; text: string } | null>(null)
+  const [contactError, setContactError] = useState("")
+  const [frame, setFrame] = useState<A2aShareFrame>(share)
+  const [problem, setProblem] = useState<{ ended: boolean; message: string } | null>(null)
+  const available = frame.online && problem === null
+  const qrPixels = available ? frame.qrPixels ?? null : null
   const qrRef = useRef<HTMLCanvasElement>(null)
-  // Remember which pixel object failed to paint (no 2d context, mismatched data length); a new qrPixels
-  // object remounts the canvas and gets a fresh paint attempt.
   const [failedPixels, setFailedPixels] = useState<ShareQrPixels | null>(null)
+  const [large, setLarge] = useState(false)
+
   useEffect(() => {
-    setLabel("")
-    setSavedLabel(null)
-    setFeedback(null)
-  }, [share?.handle])
-  useEffect(() => {
+    let closed = false
+    let checking = false
+    let revision = share.revision
+    const refresh = async (): Promise<void> => {
+      if (closed || checking) return
+      checking = true
+      window.clearTimeout(timer)
+      const result = await window.flybots.refreshA2aShare(share.handle, revision)
+      checking = false
+      if (closed) return
+      if (!result.ok) {
+        const ended = result.error.code === "not_found"
+        setProblem({ ended, message: engineWords(result.error.message) })
+        setFeedback(null)
+        if (ended) { closed = true; return }
+      } else {
+        setProblem(null)
+        if (result.value !== null) {
+          revision = result.value.revision
+          setFrame(result.value)
+          setFeedback(share.automatic && result.value.online
+            ? { text: "地址已更新。如需再次分享，请重新复制或保存。" }
+            : null)
+        }
+      }
+      timer = window.setTimeout(refresh, 2_000)
+    }
+    let timer = window.setTimeout(refresh, 2_000)
+    // A wake or a network transition can precede the next timer. Only main
+    // can decide if the LAN address is usable, even when the OS says offline.
+    window.addEventListener("online", refresh)
+    window.addEventListener("offline", refresh)
+    window.addEventListener("focus", refresh)
+    return () => {
+      closed = true
+      window.clearTimeout(timer)
+      window.removeEventListener("online", refresh)
+      window.removeEventListener("offline", refresh)
+      window.removeEventListener("focus", refresh)
+    }
+  }, [share.handle, share.revision, share.automatic])
+
+  useLayoutEffect(() => {
     if (qrRef.current !== null && qrPixels !== null && !paintShareQr(qrRef.current, qrPixels)) setFailedPixels(qrPixels)
   }, [qrPixels])
   const qrAvailable = qrPixels !== null && failedPixels !== qrPixels
 
-  if (share === null) return null
-
   const saveLabel = async (): Promise<void> => {
-    if (share.tokenId === undefined) return
     const next = label.trim()
-    setBusy(true); setFeedback(null)
+    if (busy || problem?.ended || share.tokenId === undefined || next === savedLabel) return
+    setPending("label"); setLabelFeedback(null)
     const r = await window.flybots.updateA2aInvite("voxloom", share.tokenId, { label: next === "" ? null : next })
-    setBusy(false)
+    setPending(null)
     if (r.ok) {
-      setSavedLabel(r.value.label)
-      setFeedback({ tone: "ok", text: r.value.label === null ? "Caller label cleared." : `Labeled this invite “${r.value.label}”.` })
-    } else {
-      setFeedback({ tone: "warn", text: r.error.message })
-    }
+      setLabel(r.value.label ?? "")
+      setSavedLabel(r.value.label ?? "")
+      setLabelFeedback({ text: r.value.label === null ? "已清除备注。" : "已保存备注。" })
+    } else setLabelFeedback({ warn: true, text: engineWords(r.error.message) })
   }
 
   const copyConnection = async (): Promise<void> => {
-    setBusy(true); setFeedback(null)
+    if (busy || !available) return
+    setPending("copy"); setFeedback(null)
     const r = await window.flybots.copyA2aShare(share.handle)
-    setBusy(false)
-    if (r.ok) setFeedback({ tone: "ok", text: "Connection copied to clipboard." })
-    else setFeedback({ tone: "warn", text: r.error.message })
+    setPending(null)
+    setFeedback(r.ok ? { text: "已复制。请私下发送给受邀人。" } : { warn: true, text: engineWords(r.error.message) })
   }
 
   const saveFile = async (): Promise<void> => {
-    setBusy(true); setFeedback(null)
+    if (busy || !available) return
+    setPending("save"); setFeedback(null)
     const r = await window.flybots.saveA2aShareFile(share.handle)
-    setBusy(false)
-    if (!r.ok) { setFeedback({ tone: "warn", text: r.error.message }); return }
-    if (r.value.saved) setFeedback({ tone: "ok", text: `Saved ${r.value.fileName}.` })
+    setPending(null)
+    if (!r.ok) setFeedback({ warn: true, text: engineWords(r.error.message) })
+    else if (r.value.saved) setFeedback({ text: `已保存为 ${r.value.fileName}。` })
   }
 
   const close = (): void => {
-    setFeedback(null)
+    if (busy) return
     void window.flybots.cancelA2aShare(share.handle)
     onClose()
   }
+  const switchToContacts = async (): Promise<void> => {
+    if (!onOpenContacts || busy) return
+    setPending("contacts"); setContactError("")
+    const result = await window.flybots.cancelA2aShare(share.handle)
+    if (!result.ok && result.error.code !== "not_found") {
+      setPending(null)
+      setContactError(engineWords(result.error.message))
+      return
+    }
+    onClose()
+    onOpenContacts()
+  }
 
+  const expires = new Date(share.expiresAt)
   return (
-    <Modal title={`Share “${share.agentName}” over A2A`} busy={busy} onClose={close}>
-      <p className="muted">Give this connection to someone you trust so they can invoke this Agent while your VoxLoom is reachable.</p>
-      <dl className="cap-row">
-        <div><strong>Provider origin:</strong> <code>{share.origin}</code></div>
-        <div><strong>Certificate fingerprint:</strong> <code>{share.pinFingerprint}</code></div>
-        <div><strong>Expires:</strong> {new Date(share.expiresAt).toLocaleString()}</div>
-      </dl>
-      {share.tokenId !== undefined && (
-        <div className="choices" style={{ alignItems: "center" }}>
-          <input
-            type="text"
-            aria-label="Caller label (optional)"
-            maxLength={64}
-            placeholder="Caller label (e.g. QwenWork)"
-            value={label}
-            disabled={busy}
-            onChange={(event) => setLabel(event.target.value)}
-          />
-          <button type="button" disabled={busy || label.trim() === (savedLabel ?? "")} onClick={() => { void saveLabel() }}>
-            Save label
-          </button>
+    <Modal title={`分享「${share.agentName}」`} busy={busy} onClose={close}>
+      <div className="transfer-pane transfer-share">
+        <div className="transfer-line">
+          <span role="status" className="transfer-state" data-available={available}>
+            {available ? "可分享" : problem?.ended ? "分享窗口已失效" : problem ? "暂时不可用" : "等待网络恢复"}
+          </span>
+          <span>{share.automatic ? "局域网直连 · 地址自动更新" : "A2A 直连 · 固定地址"}</span>
         </div>
-      )}
-      <p className="muted">The access key stays in Flybots’ main process and travels only inside the connection you copy, save, or show as a QR. You can label, configure auto-wake, or revoke active invites in Network settings.</p>
-      {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", alignItems: "flex-start" }}>
-        <div className="choices" style={{ flexDirection: "column", alignItems: "stretch" }}>
-          <button type="button" className="primary" disabled={busy} onClick={() => { void copyConnection() }}>Copy connection</button>
-          <button type="button" disabled={busy} onClick={() => { void saveFile() }}>Save .a2a.json file…</button>
-          <button type="button" disabled={busy} onClick={close}>Close</button>
-        </div>
-        {qrAvailable ? (
-          <div>
-            <canvas ref={qrRef} role="img" aria-label="Connection QR code" style={{ display: "block", background: "#fff" }} />
-            <p className="muted">Scan with Flybots on the other device to import this connection.</p>
+        <div className="transfer-share-body" data-large={large && qrAvailable}>
+          {qrAvailable ? (
+            <button type="button" className="transfer-qr" aria-label={large ? "缩小二维码" : "放大二维码"}
+              aria-pressed={large} disabled={busy} onClick={() => setLarge(value => !value)}>
+              <canvas ref={qrRef} role="img" aria-label="A2A 连接二维码" />
+              <span><Icon name={large ? "zoom-out" : "zoom-in"} size={15} />{large ? "缩小二维码" : "放大二维码"}</span>
+            </button>
+          ) : (
+            <div className="transfer-qr-empty">
+              <Icon name={available ? "scan" : "network"} size={27} />
+              {available
+                ? <p role="status">二维码暂时无法显示。请复制连接或保存文件。</p>
+                : <div role="alert">
+                    <p>{problem?.ended ? "请关闭窗口，重新分享这个 Agent。" : problem ? "暂时无法刷新，正在重试。" : "当前设备离线。请检查网络和本机 VoxLoom，恢复后会自动更新。"}</p>
+                    {problem && <p>{problem.message}</p>}
+                  </div>}
+            </div>
+          )}
+          <div className="transfer-share-actions">
+            <p>{qrAvailable ? "用手机端 Flybots 扫码，或将连接发给对方在电脑上导入。" : "对方可以在 Flybots 中粘贴连接或打开分享文件。"}</p>
+            <button type="button" className="primary transfer-action" disabled={busy || !available} onClick={() => { void copyConnection() }}>
+              <Icon name="copy" size={16} />{pending === "copy" ? "正在复制…" : "复制连接"}
+            </button>
+            <button type="button" className="transfer-action" disabled={busy || !available} onClick={() => { void saveFile() }}>
+              <Icon name="download" size={16} />{pending === "save" ? "正在保存…" : "保存 .a2a.json 文件…"}
+            </button>
+            <p className="transfer-expiry"><Icon name="clock" size={15} />授权有效至
+              <time dateTime={expires.toISOString()}>{expires.toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</time>
+            </p>
+            {available && feedback && <p className="transfer-feedback" role={feedback.warn ? "alert" : "status"}>{feedback.text}</p>}
           </div>
-        ) : (
-          <p className="note warn" role="status">The QR code is not available for this connection. Use Copy connection or Save .a2a.json file… to hand it over instead.</p>
-        )}
+        </div>
+        <p className="transfer-caution">二维码、连接和文件都含有访问密钥。持有者可调用这个 Agent，请仅分享给可信的人。</p>
+        <details className="transfer-details">
+          <summary>{share.tokenId ? "授权备注与证书指纹" : "授权详情与证书指纹"}</summary>
+          <div className="transfer-fields">
+            <p>请与接收方核对证书指纹 <code>{share.pinFingerprint}</code></p>
+            {share.tokenId && (
+              <form className="transfer-label" onSubmit={event => { event.preventDefault(); void saveLabel() }}>
+                <input type="text" aria-label="授权备注" placeholder="备注受邀人，便于管理授权" autoComplete="off" maxLength={64}
+                  value={label} disabled={busy || problem?.ended} onChange={event => { setLabel(event.target.value); setLabelFeedback(null) }} />
+                <button type="submit" disabled={busy || problem?.ended || label.trim() === savedLabel}>
+                  {pending === "label" ? "保存中…" : savedLabel && !label.trim() ? "清除备注" : "保存备注"}
+                </button>
+                {labelFeedback && <p className="transfer-feedback" role={labelFeedback.warn ? "alert" : "status"}>{labelFeedback.text}</p>}
+              </form>
+            )}
+            <p className="muted">关闭窗口后，已发出的授权仍然有效。可在网络设置中管理自动唤醒或撤销授权。</p>
+          </div>
+        </details>
+        {contactError && <p className="transfer-feedback" role="alert">未能关闭当前分享，请重试。{contactError}</p>}
+        <div className="transfer-footer">
+          {onOpenContacts
+            ? <button type="button" className="transfer-link" disabled={busy} onClick={() => { void switchToContacts() }}>
+                <Icon name="users" size={16} />跨网访问，前往联系人授权
+              </button>
+            : <span className="muted">跨网访问请在联系人中配对并授权。</span>}
+          <button type="button" disabled={busy} onClick={close}>关闭</button>
+        </div>
       </div>
     </Modal>
   )

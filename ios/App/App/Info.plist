@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Flybots uses the camera to scan an Agent's connection QR when you add an A2A agent.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Flybots uses your local network to reach shared Agents and find them again when their IP address changes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Flybots uses the microphone when you dictate a chat draft.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

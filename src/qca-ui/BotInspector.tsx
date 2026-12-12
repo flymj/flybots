@@ -5,8 +5,10 @@ import { useLayoutEffect, useRef, useState } from "react"
 import { QcaAgentSettings } from "./QcaAgentSettings.tsx"
 import type { QcaGateway } from "./gateway.ts"
 import type { QcaBot } from "./model.ts"
-import { BotTile, outcomeDotClass } from "./BotList.tsx"
-import { isoTime, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
+import { BotTile } from "./BotList.tsx"
+import { SessionList } from "./SessionList.tsx"
+import { Icon } from "../shared/Icon.tsx"
+import type { QcaLayout, WorkspaceApi } from "./useQcaWorkspace.ts"
 
 export type OpenCollaboration = (qcaBotId: string, signal: AbortSignal) => Promise<void>
 
@@ -38,12 +40,6 @@ export function BotInspector({ api, bot, gateway, secureRevision, layout, onClos
       if (!request.signal.aborted) setOpening(false)
     }
   }
-  const { state, dispatch } = api
-  const sessions = state.sessionsByBot[bot.id]
-  const rows = [...(sessions?.rows ?? [])].sort((a, b) => b.updatedAt - a.updatedAt)
-  const creation = state.sessionCreations[bot.id]
-  const creating = creation?.status === "pending"
-  const sessionError = creation?.status === "failed" ? creation.message : undefined
   return (
     <aside className="inspector" aria-label={`About ${bot.name}`}>
       <div className="inspector-head">
@@ -53,7 +49,7 @@ export function BotInspector({ api, bot, gateway, secureRevision, layout, onClos
           <span className="inspector-region">{bot.region === "global" ? "Global region" : "China region"}</span>
         </div>
         {layout !== "desktop" && (
-          <button type="button" className="icon-btn plain" aria-label="Close details" onClick={onClose}>✕</button>
+          <button type="button" className="icon-btn plain" aria-label="Close details" onClick={onClose}><Icon name="close" /></button>
         )}
       </div>
       {bot.description !== "" && <p className="inspector-desc">{bot.description}</p>}
@@ -66,46 +62,7 @@ export function BotInspector({ api, bot, gateway, secureRevision, layout, onClos
           {openError && <p className="qnotice bad" role="alert">{openError}</p>}
         </div>
       )}
-      <div className="inspector-section">
-        <h3>Conversations</h3>
-        <button type="button" className="qbtn" onClick={onNewConversation ?? (() => api.createSession(bot.id))} disabled={creating}>
-          {creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}
-        </button>
-      </div>
-      {sessionError !== undefined && (
-        <div className="inspector-note"><div className="qnotice bad" role="alert"><div className="qnotice-body">{sessionError}</div></div></div>
-      )}
-      {sessions?.load === "loading" && rows.length === 0 && (
-        <div className="inspector-note" role="status"><span className="spinner" aria-hidden="true" /> Loading conversations…</div>
-      )}
-      {sessions?.load === "error" && (
-        <div className="inspector-note">
-          <div className="qnotice warn" role="alert">
-            <div className="qnotice-body">{sessions.error}</div>
-            <button type="button" className="qbtn" onClick={() => api.reloadSessions(bot.id)}>Retry</button>
-          </div>
-        </div>
-      )}
-      {sessions?.load === "ready" && rows.length === 0 && (
-        <p className="inspector-note">No conversations yet. Start one above.</p>
-      )}
-      <ul className="session-rows">
-        {rows.map(row => (
-          <li key={row.id}>
-            <button
-              type="button" className="session-row" data-selected={state.selectedSessionId === row.id}
-              onClick={() => dispatch({ type: "selectSession", sessionId: row.id })}
-            >
-              <span className="session-row-top">
-                <span className={outcomeDotClass(row.outcome)} aria-hidden="true" />
-                <span className="session-row-title">{row.title || "Conversation"}</span>
-                <time {...(isoTime(row.updatedAt) !== undefined ? { dateTime: isoTime(row.updatedAt) } : {})}>{relativeTime(row.updatedAt)}</time>
-              </span>
-              {row.preview !== "" && <span className="session-row-preview">{row.preview}</span>}
-            </button>
-          </li>
-        ))}
-      </ul>
+      <SessionList api={api} botId={bot.id} onNewConversation={onNewConversation} />
     </aside>
   )
 }

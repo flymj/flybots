@@ -179,8 +179,19 @@ final class A2aTaskDelegate: NSObject, URLSessionDataDelegate {
             return
         }
         if let error {
-            complete?(.failure(QcaFailure(code: "unavailable",
-                message: "The Agent did not respond (\(error.localizedDescription)). Check the network and the Agent, then retry.", status: 0)))
+            let code: String
+            // URLSession bridges through NSError. A direct Swift URLError
+            // cast can fail even for NSURLErrorNetworkConnectionLost.
+            let native = error as NSError
+            switch native.domain == NSURLErrorDomain ? URLError.Code(rawValue: native.code) : nil {
+            case .cancelled: code = "cancelled"
+            case .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost,
+                 .dnsLookupFailed, .notConnectedToInternet, .internationalRoamingOff, .dataNotAllowed:
+                code = "unavailable"
+            default: code = "transport_error"
+            }
+            complete?(.failure(QcaFailure(code: code,
+                message: "The Agent connection failed (\(error.localizedDescription)). Check the network and the Agent, then retry.", status: 0)))
             return
         }
         guard let response else {
@@ -208,6 +219,8 @@ final class A2aTransport {
     private let keys = KeychainStore.shared
     var streams: [String: LiveStream] = [:]
     private let lock = NSLock()
+    @MainActor private var opening: [String: (botId: String, reservation: UUID)] = [:]
+    @MainActor private var routes: [String: (address: String, host: String)] = [:]
     /// Builds a stream's session. Injectable so the harness can count builds
     /// and prove a refused duplicate never creates a session-delegate pair.
     var makeSession: (URLSessionConfiguration, URLSessionDelegate) -> URLSession = {
@@ -225,16 +238,32 @@ final class A2aTransport {
     /// Builds the request from native state only: the stored address, the
     /// Keychain key and pin. Nothing credential-shaped arrives from the page.
     private func prepared(botId: String, path: String, method: String,
-                          body: String?, contentType: String?) throws -> (request: URLRequest, pin: String) {
+                          body: String?, contentType: String?, change: A2aReplacement?) throws -> (request: URLRequest, pin: String) {
         guard A2aConnection.isBotId(botId) else { throw invalid("Invalid A2A agent id.") }
         guard A2aConnection.isValidPath(path) else { throw invalid("The request path must be empty or start with '/'.") }
         guard ["GET", "POST", "PUT", "DELETE"].contains(method) else { throw invalid("Unsupported A2A request method.") }
-        guard let record = store.record(botId) else {
-            throw QcaFailure(code: "not_found", message: "This A2A agent is not on this device. Import its connection again.", status: 0)
-        }
-        guard let key = try keys.string(for: KeychainStore.a2aKeyAccount(botId)), !key.isEmpty,
-              let pin = try keys.string(for: KeychainStore.a2aPinAccount(botId)), !pin.isEmpty else {
-            throw QcaFailure(code: "a2a_reimport_required", message: "This agent's key is missing on this device. Import its connection again.", status: 0)
+        let record: A2aStore.Record
+        let key: String
+        let pin: String
+        if let change {
+            guard change.id == botId, change.permits(method: method, path: path, body: body) else {
+                throw invalid("Only a connection check is allowed before saving a new key.")
+            }
+            let input = change.candidate
+            record = A2aStore.Record(id: botId, name: input.name, agentUrl: input.agentUrl, description: "")
+            key = input.key
+            pin = input.pin
+        } else {
+            guard let stored = store.record(botId) else {
+                throw QcaFailure(code: "not_found", message: "This A2A agent is not on this device. Import its connection again.", status: 0)
+            }
+            guard let savedKey = try keys.string(for: KeychainStore.a2aKeyAccount(botId)), !savedKey.isEmpty,
+                  let savedPin = try keys.string(for: KeychainStore.a2aPinAccount(botId)), !savedPin.isEmpty else {
+                throw QcaFailure(code: "a2a_reimport_required", message: "This agent's key is missing on this device. Import its connection again.", status: 0)
+            }
+            record = stored
+            key = savedKey
+            pin = savedPin
         }
         // The URL is rebuilt here from the stored address; a validated path can
         // never move the request to another origin.
@@ -262,10 +291,36 @@ final class A2aTransport {
         return (request, pin)
     }
 
+    // Resolve before starting HTTP. Never replay an RPC after an ambiguous
+    // failure. Only the host changes; URLSession re-checks the saved pin.
+    @MainActor private func routed(botId: String, path: String, method: String,
+                                   body: String?, contentType: String?, change: A2aReplacement? = nil) async throws -> (request: URLRequest, pin: String) {
+        var value = try prepared(botId: botId, path: path, method: method, body: body, contentType: contentType, change: change)
+        guard let address = change?.candidate.agentUrl ?? store.record(botId)?.agentUrl, let peer = A2aLanRoute(address, pin: value.pin) else { return value }
+        let previous = routes[botId]
+        let host = try await peer.resolve(last: previous?.address == address ? previous?.host : nil)
+        try Task.checkCancellation()
+        // Removal or re-import may have occurred while TLS was negotiating.
+        guard store.replacement === change || change == nil else { throw invalid("The connection check expired. Scan again.") }
+        let current = try prepared(botId: botId, path: path, method: method, body: body, contentType: contentType, change: change)
+        guard current.pin == value.pin, current.request.url == value.request.url,
+              current.request.value(forHTTPHeaderField: "Authorization") == value.request.value(forHTTPHeaderField: "Authorization"),
+              let url = value.request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw QcaFailure(code: "unavailable", message: "This connection changed. Reopen the Bot and try again.", status: 0)
+        }
+        parts.host = host
+        guard let target = parts.url else { throw invalid("Could not form the Agent address. Import the connection again.") }
+        if change == nil { routes[botId] = (address, host) }
+        value.request.url = target
+        return value
+    }
+
     /// One bounded request. The result is status, headers and base64 body only.
+    @MainActor
     func request(botId: String, path: String, method: String,
                  body: String?, contentType: String?) async throws -> [String: Any] {
-        let prepared = try prepared(botId: botId, path: path, method: method, body: body, contentType: contentType)
+        let change = store.replacement?.id == botId ? store.replacement : nil
+        let prepared = try await routed(botId: botId, path: path, method: method, body: body, contentType: contentType, change: change)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         let delegate = A2aTaskDelegate(pin: prepared.pin)
@@ -280,6 +335,9 @@ final class A2aTransport {
         } onCancel: {
             task.cancel()
         }
+        if let change, method == "POST", store.replacement === change {
+            change.observeCheck(status: http.statusCode, data: delegate.bufferedData)
+        }
         var headers: [String: String] = [:]
         for (name, value) in http.allHeaderFields {
             if let name = name as? String, let value = value as? String { headers[name] = value }
@@ -288,34 +346,31 @@ final class A2aTransport {
     }
 
     /// Opens one SSE stream; bytes leave as a2aFrame chunks, then end or fail.
+    @MainActor
     func stream(botId: String, path: String, method: String,
-                body: String?, contentType: String?, streamId: String) throws {
+                body: String?, contentType: String?, streamId: String) async throws {
         guard QcaIds.matches(streamId, "^[A-Za-z0-9_-]{1,128}\\z") else { throw invalid("Invalid A2A stream id.") }
         // Refuse a duplicate id before anything is built: a URLSession retains
         // its delegate until invalidated, so a session built here and then
         // thrown away would leak the session-delegate pair.
-        lock.lock()
-        let alreadyOpen = streams[streamId] != nil
-        lock.unlock()
-        guard !alreadyOpen else { throw invalid("This A2A stream is already open.") }
-        let prepared = try prepared(botId: botId, path: path, method: method, body: body, contentType: contentType)
+        let alreadyOpen = lock.withLock { streams[streamId] != nil }
+        guard !alreadyOpen, opening[streamId] == nil else { throw invalid("This A2A stream is already open.") }
+        let reservation = UUID()
+        opening[streamId] = (botId, reservation)
+        defer { if opening[streamId]?.reservation == reservation { opening.removeValue(forKey: streamId) } }
+        let prepared = try await routed(botId: botId, path: path, method: method, body: body, contentType: contentType)
+        guard opening[streamId]?.reservation == reservation else { throw CancellationError() }
         var request = prepared.request
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let delegate = A2aTaskDelegate(pin: prepared.pin, maxBytes: A2aTaskDelegate.maxStreamBytes) { [weak self] chunk in
             self?.onFrame?(["streamId": streamId, "kind": "chunk", "chunkBase64": chunk.base64EncodedString()])
         }
         let config = URLSessionConfiguration.ephemeral
-        // An established SSE tail may stay quiet for a long time; the run's own
-        // cancel (or the app going away) is what ends it.
-        config.timeoutIntervalForRequest = 3600
+        // Quiet or unreachable peers need a bounded wait. The SDK reconciles
+        // via GetTask after a lost subscription, without resubmitting a message.
+        config.timeoutIntervalForRequest = 45
         config.timeoutIntervalForResource = 24 * 3600
-        // Re-check under the same lock that inserts, so two concurrent opens
-        // cannot both pass; the session and task are built only after it passes.
-        lock.lock()
-        guard streams[streamId] == nil else {
-            lock.unlock()
-            throw invalid("This A2A stream is already open.")
-        }
+        // Main actor owns the reservation; delegate completions use the lock.
         let session = makeSession(config, delegate)
         let task = session.dataTask(with: request)
         delegate.onComplete = { [weak self] result in
@@ -326,7 +381,7 @@ final class A2aTransport {
                 return
             }
             // An explicit cancel already removed the entry: stay silent then.
-            guard self.takeStream(streamId) != nil else { return }
+            guard self.takeStream(streamId, matching: session) != nil else { return }
             session.finishTasksAndInvalidate()
             switch result {
             case .success(let http):
@@ -337,30 +392,34 @@ final class A2aTransport {
                                    "message": "The Agent returned HTTP \(http.statusCode). Check the agent and its key, then retry."])
                 }
             case .failure(let failure):
-                let message = (failure as? QcaFailure)?.message ?? failure.localizedDescription
-                self.onFrame?(["streamId": streamId, "kind": "fail", "message": message])
+                let detail = failure as? QcaFailure
+                self.onFrame?(["streamId": streamId, "kind": "fail", "code": detail?.code ?? "transport_error",
+                               "message": detail?.message ?? failure.localizedDescription])
             }
         }
-        streams[streamId] = LiveStream(botId: botId, task: task, session: session)
-        lock.unlock()
+        lock.withLock { streams[streamId] = LiveStream(botId: botId, task: task, session: session) }
         task.resume()
     }
 
-    private func takeStream(_ streamId: String) -> LiveStream? {
+    private func takeStream(_ streamId: String, matching: URLSession? = nil) -> LiveStream? {
         lock.lock()
         defer { lock.unlock() }
+        if let matching, streams[streamId]?.session !== matching { return nil }
         return streams.removeValue(forKey: streamId)
     }
 
     /// Tears down one stream's task; no further frames are emitted for it.
-    func cancelStream(_ streamId: String) {
+    @MainActor func cancelStream(_ streamId: String) {
+        opening.removeValue(forKey: streamId)
         guard let stream = takeStream(streamId) else { return }
         stream.task.cancel()
         stream.session.finishTasksAndInvalidate()
     }
 
     /// Removing a bot stops every stream that still carries its key.
-    func cancelStreams(botId: String) {
+    @MainActor func cancelStreams(botId: String) {
+        opening = opening.filter { $0.value.botId != botId }
+        routes.removeValue(forKey: botId)
         lock.lock()
         let matching = streams.filter { $0.value.botId == botId }
         for (id, _) in matching { streams.removeValue(forKey: id) }

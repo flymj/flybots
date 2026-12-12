@@ -97,6 +97,10 @@ describe("the retired managementOff settings key is tolerated, never used", () =
   test("a doctored settings file cannot hold anything but conversation ids", () => {
     const store = new SettingsStore(memorySettingsIo(JSON.stringify({ managementOff: ["ok-1", "bad id", 5, "ok-1", "x".repeat(65)] })))
     expect(store.read().managementOff).toEqual(["ok-1"])
-    expect(new SettingsStore(memorySettingsIo("garbage")).read().managementOff).toEqual([])
+    expect(new SettingsStore(memorySettingsIo(JSON.stringify({ managementOff: "garbage" }))).read().managementOff).toEqual([])
+  })
+
+  test("a damaged profile still gives recovery instructions before any preference is read", () => {
+    expect(() => new SettingsStore(memorySettingsIo("garbage")).read()).toThrow("Restore a valid copy")
   })
 })

@@ -185,19 +185,22 @@ export function useGroups({ state, status, dispatch, watching }: UseGroupsOption
     send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "post_drop", eventId } } })
   }, [send])
 
-  const earlierBusy = useRef(false)
-  const loadEarlier = useCallback(async (): Promise<void> => {
+  const earlierBusy = useRef(new Set<string>())
+  const loadEarlier = useCallback(async (): Promise<string | void> => {
     const s = latest.current
     const bid = selectedGroupBot(s)
-    if (bid === null || s.groups.selected === null || earlierBusy.current) return
+    if (bid === null || s.groups.selected === null || earlierBusy.current.has(s.groups.selected)) return
     const gid = s.groups.selected
     const tl = s.groups.timelines[groupKey(bid, gid)]
     if (tl === undefined || tl.lowest === null || !timelineHasEarlier(tl)) return
-    earlierBusy.current = true
+    const before = tl.lowest
+    earlierBusy.current.add(gid)
     try {
-      const result = await window.flybots.groupHistory(bid, gid, { before: tl.lowest, limit: GROUP_LIMITS.page })
-      if (result.ok) send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "history", events: result.value.events } } })
-    } finally { earlierBusy.current = false }
+      const result = await window.flybots.groupHistory(bid, gid, { before, limit: GROUP_LIMITS.page })
+      if (!result.ok) return result.error.message
+      if (!result.value.events.some(event => event.seq < before)) return "This page contained no earlier messages. Check your connection and try again."
+      send({ type: "groups", action: { type: "timeline", botId: bid, groupId: gid, action: { type: "history", events: result.value.events } } })
+    } finally { earlierBusy.current.delete(gid) }
   }, [send])
 
   const create = useCallback(async (bid: string, input: { name: string; agents: AgentTarget[]; routing?: GroupRoutingView }): Promise<Outcome<GroupDetailView>> => {

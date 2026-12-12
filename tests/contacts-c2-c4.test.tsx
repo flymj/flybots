@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
-import { ContactsListView } from "../src/renderer/components/ContactsPanel.tsx"
+import { AddContactDialogView, ContactsListView, ContactThreads, ShareCardDialogView } from "../src/renderer/components/ContactsPanel.tsx"
 import { InviteDialogView } from "../src/renderer/components/InviteDialog.tsx"
 import { NetworkPage } from "../src/renderer/components/NetworkPage.tsx"
 import type { ContactGroupInviteRowView, ContactRowView, ContactsView } from "../src/shared/contacts.ts"
@@ -29,7 +29,7 @@ const localAgent = (id: string, name: string): AgentView => ({
 })
 
 describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
-  test("ContactsListView renders 1-click Chat, C2 Agents & permissions toggle, C3 relay badge, and C4 group invites", () => {
+  test("ContactsListView keeps people, private chat and invitations visible before technical details", () => {
     const view: ContactsView = {
       supported: true,
       reason: null,
@@ -83,19 +83,98 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
         onDecline={() => undefined}
         onRemove={() => undefined}
         onChat={() => undefined}
-        onToggleContact={() => undefined}
         onAcceptGroupInvite={() => undefined}
         onDeclineGroupInvite={() => undefined}
       />,
     )
-    expect(html).toContain("P2P Relay connected")
-    expect(html).toContain("Chat with Bob")
-    expect(html).toContain("Agents &amp; permissions")
-    expect(html).toContain("Group invitations from contacts")
+    expect(html).toContain("与 Bob 私聊")
+    expect(html).toContain("对方的 Agent")
+    expect(html).toContain("我的授权")
+    expect(html).toContain("连接详情")
+    expect(html).not.toContain("abcd:ef01:2345:6789")
+    expect(html).not.toContain("1111:2222:3333:4444")
+    expect(html).not.toContain("在线")
+    expect(html).toContain("收到的邀请")
     expect(html).toContain("Design Review")
-    expect(html).toContain("SLA助手")
-    expect(html).toContain("Group invitations you sent")
+    expect(html).not.toContain("SLA助手")
+    expect(html).toContain("已发出")
     expect(html).toContain("Infra Ops")
+  })
+
+  const noop = () => undefined
+  const view = (contacts: ContactRowView[]): ContactsView => ({
+    contacts, supported: true, reason: null, yourFingerprint: "1111:2222:3333:4444",
+  })
+  const actions = { onShare: noop, onAdd: noop, onSync: noop, onAccept: noop, onDecline: noop, onRemove: noop }
+
+  test("incoming contact requests expose the fingerprint and undelivered state, without contact privileges", () => {
+    const request = { ...contact("ct_bob", "Bob", "pending_in"), noticePending: true }
+    const html = renderToStaticMarkup(<ContactsListView {...actions} view={view([request])} busy={false} feedback={null} />)
+    expect(html).toContain(request.fingerprint)
+    expect(html).toContain("接受申请")
+    expect(html).toContain("拒绝")
+    expect(html).toContain("自动重试")
+    expect(html).not.toContain("我的授权")
+    expect(html).not.toContain("私聊")
+  })
+
+  test("group invitations only offer owned, enabled, local agents and preserve human-only joining", () => {
+    const invite: ContactGroupInviteRowView = {
+      inviteId: "cgi_0123456789abcdef", contactId: "ct_bob", contactName: "Bob", contactFingerprint: "abcd:ef01:2345:6789",
+      direction: "in", kind: "group", groupId: "grp_1", groupName: "Design Review", note: null,
+      state: "pending", createdAt: 10, updatedAt: 10, expiresAt: Date.now() + 86_400_000,
+    }
+    const agents: AgentView[] = [
+      localAgent("sla", "SLA助手"), { ...localAgent("bad", "Other"), owned: false },
+      { ...localAgent("off", "Offline"), enabled: false }, { ...localAgent("peer", "Peer"), kind: "a2a" },
+    ]
+    const render = (item: ContactGroupInviteRowView) => renderToStaticMarkup(
+      <ContactsListView {...actions} view={view([])} busy={false} feedback={null} groupInvites={[item]} localAgents={agents}
+        onAcceptGroupInvite={noop} onDeclineGroupInvite={noop} />,
+    )
+    const html = render(invite)
+    expect(html).toContain("SLA助手")
+    expect(html).toContain("仅以本人身份加入")
+    expect(html).not.toMatch(/Other|Offline|Peer/)
+    expect(render({ ...invite, kind: "dm" })).not.toContain("SLA助手")
+    expect(render({ ...invite, state: "expired" })).not.toContain("Design Review")
+  })
+
+  test("pairing shows both fingerprints only where needed and requires explicit trust for private networks", () => {
+    const preview = { handle: "do-not-render", name: "Bob", fingerprint: "abcd:ef01:2345:6789", privateAddress: true, existing: null, note: null }
+    const render = (trustPrivate: boolean) => renderToStaticMarkup(
+      <AddContactDialogView preview={preview} busy={false} feedback={null} trustPrivate={trustPrivate}
+        onClose={noop} onPaste={noop} onTrustPrivate={noop} onConnect={noop} />,
+    )
+    expect(render(false)).toContain(preview.fingerprint)
+    expect(render(false)).not.toContain(preview.handle)
+    expect(render(false)).toMatch(/<button[^>]+disabled[^>]*>发送申请/)
+    expect(render(true)).not.toMatch(/<button[^>]+disabled[^>]*>发送申请/)
+    const mine = renderToStaticMarkup(
+      <ShareCardDialogView cards={[]} expiry={7} note="" busy={false} feedback={null} onExpiry={noop} onNote={noop}
+        onCreate={noop} onCopy={noop} onRevoke={noop} onClose={noop}
+        outcome={{ status: "ready", handle: "do-not-render", inviteId: "ci_hidden", expiresAt: Date.now(), yourFingerprint: "1111:2222:3333:4444" }} />,
+    )
+    expect(mine).toContain("1111:2222:3333:4444")
+    expect(mine).toContain("复制名片")
+    expect(mine).not.toContain("do-not-render")
+    expect(mine).not.toContain("ci_hidden")
+  })
+
+  test("a late A2A reply cannot resurrect a removed contact or replace a newer draft", () => {
+    const memory = new ContactThreads()
+    const empty = { draft: "", history: [], sending: false, error: null }
+    const pending = { ...empty, draft: "hello", sending: true }
+    memory.reconcile(view([contact("ct_bob", "Bob")]))
+    expect(memory.write("ct_bob/agent", pending, undefined)).toBe(true)
+    expect(memory.write("ct_bob/agent", empty, undefined)).toBe(false)
+    memory.reconcile(view([contact("ct_bob", "Bob")]))
+    expect(memory.snapshot().get("ct_bob/agent")).toBe(pending)
+    memory.reconcile(view([contact("ct_bob", "Bob", "removed")]))
+    expect(memory.write("ct_bob/agent", empty, pending)).toBe(false)
+    expect(memory.write("ct_bob/agent", pending, undefined)).toBe(true)
+    memory.reconcile({ ...view([contact("ct_bob", "Bob")]), yourFingerprint: "aaaa:bbbb:cccc:dddd" })
+    expect(memory.snapshot().size).toBe(0)
   })
 
   test("InviteDialogView renders 1-click Invite a contact section above fallback invitation code", () => {
@@ -127,17 +206,17 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
     expect(html).toContain("Or share an invitation code")
   })
 
-  test("NetworkPage renders C3 P2P Relay configuration card in global strip", () => {
+  test("NetworkPage offers a separate relay configuration in settings", () => {
     const html = renderToStaticMarkup(
       <NetworkPage
-        status={null}
+        initialSection="settings" status={null}
         bots={[]}
         agents={[localAgent("sla", "SLA助手")]}
         readBots={async () => ({ ok: true, value: [] })}
       />,
     )
     expect(html).toContain("P2P 中继（NAT 穿透）")
-    expect(html).toContain("Enable P2P relay")
-    expect(html).toContain("Save relay")
+    expect(html).toContain("启用 P2P 中继")
+    expect(html).toContain("保存中继")
   })
 })

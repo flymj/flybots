@@ -446,8 +446,8 @@ async function noOverflow(page: Page, label: string): Promise<void> {
     const doc = document.documentElement
     if (doc.scrollWidth > window.innerWidth + 1) problems.push(`page horizontal overflow ${doc.scrollWidth}>${window.innerWidth}`)
     if (doc.scrollHeight > window.innerHeight + 1) problems.push(`page vertical overflow ${doc.scrollHeight}>${window.innerHeight}`)
-    for (const selector of [".botlist", ".chat", ".inspector", ".composer", ".timeline", ".chat-head", ".botlist-head", ".qdialog"]) {
-      for (const element of document.querySelectorAll(selector)) {
+    for (const selector of [".botlist", ".bot-rows", ".workspace-home", ".chat", ".inspector", ".composer", ".timeline", ".chat-head", ".botlist-head", ".qdialog"]) {
+      for (const element of Array.from(document.querySelectorAll(selector))) {
         if (element.scrollWidth > element.clientWidth + 1) problems.push(`${selector} clips horizontally (${element.scrollWidth}>${element.clientWidth})`)
         const box = element.getBoundingClientRect()
         if (box.width > 0 && (box.right > window.innerWidth + 1 || box.left < -1)) problems.push(`${selector} outside the viewport`)
@@ -477,8 +477,14 @@ try {
   await page.locator(".bot-row").first().waitFor()
   check("desktop: four bot rows (QCA + A2A), recency order", await page.locator(".bot-row").count() === 4
     && (await page.locator(".bot-row .bot-name").first().textContent()) === "Atlas")
-  check("desktop: three columns", await page.locator('.qca[data-layout="desktop"]').count() === 1
-    && await page.locator(".botlist").isVisible() && await page.locator(".inspector").isVisible())
+  await page.locator(".workspace-home .chat-link", { hasText: "Earlier draft" }).waitFor()
+  check("desktop: home shows recent and waiting chats without an empty inspector",
+    await page.locator('.qca[data-layout="desktop"] .botlist').isVisible()
+    && await page.locator(".workspace-home .chat-link", { hasText: "Orbit" }).isVisible()
+    && await page.locator(".inspector").count() === 0)
+  check("desktop: home links to an imported peer without a chat", await page.locator(".peer-shortcuts button", { hasText: "Peer" }).isVisible())
+  await noOverflow(page, "desktop home")
+  await page.screenshot({ path: join(shots, "desktop-home.png") })
 
   const exit = page.locator(".botlist-head").getByRole("button", { name: "Exit full screen" })
   await exit.click()
@@ -495,6 +501,26 @@ try {
   check("desktop: selection auto-opens latest conversation with history", await page.locator(".bubble-user").count() === 1)
   check("desktop: inspector lists both conversations", await page.locator(".session-row").count() === 2)
   check("desktop: completed turn reads Ready", (await page.locator(".chat-head-status").textContent())?.includes("Ready") === true)
+
+  const detailsToggle = page.locator(".chat-head-actions").getByLabel("Bot details")
+  await detailsToggle.click()
+  check("desktop: expanding the chat hides the details panel", await page.locator(".inspector").count() === 0)
+  await detailsToggle.click()
+  await page.locator(".inspector").waitFor()
+  await page.keyboard.press("Control+k")
+  check("desktop: quick search receives focus", await page.getByLabel("Search bots").evaluate(element => document.activeElement === element))
+  await page.getByLabel("Search bots").fill("atlas earlier")
+  await page.locator(".bot-rows .chat-link", { hasText: "Earlier draft" }).click()
+  await page.getByText("Sketch an earlier draft").waitFor()
+  await page.getByLabel("Search bots").fill("")
+  const tabs = page.locator(".directory-tabs")
+  await tabs.getByRole("button", { name: /Waiting/ }).click()
+  check("desktop: waiting includes just the pending request", await page.locator(".bot-rows .chat-link").count() === 1
+    && await page.locator(".bot-rows .chat-link", { hasText: "Orbit" }).isVisible())
+  await tabs.getByRole("button", { name: "Recent" }).click()
+  await page.locator(".bot-rows .chat-link", { hasText: "Launch plan" }).click()
+  await tabs.getByRole("button", { name: "Bots" }).click()
+  await page.getByText("Summarize the launch plan").waitFor()
 
   // ---- marketplace: bind a mapped version and discard a previous Bot's result ----
   const agentSettings = page.getByRole("button", { name: "Agent settings", exact: true })
@@ -536,6 +562,12 @@ try {
   await page.locator(".session-row", { hasText: "Launch plan" }).click()
   await page.getByText("Summarize the launch plan").waitFor()
   check("desktop: per-session draft is kept", await composer.inputValue() === "Keep this draft")
+  await page.getByLabel("Back to home").click()
+  const resume = page.locator(".workspace-home .chat-link", { hasText: "Launch plan" })
+  await resume.locator(".draft-indicator").waitFor()
+  await resume.click()
+  await page.getByText("Summarize the launch plan").waitFor()
+  check("desktop: resuming from home keeps the draft", await composer.inputValue() === "Keep this draft")
 
   // ---- desktop: send, running gate, Cancel ----------------------------------
   await composer.fill("Run the deployment check")
@@ -595,10 +627,30 @@ try {
   const smokeLog = () => page.evaluate(() => (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog)
   check("a2a: the peer row carries the A2A kind badge", (await page.locator(".bot-row", { hasText: "Peer" }).locator(".bot-kind").textContent()) === "A2A")
   check("a2a: the import entry is visible", await page.getByLabel("Import agent", { exact: true }).isVisible())
-  await page.locator(".bot-row", { hasText: "Peer" }).click()
-  await page.getByText("No conversations yet. Start one and say hello.").waitFor()
+  await tabs.getByRole("button", { name: "A2A", exact: true }).click()
+  check("a2a: directory filter only shows the imported peer", await page.locator(".bot-row").count() === 1
+    && await page.locator(".bot-row", { hasText: "Peer" }).isVisible())
+  await page.getByLabel("Search bots").focus()
+  await page.keyboard.press("ArrowDown")
+  await page.keyboard.press("Enter")
+  await page.locator(".peer-connection").waitFor()
+  check("a2a: technical details are collapsed by default", await page.locator(".peer-connection dl").isHidden())
+  await page.locator(".peer-connection summary").click()
+  check("a2a: details show only the display host", await page.locator(".peer-connection dl").isVisible()
+    && !(await page.locator(".peer-connection dl").textContent())?.includes("://"))
+  const updatePeer = page.locator(".peer-connection").getByRole("button", { name: "Update connection" })
+  await updatePeer.focus()
+  await updatePeer.click()
+  const updateDialog = page.getByRole("dialog", { name: "Update connection" })
+  await updateDialog.waitFor()
+  check("a2a: address update explains the effect on existing chats", await updateDialog.getByText(/keeps its chats/).isVisible())
+  await page.keyboard.press("Escape")
+  await updateDialog.waitFor({ state: "detached" })
+  check("a2a: Escape restores focus on the originating peer", await updatePeer.evaluate(button => button === document.activeElement))
+  await tabs.getByRole("button", { name: "Bots", exact: true }).click()
+  await page.locator(".qca-placeholder").getByText("No conversations yet.", { exact: true }).waitFor()
   await page.locator(".qca-placeholder").getByRole("button", { name: "New conversation" }).click()
-  await page.getByText("This is the very beginning", { exact: false }).waitFor()
+  await page.locator(".timeline-empty").waitFor()
   await composer.fill("Hello over A2A")
   await page.getByLabel("Send", { exact: true }).click()
   await page.locator(".bubble-agent", { hasText: "Peer answer to: Hello over A2A" }).waitFor({ timeout: 5000 })
@@ -639,15 +691,12 @@ try {
   check("a2a: cancel went through the backend", (await smokeLog()).some(line => line.startsWith("a2aCancel:")))
   await noOverflow(page, "desktop a2a")
 
-  // Import sheet: desktop Scan explains the phone-camera path; Paste imports a row.
+  // Import sheet: desktop offers only supported actions.
   await page.getByLabel("Import agent", { exact: true }).click()
   const importDialog = page.getByRole("dialog", { name: "Import agent" })
   await importDialog.waitFor()
-  check("a2a: the import sheet offers Scan and Paste", await importDialog.getByRole("button", { name: "Scan QR" }).isVisible()
+  check("a2a: desktop offers Paste without a camera action", await importDialog.getByRole("button", { name: "Scan QR" }).count() === 0
     && await importDialog.getByRole("button", { name: "Paste connection" }).isVisible())
-  await importDialog.getByRole("button", { name: "Scan QR" }).click()
-  await importDialog.locator('[role="alert"]', { hasText: "phone camera" }).waitFor()
-  check("a2a: desktop Scan explains the phone-camera path", true)
   await importDialog.getByRole("button", { name: "Paste connection" }).click()
   await importDialog.waitFor({ state: "detached", timeout: 5000 })
   await page.locator(".bot-row", { hasText: "Pasted" }).waitFor()
@@ -657,6 +706,10 @@ try {
   // Removing the imported peer clears its row and conversations.
   await page.locator(".bot-row", { hasText: "Pasted" }).click()
   await page.getByRole("button", { name: "Remove agent" }).click()
+  await page.locator(".remove-peer").getByRole("button", { name: "Cancel" }).click()
+  check("a2a: cancelling keeps the peer and its key", !(await smokeLog()).includes("a2aRemove:a2a-pasted"))
+  await page.getByRole("button", { name: "Remove agent" }).click()
+  await page.getByRole("button", { name: "Confirm removal" }).click()
   await page.locator(".bot-row", { hasText: "Pasted" }).waitFor({ state: "detached" })
   check("a2a: removing the peer clears its row", await page.locator(".bot-row", { hasText: "Pasted" }).count() === 0)
   check("a2a: removal went through the adapter", (await smokeLog()).includes("a2aRemove:a2a-pasted"))
@@ -665,6 +718,12 @@ try {
   await page.locator(".account-chip").click()
   await page.getByRole("dialog", { name: "QCA account" }).waitFor()
   check("account: initial focus lands inside the panel", await focusInDialog(page))
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click()
+  await page.getByRole("dialog", { name: "Confirm account change" }).waitFor()
+  await page.keyboard.press("Escape")
+  check("account: Escape cancels only the pending disconnect",
+    await page.getByRole("dialog", { name: "QCA account" }).isVisible()
+    && await page.getByRole("button", { name: "Disconnect", exact: true }).isVisible())
   const chinaConnect = page.getByRole("dialog", { name: "QCA account" }).getByRole("button", { name: "Connect Qoder" })
   check("account: an unavailable credential still offers an enabled Connect", await chinaConnect.count() === 1 && await chinaConnect.isEnabled())
   for (let i = 0; i < 8; i++) await page.keyboard.press("Tab")
@@ -725,7 +784,7 @@ try {
   await page.screenshot({ path: join(shots, "phone-bots.png") })
 
   await page.locator(".bot-row", { hasText: "Nova" }).click()
-  await page.getByText("No conversations yet. Start one and say hello.").waitFor()
+  await page.locator(".qca-placeholder").getByText("No conversations yet.", { exact: true }).waitFor()
   check("phone: session-less bot shows a real empty state", true)
   await page.locator(".qca-placeholder").getByRole("button", { name: "New conversation" }).click()
   const conversationDialog = page.getByRole("dialog", { name: "New conversation" })
@@ -734,7 +793,7 @@ try {
   await conversationDialog.getByRole("button", { name: "Start conversation" }).click()
   check("phone: the chosen model and reasoning effort apply to the new session", await page.evaluate(() =>
     (window as unknown as { __qcaSmokeLog: string[] }).__qcaSmokeLog.includes("sessionModel:qca-nova:ultimate:high")))
-  await page.getByText("This is the very beginning", { exact: false }).waitFor()
+  await page.locator(".timeline-empty").waitFor()
   await page.getByText("Session model override", { exact: true }).waitFor()
   check("phone: the open conversation shows the override Qoder reported", await page.locator(".chat-session-model").textContent().then(value => value?.includes("ultimate · Reasoning high") === true))
   check("phone: new conversation opens an empty timeline", await page.locator(".timeline-empty").count() === 1)
@@ -879,6 +938,13 @@ try {
   await noOverflow(phonePage, "phone first frame")
   await phonePage.screenshot({ path: join(shots, "phone-first-frame.png") })
   check("first frame: no console errors", phoneErrors.length === 0, phoneErrors.join(" | "))
+  await phonePage.locator(".bot-row", { hasText: "Atlas" }).click()
+  await phonePage.getByText("Summarize the launch plan").waitFor()
+  await phonePage.setViewportSize({ width: 320, height: 400 })
+  await noOverflow(phonePage, "phone with keyboard")
+  await phonePage.getByLabel("Message", { exact: true }).fill("Line one")
+  await phonePage.getByLabel("Message", { exact: true }).press("Enter")
+  check("phone: Return inserts a newline", (await phonePage.getByLabel("Message", { exact: true }).inputValue()) === "Line one\n")
   await phonePage.close()
 
   // End on a QCA conversation so the live-stream invariant below reads one open

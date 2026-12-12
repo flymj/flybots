@@ -7,15 +7,16 @@ import { describe, expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { createHash, X509Certificate } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:tls"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const appRoot = new URL("../ios/App/App/", import.meta.url)
 const read = (file: string): string => readFileSync(new URL(file, appRoot), "utf8")
-const methods = ["a2aBots", "a2aScan", "a2aPaste", "a2aRemove", "a2aRequest", "a2aStream", "a2aCancelStream"] as const
+const methods = ["a2aBots", "a2aScan", "a2aPaste", "a2aFinishImport", "a2aRemove", "a2aRequest", "a2aStream", "a2aCancelStream"] as const
 
-describe("the seven A2A bridge methods are registered", () => {
+describe("the A2A bridge methods are registered", () => {
   test("the Swift plugin lists and implements every method", () => {
     const plugin = read("FlybotsQcaPlugin.swift")
     for (const method of methods) {
@@ -43,7 +44,7 @@ describe("the seven A2A bridge methods are registered", () => {
 
   test("the new Swift files are compiled into the app target", () => {
     const pbx = readFileSync(new URL("../ios/App/App.xcodeproj/project.pbxproj", import.meta.url), "utf8")
-    for (const file of ["A2aTransport.swift", "A2aImport.swift"]) {
+    for (const file of ["A2aTransport.swift", "A2aImport.swift", "A2aLanRoute.swift"]) {
       const ref = pbx.match(new RegExp(`([A-F0-9]{24}) /\\* ${file} \\*/ = \\{isa = PBXFileReference`, "u"))
       expect(ref).not.toBeNull()
       expect(pbx).toContain(`path = ${file};`)
@@ -56,6 +57,7 @@ describe("the seven A2A bridge methods are registered", () => {
 
   test("the camera usage description explains the QR scan", () => {
     expect(read("Info.plist")).toContain("NSCameraUsageDescription")
+    expect(read("Info.plist")).toContain("NSLocalNetworkUsageDescription")
   })
 })
 
@@ -340,7 +342,7 @@ function pinVector(dir: string, kind: "rsa" | "ec"): { derBase64: string; certPi
   }
 }
 
-const swiftHarness = (vectors: { rsa: ReturnType<typeof pinVector>; ec: ReturnType<typeof pinVector> }): string => String.raw`
+const swiftHarness = (port: number, vectors: { rsa: ReturnType<typeof pinVector>; ec: ReturnType<typeof pinVector> }): string => String.raw`
 import Foundation
 import CryptoKit
 
@@ -400,6 +402,96 @@ check(parseFailure("http://api.qoder.com/api/v1/forward/templates/t/a2a/agent-ca
 check(parseFailure("https://api.qoder.com/api/v1/forward/templates/t/a2a/other.json")?.code == "invalid_request", "a different document keeps the generic refusal")
 check(parseFailure("https://api.qoder.com/api/v1/sessions/t/a2a/agent-card.json")?.code == "invalid_request", "a different API path keeps the generic refusal")
 
+// Address changes never change an established identity.
+let oldUrl = "https://10.21.18.20:47822/a2a/agents/Peer_1"
+let nextUrl = "https://10.21.18.34:47822/a2a/agents/Peer_1"
+let oldBot = try! A2aConnection.parse(connection(oldUrl))
+let heldRecord = A2aStore.Record(id: oldBot.botId, name: "Peer", agentUrl: oldUrl, description: "")
+let otherPin = String(repeating: "b2", count: 32)
+func destination(_ url: String, _ pin: String = validPin, record: A2aStore.Record = heldRecord) throws -> String {
+    try A2aConnection.destination(A2aConnection.parse(connection(url, pin: pin)), records: [record]) { _ in validPin }.botId
+}
+check((try? destination(nextUrl)) == oldBot.botId, "a new IP reuses the bot and its conversations")
+check((try? destination(nextUrl.replacingOccurrences(of: "47822", with: "52000"))) == oldBot.botId, "a re-scan can change port")
+check((try? destination(oldUrl, otherPin)) == nil, "a QR cannot replace the pin for the same address")
+check((try? destination(nextUrl, otherPin)) != oldBot.botId, "a different pin does not rebind a conversation")
+check((try? destination(nextUrl.lowercased())) != oldBot.botId, "agent paths are case-sensitive")
+let movedBot = A2aStore.Record(id: oldBot.botId, name: "Moved", agentUrl: nextUrl, description: "")
+let reused = try? destination(oldUrl, otherPin, record: movedBot)
+check(reused != nil && reused != oldBot.botId, "DHCP reuse cannot collide with a moved bot's original id")
+check((A2aStore.view(heldRecord)["agentUrl"] as? String) == (A2aStore.view(movedBot)["agentUrl"] as? String), "the SDK keeps a stable origin")
+
+let change = A2aReplacement(oldBot)
+check(change.permits(method: "GET", path: "/.well-known/agent-card.json", body: nil), "candidate permits a card read")
+check(!change.permits(method: "POST", path: "", body: #"{"method":"SendMessage"}"#), "candidate refuses submissions")
+check(change.permits(method: "POST", path: "", body: #"{"method":"ListTasks","params":{"contextId":"flybots-key-check","pageSize":1}}"#), "candidate allows only a read-only credential check")
+let success = Data(#"{"result":{"tasks":[]}}"#.utf8)
+change.observeCheck(status: 401, data: success)
+change.observeCheck(status: 200, data: Data(#"{"error":{"code":-32603}}"#.utf8))
+check(!change.verified, "failed authentication and RPC errors leave the original credentials intact")
+change.observeCheck(status: 200, data: success)
+check(change.verified, "empty successful list authenticates a replacement")
+change.observeCheck(status: 200, data: Data(#"{"result":{}}"#.utf8))
+check(!change.verified, "a malformed response clears any previous proof")
+change.observeCheck(status: 200, data: Data(#"{"result":{"tasks":[{}]}}"#.utf8))
+check(!change.verified, "a task without an id cannot authenticate a replacement")
+
+let peer = A2aLanRoute(oldUrl, pin: validPin)!
+check(peer.name == "fb-fb24ba7f27c740afd7fde10e.local", "mDNS label matches the desktop vector")
+check(A2aLanRoute(oldUrl, pin: "") == nil, "no discovery without a pin")
+for invalid in ["http://10.21.18.20:47822", "https://10.21.18.20", "https://10.21.18.20:1023", "https://10.21.18.20:65536",
+                "https://127.0.0.1:47822", "https://169.254.1.1:47822", "https://224.0.0.1:47822", "https://0.0.0.0:47822",
+                "https://[::1]:47822", "https://host.local:47822", "https://user@10.21.18.20:47822"] {
+    check(A2aLanRoute(invalid + "/a2a/agents/test", pin: validPin) == nil, "only explicit high-port IPv4 shares are movable: " + invalid)
+}
+for path in ["/", "/other/agent", "/a2a/agents/..", "/a2a/agents/x/y", "/a2a/agents/b%2Fc", "/a2a/agents/a?b"] {
+    check(A2aLanRoute("https://10.21.18.20:47822" + path, pin: validPin) == nil, "only exact agent paths are movable")
+}
+func onLan(_ ip: String) -> Bool {
+    A2aLanRoute.onLink(ip, address: 0x0a151201, mask: 0xffffff00)
+}
+check(onLan("10.21.18.34"), "a unicast neighbor is eligible")
+for invalid in ["10.21.18.0", "10.21.18.255", "10.21.18.1", "10.21.19.34", "127.0.0.1", "not-an-ip"] {
+    check(!onLan(invalid), "non-neighbors are refused")
+}
+let direct = try? await peer.resolve(lookup: { _ in fatalError("unexpected lookup") }, local: onLan, probe: { host, port, pin, queue, done in
+    queue.async { done(.verified) }
+    return {}
+})
+check(direct == "10.21.18.20", "a fast original connection never waits for discovery")
+let moved = try? await peer.resolve(lookup: { name in
+    name == "fb-fb24ba7f27c740afd7fde10e.local" ? ["10.21.19.99", "10.21.18.34", "10.21.18.34"] : []
+}, local: onLan, probe: { host, port, pin, queue, done in
+    precondition(port == 47822 && pin == String(repeating: "a1", count: 32) && onLan(host))
+    // Old address belongs to another certificate. Only the new pinned address wins.
+    queue.async { done(host == "10.21.18.34" ? .verified : .mismatch) }
+    return {}
+})
+check(moved == "10.21.18.34", "valid pin recovers an IP move after a mismatch on the old address")
+let refused = try? await peer.resolve(lookup: { _ in ["10.21.18.34"] }, local: onLan, probe: { _, _, _, queue, done in
+    queue.async { done(.mismatch) }
+    return {}
+})
+check(refused == nil, "mDNS cannot authorize a peer with a mismatched pin")
+
+// A real TLS peer on the test machine. Only the probe is called here;
+// route selection above disallows loopback in actual shared connections.
+func liveProbe(_ pin: String) async throws -> String {
+    try await withCheckedThrowingContinuation { result in
+        let race = A2aRouteRace(pin: pin, port: ${port}, probe: A2aRouteRace.probe, result: result)
+        race.queue.async {
+            race.start("127.0.0.1")
+            race.lookupFinished()
+            race.queue.asyncAfter(deadline: .now() + .seconds(5)) { race.finish(nil) }
+        }
+    }
+}
+let liveHost = try? await liveProbe("${vectors.rsa.certPin}")
+check(liveHost == "127.0.0.1", "the real NWConnection authenticates a self-signed peer")
+var wrongCertificate: String?
+do { _ = try await liveProbe("${vectors.ec.certPin}") } catch { wrongCertificate = (error as? QcaFailure)?.code }
+check(wrongCertificate == "pin_mismatch", "the real NWConnection refuses a different leaf (code: " + (wrongCertificate ?? "none") + ")")
+
 // Path validation: the path can never move the request to another origin.
 check(A2aConnection.isValidPath(""), "an empty path is valid (the agent card root)")
 check(A2aConnection.isValidPath("/.well-known/agent-card.json"), "an absolute path is valid")
@@ -444,6 +536,16 @@ func capFailure(_ delegate: A2aTaskDelegate) -> QcaFailure? {
     return failure
 }
 
+// Only transient URL errors can trigger another subscription.
+for (reason, expected): (URLError.Code, String) in [(.networkConnectionLost, "unavailable"), (.timedOut, "unavailable"),
+                                                   (.cancelled, "cancelled"), (.serverCertificateUntrusted, "transport_error")] {
+    let delegate = A2aTaskDelegate(pin: validPin)
+    var code: String?
+    delegate.onComplete = { if case .failure(let error) = $0 { code = (error as? QcaFailure)?.code } }
+    delegate.urlSession(capSession, task: capTask, didCompleteWithError: URLError(reason))
+    check(code == expected, "native SSE retry classification " + expected)
+}
+
 // Injected small cap: exactly maxBytes is delivered, one more byte cuts off.
 var chunks: [Data] = []
 let tiny = A2aTaskDelegate(pin: validPin, maxBytes: 16) { chunks.append($0) }
@@ -481,7 +583,8 @@ let record = A2aStore.Record(id: "${expectedBotId}", name: "Peer", agentUrl: "ht
 let view = A2aStore.view(record)
 check(Set(view.keys) == Set(["id", "kind", "name", "host", "agentUrl", "description", "streaming", "state"]), "the bot view carries no key or pin")
 check(view["kind"] as? String == "a2a" && view["state"] as? String == "ready" && view["streaming"] as? Bool == false, "the view reports a ready non-streaming a2a bot")
-check(view["host"] as? String == "peer.example:47822", "the host includes the explicit port")
+check((view["agentUrl"] as? String)?.contains(".invalid/agent") == true, "SDK origin is virtual")
+check(!String(describing: view).contains("peer.example"), "real endpoint stays native")
 check(A2aStore.host(of: "https://peer.example") == "peer.example", "the default port is not shown")
 check(A2aStore.host(of: "https://peer.example:443") == "peer.example", "the explicit https default port is not shown")
 check(A2aStore.host(of: "https://[::1]:47822") == "[::1]:47822", "an IPv6 host keeps its brackets and port")
@@ -500,7 +603,7 @@ let probeTask = probeSession.dataTask(with: URL(string: "https://peer.example")!
 transport.streams["dup-probe"] = A2aTransport.LiveStream(botId: "${expectedBotId}", task: probeTask, session: probeSession)
 var duplicateCode: String?
 do {
-    try transport.stream(botId: "${expectedBotId}", path: "", method: "GET", body: nil, contentType: nil, streamId: "dup-probe")
+    try await transport.stream(botId: "${expectedBotId}", path: "", method: "GET", body: nil, contentType: nil, streamId: "dup-probe")
 } catch { duplicateCode = (error as? QcaFailure)?.code }
 check(duplicateCode == "invalid_request", "a duplicate stream id is rejected with invalid_request")
 check(builtSessions == 0, "the duplicate rejection builds no session (no session-delegate leak)")
@@ -514,23 +617,39 @@ print("ALL OK")
 `
 
 describe("the native Swift logic behaves as specified", () => {
-  test.skipIf(!hasSwift)("connection parsing, botId, path rules and pin matching pass a real Swift run", () => {
+  test.skipIf(!hasSwift)("connection parsing, botId, path rules and pin matching pass a real Swift run", async () => {
     const dir = mkdtempSync(join(tmpdir(), "flybots-a2a-swift-"))
     try {
       const vectors = { rsa: pinVector(dir, "rsa"), ec: pinVector(dir, "ec") }
       const app = fileURLToPath(appRoot)
       // QcaClient supplies QcaFailure/QcaIds; QcaAttachment is its dependency.
-      const sources = ["QcaClient.swift", "KeychainStore.swift", "QcaAttachment.swift", "A2aImport.swift", "A2aTransport.swift"]
+      const sources = ["QcaClient.swift", "KeychainStore.swift", "QcaAttachment.swift", "A2aImport.swift", "A2aTransport.swift", "A2aLanRoute.swift"]
         .map(file => join(app, file))
       const cache = ["-module-cache-path", join(dir, "modules")]
       const typecheck = Bun.spawnSync(["swiftc", "-typecheck", ...cache, ...sources], { stdout: "pipe", stderr: "pipe" })
       expect(typecheck.exitCode, typecheck.stderr.toString()).toBe(0)
-      const combined = sources.map(file => readFileSync(file, "utf8")).join("\n") + swiftHarness(vectors)
-      writeFileSync(join(dir, "main.swift"), combined)
-      const run = Bun.spawnSync(["swift", ...cache, join(dir, "main.swift")], { stdout: "pipe", stderr: "pipe" })
-      expect(run.exitCode, run.stdout.toString() + run.stderr.toString()).toBe(0)
-      expect(run.stdout.toString()).toContain("ALL OK")
-      expect(run.stdout.toString()).not.toContain("FAIL")
+      let bytes = 0
+      const listener = createServer({ key: readFileSync(join(dir, "rsa-key.pem")), cert: readFileSync(join(dir, "rsa.pem")) },
+        socket => {
+          socket.on("error", () => {})
+          socket.on("data", data => { bytes += data.length })
+        })
+      try {
+        await new Promise<void>((resolve, reject) => {
+          listener.once("error", reject)
+          listener.listen(0, "127.0.0.1", resolve)
+        })
+        const address = listener.address()
+        if (!address || typeof address === "string") throw new Error("No TLS fixture address")
+        const combined = sources.map(file => readFileSync(file, "utf8")).join("\n") + swiftHarness(address.port, vectors)
+        writeFileSync(join(dir, "main.swift"), combined)
+        const run = Bun.spawn(["swift", ...cache, join(dir, "main.swift")], { stdout: "pipe", stderr: "pipe" })
+        const [code, out, errors] = await Promise.all([run.exited, new Response(run.stdout).text(), new Response(run.stderr).text()])
+        expect(code, out + errors).toBe(0)
+        expect(out).toContain("ALL OK")
+        expect(out).not.toContain("FAIL")
+        expect(bytes, "A route probe must not transmit any HTTP data").toBe(0)
+      } finally { listener.close() }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

@@ -1,7 +1,8 @@
 // The QCA account panel: credential health per region, native connect/disconnect
 // and notification delivery. The PAT never appears here — Connect opens the
 // platform's own secure entry. Also exports the shared modal scaffolding.
-import { useEffect, useRef, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import type { QcaGateway } from "./gateway.ts"
 import { WorkspaceConnections } from "./QcaAgentSettings.tsx"
 import type { QcaRegion } from "./model.ts"
@@ -15,8 +16,9 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
  * exactly once — parent re-renders, busy toggles and resizes never yank focus
  * back to the background or restart the trap.
  */
-export function QcaModal({ label, busy, onClose, children }: {
+export function QcaModal({ label, drawer = false, busy, onClose, children }: {
   label: string
+  drawer?: boolean
   busy?: boolean
   onClose: () => void
   children: ReactNode
@@ -36,6 +38,8 @@ export function QcaModal({ label, busy, onClose, children }: {
     const initial = focusables()[0] ?? dialog
     initial?.focus()
     const onKey = (event: KeyboardEvent) => {
+      // Only the top layer handles Escape/Tab when the inspector opens a sheet.
+      if (event.isComposing || event.keyCode === 229 || Array.from(document.querySelectorAll('[aria-modal="true"]')).at(-1) !== dialog) return
       if (event.key === "Escape") {
         if (busyRef.current === true) return
         event.stopPropagation()
@@ -57,12 +61,16 @@ export function QcaModal({ label, busy, onClose, children }: {
     return () => { document.removeEventListener("keydown", onKey, true); previous?.focus() }
     // Intentionally mount-only: refs carry the changing onClose/busy values.
   }, [])
-  return (
-    <div className="qca-modal">
+  const layer = (
+    <div className={drawer ? "inspector-drawer" : "qca-modal"}>
       <button type="button" className="scrim" aria-label="Close" tabIndex={-1} onClick={busy === true ? undefined : onClose} />
-      <div className="qdialog" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={label}>{children}</div>
+      <div className={drawer ? "drawer-body" : "qdialog"} ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={label}>{children}</div>
     </div>
   )
+  // Keep nested sheets out of scrolling composers and message bubbles. They
+  // still inherit the workspace theme and the current visual viewport.
+  const host = typeof document !== "undefined" && document.querySelector(".qca")
+  return host ? createPortal(layer, host) : layer
 }
 
 const REGIONS: { region: QcaRegion; name: string }[] = [
@@ -95,13 +103,20 @@ function notificationText(api: WorkspaceApi): string {
 
 export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: WorkspaceApi; gateway: QcaGateway; secureRevision: number; onClose: () => void }) {
   const { state, dispatch } = api
+  const [pending, setPending] = useState<{ action: "disconnect" | "switch"; region: QcaRegion; name: string }>()
+  const select = (region: QcaRegion, name: string) => {
+    if (Object.values(state.conversations).some(entry => entry.attachments?.length || entry.pickingAttachment)) {
+      setPending({ action: "switch", region, name })
+    } else dispatch({ type: "region", region })
+  }
   const notifications = state.notifications
   const notificationOn = notifications?.state === "connected"
   const notificationBusy = state.notificationBusy || notifications?.state === "registering"
   return (
+    <>
     <QcaModal label="QCA account" onClose={onClose}>
       <h2>QCA account</h2>
-      <p className="qdialog-sub">Your Qoder token is entered in a secure window and kept by the system. It never appears in this app.</p>
+      <p className="qdialog-sub">Choose the region where you created your bots. Your device stores the token securely.</p>
       {REGIONS.map(({ region, name }) => {
         const text = credentialText(api, region)
         const credential = state.credentials[region]
@@ -116,13 +131,13 @@ export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: W
               <label className="account-use">
                 <input
                   type="radio" name="qca-region" checked={state.region === region}
-                  onChange={() => dispatch({ type: "region", region })}
+                  onChange={() => select(region, name)}
                 />
                 Use this region
               </label>
             </div>
             {connected
-              ? <button type="button" className="qbtn" disabled={busy} onClick={() => api.disconnect(region)}>{busy ? "Working…" : "Disconnect"}</button>
+              ? <button type="button" className="qbtn" disabled={busy} onClick={() => setPending({ action: "disconnect", region, name })}>{busy ? "Working…" : "Disconnect"}</button>
               : <button type="button" className="qbtn primary" disabled={busy} onClick={() => api.connect(region)}>{busy ? "Opening…" : "Connect Qoder"}</button>}
           </div>
         )
@@ -152,5 +167,20 @@ export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: W
         <button type="button" className="qbtn primary" onClick={onClose}>Done</button>
       </div>
     </QcaModal>
+    {pending && <QcaModal label="Confirm account change" onClose={() => setPending(undefined)}>
+      <h2>{pending.action === "switch" ? `Switch to ${pending.name}?` : `Disconnect Qoder (${pending.name})?`}</h2>
+      <p className="qdialog-sub">{pending.action === "switch"
+        ? "Switching removes pending attachments. Your text drafts stay in this window until you disconnect or close it."
+        : "This removes the saved token, unsent drafts and pending attachments for this region from this device."}</p>
+      <div className="qdialog-actions">
+        <button type="button" className="qbtn" onClick={() => setPending(undefined)}>Cancel</button>
+        <button type="button" className="qbtn danger" onClick={() => {
+          setPending(undefined)
+          if (pending.action === "switch") dispatch({ type: "region", region: pending.region })
+          else api.disconnect(pending.region)
+        }}>{pending.action === "switch" ? "Switch region" : "Confirm disconnect"}</button>
+      </div>
+    </QcaModal>}
+    </>
   )
 }

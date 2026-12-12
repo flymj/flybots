@@ -15,17 +15,26 @@ async function withComposer(scenario: (page: import("playwright-core").Page) => 
       // The same wiring App uses: the composer is keyed per conversation and its draft is kept per key.
       build.onLoad({ filter: /composer-draft\.test\.tsx$/ }, () => ({ loader: "tsx", contents: `
         import { createRoot } from "react-dom/client"
-        import { useCallback, useRef, useState } from "react"
+        import { useState } from "react"
         import { Composer } from "../src/renderer/components/Composer.tsx"
-        const drafts = new Map()
+        import { GroupComposer } from "../src/renderer/components/GroupComposer.tsx"
+        import { ComposerDrafts } from "../src/renderer/state/composer-drafts.ts"
+        const drafts = new ComposerDrafts()
+        window.submissions = []
+        const send = async (text) => {
+          window.submissions.push(text)
+          if (window.hold) return new Promise(resolve => { window.finish = resolve })
+          return true
+        }
         let setConversation
         function Harness() {
           const [conversation, setState] = useState("a1")
           setConversation = setState
           const key = JSON.stringify(["b1", conversation, "agent." + conversation])
-          const onDraft = useCallback((value) => { drafts.set(key, value) }, [key])
-          return <Composer key={key} draft={drafts.get(key) ?? ""} onDraft={onDraft} gate={{ enabled: true, reason: null, canCancel: false }}
-            agentName={conversation} onSend={async () => true} onCancel={() => {}} notice={null} />
+          if (conversation.startsWith("g")) return <GroupComposer key={key} draft={drafts.get("group:" + conversation)}
+            iconSeedOf={() => "seed"} members={[]} groupName={conversation} enabled reason={null} onSend={send} />
+          return <Composer key={key} draft={drafts.get(key)} gate={{ enabled: true, reason: null, canCancel: false }}
+            agentName={conversation} onSend={send} onCancel={() => {}} notice={null} />
         }
         createRoot(document.getElementById("root")).render(<Harness />)
         window.switchTo = (conversation) => setConversation(conversation)
@@ -80,5 +89,30 @@ browserTest("sending a message clears only that conversation's draft", async () 
     await page.evaluate("window.switchTo('a1')")
     await page.getByPlaceholder("Message a1").waitFor()
     expect(await page.getByRole("textbox", { name: "Message" }).inputValue()).toBe("ask Alice")
+  })
+}, 15000)
+
+browserTest("group and private drafts stay separate across a slow send and a return to the same group", async () => {
+  await withComposer(async (page) => {
+    const input = page.getByRole("textbox", { name: "Message" })
+    const send = page.getByRole("button", { name: "Send" })
+    await input.fill("Private")
+    await page.evaluate("window.switchTo('g1')")
+    await page.getByPlaceholder("Message g1").waitFor()
+    expect(await input.inputValue()).toBe("")
+    await input.fill("Team")
+    await page.evaluate("window.hold = true")
+    await input.press("Enter")
+    await page.evaluate("window.switchTo('a1')")
+    await page.getByPlaceholder("Message a1").waitFor()
+    expect(await input.inputValue()).toBe("Private")
+    await page.evaluate("window.switchTo('g1')")
+    await page.getByPlaceholder("Message g1").waitFor()
+    expect(await send.isDisabled()).toBe(true)
+    expect(await input.inputValue()).toBe("Team")
+    await input.press("Enter")
+    await page.evaluate("window.finish(true)")
+    await page.waitForFunction("document.querySelector('textarea').value === ''")
+    expect(await page.evaluate("window.submissions")).toEqual(["Team"])
   })
 }, 15000)

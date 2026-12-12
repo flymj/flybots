@@ -1,16 +1,19 @@
-import type { ReactNode } from "react"
-// The conversation workspace: dark user bubbles, quiet agent text, collapsible
+import type { MouseEvent, PointerEvent, ReactNode } from "react"
+// The conversation workspace: user bubbles, quiet agent text, collapsible
 // execution steps, inline allow/deny approvals and a persistent composer.
 // Every visible state comes from the projection or a real load/action failure —
 // nothing here seeds a success. A running turn accepts a draft but never sends.
 // An imported A2A peer reuses the same timeline: committed bodies, a question
 // card for INPUT_REQUIRED (answered, never approved), and an actionable banner
 // when the connection itself is invalid or unreachable.
-import { useContext, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { Icon } from "../shared/Icon.tsx"
+import { useTimeline } from "../shared/use-timeline.ts"
+import { PeerActions } from "./A2aConnection.tsx"
 import type { A2aBot } from "./a2a-model.ts"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
 import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
-import { canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
+import { canRespond, canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
 
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
 import type { QcaGateway } from "./gateway.ts"
@@ -35,9 +38,15 @@ function AnswerMarkdown({ text }: { text: string }) {
 
 const INPUT_PREVIEW_MAX = 2000
 
-function inputPreview(tool: QcaTool): string {
-  const text = JSON.stringify(tool.input, null, 2) ?? ""
-  return text.length > INPUT_PREVIEW_MAX ? `${text.slice(0, INPUT_PREVIEW_MAX)}…` : text
+function ToolText({ text, label }: { text: string; label: "input" | "result" }) {
+  const [expanded, setExpanded] = useState(false)
+  if (text.length <= INPUT_PREVIEW_MAX) return <pre>{text}</pre>
+  return <>
+    <pre>{expanded ? text : `${text.slice(0, INPUT_PREVIEW_MAX)}…`}</pre>
+    <button type="button" className="tool-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "Show less" : `Show full ${label} (${text.length.toLocaleString()} characters)`}
+    </button>
+  </>
 }
 
 function toolKindLabel(tool: QcaTool): string {
@@ -46,7 +55,9 @@ function toolKindLabel(tool: QcaTool): string {
   return "Built-in tool"
 }
 
-function StepDetails({ step }: { step: QcaStep }) {
+// Finished steps are stable throughout subsequent deltas. Avoid formatting
+// every earlier tool payload each time the current answer grows.
+const StepDetails = memo(function StepDetails({ step }: { step: QcaStep }) {
   const tool = step.tool
   return (
     <details className={`step state-${tool.status}`}>
@@ -57,19 +68,19 @@ function StepDetails({ step }: { step: QcaStep }) {
       </summary>
       <div className="step-body">
         <span className="step-label">{toolKindLabel(tool)} · input</span>
-        <pre>{inputPreview(tool)}</pre>
+        <ToolText label="input" text={JSON.stringify(tool.input, null, 2) ?? ""} />
         {tool.result !== undefined && (
           <>
             <span className="step-label">result</span>
-            <pre>{tool.result.length > INPUT_PREVIEW_MAX ? `${tool.result.slice(0, INPUT_PREVIEW_MAX)}…` : tool.result}</pre>
+            <ToolText label="result" text={tool.result} />
           </>
         )}
       </div>
     </details>
   )
-}
+})
 
-function ApprovalCard({ tool, busy, onDecide }: { tool: QcaTool; busy: boolean; onDecide: (decision: "allow" | "deny") => void }) {
+function ApprovalCard({ tool, busy, disabled, onDecide }: { tool: QcaTool; busy: boolean; disabled: boolean; onDecide: (decision: "allow" | "deny") => void }) {
   // A custom tool is blocked by definition: it needs a client integration
   // Flybots does not have. No Allow/Deny is offered — a confirmation here
   // would pretend to resolve something this client cannot run.
@@ -82,15 +93,15 @@ function ApprovalCard({ tool, busy, onDecide }: { tool: QcaTool; busy: boolean; 
         <span className="approval-title">{blocked ? `${name} needs another client` : `Allow ${name} to run?`}</span>
         <span className="approval-kind">{toolKindLabel(tool)}</span>
       </div>
-      <pre>{inputPreview(tool)}</pre>
+      <ToolText label="input" text={JSON.stringify(tool.input, null, 2) ?? ""} />
       {blocked
         ? <p className="approval-note">This step must be handled in a client that supports the “{name}” tool. Flybots does not provide that integration, so nothing can run or be resolved here.</p>
         : (
           <>
             <p className="approval-note">The bot is waiting for your decision before it continues.</p>
             <div className="approval-actions">
-              <button type="button" className="qbtn accent" disabled={busy} onClick={() => onDecide("allow")}>{busy ? "Sending…" : "Allow"}</button>
-              <button type="button" className="qbtn" disabled={busy} onClick={() => onDecide("deny")}>{busy ? "Sending…" : "Deny"}</button>
+              <button type="button" className="qbtn accent" disabled={disabled} onClick={() => onDecide("allow")}>{busy ? "Sending…" : "Allow"}</button>
+              <button type="button" className="qbtn" disabled={disabled} onClick={() => onDecide("deny")}>{busy ? "Sending…" : "Deny"}</button>
             </div>
           </>
         )}
@@ -98,10 +109,48 @@ function ApprovalCard({ tool, busy, onDecide }: { tool: QcaTool; busy: boolean; 
   )
 }
 
+// Touch must submit before WebKit can dismiss the keyboard and move the button.
+// A tap may still generate a click. Only the first event should deliver the
+// message, even if a fast failure has already re-enabled the button.
+function useSubmitPress(submit: () => void) {
+  const submittedOnTouch = useRef(false)
+  return {
+    onPointerDown(event: PointerEvent<HTMLButtonElement>) {
+      if (!event.isPrimary || event.button !== 0) return
+      submittedOnTouch.current = event.pointerType === "touch"
+      if (submittedOnTouch.current) {
+        event.preventDefault()
+        submit()
+      }
+    },
+    onClick(event: MouseEvent<HTMLButtonElement>) {
+      if (!submittedOnTouch.current || event.detail === 0) submit()
+      submittedOnTouch.current = false
+    },
+  }
+}
+
+// WebKit sometimes clears isComposing before the Return that confirms a CJK
+// candidate. That event still carries the IME key code. A phone's Return
+// inserts a newline. A hardware keyboard can send with Command/Ctrl + Return.
+export function submitsMessage(event: Pick<KeyboardEvent, "key" | "keyCode" | "isComposing" | "shiftKey" | "altKey" | "metaKey" | "ctrlKey" | "repeat">, multiline: boolean): boolean {
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.repeat || event.shiftKey || event.altKey) return false
+  return !multiline || event.metaKey || event.ctrlKey
+}
+
 /** The A2A INPUT_REQUIRED card: the peer's question, answered in plain text. No Allow/Deny — A2A has no approvals. */
-function A2aQuestionCard({ question, busy, onAnswer }: { question: string; busy: boolean; onAnswer: (text: string) => void }) {
-  const [answer, setAnswer] = useState("")
-  const ready = answer.trim() !== "" && !busy
+function A2aQuestionCard({ question, answer, busy, disabled, onEdit, onAnswer }: {
+  question: string
+  answer: string
+  busy: boolean
+  disabled: boolean
+  onEdit: (text: string) => void
+  onAnswer: () => void
+}) {
+  const ready = answer.trim() !== "" && !disabled
+  // A successful reply removes this card. Keep the text for a failed retry.
+  const submit = () => { if (ready) onAnswer() }
+  const press = useSubmitPress(submit)
   return (
     <div className="approval" role="group" aria-label="Question from the agent">
       <div className="approval-head">
@@ -113,14 +162,13 @@ function A2aQuestionCard({ question, busy, onAnswer }: { question: string; busy:
       <p className="approval-note">Answer to let the agent continue.</p>
       <div className="approval-actions">
         <input
-          type="text" aria-label="Answer" placeholder="Your answer" value={answer} disabled={busy}
-          onChange={event => setAnswer(event.target.value)}
-          onKeyDown={event => { if (event.key === "Enter" && ready) { onAnswer(answer); setAnswer("") } }}
+          type="text" aria-label="Answer" placeholder="Your answer" value={answer} disabled={disabled}
+          onChange={event => onEdit(event.target.value)}
+          onKeyDown={event => { if (submitsMessage(event.nativeEvent, false)) { event.preventDefault(); submit() } }}
         />
         <button
           type="button" className="qbtn accent" disabled={!ready}
-          onPointerDown={event => { event.preventDefault(); if (ready) { onAnswer(answer); setAnswer("") } }}
-          onClick={() => { onAnswer(answer); setAnswer("") }}
+          {...press}
         >
           {busy ? "Sending…" : "Send answer"}
         </button>
@@ -150,15 +198,16 @@ function timelineTurns(items: readonly TimelineItem[]): TurnActivity[] {
   return turns
 }
 
-function AgentMessage({ message }: { message: QcaMessage }) {
+const AgentMessage = memo(function AgentMessage({ message }: { message: QcaMessage }) {
   const Markdown = useContext(MobileMarkdown) ?? AnswerMarkdown
   return <div className="msg agent"><div className="bubble-agent"><Markdown text={message.text} /><MessageImages images={message.images} label="Agent image" />{message.streaming && <span className="caret" aria-hidden="true" />}</div></div>
-}
+})
 
-function TurnTimeline({ turn, pending, confirming, onDecide }: {
+const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, disabled, onDecide }: {
   turn: TurnActivity
   pending: QcaTool | undefined
   confirming: string | undefined
+  disabled: boolean
   onDecide: (toolUseId: string, decision: "allow" | "deny") => void
 }) {
   const { activity, prompt } = turn
@@ -214,13 +263,13 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
         </div>
       </details>
     )}
-    {approval && <ApprovalCard tool={approval} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
+    {approval && <ApprovalCard tool={approval} disabled={disabled} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
     {reply && <AgentMessage message={reply} />}
     {!hasTools && activity.map(item => item.kind === "message" && <AgentMessage key={item.message.id} message={item.message} />)}
   </>
-}
+})
 
-export function ConversationView({ dictation, loadModels, windowControl, api, bot, a2a, layout, streamFailure, onBack, onNewConversation, onToggleInspector }: {
+export function ConversationView({ dictation, loadModels, windowControl, api, bot, a2a, layout, streamFailure, onBack, onNewConversation, onToggleInspector, inspectorVisible }: {
   dictation?: ComposerDictation | undefined
   loadModels?: QcaGateway["sessionModels"]
   api: WorkspaceApi
@@ -233,6 +282,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   onNewConversation?: () => void
   windowControl?: ReactNode
   onToggleInspector: () => void
+  inspectorVisible?: boolean
 }) {
   const { state, dispatch } = api
   const sessionId = state.selectedSessionId
@@ -244,11 +294,15 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   const modelUnconfirmed = requestedModel !== undefined && (modelOverride?.model !== requestedModel.model
     || (requestedModel.effort !== undefined && modelOverride.effort !== requestedModel.effort))
   const draft = sessionId !== undefined ? state.drafts[sessionId] ?? "" : ""
-  const sendable = sessionId !== undefined && canSend(state, sessionId) && (draft.trim() !== "" || !!entry?.attachments?.length)
+  const [dictating, setDictating] = useState(false)
+  const sendable = sessionId !== undefined && !dictating && !entry?.pickingAttachment && canSend(state, sessionId) && (draft.trim() !== "" || !!entry?.attachments?.length)
   const busyTurn = conversation?.outcome === "running" || entry?.session?.outcome === "running" || entry?.cancelling === true
-  const timelineRef = useRef<HTMLDivElement>(null)
-  const nearBottomRef = useRef(true)
+  const scroll = useTimeline(entry ? sessionId : undefined, entry)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const { confirm } = api
+  const decide = useCallback((toolUseId: string, decision: "allow" | "deny") => {
+    if (sessionId !== undefined) confirm(sessionId, toolUseId, decision)
+  }, [sessionId, confirm])
 
   const items = useMemo<TimelineItem[]>(() => {
     if (!conversation) return []
@@ -268,18 +322,12 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   }, [conversation, entry?.projection?.applied])
   const turns = useMemo(() => timelineTurns(items), [items])
 
-  const tail = conversation?.messages[conversation.messages.length - 1]
-  useEffect(() => {
-    const element = timelineRef.current
-    if (element && nearBottomRef.current) element.scrollTop = element.scrollHeight
-  }, [sessionId, items.length, tail?.text.length, conversation?.pendingTool?.toolUseId])
-  useEffect(() => { nearBottomRef.current = true }, [sessionId])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = textareaRef.current
     if (!element) return
     element.style.height = "auto"
-    element.style.height = `${Math.min(element.scrollHeight, 132)}px`
-  }, [draft, sessionId])
+    element.style.height = `${element.scrollHeight + element.offsetHeight - element.clientHeight}px`
+  }, [draft, sessionId, state.width, inspectorVisible])
 
   const refresh = () => { if (sessionId !== undefined) dispatch({ type: "refresh", sessionId }) }
   const newConversation = onNewConversation ?? (() => api.createSession(bot.id))
@@ -288,52 +336,65 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   const sessionError = creation?.status === "failed" ? creation.message : undefined
   const outcome = entry?.session?.outcome ?? conversation?.outcome
   // A brand-new conversation with no events has no state to be unclear about.
-  const untouched = conversation !== undefined && conversation.messages.length === 0 && conversation.steps.length === 0
+  const untouched = conversation?.status === "idle" && (outcome === "unknown" || outcome === "complete")
+    && items.length === 0 && entry?.a2a?.question === undefined
   const send = () => {
     if (sessionId === undefined || !sendable) return
-    nearBottomRef.current = true
-    if (timelineRef.current) timelineRef.current.scrollTop = timelineRef.current.scrollHeight
+    scroll.jump()
     api.send(sessionId)
   }
+  const press = useSubmitPress(send)
 
   // A2A has no attachments or session model overrides: those tools never appear.
   const composerApi: WorkspaceApi = { ...api }
   if (a2a) { delete composerApi.pickAttachment; delete composerApi.updateSessionModel }
 
+  const sessionTitle = (entry?.session?.title || sessions?.rows.find(row => row.id === sessionId)?.title)?.trim()
+  const issue = entry?.stale ? "Saved messages" : streamFailure ? "Live updates paused" : undefined
+  const statusText = issue ?? (untouched ? "No activity yet" : outcomeLabel(outcome))
+  const context = !sessionTitle || untouched ? statusText
+    : !issue && outcome === "complete" ? `${sessionTitle} · ${statusText}` : `${statusText} · ${sessionTitle}`
+  const createLabel = creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"
   const header = (
     <header className="chat-head">
-      {layout === "phone" && (
-        <button type="button" className="icon-btn plain back-btn" aria-label="Back to Bots" onClick={onBack}>‹</button>
-      )}
+      <button type="button" className="icon-btn plain back-btn" aria-label={layout === "phone" ? "Back to Bots" : "Back to home"}
+        title={layout === "phone" ? "Back to Bots" : "Back to home"} onClick={onBack}>
+        <Icon name="chevron-left" size={layout === "phone" ? 22 : 19} />
+      </button>
       <BotTile bot={bot} size="small" />
       <div className="chat-head-title">
-        <span className="chat-head-name">{bot.name}</span>
+        <div className="chat-head-identity">
+          <span className="chat-head-name">{bot.name}</span>
+          {a2a && <span className="bot-kind approval-kind">A2A</span>}
+        </div>
         <span className="chat-head-status">
-          <span className={untouched ? "qdot" : outcomeDotClass(outcome)} aria-hidden="true" />
-          {untouched ? "No activity yet" : outcomeLabel(outcome)}
+          <span className={issue ? "qdot warn" : untouched ? "qdot" : outcomeDotClass(outcome)} aria-hidden="true" />
+          <span className="chat-head-context" title={context}>{context}</span>
         </span>
       </div>
       <div className="chat-head-actions">
         {windowControl}
-        <button type="button" className="qbtn" onClick={newConversation} disabled={creating}>{creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}</button>
-        {layout !== "desktop" && (
-          <button type="button" className="icon-btn plain" aria-label="Bot details" title="Bot details" onClick={onToggleInspector}>ⓘ</button>
-        )}
+        <button type="button" className="icon-btn plain" onClick={newConversation} disabled={creating} aria-label={createLabel} title={createLabel}>
+          {creating ? <span className="spinner" aria-hidden="true" /> : <Icon name={sessionError ? "refresh" : "edit"} size={19} />}
+        </button>
+        <button type="button" className="icon-btn plain" aria-label="Bot details" title="Bot details" aria-expanded={inspectorVisible ?? state.inspectorOpen} onClick={onToggleInspector}>
+          <Icon name="panel" size={19} />
+        </button>
       </div>
     </header>
   )
 
-  // An invalid or unreachable peer states its problem with a way out: retry the
-  // connection test, or import the connection again. Never a silent empty chat.
+  // A saved card alone does not imply a healthy task stream. Also expose
+  // recovery on an actual task failure, even when the adapter lists it as ready.
+  const recovery = a2a?.state === "ready" ? <PeerActions api={api} bot={a2a} /> : null
   const a2aNotice = a2a && a2a.state !== "ready" ? (
     <div className="chat-banners">
-      <div className="qnotice bad" role="alert">
+      <div className="qnotice bad peer-alert" role="alert">
         <div className="qnotice-body">
           <p className="qnotice-title">{a2a.state === "invalid" ? "This connection needs re-import" : "This A2A peer is unreachable"}</p>
           <p>{a2a.problem ?? "The peer did not answer. Retry, or import the connection again."}</p>
         </div>
-        <button type="button" className="qbtn" onClick={() => api.a2aRetry?.()}>Retry</button>
-        <button type="button" className="qbtn" onClick={() => dispatch({ type: "a2aImport", open: true })}>Re-import</button>
+        <PeerActions api={api} bot={a2a} />
       </div>
     </div>
   ) : null
@@ -347,19 +408,19 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
         {a2aNotice}
         <div className="qca-placeholder">
           {sessions?.load === "loading" && <><span className="spinner" aria-hidden="true" /><p>Loading conversations…</p></>}
-          {sessions?.load === "error" && (
-            <>
-              <h2>Conversations did not load</h2>
+          {(sessions?.error !== undefined || sessions?.load === "error") && (
+            <div role="alert">
+              <h2>{latest ? "Conversations could not refresh" : "Conversations did not load"}</h2>
               <p>{sessions.error}</p>
               <button type="button" className="qbtn" onClick={() => api.reloadSessions(bot.id)}>Retry</button>
-            </>
+            </div>
           )}
-          {sessions?.load === "ready" && sessions.rows.length === 0 && (
+          {sessions?.load === "ready" && !sessions.error && sessions.rows.length === 0 && (
             <>
               <BotTile bot={bot} size="large" />
               <h2>{bot.name}</h2>
-              <p>No conversations yet. Start one and say hello.</p>
-              <button type="button" className="qbtn primary" onClick={newConversation} disabled={creating}>{creating ? "Creating…" : sessionError === undefined ? "New conversation" : "Retry new conversation"}</button>
+              <p>No conversations yet.</p>
+              <button type="button" className="qbtn primary" onClick={newConversation} disabled={creating}>{createLabel}</button>
             </>
           )}
           {latest !== undefined && (
@@ -374,12 +435,16 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   }
 
   const pending = conversation?.pendingTool
+  const { runId, question, answerDraft } = entry.a2a ?? {}
+  const responseDisabled = !canRespond(entry)
   const composerDisabled = !conversation || conversation.outcome === "unavailable"
+  const multiline = layout === "phone" || dictation !== undefined
   const hint = entry.sending !== undefined ? "Sending…"
+    : entry.stale ? "Saved messages are shown. Refresh to continue."
+    : entry.load === "loading" && (question !== undefined || pending) ? "Checking the latest state before you respond…"
     : busyTurn ? `${bot.name} is working — you can keep writing.`
     : pending?.status === "blocked" ? "A step above needs a client that supports that tool."
     : conversation?.outcome === "waiting" ? (entry.a2a?.question !== undefined ? "Answer the question above to continue." : "Waiting for your decision above.")
-    : entry.stale ? "Saved messages are shown. Refresh to continue."
     : conversation?.outcome === "unavailable" ? "This conversation is unavailable."
     : conversation?.outcome === "unknown" && conversation.messages.length > 0 ? "Refresh to see where this turn ended."
     : undefined
@@ -391,7 +456,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
       {modelOverride && (
         <div className="chat-session-model">
           <span><strong>Session model override</strong> · {modelOverride.model}{modelOverride.effort !== undefined && ` · Reasoning ${modelOverride.effort}`}</span>
-          <button type="button" className="qbtn" onClick={refresh} disabled={entry.load === "loading"} aria-label="Refresh session model override">Refresh</button>
+          <button type="button" className="icon-btn plain" onClick={refresh} disabled={entry.load === "loading"} aria-label="Refresh session model override" title="Refresh session model override"><Icon name="refresh" size={16} /></button>
         </div>
       )}
       {(entry.stale || streamFailure !== undefined || sessionError !== undefined || modelUnconfirmed) && (
@@ -403,15 +468,15 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
             </div>
           )}
           {entry.stale && (
-            <div className="qnotice warn" role="alert">
+            <div className={a2a ? "qnotice warn peer-alert" : "qnotice warn"} role="alert">
               <div className="qnotice-body"><p className="qnotice-title">Showing saved messages</p><p>{entry.error ?? "The latest state could not be read."}</p></div>
-              <button type="button" className="qbtn" onClick={refresh}>Refresh</button>
+              {a2a ? recovery : <button type="button" className="qbtn" onClick={refresh} disabled={entry.load === "loading"}>Refresh</button>}
             </div>
           )}
           {streamFailure !== undefined && (
             <div className="qnotice warn" role="alert">
               <div className="qnotice-body"><p className="qnotice-title">Live updates paused</p><p>{streamFailure}</p></div>
-              <button type="button" className="qbtn" onClick={refresh}>Refresh</button>
+              <button type="button" className="qbtn" onClick={refresh} disabled={entry.load === "loading"}>Refresh</button>
             </div>
           )}
           {sessionError !== undefined && (
@@ -420,50 +485,46 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
         </div>
       )}
       <div
-        className="timeline" ref={timelineRef}
-        onLoadCapture={event => {
-          if (event.target instanceof HTMLImageElement && nearBottomRef.current) {
-            event.currentTarget.scrollTop = event.currentTarget.scrollHeight
-          }
-        }}
-        onScroll={event => {
-          const element = event.currentTarget
-          nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
-        }}
+        className="timeline" ref={scroll.timeline}
+        onLoadCapture={event => { if (event.target instanceof HTMLImageElement) scroll.follow() }}
+        onScroll={scroll.measure}
       >
-        <div className="timeline-inner">
+        <div className="timeline-inner" key={sessionId} ref={scroll.inner}>
           {entry.load === "loading" && !conversation && (
             <div className="timeline-loading" role="status"><span className="spinner" aria-hidden="true" /> Loading the conversation…</div>
           )}
           {entry.load === "error" && !conversation && (
-            <div className="qnotice bad" role="alert">
+            <div className={a2a ? "qnotice bad peer-alert" : "qnotice bad"} role="alert">
               <div className="qnotice-body"><p className="qnotice-title">The conversation did not load</p><p>{entry.error}</p></div>
-              <button type="button" className="qbtn" onClick={refresh}>Retry</button>
+              {a2a ? recovery : <button type="button" className="qbtn" onClick={refresh}>Retry</button>}
             </div>
           )}
-          {conversation && items.length === 0 && entry.load !== "loading" && (
+          {untouched && entry.load !== "loading" && (
             <div className="timeline-empty">
               <BotTile bot={bot} size="large" />
-              <p>This is the very beginning of your conversation with {bot.name}.<br />Say hello below.</p>
+              <p>What would you like to ask {bot.name}?</p>
             </div>
           )}
           {turns.map(turn => <TurnTimeline key={turn.id} turn={turn}
             pending={pending && (conversation?.outcome === "waiting" || pending.status === "blocked") ? pending : undefined}
-            confirming={entry.confirming}
-            onDecide={(toolUseId, decision) => api.confirm(sessionId, toolUseId, decision)} />)}
-          {a2a && entry.a2a?.question !== undefined && (
-            <A2aQuestionCard question={entry.a2a.question} busy={entry.sending !== undefined} onAnswer={text => api.a2aReply?.(sessionId, text)} />
+            confirming={entry.confirming} disabled={responseDisabled}
+            onDecide={decide} />)}
+          {a2a && runId !== undefined && question !== undefined && (
+            <A2aQuestionCard key={JSON.stringify([sessionId, runId, question])}
+              question={question} answer={answerDraft ?? ""} busy={entry.sending !== undefined} disabled={responseDisabled || !api.a2aReply}
+              onEdit={text => dispatch({ type: "a2aAnswerDraft", sessionId, runId, question, text })}
+              onAnswer={() => api.a2aReply?.(sessionId)} />
           )}
           {conversation && conversation.outcome === "failed" && (
             <div className="qnotice bad" role="alert">
-              <div className="qnotice-body"><p className="qnotice-title">This turn failed</p><p>{conversation.error ?? "Qoder ended the turn with an error."}</p></div>
-              <button type="button" className="qbtn" onClick={refresh}>Refresh</button>
+              <div className="qnotice-body"><p className="qnotice-title">This turn failed</p><p>{conversation.error ?? (a2a ? "The agent ended the turn with an error." : "Qoder ended the turn with an error.")}</p></div>
+              <button type="button" className="qbtn" onClick={refresh} disabled={entry.load === "loading"}>Refresh</button>
             </div>
           )}
           {conversation && conversation.outcome === "unavailable" && (
             <div className="qnotice bad" role="alert">
               <div className="qnotice-body"><p className="qnotice-title">This conversation is unavailable</p><p>Qoder can no longer reach it. Refresh to check again.</p></div>
-              <button type="button" className="qbtn" onClick={refresh}>Refresh</button>
+              <button type="button" className="qbtn" onClick={refresh} disabled={entry.load === "loading"}>Refresh</button>
             </div>
           )}
           {conversation && conversation.outcome === "unknown" && conversation.messages.length > 0 && entry.load !== "loading" && (
@@ -475,8 +536,17 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
         </div>
       </div>
       <div className="composer">
+        {scroll.showJump && (
+          <button type="button" className="timeline-jump" aria-label="Jump to latest message" title="Jump to latest message"
+            onPointerDown={event => event.preventDefault()} onClick={scroll.jump}>
+            <Icon name="arrow-down" size={18} />
+          </button>
+        )}
         <div className="composer-inner">
-          {entry.actionError !== undefined && <div className="composer-error" role="alert">{entry.actionError}</div>}
+          {entry.actionError !== undefined && <div className="composer-error" role="alert">
+            {entry.actionError}
+            {!entry.stale && recovery}
+          </div>}
           {hint !== undefined && (
             <div className="composer-hint" role="status">
               <span className={busyTurn ? "qdot running" : entry.stale || conversation?.outcome === "unknown" ? "qdot waiting" : "qdot"} aria-hidden="true" />
@@ -491,31 +561,27 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
           <div className="composer-card">
             <div className="composer-row">
               <textarea
-                ref={textareaRef} rows={1} aria-label="Message"
+                key={sessionId} ref={textareaRef} rows={1} aria-label="Message" enterKeyHint={multiline ? "enter" : "send"}
                 placeholder={`Message ${bot.name}`}
                 value={draft} disabled={composerDisabled}
                 onChange={event => dispatch({ type: "draft", sessionId, text: event.target.value })}
                 onKeyDown={event => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  if (submitsMessage(event.nativeEvent, multiline)) {
                     event.preventDefault()
                     send()
                   }
                 }}
               />
-              {/* Send fires on pointerdown: on a phone, waiting for click lets the textarea blur first,
-                  the keyboard dismisses, the composer moves with the viewport, and the tap never lands.
-                  preventDefault keeps the keyboard open; onClick remains for keyboard activation. */}
               <button
                 type="button" className="send-btn" aria-label="Send" title="Send" disabled={!sendable}
-                onPointerDown={event => { event.preventDefault(); send() }}
-                onClick={send}
+                onMouseDown={event => event.preventDefault()} {...press}
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+                <Icon name="arrow-up" size={19} />
               </button>
             </div>
-            {(dictation || (!a2a && (api.pickAttachment || api.updateSessionModel))) && !composerDisabled && <ComposerTools key={sessionId} api={composerApi} sessionId={sessionId} botId={bot.id} model={modelOverride} load={loadModels} dictation={dictation} field={textareaRef} />}
+            {(dictation || (!a2a && (api.pickAttachment || api.updateSessionModel))) && !composerDisabled &&
+              <ComposerTools key={sessionId} api={composerApi} sessionId={sessionId} botId={bot.id} model={modelOverride}
+                load={loadModels} dictation={dictation} field={textareaRef} listening={dictating} setListening={setDictating} />}
           </div>
         </div>
       </div>

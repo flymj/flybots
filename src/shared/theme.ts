@@ -25,8 +25,8 @@ export const themeAttribute = (theme: Theme): ThemeAttribute | null => ((THEME_A
 /** Which stylesheet's background a window starts on: the chat, quick-ask and secure pages (`--bg`) or the QCA workspace (`--qbg`). */
 export type ThemeSurface = "app" | "qca"
 const BACKGROUNDS = {
-  light: { app: "#fafaf8", qca: "#f5f3ee" },
-  dark: { app: "#17181a", qca: "#191713" },
+  light: { app: "#ffffff", qca: "#f3f5f9" },
+  dark: { app: "#161a21", qca: "#1e242d" },
   dracula: { app: "#282a36", qca: "#282a36" },
   nord: { app: "#2e3440", qca: "#2e3440" },
 } as const

@@ -48,6 +48,19 @@ describe("Qoder run details", () => {
     expect(failed).toMatch(/Run details.*Preparing query.*<\/details><\/div><\/details>.*This turn failed/s)
   })
 
+  test("a long tool input can be inspected before deciding and a long result can be expanded", () => {
+    const input = { command: "a".repeat(2100) + "end of input" }
+    const waiting = draw([user("u", "Review"), event("t", "agent.tool_use", {
+      tool: { toolUseId: "t", kind: "builtin", name: "Review", status: "waiting", input },
+    }), end("e", "requires_action")])
+    expect(waiting).toMatch(/Approval for Review.*Show full input.*Allow</s)
+    expect(waiting).not.toContain("end of input")
+    const done = draw([event("t", "agent.tool_use", {
+      tool: { toolUseId: "t", kind: "builtin", name: "Review", status: "done", input, result: "b".repeat(2100) },
+    }), end("e")])
+    expect(done).toMatch(/Show full input.*Show full result/s)
+  })
+
   test("renders native image handles in both bubbles after a history reload", () => {
     const image = { id: "a".repeat(64), width: 240, height: 180 }
     const html = draw([
@@ -57,8 +70,11 @@ describe("Qoder run details", () => {
     expect(html.split('src="flybots-preview://image/' + image.id + '"')).toHaveLength(3)
     expect(html).toContain('alt="Attached image"')
     expect(html).toContain('alt="Agent image"')
+    expect(html).toContain('aria-label="View Attached image"')
+    expect(html).toContain('aria-label="View Agent image"')
     const invalid = draw([event("u", "user.message", { images: [{ ...image, id: "../other" }] })])
     expect(invalid).not.toContain("flybots-preview:")
+    expect(invalid).not.toContain("qca-image-button")
   })
 
   test("shows plain replies and the current streaming reply directly", () => {

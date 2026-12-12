@@ -1,7 +1,7 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import "./runtime-crypto.ts"
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -15,6 +15,8 @@ import type { OpenTarget, P2pRelaySettings, ProxySettings, SecureEndedView } fro
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
 import { aboutText, parseBuildInfo } from "./about.ts"
 import { A2A_PORT, listA2aHostCandidates, prepareA2aIdentity, resolveA2aPort } from "./a2a-connection.ts"
+import { prepareHosting, type A2aHosting } from "./a2a-hosting.ts"
+import { A2aLanPublisher, lookupA2aLan } from "./a2a-lan.ts"
 import { Autostart, HIDDEN_FLAG, shouldStartHidden } from "./autostart.ts"
 import type { AttachmentFiles } from "./attachments.ts"
 import { serveBlob } from "./blob-handles.ts"
@@ -100,7 +102,10 @@ function themeChanged(theme: Theme): void {
 // The system's own light/dark flip changes the background a `system` window starts on.
 nativeTheme.on("updated", paintWindows)
 const dataDir = resolveDataDir(settings, process.env)
-let a2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
+let a2aIdentity: A2aHosting | null = null
+let issuedThisBoot = false
+let restarting: Promise<void> | undefined
+const lanPublisher = new A2aLanPublisher()
 let sshA2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
 let resolvedBaseEnv: Record<string, string | undefined> = buildFallbackHostEnv(process.env)
 const sidecarEnv: Record<string, string | undefined> = {
@@ -141,6 +146,7 @@ async function prepareRuntimeEnv(): Promise<void> {
   const resolvedEnv = await resolveHostEnv({ baseEnv: process.env })
   if (quitting) return
   resolvedBaseEnv = resolvedEnv
+  issuedThisBoot = false
   const a2aEnabled = currentSettings.a2aSharing?.enabled ?? app.isPackaged
   if (a2aEnabled) {
     try {
@@ -152,7 +158,7 @@ async function prepareRuntimeEnv(): Promise<void> {
         console.error("[flybots] Could not remember the A2A share port.", error)
       }
       const host = process.env.FLYBOTS_A2A_HOST || currentSettings.a2aSharing?.host
-      a2aIdentity = prepareA2aIdentity(join(userData, "a2a"), host, port)
+      a2aIdentity = prepareHosting(join(userData, "a2a"), host, port)
     } catch {
       a2aIdentity = null
       console.error("[flybots] Could not prepare the TLS identity for A2A sharing.")
@@ -415,15 +421,17 @@ const desktop: DesktopHooks = {
   setLaunchAtLogin: (enabled) => autostart.set(enabled),
   setUnreadCount: (count) => applyUnread(count),
   get a2aSharing() {
-    if (a2aIdentity === null) return undefined
+    if (a2aIdentity === null || quitting || restarting !== undefined) return undefined
     return {
       origin: a2aIdentity.origin,
       pin: a2aIdentity.pin,
+      onIssuing: () => { issuedThisBoot = true },
+      ...(a2aIdentity.liveOrigin ? { liveOrigin: a2aIdentity.liveOrigin, discovery: lanPublisher.status } : {}),
       async confirm(agent: string) {
         const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
-        const options = { type: "warning" as const, buttons: ["Publish and copy", "Cancel"], defaultId: 1, cancelId: 1,
+        const options = { type: "warning" as const, buttons: ["Publish", "Cancel"], defaultId: 1, cancelId: 1,
           title: "Share Agent over A2A", message: `Allow other people to call ${agent}?`,
-          detail: "Flybots will copy a connection address and a key for this Agent. The key is valid for 14 days. Send it only to people you want to grant access." }
+          detail: "Flybots will prepare a QR code and a connection that you can copy or save. The key is valid for 14 days. Send it only to people you want to grant access." }
         const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
         return answer.response === 0
       },
@@ -432,7 +440,6 @@ const desktop: DesktopHooks = {
   },
 }
 
-let activeCore: Core | null = null
 const core: Core = createCore({
   sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
   sidecarDeps: { engineDataGuard: new EngineDataGuard({
@@ -451,6 +458,7 @@ const core: Core = createCore({
   imageCodec,
   attachmentsTempDir: join(app.getPath("temp"), `flybots-open-${process.getuid?.() ?? "user"}`),
   a2aFiles,
+  a2a: { lookup: lookupA2aLan },
   imeAssetsDir: paths.imeAssets,
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
@@ -465,10 +473,7 @@ const core: Core = createCore({
   onProxyChanged: (proxy) => syncNetworkIntoSidecarEnv(proxy, settingsStore.read().p2pRelay),
   onP2pRelayChanged: (p2pRelay) => syncNetworkIntoSidecarEnv(settingsStore.read().proxy, p2pRelay),
   onThemeChanged: themeChanged,
-  restartSidecar: async () => {
-    await prepareRuntimeEnv()
-    await activeCore?.sidecar.restart()
-  },
+  restartSidecar: restartLocalEngine,
   // Only http(s) URLs reach here (validated in src/shared/ipc.ts); the system browser opens them, never this app.
   openExternal: (url) => shell.openExternal(url),
   log: (message, error) => {
@@ -478,7 +483,36 @@ const core: Core = createCore({
     console.error(`[flybots] ${message}: ${error instanceof Error ? error.name : "error"}${location ? ` at main.cjs:${location[1]}:${location[2]}` : ""}`)
   },
 })
-activeCore = core
+core.sidecar.onChange(view => {
+  const own = view.state === "running" && core.sidecar.hasChild && !quitting
+  lanPublisher.publish(own && a2aIdentity?.liveOrigin ? a2aIdentity.pin : null)
+})
+
+// Do not probe our own still-running listener as if it were a port conflict.
+// Coalesce clicks so parallel restarts cannot reserve two different ports.
+function restartLocalEngine(): Promise<void> {
+  return restarting ??= (async () => {
+    await checkLegacyAudience()
+    await core.sidecar.stop()
+    if (quitting) return
+    await prepareRuntimeEnv()
+    if (!quitting) await core.sidecar.start()
+  })().finally(() => { restarting = undefined })
+}
+
+async function checkLegacyAudience(): Promise<void> {
+  const identity = a2aIdentity
+  if (issuedThisBoot || !identity?.upgrade || !core.sidecar.hasChild || core.sidecar.view.state !== "running") return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const invites = await Promise.race([
+      core.registry.call("voxloom", async backend => backend.listA2aInvites?.()),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 800) }),
+    ])
+    if (invites && !issuedThisBoot && identity === a2aIdentity) identity.upgrade(invites)
+  } catch { /* Keep the legacy audience on any uncertainty. */ }
+  finally { clearTimeout(timer) }
+}
 
 /** What a run stream writes to: one renderer, gone when its WebContents is destroyed. */
 function sinkFor(contents: WebContents): RunSink & GroupSink {
@@ -784,6 +818,8 @@ if (singleInstance) {
   app.on("activate", () => { showMain() })
 
   void app.whenReady().then(async () => {
+    // The interface may have rejoined Wi-Fi with the same address but lost multicast membership.
+    powerMonitor.on("resume", () => lanPublisher.refresh(true))
     // The page asks for nothing: camera, notifications, clipboard-read and the rest are all refused.
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
@@ -875,6 +911,7 @@ if (singleInstance) {
     shortcuts.dispose()
     core.attachments.cleanupTemp()
     imageCodec.dispose()
-    void core.stop().finally(() => app.exit(0))
+    lanPublisher.publish(null)
+    void checkLegacyAudience().then(() => core.stop()).finally(() => app.exit(0))
   })
 }

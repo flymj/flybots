@@ -1,13 +1,14 @@
 import { QUIET_WORDS, useQuiet } from "../hooks/use-quiet.ts"
 import { FileChip, Lightbox, Picture, PictureGrid, type FileActions } from "./Attachments.tsx"
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { MessageList } from "./MessageList.tsx"
+import { useMemo, useState, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView, ApprovalDecision, RunArtifactView, RunFileView, RunImageView } from "../../shared/model.ts"
 import { formatBytes, type GroupAttachmentView } from "../../shared/attachments.ts"
 import { builtinAgentIcon, type BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import type { DisplayBlock } from "../state/answer-stream.ts"
 import { isTerminalTurn, visibleTurns, type ChatState, type Turn } from "../state/chat.ts"
 import { continuePromptForTurn, describeFailure, savedDraftPathOfTurn } from "../state/failure.ts"
-import { engineKind } from "../../shared/engine-words.ts"
+import { engineKind, engineWords } from "../../shared/engine-words.ts"
 import { useNow } from "../hooks/use-now.ts"
 import { entryFor, cardKind, needsAnswer, standingCreatedText, standingFailedText, turnReadyForPendingChanges, type ChangesState } from "../state/changes.ts"
 import type { PlaceChoice } from "../../shared/ipc.ts"
@@ -53,7 +54,7 @@ export type AsksPlacement = "inline" | "docked"
 export interface PeerLook { icon: BuiltinAgentIcon; qoder: boolean }
 export type PeerLookup = (agent: { ownerAccountId: string; agentId: string }) => PeerLook | null
 
-interface Props { peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
+interface Props { readOnly?: boolean; onQueuedAction?: (id: string, action: "retry" | "remove") => void; peers?: PeerLookup; chat: ChatState; agentName: string | null; agentIcon: BuiltinAgentIcon; status: AppStatus | null; busyKeys: ReadonlySet<string>; actions: TurnActions; approvals?: ApprovalMode; asks?: AsksPlacement; compact?: boolean; changes?: ChangesUi; steps?: StepsUi; exchanges?: readonly AgentExchangeView[]; onConfigureImagegen?: (() => void) | undefined; onContinue?: ((prompt: string) => void) | undefined }
 
 function AgentMessage({ icon, name, children }: { icon: BuiltinAgentIcon; name: string; children: ReactNode }) {
   return <div className="agent-message" role="group" aria-label={name}><AgentAvatar icon={icon} /><div className="agent-message-content">{children}</div></div>
@@ -141,11 +142,8 @@ function needsImagegenConfig(turn: Turn, blocks: readonly DisplayBlock[]): boole
 }
 
 const noExchanges: readonly AgentExchangeView[] = []
-export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen, onContinue }: Props) {
+export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIcon, status, busyKeys, actions, approvals = "decide", asks = "inline", compact = false, changes, steps, exchanges = noExchanges, onConfigureImagegen, onContinue }: Props) {
   const now = useNow()
-  const end = useRef<HTMLDivElement>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
   const [lightbox, setLightbox] = useState<GroupAttachmentView | null>(null)
   const [artifactBusy, setArtifactBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [artifactNotice, setArtifactNotice] = useState<{ ok: boolean; text: string } | null>(null)
@@ -165,10 +163,11 @@ export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, acti
     remove: () => undefined,
     busy: artifactBusy,
   }), [artifactBusy])
-  // Follow the stream only while the reader is at the bottom; scrolling up to read stops the following.
-  useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [chat, exchanges])
   const notes = useMemo(() => exchangeNotes(exchanges), [exchanges])
   const turns = visibleTurns(chat)
+  const empty = turns.length === 0 && notes.length === 0 && !chat.queued?.length
+  const latest = turns.at(-1)
+  const outgoing = latest?.status === "starting" ? latest.key : latest?.steers?.at(-1)?.id
   const firstAt = turns[0]?.run?.createdAt ?? Infinity
   let routineFailures: ReactNode[] = []
   let routineGroupKey = ""
@@ -182,9 +181,18 @@ export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, acti
     return group
   }
   return (
-    <div className={compact ? "chat chat-compact" : "chat"} ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
+    <MessageList compact={compact} content={chat} extra={exchanges} outgoing={outgoing}>
       {artifactNotice !== null && <p className={artifactNotice.ok ? "note" : "note warn"} role="status">{artifactNotice.text} <button type="button" className="quiet" onClick={() => setArtifactNotice(null)}>Dismiss</button></p>}
-      {turns.length === 0 && notes.length === 0 && !compact && <p className="empty">{agentName === null ? "Pick an Agent." : `Ask ${agentName} anything.`}</p>}
+      {empty && chat.historyRead && <p className="empty" role="status">Loading conversation…</p>}
+      {empty && !chat.historyRead && !chat.historyError && !compact && (
+        readOnly || agentName === null
+          ? <p className="empty">{readOnly ? "This earlier conversation has no messages." : "Pick an Agent."}</p>
+          : <div className="empty chat-intro">
+              <AgentAvatar icon={agentIcon} />
+              <h2>Ask {agentName} anything.</h2>
+              <p><span><kbd>Enter</kbd> to send</span><span><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</span></p>
+            </div>
+      )}
       {notes.filter(note => note.at < firstAt).map(note => <ExchangeLine key={note.key} note={note} />)}
       {turns.flatMap((turn, index) => chatReplies(turn).flatMap((reply, i, replies) => {
         const next = replies[i + 1]
@@ -222,14 +230,28 @@ export function Chat({ peers, chat, agentName, agentIcon, status, busyKeys, acti
       }))}
       {flushRoutineFailures()}
       {(chat.queued ?? []).map((item) => (
+        item.status === "sending" && latest?.status === "starting" && latest.input === item.input ? null :
         <article className="turn" key={`queued:${item.id}`} data-queued="true">
           <div className="bubble user queued">{item.input}</div>
-          <p className="phase" role="status">Queued: sends when the approval is resolved.</p>
+          {item.status === "failed" ? (
+            <p className="note warn queue-failed" role="alert">
+              Queue paused. Check whether this message arrived before retrying.
+              {onQueuedAction && <>
+                {" "}<button type="button" className="quiet" onClick={() => onQueuedAction(item.id, "retry")}>Retry</button>
+                {" "}<button type="button" className="quiet" onClick={() => onQueuedAction(item.id, "remove")}>Remove from queue</button>
+              </>}
+            </p>
+          ) : <p className="phase" role="status">{item.status === "sending" ? "Sending…" : chat.queued?.[0]?.status === "failed" ? "Waiting for the paused queue." : "Queued until the Agent is ready."}</p>}
         </article>
       ))}
+      {chat.historyError && (
+        <p className="note warn history-error" role="alert">
+          {empty ? "Could not load history." : "History may be incomplete."} {engineWords(chat.historyError.message, engineKind(status?.sidecar))}
+          {chat.historyError.code !== "unsupported" && <> <button type="button" className="quiet" onClick={actions.reload}>Retry history</button></>}
+        </p>
+      )}
       {lightbox !== null && <Lightbox picture={lightbox} onClose={() => setLightbox(null)} onSave={(handle) => fileActions.save(handle)} />}
-      <div ref={end} />
-    </div>
+    </MessageList>
   )
 }
 

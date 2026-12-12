@@ -1,5 +1,6 @@
 import { PRE_JOIN_WORDS } from "../../shared/group-people.ts"
-import { useEffect, useMemo, useRef } from "react"
+import { MessageList } from "./MessageList.tsx"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
 import { sameAgent, turnDetailText, turnOutcomeText, waitingForText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
@@ -12,7 +13,7 @@ import { Markdown } from "./Markdown.tsx"
 import { AttachmentList, StagedChips, type FileActions } from "./Attachments.tsx"
 import { type ProgressMap } from "../state/attachments.ts"
 
-export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void; /** Takes back a post that waits for the home. */ withdraw?(eventId: string): void }
+export interface TimelineActions { retry(eventId: string): void; dismiss(eventId: string): void; loadEarlier(): void | Promise<string | void>; /** Takes back a post that waits for the home. */ withdraw?(eventId: string): void }
 
 interface Props {
   timeline: Timeline
@@ -64,13 +65,35 @@ function PendingBubble({ post, actions, homeName, progress }: { post: PendingPos
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
 export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files, everyone = false }: Props) {
-  const end = useRef<HTMLDivElement>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
   const nameOf = useMemo(() => agentNamer(detail), [detail])
   const activity = activityOf(timeline)
-  // Follow the stream only while the reader is at the bottom.
-  useEffect(() => { if (pinned.current) end.current?.scrollIntoView?.({ block: "end" }) }, [timeline.items.length, timeline.pending.length, activity.length, timeline.live])
+  const lastPost = timeline.pending.at(-1)
+  const earlierButton = useRef<HTMLButtonElement>(null)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [historyProblem, setHistoryProblem] = useState<string>()
+  // Keep the boundary between pages in view, leaving room above for context.
+  const anchor = useRef<{ row: Element; viewport: Element; top: number } | null>(null)
+  const earlier = async () => {
+    const viewport = earlierButton.current?.closest(".chat")
+    const row = viewport?.querySelector("[data-seq]")
+    if (viewport && row) anchor.current = { row, viewport, top: row.getBoundingClientRect().top }
+    setLoadingEarlier(true)
+    setHistoryProblem(undefined)
+    try {
+      const problem = await actions.loadEarlier()
+      if (problem) { anchor.current = null; setHistoryProblem(engineWords(problem)) }
+    } catch {
+      anchor.current = null
+      setHistoryProblem("Could not load earlier messages. Check your connection and try again.")
+    } finally { setLoadingEarlier(false) }
+  }
+  useLayoutEffect(() => {
+    const before = anchor.current
+    anchor.current = null
+    if (!before || !before.row.isConnected) return
+    const delta = before.row.getBoundingClientRect().top - before.top
+    if (delta > 0) before.viewport.scrollTop += Math.max(0, delta - before.viewport.clientHeight * 0.25)
+  }, [timeline.lowest])
   const isQca = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "qca" && sameAgent(member.agent, agent))
   const isA2a = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "a2a" && sameAgent(member.agent, agent))
   const author = (who: GroupAuthorView): { name: string; icon: BuiltinAgentIcon | null } => who.kind === "agent" ? { name: nameOf(who.agent), icon: iconOf(who.agent) } : { name: who.kind === "you" ? "You" : who.kind === "person" ? "Someone" : "Group", icon: null }
@@ -78,9 +101,13 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
   const ownerOf = (agent: AgentTarget): string | undefined => { const member = (detail?.members ?? []).find((item) => item.kind === "agent" && sameAgent(item.agent, agent)); return member?.kind === "agent" && member.mine === false ? member.ownerName ?? "its owner" : undefined }
   const empty = timeline.loaded && timeline.items.filter((item) => item.kind === "message").length === 0 && timeline.pending.length === 0
   return (
-    <div className="chat group-chat" ref={scroller} onScroll={(event) => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80 }}>
-      <div className="group-timeline">
-        {timelineHasEarlier(timeline) && <p className="group-earlier"><button className="quiet" onClick={actions.loadEarlier}>Show earlier messages</button></p>}
+    <MessageList group content={timeline} outgoing={lastPost?.status === "sending" ? lastPost.eventId : undefined}>
+        {timelineHasEarlier(timeline) && <p className="group-earlier">
+          <button ref={earlierButton} type="button" className="quiet" disabled={loadingEarlier} onClick={() => void earlier()}>
+            {loadingEarlier ? "Loading earlier messages…" : historyProblem ? "Retry loading earlier messages" : "Show earlier messages"}
+          </button>
+          {historyProblem && <span role="alert" className="note warn">{historyProblem}</span>}
+        </p>}
         {!timeline.loaded && <p className="phase" role="status">Opening the group…</p>}
         {timeline.items.map((item, index) => {
           if (item.kind === "notice") return <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf)}</p>
@@ -145,8 +172,6 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
             ? <p className="empty group-empty">No messages yet. This is a free conversation: write below and the Agents may answer by themselves; start a line with @ to ask one of them{everyone ? ", or @all to ask every Agent" : ""}.</p>
             : <p className="empty group-empty">No messages yet. Write below; start a line with @ to ask one of the Agents, which answers only when it is mentioned{detail?.routing.policy === "mention_only" ? "" : " (or as the group's routing says)"}{everyone ? ". Write @all to ask every Agent" : ""}.</p>
         )}
-        <div ref={end} />
-      </div>
-    </div>
+    </MessageList>
   )
 }

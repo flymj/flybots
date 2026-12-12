@@ -84,15 +84,19 @@ describe("the first-run welcome", () => {
     login: "ok", dataDir: null, shortcut: { state: "active", accelerator: "Alt+Space" } as never, versions: { app: "1", sdk: "1", apiMajor: 1, apiRevision: 4 }, ...rest,
   })
 
-  test("shown while the bundled VoxLoom runs without a model, with the button and the terminal way", () => {
+  test("bundled model setup stays in the app, while a system engine can use its terminal command", () => {
     const shown = welcome(status(), bot, { canAddModel: true })!
     expect(shown.title).toBe(WELCOME_TITLE)
     expect(shown.text).toContain("came with Flybots")
     expect(shown.text).toContain("secure window")
     expect(shown).toMatchObject({ addModel: true, discoverModels: true })
-    expect(shown.command).toContain("provisions add-provider")
+    expect(shown.command).toBeNull()
+    const unavailable = welcome(status(), bot, { canAddModel: false })!
+    expect(unavailable.text).not.toContain("terminal")
+    expect(unavailable.command).toBeNull()
     const { bundled: _bundled, ...unbundled } = status().sidecar
     expect(welcome({ ...status(), sidecar: unbundled }, bot, { canAddModel: true })?.discoverModels).toBe(false)
+    expect(welcome({ ...status(), sidecar: unbundled }, bot, { canAddModel: true })?.command).toContain("provisions add-provider")
     expect(welcome({ ...status(), sidecar: unbundled }, bot, { canAddModel: false })!.text).toContain("restart Flybots")
   })
 

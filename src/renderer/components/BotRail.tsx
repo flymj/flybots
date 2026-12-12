@@ -6,6 +6,7 @@ import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { isQoderApiHost } from "../../shared/agent-url.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { AgentActions } from "./AgentActions.tsx"
+import { agentRows } from "../state/navigation.ts"
 import { newAgentAvailability } from "../state/new-agent.ts"
 import { startFromAgent } from "../state/new-group.ts"
 import { RailHeading, useRailFold } from "./RailHeading.tsx"
@@ -28,6 +29,9 @@ interface Props {
   /** New Agent (VoxLoom only, gated by the server's capabilities): the small + on the bot's row. */
   onNewAgent(bot: BotView): void
   unreadByBot?: AppState["unreadByBot"]
+  hasDraft?(botId: string, agent: AgentView): boolean
+  /** The selected backend can still manage its Agents while the active chat is a group. */
+  showSelection?: boolean
   /** "New group with this Agent…" in the Agent's actions menu (opens New group with it picked). */
   onNewGroup?(bot: BotView, agent: AgentView): void
   /** "Delete Agent…" in the Agent's actions menu (opens the 2-step confirmation dialog). */
@@ -59,7 +63,7 @@ function readOrder(): string[] {
   } catch { return [] }
 }
 
-export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot, onNewGroup, onDelete }: Props) {
+export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSelectBot, onReadGroup, onReadThreads, onSelect, onExport, onImport, onNewAgent, onPublish, sharing, unreadByBot, hasDraft, showSelection = true, onNewGroup, onDelete }: Props) {
   const [collapsed, toggleFold] = useRailFold("agents")
   const listId = useId()
   const [order, setOrder] = useState(readOrder)
@@ -73,12 +77,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
   const host = selectedBot?.kind === "voxloom" ? selectedBot : bots.find(bot => bot.id === "voxloom")
   const availability = newAgentAvailability(host ?? null)
   const rank = new Map(order.map((key, index) => [key, index]))
-  const rows = bots.flatMap(bot => {
-    const agents = groups[bot.id]?.agents ?? []
-    return bot.kind === "a2a"
-      ? [{ bot, agent: agents[0], key: JSON.stringify([bot.id]) }]
-      : agents.map(agent => ({ bot, agent, key: JSON.stringify([bot.id, agent.ref]) }))
-  }).sort((a, b) => (rank.get(a.key) ?? order.length) - (rank.get(b.key) ?? order.length))
+  const rows = agentRows(bots, groups).sort((a, b) => (rank.get(a.key) ?? order.length) - (rank.get(b.key) ?? order.length))
 
   function move(key: string, target: string) {
     const current = rows.map(row => row.key)
@@ -188,7 +187,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
         event.stopPropagation()
       }}>
       {(collapsed ? [] : rows).map(({ bot, agent, key }, index) => {
-        const selected = bot.id === selectedBotId
+        const selected = showSelection && bot.id === selectedBotId
         const unreadDot = unreadOf(bot, agent) &&
           <span className="unread-dot" aria-label="New activity" />
         const standalone = bot.kind === "a2a"
@@ -199,7 +198,8 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
         const avatar = external
           ? <span className={`rail-origin-avatar ${qoder ? "qoder" : "a2a"}`} role="img" aria-label={originLabel} title={originLabel}>{qoder ? "Q" : "A"}</span>
           : <AgentAvatar icon={builtinAgentIcon(agent?.icon, agent?.ref ?? bot.id)} />
-        const canManage = selected && agent?.owned && agent.kind !== "a2a" && !standalone
+        const draft = agent && hasDraft?.(bot.id, agent) && <span className="draft-mark" title="Unsent draft">Draft</span>
+        const canManage = bot.id === selectedBotId && agent?.owned && agent.kind !== "a2a" && !standalone
         const drop = draggedIndex >= 0 && preview?.target === key && draggedIndex !== index
           ? (index < draggedIndex ? "before" : "after") : undefined
         const canDelete = onDelete !== undefined && (
@@ -213,6 +213,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               title={bot.problem ?? bot.host} onClick={() => agent ? onSelect(bot.id, agent.ref) : onSelectBot(bot.id)}>
               {avatar}
               <span className="agent-name">{name}</span>
+              {draft}
               {unreadDot}
             </button> : agent ? <button className={`row agent ${selected && agent.ref === selectedRef ? "selected" : ""}`}
               aria-current={selected && agent.ref === selectedRef || undefined} disabled={!agent.callable}
@@ -220,6 +221,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               {avatar}
               <span className="agent-name">{name}</span>
               {bot.server && <span className="chip agent-server" title={`On ${bot.name}`}>{bot.name}</span>}
+              {draft}
               {unreadDot}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}
             </button> : bot.kind === "acp" ? <button className={`row agent ${selected ? "selected" : ""}`} aria-current={selected || undefined}

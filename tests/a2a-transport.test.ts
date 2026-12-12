@@ -14,7 +14,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import {
-  createA2aFetch, createA2aStreamFetch, createMobileA2aBackend,
+  createA2aFetch, createA2aStreamFetch, createMobileA2aBackend, verifyA2aImport,
   type A2aFrame, type A2aRequestInput, type A2aRequestResult, type A2aStreamInput, type A2aTransportPlugin,
 } from "../src/mobile/a2a-transport.ts"
 import type { A2aBot } from "../src/qca-ui/a2a-model.ts"
@@ -407,6 +407,93 @@ describe("createA2aStreamFetch", () => {
 })
 
 describe("the vendored backend runs over the shim without a token", () => {
+  test("a replacement stays uncommitted on HTTP or RPC not_found and malformed ListTasks results", async () => {
+    const denied = { error: { code: -32001, message: "Task unavailable" } }
+    const success = { result: { tasks: [] } }
+    const replies = [
+      ...[401, 403, 404, 500].flatMap(status => [jsonResult(denied, status), jsonResult(success, status)]),
+      jsonResult(denied), jsonResult({ ...success, ...denied }), jsonResult({ result: {} }), jsonResult({ result: { tasks: [null] } }),
+      jsonResult({ error: { code: -32001, message: "No task of this conversation was found." } }),
+    ]
+    for (const reply of replies) {
+      const fake = fakePlugin(input => input.method === "GET" ? jsonResult({ name: "Peer" }) : reply)
+      const finishes: { pendingId: string; accept: boolean }[] = []
+      const plugin = { ...fake.plugin, a2aFinishImport: async (action: typeof finishes[number]) => { finishes.push(action) } }
+      const pendingId = "a2a-staged"
+      await expect(verifyA2aImport(plugin, { bot, pendingId })).rejects.toThrow("previous connection was kept")
+      expect(finishes).toEqual([{ pendingId, accept: false }])
+    }
+  })
+
+  test("only the staged connection is checked before an existing bot is updated", async () => {
+    for (const status of [200, 401, 403]) {
+      const fake = fakePlugin(input => {
+        if (input.path === "/.well-known/agent-card.json") return jsonResult({ name: "Peer" })
+        return jsonResult(status === 200 ? { result: { tasks: [] } } : {}, status)
+      })
+      const finishes: { pendingId: string; accept: boolean }[] = []
+      const plugin = { ...fake.plugin, a2aFinishImport: async (action: typeof finishes[number]) => { finishes.push(action) } }
+      const pendingId = "a2a-staged"
+      const result = verifyA2aImport(plugin, { bot, pendingId })
+      if (status === 200) expect(await result).toEqual({ bot })
+      else await expect(result).rejects.toThrow("previous connection was kept")
+      expect(finishes).toEqual([{ pendingId, accept: status === 200 }])
+      expect(fake.calls.map(c => c.input.botId)).toEqual([pendingId, pendingId])
+      expect(JSON.parse(String(fake.calls[1]?.input.body))).toMatchObject({
+        method: "ListTasks", params: { contextId: "flybots-key-check", pageSize: 1 },
+      })
+    }
+  })
+
+  test("a lost native stream resumes the original task, deduplicates its answer and never replays SendMessage", async () => {
+    const methods: string[] = []
+    const task = { id: "moving", status: { state: "TASK_STATE_WORKING" } }
+    const artifact = { artifactId: "answer", parts: [{ text: "hello" }] }
+    const fake = fakePlugin(input => {
+      if (input.path === "/.well-known/agent-card.json") return jsonResult({ name: "Peer", capabilities: { streaming: true } })
+      const rpc = JSON.parse(input.body ?? "{}")
+      methods.push(rpc.method)
+      return jsonResult({ result: { task: rpc.method === "SendMessage" ? task
+        : { ...task, status: { state: "TASK_STATE_COMPLETED" }, artifacts: [artifact] } } })
+    }, input => {
+      const rpc = JSON.parse(input.body ?? "{}")
+      methods.push(rpc.method)
+      expect(rpc.params.id).toBe("moving")
+      if (fake.countOf("a2aStream") === 1) {
+        // A real frame reaches the SDK before the network goes away.
+        setTimeout(() => {
+          const result = { artifactUpdate: { artifact, lastChunk: true } }
+          fake.emit({ streamId: input.streamId, kind: "chunk", chunkBase64: chunk("data: " + JSON.stringify({ result }) + "\n\n") })
+          setTimeout(() => fake.emit({ streamId: input.streamId, kind: "fail", code: "unavailable", message: "Connection lost" }), 0)
+        }, 0)
+      } else fake.emit({ streamId: input.streamId, kind: "end" })
+    })
+    const backend = createMobileA2aBackend(fake.plugin, bot)
+    const run = await backend.startRun({ agent: { ownerAccountId: "peer.example", agentId: "a2a" }, input: "hi", idempotencyKey: "client-id" })
+    const events = []
+    for await (const frame of backend.events(run.taskId)) events.push(frame.event)
+    expect(methods).toEqual(["SendMessage", "SubscribeToTask", "SubscribeToTask", "GetTask"])
+    expect(events.filter(event => event.kind === "body.commit")).toHaveLength(1)
+    expect(events.filter(event => event.kind === "terminal")).toHaveLength(1)
+    expect(fake.state.removed).toBe(2)
+  })
+
+  test("native pin failures, cancellation and invalid payloads never cause another subscription", async () => {
+    for (const code of ["pin_mismatch", "cancelled", "response_too_large", "secure_storage"]) {
+      for (const atOpen of [true, false]) {
+        const fake = fakePlugin(() => jsonResult({ name: "Peer", capabilities: { streaming: true } }), input => {
+          if (atOpen) throw Object.assign(new Error(code), { code })
+          fake.emit({ streamId: input.streamId, kind: "fail", code, message: code })
+        })
+        const backend = createMobileA2aBackend(fake.plugin, bot)
+        const events = backend.events("moving")[Symbol.asyncIterator]()
+        await expect(events.next()).rejects.toThrow(code)
+        expect(fake.countOf("a2aStream")).toBe(1)
+        expect(fake.state.removed).toBe(1)
+      }
+    }
+  })
+
   test("card read and message/send travel as typed native calls only", async () => {
     const card = { name: "Peer", version: "1", description: "a peer", capabilities: { streaming: false } }
     const task = {

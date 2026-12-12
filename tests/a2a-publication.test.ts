@@ -29,6 +29,7 @@ import { changeInfo, FakeBackend, FakeBot, fakeSafeStorage, secureDeps } from ".
 test("only the main Flybots window can publish an Agent, import/export A2A, or manage invites and migration", () => {
   for (const ch of [
     ipc.CHANNELS.a2aPublish,
+    ipc.CHANNELS.a2aShareRefresh,
     ipc.CHANNELS.a2aShareCopy,
     ipc.CHANNELS.a2aShareSaveFile,
     ipc.CHANNELS.a2aShareCancel,
@@ -45,6 +46,12 @@ test("only the main Flybots window can publish an Agent, import/export A2A, or m
     expect(ipc.CHANNEL_SURFACES[ch]).toEqual(["main"])
   }
   expect(() => ipc.parsers[ipc.CHANNELS.a2aImportConfirm]({ handle: "h1", name: "Peer", allowPrivate: false, key: "secret" })).toThrow()
+  const refresh = ipc.parsers[ipc.CHANNELS.a2aShareRefresh]
+  const request = { handle: "a".repeat(32), revision: 1 }
+  expect(refresh(request)).toEqual(request)
+  for (const extra of [{ handle: "bad" }, { revision: -1 }, { revision: 1.1 }, { origin: "https://other" }, { key: "secret" }]) {
+    expect(() => refresh({ ...request, ...extra })).toThrow()
+  }
   expect(() => ipc.parsers[ipc.CHANNELS.a2aInvitesRevoke]({ botId: "voxloom", tokenId: "bad id" })).toThrow()
   expect(ipc.parsers[ipc.CHANNELS.a2aRefreshAgent]({ botId: "voxloom", ref: "o/peer" })).toEqual({ botId: "voxloom", ref: "o/peer" })
 })
@@ -232,12 +239,16 @@ test("A2aTransferService share holds bearer key out of renderer and supports cli
     // The whole outcome stays sanitized: QR pixels are encoded in main, so no key or pin crosses to the renderer.
     expect(JSON.stringify(share)).not.toContain(key)
     expect(JSON.stringify(share)).not.toContain(pin)
-    expect(share.origin).toBe(origin)
+    expect(share.automatic).toBe(false)
+    expect(share).not.toHaveProperty("origin")
+    expect(share).not.toHaveProperty("host")
+    expect(transfer.refreshShare(share.handle, share.revision)).toBeNull()
     expect(share.pinFingerprint).toBe("abab:abab:abab:abab")
 
     await transfer.copyShare(share.handle)
     expect(copied).toHaveLength(1)
     expect(readConnection(copied[0]!).key).toBe(key)
+    expect(readConnection(copied[0]!).agentUrl).toBe(`${origin}/a2a/agents/a`)
 
     const saved = await transfer.saveShareFile(share.handle)
     expect(saved).toEqual({ saved: true, fileName: "Bot.a2a.json" })
@@ -486,7 +497,7 @@ test("first-class A2A import keeps .a2a.json keys in main, opens SecureInput for
     clipboard: { readText: async () => clipboardText },
     secure: sec.secure,
     store,
-    botKeys,
+    lookup: async () => ["192.168.1.20"],
     newHandle: (() => { let n = 0; return () => `h${++n}` })(),
   })
   const handlers = createHandlers({
@@ -548,6 +559,19 @@ test("first-class A2A import keeps .a2a.json keys in main, opens SecureInput for
       { tool: "delete_agent", args: { ref: "o/remote-1", expectedRevision: 3 } },
     ])
     expect(agentsList.some((a) => a.ref === "o/remote-1")).toBe(false)
+
+    // Only the trusted engine sees the stable address. The UI confirms the peer, never the stale IP.
+    clipboardText = JSON.stringify({ format: "flybots.a2a.v1", name: "Moving Peer",
+      agentUrl: "https://192.168.1.17:47822/a2a/agents/peer", key, pin })
+    const lan = await a2aTransfer.previewImport({ botId: "voxloom", mode: "clipboard" })
+    if (lan.status !== "preview") throw new Error("expected preview")
+    expect(lan.preview).toMatchObject({ roaming: true, isPrivateAddress: true, backendMode: "first_class", keyVerified: true })
+    expect(JSON.stringify(lan)).not.toMatch(/192\.168|\.local|vlu_|https:/u)
+    const stable = previewCalls.at(-1)!.cardUrl
+    expect(stable).toMatch(/^https:\/\/fb-[a-f0-9]{24}\.local:47822\/a2a\/agents\/peer$/u)
+    await expect(a2aTransfer.confirmImport({ handle: lan.preview.handle, name: "LAN", allowPrivate: false })).rejects.toThrow("confirmation")
+    await a2aTransfer.confirmImport({ handle: lan.preview.handle, name: "LAN", allowPrivate: true })
+    expect(createdChanges.at(-1)?.args).toMatchObject({ cardUrl: stable, allowPrivate: true, certPin: pin })
   } finally {
     a2aTransfer.dispose()
     rmSync(dir, { recursive: true, force: true })
@@ -608,7 +632,6 @@ test("A2A invite listing/revocation, legacy bot migration (with partial failures
     bots,
     clipboard: { readText: async () => "" },
     store,
-    botKeys,
   })
 
   try {

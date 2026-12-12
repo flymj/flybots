@@ -105,11 +105,11 @@ function setup(options: { clipboard?: string; shell?: A2aShellOptions; onBackend
 }
 
 describe("a2aBots projection", () => {
-  test("projects imported peers with kind, host, agentUrl and ready state; the key never crosses", async () => {
+  test("projects imported peers with a logical scope, never a callable URL or key", async () => {
     const s = setup()
     const view = s.bots.add({ name: "Peer", agentUrl: URL1, key: KEY })
     const rows = await s.shell.a2aBots()
-    expect(rows).toEqual([{ id: view.id, kind: "a2a", name: "Peer", host: "peer.example", agentUrl: URL1, description: "", streaming: false, state: "ready" }])
+    expect(rows).toEqual([{ id: view.id, kind: "a2a", name: "Peer", host: "peer.example", agentUrl: `https://${view.id}.invalid/agent`, description: "", streaming: false, state: "ready" }])
     expect(JSON.stringify(rows)).not.toContain(KEY)
     expect(JSON.stringify(rows)).not.toContain(PIN)
   })
@@ -156,10 +156,12 @@ describe("a2aPaste", () => {
   test("imports the clipboard connection in the main process; key and pin never cross to the page", async () => {
     const s = setup({ clipboard: CONNECTION })
     const result = await s.shell.a2aPaste()
-    expect(result.bot).toMatchObject({ kind: "a2a", name: "Peer", host: "peer.example", agentUrl: URL1, description: "A peer", streaming: true, state: "ready" })
+    expect(result.bot).toMatchObject({ kind: "a2a", name: "Peer", host: "peer.example", agentUrl: `https://${result.bot.id}.invalid/agent`, description: "A peer", streaming: true, state: "ready" })
     expect(s.registry.has(result.bot.id)).toBe(true)
     expect(s.keys.has(result.bot.id)).toBe(true)
     expect(readFileSync(s.settingsFile, "utf8")).not.toContain(KEY)
+    expect(readFileSync(s.settingsFile, "utf8")).not.toContain(PIN)
+    expect(JSON.stringify(result)).not.toContain(URL1)
     expect(JSON.stringify(result)).not.toContain(KEY)
     expect(JSON.stringify(result)).not.toContain(PIN)
   })

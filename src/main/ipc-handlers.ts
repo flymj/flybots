@@ -723,9 +723,10 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const result = await deps.bots.test(connection)
       if (!result.ok) throw new AgentApiError(result.code, result.message, 0)
       if (!result.keyVerified) throw new AgentApiError("not_granted", "The published Agent did not verify this key.", 0)
-      return deps.bots.add(connection)
+      return deps.bots.connectVerified(connection)
     }),
     [CHANNELS.a2aPublish]: handler(CHANNELS.a2aPublish, (ref) => a2aTransfer.startShare(ref)),
+    [CHANNELS.a2aShareRefresh]: handler(CHANNELS.a2aShareRefresh, async ({ handle, revision }) => a2aTransfer.refreshShare(handle, revision)),
     [CHANNELS.a2aShareCopy]: handler(CHANNELS.a2aShareCopy, ({ handle }) => a2aTransfer.copyShare(handle)),
     [CHANNELS.a2aShareSaveFile]: handler(CHANNELS.a2aShareSaveFile, ({ handle }) => a2aTransfer.saveShareFile(handle)),
     [CHANNELS.a2aShareCancel]: handler(CHANNELS.a2aShareCancel, async ({ handle }) => { a2aTransfer.cancelShare(handle); return null }),

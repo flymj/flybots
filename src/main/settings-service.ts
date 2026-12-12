@@ -54,6 +54,7 @@ export class SettingsService {
     const settings = this.#store.read()
     const live = this.#desktop.shortcut()
     const a2a = settings.a2aSharing
+    const sharing = this.#desktop.a2aSharing
     const relay = settings.p2pRelay
     return {
       ...(this.#desktop.checkForUpdates ? { canCheckForUpdates: true as const } : {}),
@@ -71,7 +72,8 @@ export class SettingsService {
         enabled: a2a?.enabled ?? this.#defaultA2aSharingEnabled,
         host: a2a?.host ?? null,
         port: a2a?.port ?? null,
-        activeOrigin: this.#desktop.a2aSharing?.origin ?? null,
+        activePort: sharing ? Number(new URL(sharing.origin).port || 443) : null,
+        ...(sharing?.discovery ? { discovery: sharing.discovery } : {}),
         interfaces: this.#listA2aInterfaces(),
       },
       p2pRelay: {

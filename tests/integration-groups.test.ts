@@ -12,7 +12,7 @@ import { join } from "node:path"
 import { createCore } from "../src/main/core.ts"
 import { reviewText } from "../src/main/qca-review.ts"
 import { noDesktop, type DesktopHooks } from "../src/main/desktop.ts"
-import type { GroupDetailView, GroupHistoryView, GroupPostView, GroupReadView, GroupStreamView, GroupSummaryView, GroupWaitingView } from "../src/shared/groups.ts"
+import type { GroupDetailView, GroupHistoryView, GroupPostView, GroupReadView, GroupStreamView, GroupSummaryView, GroupWaitingView, QcaGroupTargetView } from "../src/shared/groups.ts"
 import { CHANNELS, EVENT_GROUP, type AccountHint } from "../src/shared/ipc.ts"
 import type { ModelAddOutcome, NewAgentOutcome, Result, SecureRequestView } from "../src/shared/model.ts"
 import { cleanup, tempDir, waitFor } from "./helpers.ts"
@@ -325,7 +325,11 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
     chmodSync(bin, 0o755)
     const env = { ...process.env, HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: undefined, FLYBOTS_VOXLOOM_BIN: undefined, FLYBOTS_VOXLOOM_DATA_DIR: undefined }
     const desktop: DesktopHooks = { ...noDesktop, showSecureInput: () => undefined, closeSecureInput: () => undefined, secureEnded: () => undefined }
-    const core = createCore({ sidecar: { binSetting: bin, dataDir: join(dir, "d"), env, readyTimeoutMs: 60_000 }, appVersion: "test", openExternal: () => undefined, desktop })
+    // The fixture runs the outbound worker by hand. Mirror the desktop's
+    // registered targets as well as the engine registration below.
+    const registered: QcaGroupTargetView[] = []
+    const groups = { qcaTargets: () => registered, historyTimeoutMs: 20_000 }
+    const core = createCore({ groups, sidecar: { binSetting: bin, dataDir: join(dir, "d"), env, readyTimeoutMs: 60_000 }, appVersion: "test", openExternal: () => undefined, desktop })
     const received: GroupStreamView[] = []
     const sink = { send: (channel: string, message: unknown) => { if (channel === EVENT_GROUP) received.push(message as GroupStreamView); return true } }
     const main = (channel: keyof typeof core.handlers, payload?: unknown) => core.handlers[channel](payload, { sink: sink as never, surface: "main" })
@@ -340,7 +344,10 @@ suite(`group chat against the real VoxLoom (${voxloomUnderTest(options)})`, () =
       expect((await engine((b) => b.meta())).capabilities.qcaOutbound).toBe(true)
       await engine((b) => b.registerQcaOutbound!({ agentId: botId, region: "global", templateId: "tmpl_integration", identityId: "idn_integration", cardUrl, name: "Qoder helper" }))
       const Q = { ownerAccountId: account, agentId: botId }
-      const created = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, { botId: "voxloom", name: "Qoder crew", agents: [Q] }))
+      const crew = { botId: "voxloom", name: "Qoder crew", agents: [Q] }
+      expect(await main(CHANNELS.groupsCreate, crew)).toMatchObject({ ok: false, error: { code: "not_granted" } })
+      registered.push({ botId, name: "Qoder helper", state: "ready", agent: Q })
+      const created = ok<GroupDetailView>(await main(CHANNELS.groupsCreate, crew))
       expect(created.members.find((m) => m.kind === "agent")).toMatchObject({ kind: "agent", agent: Q, agentKind: "qca", name: "Qoder helper" })
       expect(created.members.find((m) => m.kind === "you")).toMatchObject({ via: [Q] })
       const gid = created.groupId

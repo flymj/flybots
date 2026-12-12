@@ -15,8 +15,9 @@ import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, che
 import { isAcpPresetId, checkAcpCommand, type AcpPresetId } from "./acp.ts"
 import type { A2aSharingSettings, P2pRelaySettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
 
-/** A user-added A2A bot: what is stored in the settings file (the key is stored elsewhere). */
-export interface BotRecord { id: string; name: string; agentUrl: string; pin?: string; managedQca?: true; qcaGroupOnly?: true; qcaHasOrdinaryHistory?: true; qcaLocalEpoch?: string }
+/** agentUrl is the original SDK identity. Only old records hold a pin here.
+ *  New pinned records keep the current address and pin with the key. */
+export interface BotRecord { id: string; name: string; agentUrl: string; pinned?: true; pin?: string; managedQca?: true; qcaGroupOnly?: true; qcaHasOrdinaryHistory?: true; qcaLocalEpoch?: string }
 
 /** A coding CLI on this machine speaking ACP. The preset fixes the arguments; `command` only overrides the program path. */
 export interface AcpBotRecord { id: string; name: string; preset: AcpPresetId; command?: string }
@@ -141,8 +142,10 @@ function parseBots(value: unknown): BotRecord[] {
     const checked = checkAgentUrl(item.agentUrl)
     if (!checked.ok || out.some((bot) => bot.id === item.id || bot.agentUrl === checked.url)) continue // a doctored entry is dropped, not repaired
     if (item.pin !== undefined && (typeof item.pin !== "string" || !/^[a-f0-9]{64}$/u.test(item.pin) || !checked.url.startsWith("https:"))) continue
+    if (item.pinned !== undefined && (item.pinned !== true || item.pin !== undefined || !checked.url.startsWith("https:"))) continue
     const managed = item.managedQca === true && isQcaCard(new URL(checked.url))
     out.push({ id: item.id, name: item.name.trim(), agentUrl: checked.url,
+      ...(item.pinned === true ? { pinned: true } : {}),
       ...(managed ? { managedQca: true } : {}),
       ...(managed && item.qcaHasOrdinaryHistory === true ? { qcaHasOrdinaryHistory: true } : {}),
       ...(managed && item.qcaGroupOnly === true ? { qcaGroupOnly: true } : {}),

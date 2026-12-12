@@ -28,6 +28,7 @@ CAP_PLUGIN(FlybotsQcaPlugin, "FlybotsQca",
     CAP_PLUGIN_METHOD(a2aBots, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aScan, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aPaste, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(a2aFinishImport, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aRemove, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aRequest, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aStream, CAPPluginReturnPromise);

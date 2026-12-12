@@ -1,5 +1,6 @@
+import { useEffect, useRef, useState } from "react"
+import { Icon } from "../../shared/Icon.tsx"
 import { engineWords } from "../../shared/engine-words.ts"
-import { useEffect, useState } from "react"
 import type { A2aImportConfirmOutcome, A2aImportPreviewView, A2aImportSourcePayload, BotView } from "../../shared/model.ts"
 import { Modal } from "./BundleDialogs.tsx"
 import { QcaSetupForm } from "./QcaSetup.tsx"
@@ -8,222 +9,223 @@ interface Props {
   open: boolean
   bot: BotView | null
   onClose(): void
+  onOpenContacts?: (() => void) | undefined
   onChooseLocalBundle(botId: string): void
   onRemoteImported(outcome: A2aImportConfirmOutcome, botId: string): void
 }
 
-type Step = "choose" | "loading" | "preview" | "importing" | "done" | "failed"
+const tabs = [
+  { id: "remote", title: "远程 A2A", icon: "network" },
+  { id: "qca", title: "Qoder 云端", icon: "cloud" },
+  { id: "local", title: "本地副本", icon: "monitor" },
+] as const
 
-/**
- * Unified symmetrical import dialog: lets the user add either a remote A2A Agent (runs on the provider,
- * via clipboard connection, `.a2a.json` file, or A2A Card URL) or a local `.vxagent` copy.
- */
-export function ImportAgentDialog({ open, bot, onClose, onChooseLocalBundle, onRemoteImported }: Props) {
-  const [tab, setTab] = useState<"remote" | "local" | "qca">("remote")
+type Step =
+  | { type: "choose" | "loading" | "importing" }
+  | { type: "preview"; preview: A2aImportPreviewView }
+  | { type: "done" | "failed"; message: string }
+
+export function ImportAgentDialog(props: Props) {
+  return props.open && props.bot ? <OpenImport key={props.bot.id} {...props} bot={props.bot} /> : null
+}
+
+function OpenImport({ bot, onClose, onChooseLocalBundle, onRemoteImported, onOpenContacts }: Props & { bot: BotView }) {
+  const [tab, setTab] = useState<typeof tabs[number]["id"]>("remote")
   const [qcaBusy, setQcaBusy] = useState(false)
-  const [step, setStep] = useState<Step>("choose")
+  const [step, setStep] = useState<Step>({ type: "choose" })
+  const [manualOpen, setManualOpen] = useState(false)
   const [cardUrl, setCardUrl] = useState("")
   const [urlAllowPrivate, setUrlAllowPrivate] = useState(false)
   const [urlRequiresKey, setUrlRequiresKey] = useState(false)
-  const [preview, setPreview] = useState<A2aImportPreviewView | null>(null)
   const [alias, setAlias] = useState("")
   const [allowPrivateConfirmed, setAllowPrivateConfirmed] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [doneText, setDoneText] = useState<string | null>(null)
-
-  const releasePreviewHandle = (target: A2aImportPreviewView | null): void => {
-    if (target !== null) void window.flybots.cancelA2aImport(target.handle)
-  }
-
-  useEffect(() => {
-    if (!open) return
-    setTab("remote")
-    setStep("choose")
-    setCardUrl("")
-    setUrlAllowPrivate(false)
-    setUrlRequiresKey(false)
-    setPreview(null)
-    setAlias("")
-    setAllowPrivateConfirmed(false)
-    setError(null)
-    setDoneText(null)
-  }, [open])
-
-  if (!open || bot === null) return null
-
-  const busy = qcaBusy || step === "loading" || step === "importing"
+  const preview = step.type === "preview" ? step.preview : null
+  const busy = qcaBusy || step.type === "loading" || step.type === "importing"
   const supportsBundles = bot.capabilities?.bundles === true
 
-  const close = (): void => {
-    releasePreviewHandle(preview)
-    setPreview(null)
-    onClose()
+  // Even a late response for a closed dialog can own a one-time credential in main.
+  const current = useRef(0)
+  const handle = useRef<string | null>(null)
+  const release = (): void => {
+    current.current++
+    if (handle.current !== null) void window.flybots.cancelA2aImport(handle.current)
+    handle.current = null
   }
+  useEffect(() => release, [])
+  const close = (): void => { release(); onClose() }
+  const back = (): void => { release(); setStep({ type: "choose" }) }
 
   const runPreview = async (source: A2aImportSourcePayload): Promise<void> => {
-    releasePreviewHandle(preview)
-    setPreview(null)
-    setStep("loading")
-    setError(null)
+    if (busy) return
+    const request = ++current.current
+    setStep({ type: "loading" })
     const r = await window.flybots.previewA2aImport(source)
-    if (!r.ok) { setStep("failed"); setError(r.error.message); return }
-    if (r.value.status === "cancelled") { setStep("choose"); return }
+    if (request !== current.current) {
+      if (r.ok && r.value.status === "preview") void window.flybots.cancelA2aImport(r.value.preview.handle)
+      return
+    }
+    if (!r.ok) { setStep({ type: "failed", message: engineWords(r.error.message) }); return }
+    if (r.value.status === "cancelled") { back(); return }
     const next = r.value.preview
-    setPreview(next)
+    handle.current = next.handle
     setAlias(next.name)
-    setAllowPrivateConfirmed(source.mode === "url" ? source.allowPrivate : false)
-    setStep("preview")
+    setAllowPrivateConfirmed(source.mode === "url" && source.allowPrivate)
+    setStep({ type: "preview", preview: next })
   }
 
   const confirm = async (): Promise<void> => {
-    if (preview === null || alias.trim() === "") return
-    if (preview.isPrivateAddress && !allowPrivateConfirmed) return
-    setStep("importing")
-    setError(null)
+    if (!preview || !alias.trim() || (preview.isPrivateAddress && !allowPrivateConfirmed)) return
+    setStep({ type: "importing" })
+    handle.current = null // confirmation consumes the handle
     const r = await window.flybots.confirmA2aImport({
-      handle: preview.handle,
-      name: alias.trim(),
-      allowPrivate: preview.isPrivateAddress ? allowPrivateConfirmed : false,
+      handle: preview.handle, name: alias.trim(), allowPrivate: preview.isPrivateAddress && allowPrivateConfirmed,
     })
-    setPreview(null)
-    if (!r.ok) { setStep("failed"); setError(r.error.message); return }
-    onRemoteImported(r.value, bot.id)
-    if (r.value.status === "awaiting_key") {
-      setDoneText("Enter the access key in the secure window to finish adding this Agent.")
-    } else if (r.value.status === "busy") {
-      setDoneText(r.value.message)
-    } else if (r.value.status === "imported_agent") {
-      setDoneText(`Connected “${r.value.name}”.`)
-    } else {
-      setDoneText(`Connected “${r.value.bot.name}”.`)
+    if (!r.ok) {
+      void window.flybots.cancelA2aImport(preview.handle)
+      setStep({ type: "failed", message: engineWords(r.error.message) })
+      return
     }
-    setStep("done")
+    onRemoteImported(r.value, bot.id)
+    const outcome = r.value
+    if (outcome.status === "busy") setStep({ type: "failed", message: engineWords(outcome.message) })
+    else if (outcome.status === "awaiting_key") setStep({ type: "done", message: "请在独立的安全窗口中输入访问密钥，完成连接。" })
+    else setStep({ type: "done", message: `已连接「${outcome.status === "imported_agent" ? outcome.name : outcome.bot.name}」。` })
   }
 
-  const resetToChoose = (): void => {
-    releasePreviewHandle(preview)
-    setPreview(null)
-    setError(null)
-    setStep("choose")
-  }
+  const contacts = onOpenContacts
+    ? <button type="button" className="transfer-link" onClick={() => { close(); onOpenContacts() }}>
+        <Icon name="users" size={16} />跨网访问，前往联系人配对
+      </button>
+    : <span className="muted">跨网访问请在联系人中配对，并请对方授权。</span>
 
   return (
-    <Modal title="Import Agent" busy={busy} onClose={close}>
-      {step === "choose" && !qcaBusy && (
-        <div className="choices" role="tablist" aria-label="Import kind">
-          <button type="button" role="tab" aria-selected={tab === "remote"} className={tab === "remote" ? "primary" : ""} onClick={() => setTab("remote")}>
-            Remote A2A Agent
-          </button>
-          <button type="button" role="tab" aria-selected={tab === "qca"} className={tab === "qca" ? "primary" : ""} onClick={() => setTab("qca")}>Qoder Cloud Agent</button>
-          <button type="button" role="tab" aria-selected={tab === "local"} className={tab === "local" ? "primary" : ""} onClick={() => setTab("local")}>
-            Local .vxagent copy
-          </button>
-        </div>
-      )}
-
-      {tab === "qca" && <QcaSetupForm onClose={close} busy={qcaBusy} setBusy={setQcaBusy} onConnected={connected => { onRemoteImported({ status: "imported_bot", bot: connected }, bot.id); close() }} />}
-      {tab === "local" && step === "choose" && (
-        <div className="form">
-          <p className="muted">Imports a local copy from a <code>.vxagent</code> bundle file. It runs on {bot.server ? bot.name : "this machine"} with your models, skills, and tools.</p>
-          {!supportsBundles ? (
-            <p className="note warn">{engineWords("This VoxLoom does not support .vxagent bundles (update with voxloom update).")}</p>
-          ) : (
-            <div className="choices">
-              <button type="button" className="primary" onClick={() => { close(); onChooseLocalBundle(bot.id) }}>Choose .vxagent file…</button>
-              <button type="button" onClick={close}>Cancel</button>
-            </div>
-          )}
-          {!supportsBundles && <div className="choices"><button type="button" onClick={close}>Close</button></div>}
-        </div>
-      )}
-
-      {tab === "remote" && step === "choose" && (
-        <div className="form">
-          <p className="muted">Connects to an Agent hosted by another person or machine over A2A. Execution, model, and tools stay on the remote provider.</p>
-          <div className="choices">
-            <button type="button" className="primary" onClick={() => { void runPreview({ botId: bot.id, mode: "clipboard" }) }}>Paste from clipboard</button>
-            <button type="button" onClick={() => { void runPreview({ botId: bot.id, mode: "file" }) }}>Open .a2a.json file…</button>
-          </div>
-          <form className="form" onSubmit={(event) => {
+    <Modal title={preview ? "确认远程助手" : "导入助手"} busy={busy} onClose={close}>
+      <div className="transfer-pane transfer-import">
+        {step.type === "choose" && <>
+          <div className="transfer-tabs" role="tablist" aria-label="导入方式" onKeyDown={event => {
+            const at = tabs.findIndex(item => item.id === tab)
+            const next = event.key === "ArrowRight" ? (at + 1) % tabs.length
+              : event.key === "ArrowLeft" ? (at + tabs.length - 1) % tabs.length
+              : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1
+            if (next < 0 || qcaBusy) return
             event.preventDefault()
-            void runPreview({ botId: bot.id, mode: "url", cardUrl: cardUrl.trim(), allowPrivate: urlAllowPrivate, requiresKey: urlRequiresKey })
+            const button = event.currentTarget.querySelectorAll<HTMLButtonElement>("button")[next]
+            button?.focus()
+            button?.click()
           }}>
-            <p className="card-title">Or enter an A2A URL</p>
-            <label>A2A Agent URL
-              <input type="text" value={cardUrl} placeholder="https://host/a2a/agents/ID" autoComplete="off" spellCheck={false} onChange={(e) => setCardUrl(e.target.value)} />
-            </label>
-            <label className="toggle">
-              <input type="checkbox" checked={urlAllowPrivate} onChange={(e) => setUrlAllowPrivate(e.target.checked)} />
-              <span>Allow private / LAN address</span>
-            </label>
-            <label className="toggle">
-              <input type="checkbox" checked={urlRequiresKey} onChange={(e) => setUrlRequiresKey(e.target.checked)} />
-              <span>Requires access key (entered in secure window)</span>
-            </label>
-            <div className="choices">
-              <button type="submit" disabled={cardUrl.trim() === ""}>Preview Agent</button>
-              <button type="button" onClick={close}>Cancel</button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {tab === "remote" && step === "loading" && <p role="status">Reading and checking remote A2A Agent…</p>}
-
-      {tab === "remote" && step === "preview" && preview !== null && (
-        <div className="form">
-          <p className="note">Runs remotely on <strong>{preview.host}</strong>. Model, tools, and execution stay on the remote provider.</p>
-          <p className="muted">{preview.backendMode === "first_class" ? `This connection will be added to ${bot.name}.` : "This connection will be added as a separate bot in Flybots."}</p>
-          <label>Name in Flybots
-            <input type="text" value={alias} maxLength={80} onChange={(e) => setAlias(e.target.value)} />
-          </label>
-          <div className="choices">
-            <span className="chip">{preview.pinned ? `TLS pinned (${preview.pinFingerprint ?? ""})` : "Standard HTTPS"}</span>
-            <span className="chip">{preview.keyVerified ? "Key verified" : preview.hasKey ? "Connection key attached" : preview.requiresSecureKey ? "Key entered in secure window" : "No key"}</span>
-            <span className="chip">{preview.streaming ? "Streaming" : "Whole messages"}</span>
+            {tabs.map(item => (
+              <button key={item.id} id={`transfer-tab-${item.id}`} type="button" role="tab" disabled={qcaBusy}
+                aria-label={item.id === "local" ? "本地副本 · Local .vxagent copy" : undefined}
+                aria-selected={tab === item.id} tabIndex={tab === item.id ? 0 : -1}
+                aria-controls="transfer-panel" onClick={() => setTab(item.id)}>
+                <Icon name={item.icon} size={16} />{item.title}
+              </button>
+            ))}
           </div>
-          {preview.description !== "" && <p className="card-text">{preview.description}</p>}
-          {preview.skills.length > 0 && (
-            <section className="plan-section">
-              <p className="card-title">Declared skills ({preview.skills.length})</p>
-              <ul>{preview.skills.map((skill) => <li key={skill.id}><strong>{skill.name}</strong>{skill.description !== "" ? ` — ${skill.description}` : ""}</li>)}</ul>
-            </section>
-          )}
-          {preview.isPrivateAddress && (
-            <div className="card">
-              <p className="note warn">This endpoint points to a private or LAN address (<code>{preview.host}</code>).</p>
-              <label className="toggle">
-                <input type="checkbox" checked={allowPrivateConfirmed} onChange={(e) => setAllowPrivateConfirmed(e.target.checked)} />
-                <span>I confirm connecting to this private / LAN address</span>
+          <div id="transfer-panel" className="transfer-section" role="tabpanel" aria-labelledby={`transfer-tab-${tab}`}>
+            {tab === "qca" && <QcaSetupForm onClose={close} busy={qcaBusy} setBusy={setQcaBusy}
+              onConnected={connected => { onRemoteImported({ status: "imported_bot", bot: connected }, bot.id); close() }} />}
+            {tab === "local" && <>
+              <p>从 .vxagent 文件导入副本，在{bot.server ? `「${bot.name}」` : "本机"}运行，使用自己的模型、技能和工具。</p>
+              {!supportsBundles && <p className="transfer-caution" role="alert">当前 VoxLoom 不支持 .vxagent 文件。请升级后再试。</p>}
+              <div className="transfer-footer">
+                <button type="button" onClick={close}>取消</button>
+                {supportsBundles && <button type="button" className="primary" aria-label="选择 .vxagent 文件… · Choose .vxagent file…"
+                  onClick={() => { close(); onChooseLocalBundle(bot.id) }}>选择 .vxagent 文件…</button>}
+              </div>
+            </>}
+            {tab === "remote" && <>
+              <p>打开对方分享的连接，核对身份后再添加。模型和工具都在对方的设备上运行。</p>
+              <div className="transfer-sources">
+                <button type="button" className="primary transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "clipboard" }) }}>
+                  <Icon name="copy" size={17} />从剪贴板粘贴连接
+                </button>
+                <button type="button" className="transfer-action" onClick={() => { void runPreview({ botId: bot.id, mode: "file" }) }}>
+                  <Icon name="file" size={17} />打开 .a2a.json 文件…
+                </button>
+              </div>
+              <details className="transfer-details" open={manualOpen} onToggle={event => setManualOpen(event.currentTarget.open)}>
+                <summary>手动填写 A2A 地址</summary>
+                <form className="transfer-fields" onSubmit={event => {
+                  event.preventDefault()
+                  if (cardUrl.trim()) void runPreview({ botId: bot.id, mode: "url", cardUrl: cardUrl.trim(), allowPrivate: urlAllowPrivate, requiresKey: urlRequiresKey })
+                }}>
+                  <label>A2A 助手地址
+                    <input type="text" value={cardUrl} placeholder="https://host/a2a/agents/ID" autoComplete="off" spellCheck={false}
+                      onChange={e => { setCardUrl(e.target.value); setUrlAllowPrivate(false) }} />
+                  </label>
+                  <p className="muted">只填写地址。请勿在此输入密钥或粘贴完整的分享连接。</p>
+                  <label className="transfer-check">
+                    <input type="checkbox" checked={urlAllowPrivate} onChange={e => setUrlAllowPrivate(e.target.checked)} />
+                    允许访问此内网或局域网地址
+                  </label>
+                  <label className="transfer-check">
+                    <input type="checkbox" checked={urlRequiresKey} onChange={e => setUrlRequiresKey(e.target.checked)} />
+                    需要访问密钥，稍后在独立的安全窗口中输入
+                  </label>
+                  <button type="submit" disabled={!cardUrl.trim()}>预览助手</button>
+                </form>
+              </details>
+              <div className="transfer-footer">{contacts}<button type="button" onClick={close}>取消</button></div>
+            </>}
+          </div>
+        </>}
+
+        {step.type === "loading" && <>
+          <p role="status">正在读取连接并核验远程助手…</p>
+          <div className="transfer-footer"><button type="button" onClick={close}>取消</button></div>
+        </>}
+
+        {preview && <>
+          <div className="transfer-fields">
+            <p>{preview.roaming ? "已识别局域网设备，IP 变更后会自动查找。" : <>助手在 <strong>{preview.host}</strong> 上运行。</>}
+              {preview.backendMode === "first_class" ? `将添加到「${bot.name}」。` : "将作为独立助手添加到 Flybots。"}</p>
+            {preview.description !== "" && <p className="muted">{preview.description}</p>}
+            <label>在 Flybots 中显示的名称
+              <input type="text" value={alias} autoFocus maxLength={80} onChange={e => setAlias(e.target.value)} />
+            </label>
+          </div>
+          {preview.directOnly && <p className="transfer-caution" role="status">Flybots 已验证直连，但 VoxLoom 未能核验助手名片。此助手暂时无法加入群聊。如需加入群聊，请检查局域网发现设置后重新导入。</p>}
+          <div className="transfer-verification">
+            <p>{preview.pinned ? <>请与分享者核对证书指纹 <code>{preview.pinFingerprint}</code></> : "使用标准 HTTPS 验证，请确认地址属于分享者。"}</p>
+            <p className="muted">{preview.keyVerified ? "访问密钥已验证。" : preview.hasKey ? "连接中已附带密钥。" : preview.requiresSecureKey ? "请在下一步的安全窗口中输入访问密钥。" : "连接未附带访问密钥。"}</p>
+            {preview.isPrivateAddress && (
+              <label className="transfer-check">
+                <input type="checkbox" checked={allowPrivateConfirmed} onChange={e => setAllowPrivateConfirmed(e.target.checked)} />
+                {preview.roaming ? "允许在局域网中重新连接这台已验证的设备" : "我确认允许访问此内网或局域网地址"}
               </label>
+            )}
+          </div>
+          <details className="transfer-details">
+            <summary>连接详情与技能（{preview.skills.length}）</summary>
+            <div className="transfer-fields">
+              <p>{preview.streaming ? "支持流式回复" : "整条消息回复"} · {preview.auth === "bearer" ? "Bearer 认证" : "无需身份认证"}</p>
+              {preview.skills.length > 0 && <ul>{preview.skills.map(skill =>
+                <li key={skill.id}><strong>{skill.name}</strong>{skill.description !== "" ? ` — ${skill.description}` : ""}</li>)}</ul>}
             </div>
-          )}
-          <div className="choices">
-            <button type="button" className="primary" disabled={alias.trim() === "" || (preview.isPrivateAddress && !allowPrivateConfirmed)} onClick={() => { void confirm() }}>Import</button>
-            <button type="button" onClick={resetToChoose}>Back</button>
-            <button type="button" onClick={close}>Cancel</button>
+          </details>
+          <div className="transfer-footer">
+            <button type="button" className="transfer-link" onClick={back}><Icon name="arrow-left" size={15} />返回</button>
+            <button type="button" onClick={close}>取消</button>
+            <button type="button" className="primary" disabled={!alias.trim() || (preview.isPrivateAddress && !allowPrivateConfirmed)}
+              onClick={() => { void confirm() }}>{preview.requiresSecureKey ? "继续授权" : "确认导入"}</button>
           </div>
-        </div>
-      )}
+        </>}
 
-      {tab === "remote" && step === "importing" && <p role="status">Importing A2A Agent…</p>}
-
-      {tab === "remote" && step === "done" && (
-        <>
-          <p role="status">{doneText}</p>
-          <div className="choices"><button type="button" className="primary" onClick={close}>Close</button></div>
-        </>
-      )}
-
-      {tab === "remote" && step === "failed" && (
-        <>
-          <p className="note warn" role="alert">{error}</p>
-          <div className="choices">
-            <button type="button" onClick={resetToChoose}>Try again</button>
-            <button type="button" onClick={close}>Close</button>
+        {step.type === "importing" && <p role="status">正在导入远程助手…</p>}
+        {step.type === "done" && <>
+          <p role="status">{step.message}</p>
+          <div className="transfer-footer"><button type="button" className="primary" onClick={close}>关闭</button></div>
+        </>}
+        {step.type === "failed" && <>
+          <p className="transfer-caution" role="alert">{step.message}</p>
+          <div className="transfer-footer">
+            {contacts}
+            <button type="button" onClick={close}>关闭</button>
+            <button type="button" className="primary" onClick={back}>重新选择</button>
           </div>
-        </>
-      )}
+        </>}
+      </div>
     </Modal>
   )
 }
