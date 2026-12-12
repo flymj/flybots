@@ -45,8 +45,8 @@ export interface PinFate { state: "added" | "rejected" | "removed"; seq: number;
 
 export interface WaitingTurn { agent: AgentTarget; grantSeq: number; kind: GroupWaitKind; sinceSeq: number }
 export interface ActiveTurn { grantSeq: number; agent: AgentTarget; reason?: GroupGrantReason }
-/** The text of a reply being written (it may be empty: "is typing"). One per Agent. */
-export interface LiveText { agent: AgentTarget; grantSeq: number; text: string }
+/** The text of a reply being written (it may be empty: "is typing", optionally carrying rolling monologue thoughts). One per Agent. */
+export interface LiveText { agent: AgentTarget; grantSeq: number; text: string; monologue?: readonly string[] }
 /** `queued`: the engine took the post into its outbox while the group's home is away; it is delivered when the home returns, and the logged event with the same id replaces this. */
 export interface PendingPost { eventId: string; text: string; mentions: AgentTarget[]; at: number; status: "sending" | "failed" | "queued"; error?: IpcError; /** The staged files that go with it (their handles are sent again on a retry). */ files?: StagedView[] }
 
@@ -202,7 +202,11 @@ export function timelineReducer(tl: GroupTimeline, action: TimelineAction): Grou
       if (tl.ended[frame.grantSeq] === true) return tl
       const known = tl.live.find((entry) => sameAgent(entry.agent, frame.agent))
       const base = known !== undefined && known.grantSeq === frame.grantSeq ? known : { agent: frame.agent, grantSeq: frame.grantSeq, text: "" }
-      const entry: LiveText = frame.type === "message.delta" ? { ...base, text: (base.text + frame.delta).slice(0, LIVE_TEXT_MAX) } : base
+      const entry: LiveText = frame.type === "message.delta"
+        ? { agent: base.agent, grantSeq: base.grantSeq, text: (base.text + frame.delta).slice(0, LIVE_TEXT_MAX) }
+        : frame.monologue !== undefined && frame.monologue.length > 0
+          ? { ...base, monologue: frame.monologue }
+          : base
       // The engine says nothing in the log when a decided turn goes on; its live frame (typing, a delta) is the sign that the wait is over.
       const waits = tl.waits.filter((wait) => wait.grantSeq !== frame.grantSeq)
       return { ...tl, waits, live: [...tl.live.filter((existing) => !sameAgent(existing.agent, frame.agent)), entry] }
@@ -228,9 +232,14 @@ export function timelineReducer(tl: GroupTimeline, action: TimelineAction): Grou
 }
 
 /** What is happening right now, one entry per Agent: a streamed reply (text), or a turn that was granted and has not written yet. */
-export interface TurnActivity { agent: AgentTarget; grantSeq: number; text: string }
+export interface TurnActivity { agent: AgentTarget; grantSeq: number; text: string; monologue?: readonly string[] }
 export function activityOf(tl: GroupTimeline): TurnActivity[] {
-  const out: TurnActivity[] = tl.live.map((entry) => ({ agent: entry.agent, grantSeq: entry.grantSeq, text: entry.text }))
+  const out: TurnActivity[] = tl.live.map((entry) => ({
+    agent: entry.agent,
+    grantSeq: entry.grantSeq,
+    text: entry.text,
+    ...(entry.monologue !== undefined && entry.monologue.length > 0 ? { monologue: entry.monologue } : {}),
+  }))
   for (const turn of tl.turns) if (!out.some((entry) => sameAgent(entry.agent, turn.agent))) out.push({ agent: turn.agent, grantSeq: turn.grantSeq, text: "" })
   // A turn parked for the owner is not "thinking": the timeline says it is waiting for you, and the dock offers the decision.
   return out.filter((entry) => !tl.waits.some((wait) => wait.grantSeq === entry.grantSeq))

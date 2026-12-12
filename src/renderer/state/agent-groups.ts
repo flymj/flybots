@@ -1,13 +1,18 @@
 import type { DisplayBlock } from "./answer-stream.ts"
+import { MONOLOGUE_WINDOW } from "../../shared/monologue.ts"
 
 // One turn reads as one message, not a stack of fragments: consecutive things the Agent wrote (its progress notes and its
 // answer) share one Agent message. A progress note followed by an answer folds away behind one line, since the answer is
-// what the reader came for; while the run is still working only its latest note shows. Anything else in the timeline (a
-// message to another Agent, the user steering the run) still stands on its own and starts a new message after it.
+// what the reader came for; while the run is still working its rolling last 3-4 thoughts show as a formatted inner monologue
+// and anything older folds away. Anything else in the timeline (a message to another Agent, the user steering the run) still
+// stands on its own and starts a new message after it.
+
+export const LIVE_MONOLOGUE_WINDOW = MONOLOGUE_WINDOW
 
 export type GroupItem =
   | { kind: "answer"; block: DisplayBlock }
   | { kind: "note"; block: DisplayBlock }
+  | { kind: "monologue"; key: string; notes: readonly DisplayBlock[] }
   | { kind: "fold"; key: string; notes: readonly DisplayBlock[] }
 
 export interface AgentGroup { kind: "agent"; key: string; items: readonly GroupItem[] }
@@ -26,12 +31,16 @@ function groupItems(blocks: readonly DisplayBlock[], live: boolean, interrupted:
   }
   if (notes.length === 0) return items
   if (interrupted) return [...items, { kind: "fold", key: `fold:${notes[0]!.key}`, notes }]
-  // Notes with no answer after them: the run is still on its way to one (show the latest, fold the rest), or it ended
-  // without one (show them all: they are the only account of what happened).
+  // Notes with no answer after them: the run is still on its way to one (show the rolling last 4 as a monologue, fold older),
+  // or it ended without one (show them all: they are the only account of what happened).
   if (!live) return [...items, ...notes.map((block): GroupItem => ({ kind: "note", block }))]
-  const latest = notes.at(-1)!
-  const earlier = notes.slice(0, -1)
-  return [...items, ...(earlier.length > 0 ? [{ kind: "fold" as const, key: `fold:${earlier[0]!.key}`, notes: earlier }] : []), { kind: "note", block: latest }]
+  const recent = notes.slice(-LIVE_MONOLOGUE_WINDOW)
+  const earlier = notes.slice(0, -LIVE_MONOLOGUE_WINDOW)
+  return [
+    ...items,
+    ...(earlier.length > 0 ? [{ kind: "fold" as const, key: `fold:${earlier[0]!.key}`, notes: earlier }] : []),
+    { kind: "monologue" as const, key: `monologue:${recent[0]!.key}`, notes: recent },
+  ]
 }
 
 /** Folds runs of consecutive Agent blocks into one group each. `live`: the run is still going (only its last group counts as live). */

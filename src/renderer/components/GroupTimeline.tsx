@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef } from "react"
 import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
 import { sameAgent, turnDetailText, turnOutcomeText, waitingForText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
+import { MONOLOGUE_HEADING } from "../../shared/monologue.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { activityOf, agentNamer, noticeText, outcomeShown, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
@@ -122,7 +123,22 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
             <AgentAvatar icon={iconOf(entry.agent)} />
             <div className="agent-message-content">
               <Author name={nameOf(entry.agent)} at={0} qca={isQca(entry.agent)} a2a={isA2a(entry.agent)} />
-              {entry.text === "" ? <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is thinking…</p> : <div className="bubble agent streaming"><Markdown text={entry.text} /></div>}
+              {entry.text === ""
+                ? entry.monologue !== undefined && entry.monologue.length > 0
+                  ? (
+                    <div className="monologue-box group-monologue" role="status" aria-label={MONOLOGUE_HEADING}>
+                      <div className="monologue-head"><span className="monologue-dot" aria-hidden="true" /><span>{MONOLOGUE_HEADING}</span></div>
+                      <div className="monologue-lines">
+                        {entry.monologue.map((line, idx) => (
+                          <div key={`${idx}:${line}`} className={`monologue-line ${idx === entry.monologue!.length - 1 ? "is-current" : "is-earlier"}`}>
+                            <Markdown text={line} />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )
+                  : <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is thinking…</p>
+                : <div className="bubble agent streaming"><Markdown text={entry.text} /></div>}
             </div>
           </div>
         ))}

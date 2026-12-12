@@ -5,6 +5,7 @@ import { AgentApiError, GROUP_MEMBER_AGENT_KINDS, type GroupEvent, type GroupStr
 import { toGroupMemoryHead, toPinEvent } from "./project-memory.ts"
 import { toGroupFilesView, toRawAttachments, withRawFiles, withRemovedSha } from "./project-files.ts"
 import { GROUP_LIMITS, type GroupFloor, GROUP_ROUTING_POLICIES, type GroupPlaceView, type GroupQueuedPostView, GROUP_TURN_OUTCOMES, GROUP_ID, GROUP_EVENT_ID, GROUP_WAIT_KINDS, WAIT_SECONDS, turnDetailText, type GroupWaitKind, type GroupWaitView, type GroupWaitingView, type GroupAuthorView, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupMemberView, type GroupPeopleHead, type GroupRoutingView, type GroupSummaryView, type GroupTurnOutcome } from "../shared/groups.ts"
+import { sanitizeWireMonologue } from "../shared/monologue.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import { toPeerReplyViews } from "../shared/peer-reply.ts"
 import { ACTIVITY_TOOL_PHASES, CHANGE_STATES, THINKING_EFFORT_LEVELS, type A2aImportSkillView, type A2aInboundModeView, type A2aInboundPolicyView, type A2aInboxExchangeStateView, type A2aInboxExchangeView, type A2aInboxSummaryView, type A2aInviteView, type ActivityItemView, type ActivityToolPhase, type AgentA2aSummaryView, type AgentCallView, type AgentModelView, type AgentView, type ApprovalDetail, type ApprovalView, type ChangeFieldView, type ChangeItemView, type ChangeStateName, type ChangeView, type ConversationView, type IpcError, type McpOAuthStateView, type McpOAuthStatusView, type PlacementView, type RunActivityView, type RunOutcomeKind, type RunViewModel, type ScheduleView, type TurnView, type WatchModeView, type WatchStatusView, type WatchViewModel } from "../shared/model.ts"
@@ -721,7 +722,10 @@ export function toGroupLiveView(raw: GroupStreamMessage, _own: Own): GroupLiveVi
   const r = raw as Record<string, unknown>
   const agent = agentTarget(r.agent)
   if (agent === null || seqOf(r.grantSeq) < 1) return null
-  if (r.type === "turn.typing") return { type: "turn.typing", agent, grantSeq: seqOf(r.grantSeq) }
+  if (r.type === "turn.typing") {
+    const monologue = sanitizeWireMonologue(r.monologue)
+    return { type: "turn.typing", agent, grantSeq: seqOf(r.grantSeq), ...(monologue === undefined ? {} : { monologue }) }
+  }
   if (r.type === "message.delta" && typeof r.delta === "string") return { type: "message.delta", agent, grantSeq: seqOf(r.grantSeq), delta: body(r.delta, GROUP_LIMITS.delta) }
   return null
 }

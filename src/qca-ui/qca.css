@@ -302,11 +302,29 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 .step-body .step-label { font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--qmuted); }
 .step.state-failed > summary .step-state { color: var(--qbad); }
 .step.state-done > summary .step-state { color: var(--qok); }
-/* The live progress trace of an A2A turn: the peer's own stage lines, newest last. */
+/* The live progress trace of an A2A turn: formatted rolling human-intent monologue (newest last). */
 .stage-trace {
-  margin: 2px 0 6px; padding: 7px 11px; border: 1px solid var(--qline); border-radius: 11px;
-  background: var(--qsurface); display: flex; flex-direction: column; gap: 3px;
+  margin: 2px 0 6px; padding: 8px 12px; border: 1px solid var(--qline); border-radius: 11px;
+  background: var(--qsurface); display: flex; flex-direction: column; gap: 4px;
 }
+.stage-trace.monologue-box {
+  border: 0;
+  border-left: 3px solid color-mix(in srgb, var(--qbusy) 65%, var(--qline));
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--qsurface) 88%, transparent);
+}
+.monologue-head {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 2px;
+  font-size: 11.5px; font-weight: 650; color: var(--qmuted);
+}
+.monologue-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--qbusy); flex: none;
+}
+.monologue-lines { display: flex; flex-direction: column; gap: 4px; }
+.monologue-line { font-size: 12.5px; line-height: 1.5; min-width: 0; }
+.monologue-line.is-earlier { color: var(--qmuted); opacity: 0.78; }
+.monologue-line.is-current { color: var(--qink); }
+.monologue-line .qca-markdown > p { margin: 0; }
 .stage-line { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: var(--qmuted); }
 .stage-line time { flex: none; font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .stage-line span { min-width: 0; }

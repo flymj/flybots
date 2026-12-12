@@ -7,6 +7,7 @@
 // through globalThis (no DOM lib needed) so both platform builds and the node
 // typecheck share this file; viewport measurement lives in QcaWorkspace.tsx.
 import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
+import { acceptMonologueLine } from "../shared/monologue.ts"
 import { useCallback, useEffect, useReducer, useRef } from "react"
 import type { QcaEnvironmentDraft, QcaEnvironmentView } from "../shared/qca-environment.ts"
 import type { AgentBackend, AgentInfo, LoggedRunEvent, RunView } from "../../vendor/voxloom-agent-client/src/types.ts"
@@ -141,8 +142,13 @@ export function a2aEventsOf(sessionId: string, runId: string, logged: LoggedRunE
   const event = logged.event
   const base = { sessionId, at: logged.at }
   switch (event.kind) {
-    case "body.commit":
+    case "body.commit": {
+      if (event.purpose === "progress") {
+        const thought = acceptMonologueLine(String(event.text ?? ""))
+        return thought === null ? [] : [{ ...base, id: `a2a:${runId}:progress:${String(event.outputId)}`, type: "session.stage", text: thought }]
+      }
       return [{ ...base, id: `a2a:${runId}:body:${String(event.outputId)}`, type: "agent.message", text: String(event.text ?? "") }]
+    }
     case "body.delta":
       return [{
         ...base, id: `a2a:${runId}:delta:${logged.readSeq}`, type: "event_delta",

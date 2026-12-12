@@ -11,6 +11,7 @@ import type { AgentTarget } from "./ipc.ts"
 import type { GroupMemoryHeadView, PinConfirmerView } from "./group-memory.ts"
 import type { ApprovalView } from "./model.ts"
 import type { GroupAttachmentView, GroupFilesView } from "./attachments.ts"
+import { sanitizeWireMonologue } from "./monologue.ts"
 import { GROUP_EVERYONE_TOKENS } from "../../vendor/voxloom-agent-client/src/constants.ts"
 
 /** The words that address every Agent when a person writes `@` before them (`@all`; SDK 1.4.25). The engine reads them from the text; they are never put into a message's `mentions`. */
@@ -216,7 +217,7 @@ export type GroupMemberRefView = { kind: "you" } | { kind: "person" } | { kind: 
 
 /** Frames that are never logged or replayed: "is typing" and the streamed text of a reply being written. */
 export type GroupLiveView =
-  | { type: "turn.typing"; agent: AgentTarget; grantSeq: number }
+  | { type: "turn.typing"; agent: AgentTarget; grantSeq: number; monologue?: readonly string[] }
   | { type: "message.delta"; agent: AgentTarget; grantSeq: number; delta: string }
 
 export type GroupStreamState = "live" | "reconnecting" | "closed"
@@ -457,8 +458,18 @@ export function parseGroupStreamView(raw: unknown): GroupStreamView | null {
   if (r.type === "live") {
     const frame = object(r.frame)
     if (frame === null || (frame.type !== "turn.typing" && frame.type !== "message.delta") || object(frame.agent) === null || typeof frame.grantSeq !== "number") return null
-    if (frame.type === "message.delta" && typeof frame.delta !== "string") return null
-    return { type: "live", botId: r.botId, groupId: r.groupId, frame: frame as unknown as GroupLiveView }
+    if (frame.type === "message.delta") {
+      if (typeof frame.delta !== "string") return null
+      return { type: "live", botId: r.botId, groupId: r.groupId, frame: frame as unknown as GroupLiveView }
+    }
+    const monologue = sanitizeWireMonologue(frame.monologue)
+    const clean: GroupLiveView = {
+      type: "turn.typing",
+      agent: frame.agent as unknown as AgentTarget,
+      grantSeq: frame.grantSeq,
+      ...(monologue === undefined ? {} : { monologue }),
+    }
+    return { type: "live", botId: r.botId, groupId: r.groupId, frame: clean }
   }
   if (r.type === "linkClosed") {
     if (r.reason !== "left" && r.reason !== "removed" && r.reason !== "group_deleted") return null

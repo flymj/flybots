@@ -8,7 +8,7 @@ const answer = (key: string, streaming = false): DisplayBlock => ({ kind: "answe
 const exchange = { kind: "exchange" as const, key: "x" }
 const shape = (items: ReadonlyArray<AgentGroup | { kind: string; key: string }>) =>
   items.map((item) => item.kind === "agent"
-    ? (item as AgentGroup).items.map((part) => part.kind === "fold" ? `fold(${part.notes.map((n) => n.key).join(",")})` : `${part.kind}:${part.block.key}`)
+    ? (item as AgentGroup).items.map((part) => part.kind === "fold" ? `fold(${part.notes.map((n) => n.key).join(",")})` : part.kind === "monologue" ? `monologue(${part.notes.map((n) => n.key).join(",")})` : `${part.kind}:${part.block.key}`)
     : item.key)
 
 describe("one turn reads as one Agent message", () => {
@@ -16,9 +16,10 @@ describe("one turn reads as one Agent message", () => {
     expect(shape(groupTimeline([note("a"), note("b"), answer("final")], false))).toEqual([["fold(a,b)", "answer:final"]])
   })
 
-  test("while the run works, only the latest note shows and the earlier ones fold", () => {
-    expect(shape(groupTimeline([note("a"), note("b"), note("c")], true))).toEqual([["fold(a,b)", "note:c"]])
-    expect(shape(groupTimeline([note("a")], true))).toEqual([["note:a"]])
+  test("while the run works, a rolling window of up to 4 thoughts shows in the monologue box and older ones fold", () => {
+    expect(shape(groupTimeline([note("a")], true))).toEqual([["monologue(a)"]])
+    expect(shape(groupTimeline([note("a"), note("b"), note("c"), note("d")], true))).toEqual([["monologue(a,b,c,d)"]])
+    expect(shape(groupTimeline([note("a"), note("b"), note("c"), note("d"), note("e")], true))).toEqual([["fold(a)", "monologue(b,c,d,e)"]])
   })
 
   test("a run that ended without an answer shows every note: they are the only account of what happened", () => {
@@ -31,7 +32,7 @@ describe("one turn reads as one Agent message", () => {
 
   test("a message to another Agent stands on its own and splits the groups; only the last group counts as live", () => {
     expect(shape(groupTimeline<DisplayBlock | typeof exchange>([note("a"), note("b"), exchange, note("c"), note("d")], true)))
-      .toEqual([["note:a", "note:b"], "x", ["fold(c)", "note:d"]])
+      .toEqual([["note:a", "note:b"], "x", ["monologue(c,d)"]])
   })
 
   test("the fold line counts its notes", () => {

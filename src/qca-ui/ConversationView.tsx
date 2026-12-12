@@ -15,6 +15,7 @@ import { canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceA
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
 import type { QcaGateway } from "./gateway.ts"
 import { renderMarkdown } from "../renderer/state/markdown.ts"
+import { MONOLOGUE_HEADING, MONOLOGUE_WINDOW, selectA2aMonologueStages } from "../shared/monologue.ts"
 
 import { MobileMarkdown, MessageImages } from "./MessageImages.tsx"
 
@@ -163,6 +164,9 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
   const { activity, prompt } = turn
   const hasTools = activity.some(item => item.kind === "step")
   const stages = activity.filter(item => item.kind === "stage")
+  const visibleStages = selectA2aMonologueStages(stages, MONOLOGUE_WINDOW)
+  const hasAgentReply = activity.some(item => item.kind === "message" && item.message.role === "agent" && item.message.text.trim() !== "")
+  const Markdown = useContext(MobileMarkdown) ?? AnswerMarkdown
   const last = activity.at(-1)
   const reply = hasTools && last?.kind === "message" ? last.message : undefined
   const approval = pending && activity.some(item => item.kind === "step" && item.step.tool.toolUseId === pending.toolUseId) ? pending : undefined
@@ -186,11 +190,30 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
             : <AgentMessage key={item.message.id} message={item.message} />)}
       </div>
     </details>}
-    {/* An A2A turn has no tool calls to show; its honest trace is the peer's own stage lines, live. */}
-    {!hasTools && stages.length > 0 && (
-      <div className="stage-trace" role="log" aria-label="Progress">
-        {stages.map(item => <div className="stage-line" key={item.id}><time>{relativeTime(item.at)}</time><span>{item.text}</span></div>)}
+    {/* An A2A turn has no tool calls to show; surface rolling human-intent thoughts while running and fold once answered. */}
+    {!hasTools && visibleStages.length > 0 && !hasAgentReply && (
+      <div className="stage-trace monologue-box" role="log" aria-label="Progress">
+        <div className="monologue-head"><span className="monologue-dot" aria-hidden="true" /><span>{MONOLOGUE_HEADING}</span></div>
+        <div className="monologue-lines">
+          {visibleStages.map((item, idx) => (
+            <div className={`monologue-line ${idx === visibleStages.length - 1 ? "is-current" : "is-earlier"}`} key={item.id}>
+              <Markdown text={item.text} />
+            </div>
+          ))}
+        </div>
       </div>
+    )}
+    {!hasTools && visibleStages.length > 0 && hasAgentReply && (
+      <details className="step run-details">
+        <summary>
+          <span className="step-chevron" aria-hidden="true">▸</span>
+          思考与排查记录
+          <span className="step-state">{visibleStages.length} 条</span>
+        </summary>
+        <div className="step-body">
+          {visibleStages.map(item => <div className="stage-line" key={item.id}><time>{relativeTime(item.at)}</time><span>{item.text}</span></div>)}
+        </div>
+      </details>
     )}
     {approval && <ApprovalCard tool={approval} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
     {reply && <AgentMessage message={reply} />}

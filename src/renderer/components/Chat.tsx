@@ -21,6 +21,7 @@ import { Author } from "./GroupTimeline.tsx"
 import type { PeerReplyView } from "../../shared/model.ts"
 import { chatReplies, exchangeNotes, timelineBlocks, withoutSilentToken, type ExchangeNote } from "../state/chat-timeline.ts"
 import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
+import { MONOLOGUE_HEADING, monologueFromActivityItems } from "../../shared/monologue.ts"
 
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
@@ -91,9 +92,23 @@ const artifactToAttachment = (artifact: RunArtifactView): GroupAttachmentView =>
   typeWords: artifact.typeWords,
 })
 
-/** One part of an Agent message: the answer in its bubble, a progress note as a quiet line, earlier notes folded to one line. */
+/** One part of an Agent message: the answer in its bubble, a rolling live monologue box, a quiet note, or folded earlier notes. */
 function GroupPart({ part, artifacts, onViewArtifact }: { part: GroupItem; artifacts?: readonly RunArtifactView[] | undefined; onViewArtifact?: ((artifact: RunArtifactView) => void) | undefined }) {
   if (part.kind === "answer") return <div className={`bubble agent${part.block.streaming ? " streaming" : ""}`}><Markdown text={part.block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>
+  if (part.kind === "monologue") {
+    return (
+      <div className="monologue-box" role="status" aria-label={MONOLOGUE_HEADING}>
+        <div className="monologue-head"><span className="monologue-dot" aria-hidden="true" /><span>{MONOLOGUE_HEADING}</span></div>
+        <div className="monologue-lines">
+          {part.notes.map((note, idx) => (
+            <div className={`monologue-line ${idx === part.notes.length - 1 ? "is-current" : "is-earlier"}`} key={note.key}>
+              <Markdown text={note.text} artifacts={artifacts} onViewArtifact={onViewArtifact} />
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
   if (part.kind === "note") return <div className="agent-note"><Markdown text={part.block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>
   return (
     <details className="agent-notes">
@@ -241,19 +256,42 @@ function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConf
   const showImagegenSetup = !interrupted && onConfigureImagegen !== undefined && isTerminalTurn(turn.status) && needsImagegenConfig(turn, blocks)
   const timeline = groupTimeline(timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status), interrupted)
   const showPhase = !interrupted && turn.superseded !== true && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
+  const lastGroup = timeline.at(-1)
+  const hasLiveMonologue = lastGroup?.kind === "agent" && lastGroup.items.some((part) => part.kind === "monologue")
+  const fallbackMonologue = showPhase && !hasLiveMonologue && turn.runId !== null
+    ? monologueFromActivityItems(turn.activity.runs[turn.runId]?.items ?? [])
+    : []
   // A working run that sends nothing for a minute says so (presentation only; Stop is the composer's).
-  const quiet = useQuiet(`${turn.lastReadSeq ?? 0}|${turn.phase ?? ""}|${turn.status}|${blocks.length}`, showPhase)
+  const quiet = useQuiet(`${turn.lastReadSeq ?? 0}|${turn.phase ?? ""}|${turn.status}|${blocks.length}|${fallbackMonologue.length}`, showPhase)
   const waitingText = turn.status === "starting" ? "Sending…" : turn.origin === "routine" ? "Running routine…" : `Waiting for ${agentName} to reply…`
-  const phase = showPhase ? <p className="phase" role="status">{turn.phase ?? waitingText}{quiet && <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span>}</p> : null
+  const phase = !showPhase
+    ? null
+    : hasLiveMonologue
+      ? (quiet ? <p className="phase" role="status"><span className="phase-quiet" data-quiet="true">{QUIET_WORDS}</span></p> : null)
+      : fallbackMonologue.length > 0
+        ? (
+          <div className="monologue-box" role="status" aria-label={MONOLOGUE_HEADING}>
+            <div className="monologue-head"><span className="monologue-dot" aria-hidden="true" /><span>{MONOLOGUE_HEADING}</span></div>
+            <div className="monologue-lines">
+              {fallbackMonologue.map((line, idx) => (
+                <div key={`${idx}:${line}`} className={`monologue-line ${idx === fallbackMonologue.length - 1 ? "is-current" : "is-earlier"}`}>
+                  <Markdown text={line} artifacts={artifacts} onViewArtifact={onViewArtifact} />
+                </div>
+              ))}
+            </div>
+            {quiet && <p className="phase monologue-quiet"><span className="phase-quiet" data-quiet="true">{QUIET_WORDS}</span></p>}
+          </div>
+        )
+        : <p className="phase" role="status">{turn.phase ?? waitingText}{quiet && <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span>}</p>
   // The phase line joins the Agent's last message when that message ends the timeline, so a working run stays one message.
-  const phaseJoins = phase !== null && timeline.at(-1)?.kind === "agent"
+  const phaseJoins = phase !== null && lastGroup?.kind === "agent"
   return (
     <div className="reply-body">
       {peerReplies.map((reply) => <PeerMessage key={reply.callId} reply={reply} peers={peers} />)}
       {timeline.map((item, index) => item.kind === "exchange"
         ? <ExchangeLine key={item.key} note={item} />
         : <AgentMessage key={item.key} icon={agentIcon} name={agentName}>
-          {item.items.map((part) => <GroupPart key={part.kind === "fold" ? part.key : part.block.key} part={part} artifacts={artifacts} onViewArtifact={onViewArtifact} />)}
+          {item.items.map((part) => <GroupPart key={part.kind === "fold" || part.kind === "monologue" ? part.key : part.block.key} part={part} artifacts={artifacts} onViewArtifact={onViewArtifact} />)}
           {phaseJoins && index === timeline.length - 1 && phase}
         </AgentMessage>)}
       {phase !== null && !phaseJoins && <AgentMessage icon={agentIcon} name={agentName}>{phase}</AgentMessage>}

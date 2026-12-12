@@ -152,10 +152,44 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .bubble.agent { background: var(--agent); border: 1px solid var(--line); }
 .agent-message-content > * + * { margin-top: 6px; }
 .agent-note { color: var(--muted); font-size: 12.5px; padding: 0 2px; max-width: 68ch; overflow-wrap: anywhere; }
-.agent-message-content > .agent-note:first-child, .agent-message-content > .agent-notes:first-child { margin-top: 7px; }
+.agent-message-content > .agent-note:first-child, .agent-message-content > .agent-notes:first-child, .agent-message-content > .monologue-box:first-child { margin-top: 4px; }
 .agent-notes { color: var(--muted); font-size: 12.5px; }
 .agent-notes > summary { cursor: pointer; width: fit-content; padding: 0 2px; }
 .agent-notes > .agent-note { margin: 4px 0 0 12px; padding-left: 8px; border-left: 2px solid var(--line); }
+.monologue-box {
+  margin: 4px 0;
+  padding: 8px 12px;
+  border-left: 3px solid color-mix(in srgb, var(--busy) 65%, var(--line));
+  border-radius: 0 9px 9px 0;
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  max-width: 68ch;
+  overflow-wrap: anywhere;
+}
+.monologue-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--muted);
+}
+.monologue-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--busy);
+  flex: none;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.monologue-lines { display: flex; flex-direction: column; gap: 4px; }
+.monologue-line { font-size: 12.5px; line-height: 1.5; }
+.monologue-line.is-earlier { color: var(--muted); opacity: 0.78; }
+.monologue-line.is-current { color: var(--text); }
+.monologue-line .markdown > p { margin: 0; }
+.monologue-quiet { margin: 6px 0 0; }
+@media (prefers-reduced-motion: reduce) { .monologue-dot { animation: none; } }
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }
 .exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }
