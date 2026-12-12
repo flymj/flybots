@@ -165,31 +165,12 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
   max-width: 68ch;
   overflow-wrap: anywhere;
 }
-.monologue-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 5px;
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  color: var(--muted);
-}
-.monologue-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--busy);
-  flex: none;
-  animation: pulse 1.4s ease-in-out infinite;
-}
 .monologue-lines { display: flex; flex-direction: column; gap: 4px; }
 .monologue-line { font-size: 12.5px; line-height: 1.5; }
 .monologue-line.is-earlier { color: var(--muted); opacity: 0.78; }
 .monologue-line.is-current { color: var(--text); }
 .monologue-line .markdown > p { margin: 0; }
 .monologue-quiet { margin: 6px 0 0; }
-@media (prefers-reduced-motion: reduce) { .monologue-dot { animation: none; } }
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }
 .exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }

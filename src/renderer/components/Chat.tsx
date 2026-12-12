@@ -21,7 +21,7 @@ import { Author } from "./GroupTimeline.tsx"
 import type { PeerReplyView } from "../../shared/model.ts"
 import { chatReplies, exchangeNotes, timelineBlocks, withoutSilentToken, type ExchangeNote } from "../state/chat-timeline.ts"
 import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
-import { MONOLOGUE_HEADING, monologueFromActivityItems } from "../../shared/monologue.ts"
+import { monologueFromActivityItems } from "../../shared/monologue.ts"
 
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
@@ -97,8 +97,7 @@ function GroupPart({ part, artifacts, onViewArtifact }: { part: GroupItem; artif
   if (part.kind === "answer") return <div className={`bubble agent${part.block.streaming ? " streaming" : ""}`}><Markdown text={part.block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>
   if (part.kind === "monologue") {
     return (
-      <div className="monologue-box" role="status" aria-label={MONOLOGUE_HEADING}>
-        <div className="monologue-head"><span className="monologue-dot" aria-hidden="true" /><span>{MONOLOGUE_HEADING}</span></div>
+      <div className="monologue-box" role="status" aria-label="Progress">
         <div className="monologue-lines">
           {part.notes.map((note, idx) => (
             <div className={`monologue-line ${idx === part.notes.length - 1 ? "is-current" : "is-earlier"}`} key={note.key}>
@@ -270,8 +269,7 @@ function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConf
       ? (quiet ? <p className="phase" role="status"><span className="phase-quiet" data-quiet="true">{QUIET_WORDS}</span></p> : null)
       : fallbackMonologue.length > 0
         ? (
-          <div className="monologue-box" role="status" aria-label={MONOLOGUE_HEADING}>
-            <div className="monologue-head"><span className="monologue-dot" aria-hidden="true" /><span>{MONOLOGUE_HEADING}</span></div>
+          <div className="monologue-box" role="status" aria-label="Progress">
             <div className="monologue-lines">
               {fallbackMonologue.map((line, idx) => (
                 <div key={`${idx}:${line}`} className={`monologue-line ${idx === fallbackMonologue.length - 1 ? "is-current" : "is-earlier"}`}>

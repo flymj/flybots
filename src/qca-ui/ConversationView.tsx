@@ -15,7 +15,7 @@ import { canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceA
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
 import type { QcaGateway } from "./gateway.ts"
 import { renderMarkdown } from "../renderer/state/markdown.ts"
-import { MONOLOGUE_HEADING, MONOLOGUE_WINDOW, selectA2aMonologueStages } from "../shared/monologue.ts"
+import { MONOLOGUE_WINDOW, selectA2aMonologueStages } from "../shared/monologue.ts"
 
 import { MobileMarkdown, MessageImages } from "./MessageImages.tsx"
 
@@ -190,10 +190,9 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
             : <AgentMessage key={item.message.id} message={item.message} />)}
       </div>
     </details>}
-    {/* An A2A turn has no tool calls to show; surface rolling human-intent thoughts while running and fold once answered. */}
+    {/* An A2A turn has no tool calls to show; surface rolling human-intent thoughts directly while running and fold once answered. */}
     {!hasTools && visibleStages.length > 0 && !hasAgentReply && (
       <div className="stage-trace monologue-box" role="log" aria-label="Progress">
-        <div className="monologue-head"><span className="monologue-dot" aria-hidden="true" /><span>{MONOLOGUE_HEADING}</span></div>
         <div className="monologue-lines">
           {visibleStages.map((item, idx) => (
             <div className={`monologue-line ${idx === visibleStages.length - 1 ? "is-current" : "is-earlier"}`} key={item.id}>
@@ -207,7 +206,7 @@ function TurnTimeline({ turn, pending, confirming, onDecide }: {
       <details className="step run-details">
         <summary>
           <span className="step-chevron" aria-hidden="true">▸</span>
-          思考与排查记录
+          过程记录
           <span className="step-state">{visibleStages.length} 条</span>
         </summary>
         <div className="step-body">

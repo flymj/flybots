@@ -3,7 +3,6 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import {
   acceptMonologueLine,
-  MONOLOGUE_HEADING,
   monologueFromActivityItems,
   rollingMonologue,
   sanitizeWireMonologue,
@@ -103,7 +102,8 @@ describe("human-intent monologue helpers", () => {
     const html = renderToStaticMarkup(createElement(GroupTimeline, {
       timeline: tl, detail, iconOf: () => "indigo-orbit", actions: { retry: () => undefined, dismiss: () => undefined, loadEarlier: () => undefined },
     }))
-    expect(html).toContain(MONOLOGUE_HEADING)
+    expect(html).toContain("monologue-box")
+    expect(html).not.toContain("思考与排查中")
     expect(html).toContain("先核对最近记录。")
     expect(html).toContain("准备整理最终答复。")
     expect(html).not.toContain("is thinking")
@@ -144,7 +144,7 @@ describe("human-intent monologue helpers", () => {
 
     const liveHtml = render(progressEvents)
     expect(liveHtml).toContain("monologue-box")
-    expect(liveHtml).toContain(MONOLOGUE_HEADING)
+    expect(liveHtml).not.toContain("思考与排查中")
     expect(liveHtml).toContain("先查一下最近的报错背景。")
     expect(liveHtml).toContain("已经定位到触发条件，正在整理结论。")
     expect(liveHtml).not.toContain("Running tools")
@@ -153,7 +153,8 @@ describe("human-intent monologue helpers", () => {
       ...progressEvents,
       ...a2aEventsOf(session.id, "task-1", { readSeq: 5, at: 5, event: { kind: "body.commit", outputId: "ans", text: "根因已定位并修复。" } }),
     ])
-    expect(doneHtml).toContain("思考与排查记录")
+    expect(doneHtml).toContain("过程记录")
+    expect(doneHtml).not.toContain("思考与排查记录")
     expect(doneHtml).toContain("根因已定位并修复。")
     expect(doneHtml).not.toContain("monologue-box")
   })

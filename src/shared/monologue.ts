@@ -7,7 +7,6 @@ export const MONOLOGUE_WINDOW = 4
 export const MONOLOGUE_LINE_MAX = 200
 export const MONOLOGUE_THOUGHT_MAX = 140
 const MONOLOGUE_INPUT_MAX = 240
-export const MONOLOGUE_HEADING = "思考与排查中"
 
 const FENCE = /```|~~~/u
 const HEADING = /^\s{0,3}#{1,6}\s/mu
