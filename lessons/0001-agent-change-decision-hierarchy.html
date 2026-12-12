@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="用 Flybots 的 Change 改动，学习如何判断 Agent 界面设计是否合理、实现是否完整。">
+  <title>为什么这次 Change 改动合理，而且覆盖了完整路径</title>
+  <link rel="stylesheet" href="../assets/teach/lesson.css">
+  <script src="../assets/teach/quiz.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">Lesson 0001 · Agent 界面设计 · 约 6 分钟</div>
+    <h1>不是把卡片缩小，<br>而是重新分配用户的注意力</h1>
+    <p class="lede">以 Flybots 当前工作区的 Change 改动为例：学会解释“为什么合理”，并用状态、场景、操作、异常和证据检查“是否彻底”。</p>
+    <p class="source-note">学习目标：能用于自己的 Agent 产品设计、改动评审与完整性检查。先读结论，再做最后的两道回忆练习。</p>
+  </header>
+
+  <section aria-labelledby="thesis-title">
+    <h2 id="thesis-title">一、先抓住真正的设计变量</h2>
+    <p>原来的界面只有一条规则：<strong>只要是 Change，就画卡片。</strong>新设计换成另一条规则：</p>
+    <div class="thesis"><strong>用户现在是否需要作答？</strong><br>需要 → 卡片占据视觉焦点；不需要 → trace 留下事实与有效后续操作。</div>
+    <p>所以，合理性的核心不是“右侧更漂亮”，而是<strong>界面权重与当前的决策责任匹配</strong>。待批准或待输入时，用户必须看清内容并作出决定；已经应用或了结后，主要任务是继续对话，同时仍能知道发生了什么。</p>
+    <div class="demo" aria-label="卡片和 trace 的示意">
+      <section>
+        <h3>需要决定：把注意力给决定</h3>
+        <div class="mock-card"><strong>Needs your approval</strong><p>修改 Agent instructions</p><span class="mock-button">Approve</span><span class="mock-button">Reject</span></div>
+      </section>
+      <section>
+        <h3>已有结果：保留事实，让对话继续</h3>
+        <div class="mock-trace"><strong>● Applied</strong> · 修改 Agent instructions · Undo</div>
+      </section>
+    </div>
+    <p>这与两条经典可用性原则相互制约：<a href="https://www.nngroup.com/articles/aesthetic-minimalist-design/">减少与当前任务竞争的信息</a>，但不能删掉必要信息；<a href="https://www.nngroup.com/articles/visibility-system-status/">系统仍要清楚传达状态</a>。因此 trace 仍显示结果，而不是把 Change 直接隐藏。</p>
+  </section>
+
+  <section aria-labelledby="architecture-title">
+    <h2 id="architecture-title">二、为什么实现不是表面换皮</h2>
+    <p>这次没有在每个调用点写一串零散的状态判断，而是形成了清晰的三级结构：</p>
+    <div class="flow" aria-label="状态到界面的数据流">
+      <span>服务端 ChangeView</span><b>→</b><span><code>cardKind()</code> 状态归一化</span><b>→</b><span><code>needsAnswer()</code> 决策分类</span><b>→</b><span>Card / Trace</span>
+    </div>
+    <h3>1. 先归一化，再决定外观</h3>
+    <p><a href="../src/renderer/state/changes.ts#L12-L19"><code>src/renderer/state/changes.ts:12-19</code></a> 将复杂服务端状态归成四类。关键的是，<code>Chat</code> 不需要分别理解过期、撤销和每种了结状态：</p>
+    <table>
+      <thead><tr><th>服务端状态与条件</th><th>归一化结果</th><th>聊天里的表现</th></tr></thead>
+      <tbody>
+        <tr><td><code>pending</code>，未过期，无 fields</td><td><code>confirm</code></td><td>卡片：Approve / Reject</td></tr>
+        <tr><td><code>pending</code>，未过期，有 fields</td><td><code>needs_input</code></td><td>卡片：安全输入 / Reject</td></tr>
+        <tr><td><code>applied</code>，且未撤销</td><td><code>receipt</code></td><td>trace：Applied，可能带 Undo</td></tr>
+        <tr><td>已过期；已撤销；approved / rejected / expired / stale / failed；未知状态</td><td><code>settled</code></td><td>trace：具体结果与下一步</td></tr>
+      </tbody>
+    </table>
+    <p><strong>这里最重要的边界：</strong><code>settled</code> 只是“不再等待回答”，并不等于“成功”。所以失败、过期、撤销或状态未知都不能静默消失。</p>
+    <h3>2. 同一条状态更新路径，驱动外观切换</h3>
+    <p><a href="../src/renderer/components/Chat.tsx#L69-L74"><code>Chat.tsx:69-74</code></a> 在每次渲染时取 <code>entryFor(...)</code> 中的最新状态，再计算 <code>cardKind(..., now)</code>。批准后服务端状态变成 <code>applied</code>，同一位置即可由卡片转为 trace；过期也由现有时间判断进入 <code>settled</code>。没有另建一套“已读卡片”状态，因此没有两套状态互不同步的问题。</p>
+    <h3>3. 数据与信任边界没有被绕过</h3>
+    <p>两种表现仍消费同一个 <code>ChangeEntry</code>，仍由结构化字段绘制。这次没有修改 Change 的 reducer、IPC 或服务端协议。变更范围集中在<strong>表现策略</strong>，而不是趁机改写业务状态机，这降低了回归面。</p>
+  </section>
+
+  <section aria-labelledby="complete-title">
+    <h2 id="complete-title">三、“彻底”要用五道检查，而不是看文件数量</h2>
+    <ol class="checklist">
+      <li><div><strong>状态穷尽</strong>四种 <code>ChangeCardKind</code> 都有明确去向，包括过期、撤销和未知状态。不存在只有 <code>applied</code> 被特殊处理、其他非待办状态仍意外变成大卡片的分支。</div></li>
+      <li><div><strong>场景有意区分</strong><a href="../src/renderer/components/ChangesView.tsx#L16-L37">ChangesView</a> 仍统一使用 <code>ChangeCard</code>。这不是漏改：聊天服务于连续对话，收件箱服务于查看和处理 Change。完整不意味着所有页面长得一样。</div></li>
+      <li><div><strong>有效操作不丢</strong><a href="../src/renderer/components/ChangeCard.tsx#L101-L119">ChangeTrace</a> 保留 <code>Undo</code>（含 busy 状态）、满足条件的 <code>Ask again</code> 和 <code>Dismiss</code>。缩小的是容器，不是任意删除用户控制权。</div></li>
+      <li><div><strong>结果与异常有出口</strong>状态词、摘要、<code>outcome</code>、下一步提示、<code>failureCode</code> 和操作 notice 仍有渲染位置。CSS 还给 applied、failed、stale 状态点不同颜色，同时保留文本，不只靠颜色传意。</div></li>
+      <li><div><strong>规则与文档有对应</strong><code>needsAnswer</code> 让规则可命名、可复用、可做纯函数测试；D9 同步记录“聊天与收件箱”的分工。以后讨论的是一条明确规则，而不是某个页面里的偶然条件。</div></li>
+    </ol>
+    <p class="note"><strong>复用已有视觉语言也降低了学习成本：</strong><code>.change-trace</code> 使用与 <code>.agent-exchange</code> 相同的右对齐、12.5px、muted 色彩方向。用户可以把它们都理解为“运行留下的轻量记录”，而非新的决策任务。</p>
+  </section>
+
+  <section aria-labelledby="limits-title">
+    <h2 id="limits-title">四、准确地说：哪些已经覆盖，哪些还不能夸口</h2>
+    <p>这次改动是<strong>按场景进行的信息分层</strong>，不是“信息毫无损失”。聊天 trace 不再展开 before / after 明细、来源 chip 和“不能撤销”的解释；收件箱中的条目仍使用完整 Change 卡片，但已应用回执是否列入收件箱由现有列表规则决定。是否合理取决于这些细节在聊天里是否低频、需要时是否有明确的审查路径，而不能只说“全都保留了”或“随时都能去收件箱看”。</p>
+    <div class="limit"><strong>证据边界：</strong>新增的 <code>needsAnswer</code> 测试证明四种分类的返回值；现有状态测试还覆盖 <code>cardKind</code> 的代表性输入。但仓库中没有找到针对 <code>ChangeTrace</code> 或真实 <code>Chat</code> 分支的 DOM 测试。因此，“代码路径覆盖完整”有依据；“每个按钮都已做端到端回归、窄屏与长文本视觉都已验证”则没有依据。</div>
+    <p>严谨评审应把结论写成：</p>
+    <div class="thesis">设计规则合理，现有聊天渲染路径已按完整状态分类接入，并保留有效操作与异常出口；但渲染级交互和真实视觉效果仍需独立证据。</div>
+  </section>
+
+  <section aria-labelledby="transfer-title">
+    <h2 id="transfer-title">五、把它迁移到你的 Agent 产品</h2>
+    <p>面对工具完成、子 Agent 返回、权限请求或敏感信息输入，不要先问“用哪个组件”，先问：</p>
+    <ol>
+      <li>用户现在必须作出什么决定？</li>
+      <li>不决定时，最少还要知道什么事实、保留什么恢复操作？</li>
+      <li>这是对话里的反馈，还是管理页里的审查？</li>
+      <li>状态变化后，是否由同一数据源自动切换表现？</li>
+      <li>哪些只是代码覆盖，哪些已有行为与视觉证据？</li>
+    </ol>
+    <p><strong>本课的主来源：</strong><a href="../docs/design/2026-11-14-flybots-user-onboarding-design.md">Flybots 设计文档 D9</a>。外部原则可进一步阅读 <a href="https://www.nngroup.com/articles/visibility-system-status/">NN/g 的 Visibility of System Status</a>。速查表见 <a href="../reference/0001-agent-change-review.html">Agent Change 评审清单</a>。</p>
+  </section>
+
+  <form class="quiz" data-quiz aria-labelledby="quiz-title">
+    <h2 id="quiz-title">不看上文，做出两次判断</h2>
+    <fieldset data-answer="keep" data-explanation="Undo 是已应用 Change 的有效恢复操作，应该留下；明细可以不占聊天空间，但产品必须另有明确审查路径。">
+      <legend>第一题 · 操作与场景</legend>
+      <p class="prompt">你在设计自己的 Agent 产品：一个已应用、仍可撤销的 Change 在聊天里缩成 trace。怎样最符合本课原则？</p>
+      <div class="options">
+        <label><input type="radio" name="operation" value="keep"><span class="choice">保留 Undo；另设明细入口</span></label>
+        <label><input type="radio" name="operation" value="all"><span class="choice">展开明细；Undo 也留在聊天</span></label>
+        <label><input type="radio" name="operation" value="drop"><span class="choice">去掉 Undo；只显示完成文本</span></label>
+      </div>
+      <p class="feedback" role="status" aria-live="polite"></p>
+    </fieldset>
+    <fieldset data-answer="boundary" data-explanation="纯函数测试证明分类，不会自动证明 React 分支、按钮事件、CSS 布局和真实用户体验。">
+      <legend>第二题 · 证据边界</legend>
+      <p class="prompt">四种 <code>needsAnswer</code> 分类都有单元测试。你可以据此宣称什么？</p>
+      <div class="options">
+        <label><input type="radio" name="evidence" value="visual"><span class="choice">分类与视觉效果均已验证</span></label>
+        <label><input type="radio" name="evidence" value="boundary"><span class="choice">分类已验证；视觉仍待验证</span></label>
+        <label><input type="radio" name="evidence" value="none"><span class="choice">分类未验证；视觉仍待验证</span></label>
+      </div>
+      <p class="feedback" role="status" aria-live="polite"></p>
+    </fieldset>
+    <button class="submit" type="submit">提交判断</button>
+    <p data-quiz-summary role="status" aria-live="polite"></p>
+  </form>
+
+  <footer>
+    <p>如果一个结论说不清“用户任务、状态覆盖、证据边界”，就值得继续追问。你可以直接问我：<strong>“如果把已应用 Change 的明细也从收件箱删掉，这套论证还成立吗？”</strong></p>
+    <nav aria-label="教学导航"><a href="../MISSION.md">Mission</a><a href="../RESOURCES.md">Resources</a><a href="../reference/0001-agent-change-review.html">Reference</a></nav>
+  </footer>
+</main>
+</body>
+</html>

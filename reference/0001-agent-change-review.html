@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Agent Change 卡片与 trace 的设计及完整性评审速查表。">
+  <title>Reference · Agent Change 评审清单</title>
+  <link rel="stylesheet" href="../assets/teach/lesson.css">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow">Reference 0001 · 可打印速查</div>
+    <h1>Agent Change 评审清单</h1>
+    <p class="lede">先按用户决策分配注意力，再检查实现与证据。适用于 Flybots Change，也可迁移到权限请求、工具结果和子 Agent 调用。</p>
+  </header>
+
+  <h2>一条设计规则</h2>
+  <div class="thesis"><strong>待用户回答 → Card；已有结果、不需回答 → Trace。</strong><br>轻量展示降低注意力成本，但不能删除必要状态与有效恢复操作。</div>
+
+  <h2>Flybots 状态矩阵</h2>
+  <table>
+    <thead><tr><th><code>cardKind</code></th><th>典型条件</th><th>聊天</th><th>必须保留</th></tr></thead>
+    <tbody>
+      <tr><td><code>confirm</code></td><td>待批准，未过期</td><td>Card</td><td>明细、期限、Approve / Reject</td></tr>
+      <tr><td><code>needs_input</code></td><td>待输入，未过期</td><td>Card</td><td>安全输入路径、期限、Reject</td></tr>
+      <tr><td><code>receipt</code></td><td>已应用，未撤销</td><td>Trace</td><td>Applied、摘要、outcome、可用时 Undo</td></tr>
+      <tr><td><code>settled</code></td><td>批准、拒绝、过期、失效、失败、撤销、未知</td><td>Trace</td><td>具体结果、下一步、错误与有效重试</td></tr>
+    </tbody>
+  </table>
+  <p class="note"><code>settled</code> 表示“不再等待回答”，不表示“成功”。</p>
+  <p class="source-note">注意：收件箱条目使用完整卡片，不等于每种 Change 都必然进入收件箱；已应用回执是否入列由现有列表规则决定。</p>
+
+  <h2>五道完整性检查</h2>
+  <ol>
+    <li><strong>状态：</strong>所有服务端状态、过期、撤销、未知值是否有明确表现？</li>
+    <li><strong>场景：</strong>聊天与管理页的差异是否由用户任务决定，而非漏改？</li>
+    <li><strong>操作：</strong>Undo、重试、Dismiss、busy / disabled 是否仍成立？</li>
+    <li><strong>异常：</strong>失败原因、状态提示和恢复路径是否仍可见？</li>
+    <li><strong>证据：</strong>分类、状态转换、DOM、事件、视觉分别由什么验证？</li>
+  </ol>
+
+  <h2>三个常见误判</h2>
+  <ul>
+    <li><strong>“越小越好”：</strong>错。删掉必要反馈或操作会让用户失去控制。</li>
+    <li><strong>“所有入口都换才彻底”：</strong>错。管理页保留完整卡片可能正是正确分工。</li>
+    <li><strong>“单测过了就全部完成”：</strong>错。分类测试不等于 DOM、事件和视觉验证。</li>
+  </ul>
+
+  <h2>本案例代码索引</h2>
+  <ul>
+    <li><a href="../src/renderer/state/changes.ts#L12-L19"><code>changes.ts:12-19</code></a>：状态归一化与 <code>needsAnswer</code>。</li>
+    <li><a href="../src/renderer/components/Chat.tsx#L69-L74"><code>Chat.tsx:69-74</code></a>：聊天里的二选一渲染。</li>
+    <li><a href="../src/renderer/components/ChangeCard.tsx#L96-L122"><code>ChangeCard.tsx:96-122</code></a>：trace 的信息与操作。</li>
+    <li><a href="../src/renderer/components/ChangesView.tsx#L16-L37"><code>ChangesView.tsx:16-37</code></a>：收件箱继续承担完整卡片。</li>
+    <li><a href="../tests/changes-state.test.ts#L15-L50"><code>changes-state.test.ts:15-50</code></a>：分类规则测试及其证据边界。</li>
+  </ul>
+
+  <footer><a href="../lessons/0001-agent-change-decision-hierarchy.html">返回 Lesson 0001</a> · <a href="https://www.nngroup.com/articles/visibility-system-status/">NN/g：状态可见性</a></footer>
+</main>
+</body>
+</html>

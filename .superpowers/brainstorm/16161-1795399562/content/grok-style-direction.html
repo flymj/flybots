@@ -1,0 +1,107 @@
+<style>
+  .direction { max-width: 980px; margin: 0 auto; }
+  .direction h2 { margin-bottom: 8px; }
+  .direction .subtitle { max-width: 720px; }
+  .principles { display:flex; gap:8px; flex-wrap:wrap; margin:18px 0 26px; }
+  .principle { padding:6px 10px; border:1px solid #deded9; border-radius:999px; color:#565650; font-size:12px; background:#fff; }
+  .phones { display:flex; justify-content:center; align-items:flex-start; gap:42px; flex-wrap:wrap; margin:20px 0 30px; }
+  .phone-wrap { text-align:center; }
+  .phone-label { margin-top:12px; font-size:13px; color:#666660; }
+  .phone { width:282px; height:574px; padding:12px; border:1px solid #292927; border-radius:38px; background:#111; box-shadow:0 18px 45px rgba(0,0,0,.12); }
+  .screen { position:relative; height:100%; overflow:hidden; border-radius:27px; background:#f7f7f5; color:#171716; text-align:left; }
+  .status { height:27px; padding:8px 18px 0; display:flex; justify-content:space-between; font-size:10px; font-weight:650; }
+  .home-head { padding:13px 16px 12px; display:flex; align-items:center; justify-content:space-between; }
+  .home-title { font-size:27px; line-height:1; font-weight:720; letter-spacing:-.7px; }
+  .head-actions { display:flex; gap:8px; }
+  .icon-btn { width:29px; height:29px; display:flex; align-items:center; justify-content:center; border:1px solid #e2e2dd; border-radius:50%; background:#fff; font-size:16px; color:#44443f; }
+  .bot-list { padding:3px 9px; }
+  .bot-row { display:flex; gap:11px; align-items:center; padding:11px 9px; border-radius:15px; }
+  .bot-row.active { background:#ecece8; }
+  .avatar { flex:0 0 auto; width:41px; height:41px; display:flex; align-items:center; justify-content:center; border-radius:13px; color:#fff; font-size:13px; font-weight:700; letter-spacing:-.3px; }
+  .a-black { background:#20201e; border-radius:50%; }
+  .a-purple { background:#7a54c7; }
+  .a-orange { background:#d9793c; }
+  .a-green { background:#368c71; }
+  .a-blue { background:#487eb7; }
+  .bot-main { min-width:0; flex:1; }
+  .bot-name { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:650; }
+  .bot-preview { overflow:hidden; margin-top:4px; color:#787872; font-size:10.5px; white-space:nowrap; text-overflow:ellipsis; }
+  .bot-time { align-self:flex-start; padding-top:2px; color:#92928b; font-size:9px; }
+  .live-dot { width:6px; height:6px; border-radius:50%; background:#36a875; }
+  .account { position:absolute; left:12px; right:12px; bottom:13px; padding:10px 11px; display:flex; align-items:center; gap:8px; border:1px solid #e4e4de; border-radius:15px; background:#fff; color:#55554f; font-size:10px; }
+  .qca-mark { width:24px; height:24px; display:flex; align-items:center; justify-content:center; border-radius:8px; background:#20201e; color:#fff; font-size:8px; font-weight:700; }
+  .chat-head { padding:8px 13px 11px; display:flex; align-items:center; gap:9px; border-bottom:1px solid #e8e8e3; background:rgba(247,247,245,.96); }
+  .back { color:#686862; font-size:18px; }
+  .chat-title { flex:1; }
+  .chat-name { font-size:12px; font-weight:680; }
+  .chat-state { display:flex; align-items:center; gap:4px; margin-top:3px; color:#81817b; font-size:9px; }
+  .chat-body { padding:15px 12px 90px; }
+  .date { margin:0 0 15px; color:#9a9a93; text-align:center; font-size:9px; }
+  .message { max-width:88%; margin-bottom:12px; padding:10px 11px; border-radius:13px; font-size:10.5px; line-height:1.55; }
+  .agent-msg { background:#ecece8; border-top-left-radius:4px; }
+  .user-msg { margin-left:auto; background:#222220; color:#fff; border-top-right-radius:4px; }
+  .steps { display:flex; align-items:center; justify-content:space-between; margin:-3px 0 12px; padding:7px 9px; color:#74746d; font-size:9px; border-left:2px solid #c9c9c2; }
+  .approval { margin:4px 0 12px; padding:11px; border:1px solid #deded7; border-radius:13px; background:#fff; }
+  .approval-title { font-size:10.5px; font-weight:650; }
+  .approval-copy { margin:5px 0 9px; color:#74746d; font-size:9px; line-height:1.45; }
+  .approval-actions { display:flex; gap:7px; }
+  .deny, .allow { padding:5px 10px; border-radius:8px; font-size:9px; }
+  .deny { border:1px solid #dddcd6; color:#66665f; }
+  .allow { background:#222220; color:#fff; }
+  .composer { position:absolute; left:10px; right:10px; bottom:11px; padding:10px; display:flex; align-items:center; gap:8px; border:1px solid #deded8; border-radius:18px; background:#fff; box-shadow:0 4px 14px rgba(0,0,0,.05); }
+  .plus { color:#6c6c66; font-size:17px; }
+  .input-copy { flex:1; color:#999991; font-size:9.5px; }
+  .send { width:24px; height:24px; display:flex; align-items:center; justify-content:center; border-radius:50%; background:#222220; color:#fff; font-size:9px; }
+  .choice-note { margin:16px auto 10px; max-width:720px; color:#666660; text-align:center; font-size:13px; }
+  .direction .options { max-width:760px; margin:0 auto; }
+  @media (max-width:680px) { .phones { gap:24px; } .phone { transform:scale(.92); transform-origin:top center; margin-bottom:-45px; } }
+</style>
+<div class="direction">
+  <h2>把 QCA 做成 Grok Bot 式的「Bots + Chat」</h2>
+  <p class="subtitle">我理解你的意思：Bot 才是产品和首页的中心，任务、进度、审批都自然长在对话里，而不是先进入一个任务管理控制台。</p>
+  <div class="principles">
+    <span class="principle">Bot 列表即首页</span>
+    <span class="principle">对话即工作区</span>
+    <span class="principle">状态融入消息</span>
+    <span class="principle">设置退到个人页</span>
+  </div>
+  <div class="phones">
+    <div class="phone-wrap">
+      <div class="phone"><div class="screen">
+        <div class="status"><span>9:41</span><span>5G&nbsp;&nbsp;100%</span></div>
+        <div class="home-head"><div class="home-title">Bots</div><div class="head-actions"><div class="icon-btn">⌕</div><div class="icon-btn">+</div></div></div>
+        <div class="bot-list">
+          <div class="bot-row active"><div class="avatar a-black">P</div><div class="bot-main"><div class="bot-name">项目助手 <i class="live-dot"></i></div><div class="bot-preview">周报里的 3 个风险已经整理好了</div></div><span class="bot-time">刚刚</span></div>
+          <div class="bot-row"><div class="avatar a-orange">热</div><div class="bot-main"><div class="bot-name">每日热点</div><div class="bot-preview">今日 AI 热点已生成，共 12 条</div></div><span class="bot-time">09:20</span></div>
+          <div class="bot-row"><div class="avatar a-purple">竞</div><div class="bot-main"><div class="bot-name">竞品情报</div><div class="bot-preview">等你确认是否查看外部网页</div></div><span class="bot-time">昨天</span></div>
+          <div class="bot-row"><div class="avatar a-green">采</div><div class="bot-main"><div class="bot-name">采购跟单</div><div class="bot-preview">正在核对供应商回复…</div></div><span class="bot-time">周一</span></div>
+          <div class="bot-row"><div class="avatar a-blue">研</div><div class="bot-main"><div class="bot-name">研究助手</div><div class="bot-preview">给研究助手发一条消息</div></div><span class="bot-time"></span></div>
+        </div>
+        <div class="account"><div class="qca-mark">QCA</div><span>已连接 Qoder Cloud Agents</span></div>
+      </div></div>
+      <div class="phone-label">首页：最近对话的 Bots</div>
+    </div>
+    <div class="phone-wrap">
+      <div class="phone"><div class="screen">
+        <div class="status"><span>9:41</span><span>5G&nbsp;&nbsp;100%</span></div>
+        <div class="chat-head"><span class="back">‹</span><div class="avatar a-black" style="width:32px;height:32px;border-radius:50%;font-size:11px">P</div><div class="chat-title"><div class="chat-name">项目助手</div><div class="chat-state"><i class="live-dot"></i> QCA · 等待你处理</div></div><div class="icon-btn">···</div></div>
+        <div class="chat-body">
+          <div class="date">今天 09:41</div>
+          <div class="message user-msg">帮我看看这份周报，找出风险，必要时追问项目负责人。</div>
+          <div class="steps"><span>已完成 3 个步骤 · 2 次工具调用</span><span>展开</span></div>
+          <div class="message agent-msg">我发现了 3 个风险。其中「联调延期」还缺少最新依据，我准备向项目负责人确认。</div>
+          <div class="approval"><div class="approval-title">允许发送这条追问吗？</div><div class="approval-copy">将向项目负责人询问联调环境预计恢复时间。</div><div class="approval-actions"><span class="allow">允许</span><span class="deny">拒绝</span></div></div>
+          <div class="message agent-msg">完成后我会把结论和待办一起发回这里。</div>
+        </div>
+        <div class="composer"><span class="plus">+</span><span class="input-copy">给项目助手发消息</span><span class="send">↑</span></div>
+      </div></div>
+      <div class="phone-label">对话：消息、步骤与审批在一起</div>
+    </div>
+  </div>
+  <p class="choice-note">这个结构是不是你说的「Grok Bots 这样的手机界面」？可以选择一项，也可以直接补充。</p>
+  <div class="options">
+    <div class="option" data-choice="grok-bots-chat" onclick="toggleSelect(this)"><div class="letter">A</div><div class="content"><h3>对，就是 Bots + Chat</h3><p>首页保留最近对话，点击进入 Bot，任务管理退到二级。</p></div></div>
+    <div class="option" data-choice="single-bot-chat" onclick="toggleSelect(this)"><div class="letter">B</div><div class="content"><h3>更像单 Bot 聊天首页</h3><p>打开就是聊天，通过头像或抽屉切换 Bot，首页不是列表。</p></div></div>
+    <div class="option" data-choice="different-reference" onclick="toggleSelect(this)"><div class="letter">C</div><div class="content"><h3>方向还不准确</h3><p>我会补充 Grok Bots 的具体截图或指出需要保留的界面特征。</p></div></div>
+  </div>
+</div>

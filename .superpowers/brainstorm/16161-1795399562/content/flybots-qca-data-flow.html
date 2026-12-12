@@ -1,0 +1,51 @@
+<style>
+  .flow { max-width:1050px; margin:0 auto; }
+  .flow h2 { margin-bottom:8px; }
+  .map { display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; align-items:stretch; margin:26px 0 18px; }
+  .zone { padding:18px; border:1px solid #dcdcd6; border-radius:15px; background:#fff; }
+  .zone.cloud { background:#242422; color:#fff; border-color:#242422; }
+  .zone h3 { margin:0 0 5px; font-size:14px; }
+  .zone small { display:block; margin-bottom:15px; color:#85857e; font-size:10px; }
+  .cloud small { color:#b9b9b1; }
+  .node { margin:9px 0; padding:11px; border:1px solid #e1e1db; border-radius:10px; background:#f7f7f4; color:#272725; }
+  .node b { display:block; font-size:11px; }
+  .node span { display:block; margin-top:4px; color:#777770; font-size:9px; line-height:1.45; }
+  .cloud .node { border-color:#4a4a46; background:#333330; color:#fff; }
+  .cloud .node span { color:#c4c4bc; }
+  .arrow { display:flex; align-items:center; justify-content:center; color:#8c8c84; font-size:11px; text-align:center; }
+  .bridge-row { display:grid; grid-template-columns:1fr 44px 1fr 44px 1fr; gap:0; align-items:center; }
+  .bridge-arrow { color:#777770; text-align:center; font-size:20px; }
+  .push { display:grid; grid-template-columns:1fr 36px 1fr 36px 1fr; gap:8px; align-items:center; margin:22px 0; padding:15px 18px; border:1px dashed #c9c9c2; border-radius:14px; background:#f5f5f1; }
+  .push-node { text-align:center; }
+  .push-node b { display:block; font-size:11px; }
+  .push-node span { display:block; margin-top:4px; color:#7d7d75; font-size:9px; }
+  .push-arrow { color:#777770; text-align:center; font-size:18px; }
+  .truth { display:grid; grid-template-columns:repeat(4,1fr); gap:9px; margin:20px 0 26px; }
+  .truth div { padding:11px; border-radius:10px; background:#eeeeea; }
+  .truth b { display:block; font-size:10px; }
+  .truth span { display:block; margin-top:4px; color:#72726b; font-size:9px; line-height:1.45; }
+  .steps { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:18px 0 28px; }
+  .step { padding:14px; border-top:2px solid #343432; background:#f7f7f4; }
+  .step i { display:block; margin-bottom:7px; color:#92928a; font-style:normal; font-size:9px; }
+  .step b { display:block; margin-bottom:5px; font-size:11px; }
+  .step p { margin:0; color:#6f6f68; font-size:9px; line-height:1.55; }
+  .warning { margin:0 0 24px; padding:12px 14px; border-left:3px solid #a77a36; background:#f6f0e5; color:#6e5a39; font-size:11px; line-height:1.6; }
+  .flow .options { max-width:760px; margin:0 auto; }
+  @media(max-width:760px) { .bridge-row { grid-template-columns:1fr; } .bridge-arrow { transform:rotate(90deg); padding:8px; } .truth,.steps { grid-template-columns:1fr 1fr; } .push { grid-template-columns:1fr; } .push-arrow { transform:rotate(90deg); } }
+</style>
+<div class="flow">
+  <h2>数据流：QCA 是权威，不在 Flybots 里再造一套任务后端</h2>
+  <p class="subtitle">共享界面只保存可重建的视图状态；桌面和移动端通过各自安全桥访问同一组 Forward 资源。</p>
+  <div class="bridge-row">
+    <div class="zone"><h3>共享 React Shell</h3><small>iPhone · iPad · Desktop</small><div class="node"><b>Bots + Chat + Inspector</b><span>组件、状态机、消息投影、设计 tokens</span></div><div class="node"><b>本地视图缓存</b><span>选中 Bot、草稿、事件游标、可重建摘要</span></div></div>
+    <div class="bridge-arrow">↔</div>
+    <div class="zone"><h3>平台安全桥</h3><small>同一接口，不同原生实现</small><div class="node"><b>iOS Capacitor Bridge</b><span>Keychain · 官方 endpoint 白名单 · SSE · APNs</span></div><div class="node"><b>Electron Main</b><span>现有 IPC · OS keyring · VoxLoom sidecar · QCA</span></div></div>
+    <div class="bridge-arrow">↔</div>
+    <div class="zone cloud"><h3>Qoder Cloud Agents</h3><small>Forward API 是云端事实来源</small><div class="node"><b>Template + Identity</b><span>在手机 UI 中统一投影为一个 Bot</span></div><div class="node"><b>Session + Events</b><span>对话、进度、审批、错误和恢复</span></div></div>
+  </div>
+  <div class="truth"><div><b>Bot</b><span>region + template + identity</span></div><div><b>Conversation</b><span>Forward Session</span></div><div><b>Timeline</b><span>按 Event ID 去重的事件流</span></div><div><b>Task 状态</b><span>从 Session 与 stop_reason 派生</span></div></div>
+  <div class="push"><div class="push-node"><b>QCA Webhook（Beta）</b><span>只发 Session ID 与状态类型</span></div><div class="push-arrow">→</div><div class="push-node"><b>轻量 Notification Relay</b><span>验签 · Webhook-ID 去重 · 设备路由</span></div><div class="push-arrow">→</div><div class="push-node"><b>APNs → iPhone / iPad</b><span>无 PAT、无消息正文的提醒</span></div></div>
+  <div class="steps"><div class="step"><i>01</i><b>发起</b><p>UI 提交消息与幂等键，原生桥附加 PAT，QCA 创建或继续 Session。</p></div><div class="step"><i>02</i><b>前台跟进</b><p>先读历史，再订阅 SSE；Event ID 去重，保存最后收到的游标。</p></div><div class="step"><i>03</i><b>后台通知</b><p>Session idle 触发通用提醒；idle 不等于成功，服务器不猜测结果。</p></div><div class="step"><i>04</i><b>恢复</b><p>打开或回到前台时重新读取 Session 与事件，再按 Last-Event-ID 续流。</p></div></div>
+  <p class="warning">Forward Webhook 目前仍是 Beta，并且投递可能重复或缺失。因此通知只是“该来同步了”的提示，不是事实来源；启动、回到前台和打开会话时必须主动对账。</p>
+  <div class="options"><div class="option" data-choice="data-flow-approved" onclick="toggleSelect(this)"><div class="letter">A</div><div class="content"><h3>认可这条数据流</h3><p>QCA 保有权威状态，Relay 不接触 PAT 和正文，移动端直连恢复。</p></div></div><div class="option" data-choice="data-flow-revise" onclick="toggleSelect(this)"><div class="letter">B</div><div class="content"><h3>需要调整</h3><p>我会指出希望改变的存储、通知或同步边界。</p></div></div></div>
+</div>

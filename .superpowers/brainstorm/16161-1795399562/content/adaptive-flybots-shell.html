@@ -1,0 +1,93 @@
+<style>
+  .adaptive { max-width:1120px; margin:0 auto; }
+  .adaptive h2 { margin-bottom:8px; }
+  .rule { display:flex; gap:8px; flex-wrap:wrap; margin:16px 0 24px; }
+  .rule span { padding:6px 10px; border:1px solid #deded9; border-radius:999px; background:#fff; color:#55554f; font-size:12px; }
+  .desktop-label,.tablet-label,.phone-label { margin:0 0 9px; color:#666660; font-size:12px; font-weight:600; }
+  .desktop { overflow:hidden; height:435px; border:1px solid #cfcfc9; border-radius:13px; background:#f7f7f5; box-shadow:0 12px 35px rgba(0,0,0,.07); }
+  .window-bar { height:35px; display:flex; align-items:center; gap:6px; padding:0 13px; border-bottom:1px solid #e4e4df; background:#fbfbf9; }
+  .window-bar i { width:8px; height:8px; border-radius:50%; background:#d4d4ce; }
+  .window-title { margin-left:10px; color:#81817a; font-size:9px; }
+  .desktop-grid { display:grid; grid-template-columns:210px minmax(300px,1fr) 220px; height:400px; }
+  .rail { padding:14px 10px; border-right:1px solid #e3e3de; background:#f3f3f0; }
+  .rail-head { display:flex; align-items:center; justify-content:space-between; padding:0 7px 13px; }
+  .rail-title { font-size:15px; font-weight:700; }
+  .small-plus { width:23px; height:23px; display:flex; align-items:center; justify-content:center; border:1px solid #dcdcd6; border-radius:50%; background:#fff; color:#55554f; font-size:13px; }
+  .row { display:flex; align-items:center; gap:9px; padding:9px 8px; border-radius:10px; }
+  .row.active { background:#e6e6e1; }
+  .avatar { flex:0 0 auto; width:31px; height:31px; display:flex; align-items:center; justify-content:center; border-radius:10px; color:#fff; font-size:10px; font-weight:700; }
+  .round { border-radius:50%; }
+  .black { background:#222220; } .orange { background:#d9793c; } .purple { background:#7958b6; } .green { background:#3f8d74; }
+  .row-copy { min-width:0; }
+  .row-name { font-size:10.5px; font-weight:650; }
+  .row-sub { overflow:hidden; max-width:135px; margin-top:3px; color:#888881; font-size:8px; white-space:nowrap; text-overflow:ellipsis; }
+  .chat { position:relative; background:#f9f9f7; }
+  .chat-head { height:51px; display:flex; align-items:center; gap:9px; padding:0 16px; border-bottom:1px solid #e7e7e2; }
+  .chat-title { flex:1; }
+  .chat-name { font-size:11px; font-weight:680; }
+  .chat-state { margin-top:3px; color:#7f7f78; font-size:8px; }
+  .quiet-btn { padding:5px 8px; border:1px solid #dfdfd9; border-radius:7px; background:#fff; color:#66665f; font-size:8px; }
+  .messages { padding:21px 20px 70px; }
+  .msg { max-width:78%; margin-bottom:12px; padding:10px 12px; border-radius:11px; font-size:9.5px; line-height:1.55; }
+  .user { margin-left:auto; background:#232321; color:#fff; border-top-right-radius:3px; }
+  .agent { background:#ebebe7; border-top-left-radius:3px; }
+  .step { margin:0 0 12px; padding-left:8px; border-left:2px solid #ccccC5; color:#85857e; font-size:8px; }
+  .composer { position:absolute; left:16px; right:16px; bottom:14px; padding:11px 12px; display:flex; gap:9px; border:1px solid #dcdcd6; border-radius:13px; background:#fff; color:#999991; font-size:9px; }
+  .composer b { flex:1; font-weight:400; }
+  .inspector { padding:19px 15px; border-left:1px solid #e3e3de; background:#f5f5f2; }
+  .inspect-profile { text-align:center; }
+  .inspect-profile .avatar { width:47px; height:47px; margin:0 auto 9px; font-size:14px; }
+  .inspect-name { font-size:13px; font-weight:680; }
+  .inspect-sub { margin-top:4px; color:#888881; font-size:8px; }
+  .tabs { display:flex; justify-content:center; gap:14px; margin:17px 0 16px; padding-bottom:9px; border-bottom:1px solid #e1e1dc; color:#888881; font-size:8px; }
+  .tabs b { color:#252524; }
+  .field { padding:10px 2px; border-bottom:1px solid #e6e6e1; }
+  .field-label { color:#96968f; font-size:7.5px; }
+  .field-value { margin-top:4px; color:#454540; font-size:9px; }
+  .below { display:grid; grid-template-columns:minmax(440px,1.45fr) minmax(220px,.55fr); gap:26px; align-items:start; margin:26px 0 28px; }
+  .tablet { overflow:hidden; height:375px; border:9px solid #282827; border-radius:21px; background:#f7f7f5; box-shadow:0 12px 30px rgba(0,0,0,.08); }
+  .tablet-grid { display:grid; grid-template-columns:190px 1fr; height:100%; }
+  .tablet .rail { border-right:1px solid #e3e3de; }
+  .tablet .chat-head { height:49px; }
+  .tablet .messages { padding:18px 16px 65px; }
+  .phone { width:218px; height:375px; margin:0 auto; overflow:hidden; border:7px solid #282827; border-radius:27px; background:#f9f9f7; box-shadow:0 12px 30px rgba(0,0,0,.08); }
+  .phone .chat-head { height:48px; padding:0 10px; }
+  .phone .messages { padding:15px 10px 62px; }
+  .phone .msg { max-width:91%; font-size:8px; padding:8px 9px; }
+  .phone .composer { left:8px; right:8px; bottom:8px; padding:9px; font-size:7.5px; }
+  .back { color:#777770; font-size:15px; }
+  .same-note { max-width:800px; margin:0 auto 14px; color:#62625c; text-align:center; font-size:13px; line-height:1.6; }
+  .adaptive .options { max-width:820px; margin:0 auto; }
+  @media(max-width:800px) { .below { grid-template-columns:1fr; } .desktop-grid { grid-template-columns:170px 1fr; } .desktop .inspector { display:none; } }
+</style>
+<div class="adaptive">
+  <h2>一套 Flybots 设计，三种窗口形态</h2>
+  <p class="subtitle">不是分别为手机、iPad、桌面画三个产品，而是同一套 Bots、对话、消息和状态语言，随可用宽度展开。</p>
+  <div class="rule"><span>手机：单栏导航</span><span>iPad：Bots + Chat 双栏</span><span>桌面：Bots + Chat + 详情三栏</span><span>组件与内容保持一致</span></div>
+  <p class="desktop-label">桌面 Flybots：三栏工作区</p>
+  <div class="desktop">
+    <div class="window-bar"><i></i><i></i><i></i><span class="window-title">Flybots</span></div>
+    <div class="desktop-grid">
+      <div class="rail"><div class="rail-head"><span class="rail-title">Bots</span><span class="small-plus">+</span></div>
+        <div class="row active"><div class="avatar black round">P</div><div class="row-copy"><div class="row-name">项目助手</div><div class="row-sub">周报里的 3 个风险已经整理好</div></div></div>
+        <div class="row"><div class="avatar orange">热</div><div class="row-copy"><div class="row-name">每日热点</div><div class="row-sub">今日 AI 热点已生成</div></div></div>
+        <div class="row"><div class="avatar purple">竞</div><div class="row-copy"><div class="row-name">竞品情报</div><div class="row-sub">等待你确认</div></div></div>
+        <div class="row"><div class="avatar green">采</div><div class="row-copy"><div class="row-name">采购跟单</div><div class="row-sub">正在核对供应商回复</div></div></div>
+      </div>
+      <div class="chat"><div class="chat-head"><div class="avatar black round" style="width:29px;height:29px">P</div><div class="chat-title"><div class="chat-name">项目助手</div><div class="chat-state">QCA · 等待你处理</div></div><span class="quiet-btn">新对话</span></div>
+        <div class="messages"><div class="msg user">帮我看看这份周报，找出风险，必要时追问项目负责人。</div><div class="step">已完成 3 个步骤 · 2 次工具调用</div><div class="msg agent">我发现了 3 个风险。其中「联调延期」还缺少最新依据，我准备向项目负责人确认。</div><div class="msg agent">完成后我会把结论和待办一起发回这里。</div></div>
+        <div class="composer">+<b>给项目助手发消息</b><span>↑</span></div>
+      </div>
+      <div class="inspector"><div class="inspect-profile"><div class="avatar black round">P</div><div class="inspect-name">项目助手</div><div class="inspect-sub">Qoder Cloud Agent</div></div><div class="tabs"><b>详情</b><span>历史</span><span>环境</span></div><div class="field"><div class="field-label">运行身份</div><div class="field-value">Personal</div></div><div class="field"><div class="field-label">模型</div><div class="field-value">Auto</div></div><div class="field"><div class="field-label">当前状态</div><div class="field-value">等待工具确认</div></div></div>
+    </div>
+  </div>
+  <div class="below">
+    <div><p class="tablet-label">iPad：保留双栏，详情按需展开</p><div class="tablet"><div class="tablet-grid"><div class="rail"><div class="rail-head"><span class="rail-title">Bots</span><span class="small-plus">+</span></div><div class="row active"><div class="avatar black round">P</div><div class="row-copy"><div class="row-name">项目助手</div><div class="row-sub">3 个风险已经整理好</div></div></div><div class="row"><div class="avatar orange">热</div><div class="row-copy"><div class="row-name">每日热点</div><div class="row-sub">今日热点已生成</div></div></div><div class="row"><div class="avatar purple">竞</div><div class="row-copy"><div class="row-name">竞品情报</div><div class="row-sub">等待你确认</div></div></div></div><div class="chat"><div class="chat-head"><div class="chat-title"><div class="chat-name">项目助手</div><div class="chat-state">QCA · 等待你处理</div></div><span class="quiet-btn">详情</span></div><div class="messages"><div class="msg user">帮我看看这份周报，找出风险。</div><div class="step">已完成 3 个步骤</div><div class="msg agent">我发现了 3 个风险。其中「联调延期」还缺少最新依据。</div></div><div class="composer">+<b>给项目助手发消息</b><span>↑</span></div></div></div></div></div>
+    <div><p class="phone-label">手机：同一内容，单栏逐层进入</p><div class="phone"><div class="chat"><div class="chat-head"><span class="back">‹</span><div class="avatar black round" style="width:27px;height:27px">P</div><div class="chat-title"><div class="chat-name">项目助手</div><div class="chat-state">QCA · 等待你处理</div></div><span class="quiet-btn">···</span></div><div class="messages"><div class="msg user">帮我看看这份周报，找出风险。</div><div class="step">已完成 3 个步骤</div><div class="msg agent">我发现了 3 个风险。其中「联调延期」还缺少最新依据。</div></div><div class="composer">+<b>给项目助手发消息</b><span>↑</span></div></div></div></div>
+  </div>
+  <p class="same-note">这里的“完全一样”是同一个产品语言、同样的数据和操作；不是把桌面三栏等比缩进 iPad，也不是让手机同时塞进三块区域。</p>
+  <div class="options">
+    <div class="option" data-choice="adaptive-shell" onclick="toggleSelect(this)"><div class="letter">A</div><div class="content"><h3>一套响应式设计（推荐）</h3><p>iPad 默认双栏，桌面增加详情栏；手机单栏，所有端共享同一组件与信息架构。</p></div></div>
+    <div class="option" data-choice="identical-desktop-pad" onclick="toggleSelect(this)"><div class="letter">B</div><div class="content"><h3>iPad 和桌面都固定三栏</h3><p>优先完全一致，接受 iPad 上对话区更窄、详情栏长期占用空间。</p></div></div>
+  </div>
+</div>
