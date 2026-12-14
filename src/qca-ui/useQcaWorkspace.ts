@@ -10,7 +10,7 @@ import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import { acceptMonologueLine } from "../shared/monologue.ts"
 import { useCallback, useEffect, useReducer, useRef } from "react"
 import type { QcaEnvironmentDraft, QcaEnvironmentView } from "../shared/qca-environment.ts"
-import type { AgentBackend, AgentInfo, LoggedRunEvent, RunView } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { AgentBackend, AgentInfo, LoggedRunEvent, RunArtifact, RunView } from "../../vendor/voxloom-agent-client/src/types.ts"
 import { isKind } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aGateway } from "./a2a-gateway.ts"
 import type { A2aBot } from "./a2a-model.ts"
@@ -192,6 +192,10 @@ export function a2aEventsOf(sessionId: string, runId: string, logged: LoggedRunE
  */
 export function a2aReconcileEvents(sessionId: string, run: RunView, held: readonly QcaMessage[]): QcaEvent[] {
   const events: QcaEvent[] = []
+  const promptId = `a2a:${run.taskId}:user`
+  if (run.artifacts?.length && !held.some(message => message.id === promptId)) {
+    events.push({ id: promptId, sessionId, type: "user.message", at: run.createdAt, text: run.input })
+  }
   const resultText = run.result?.text ?? ""
   const scope = `a2a:${run.taskId}:body:`
   const runBodies = held.filter(message => message.role === "agent" && message.id.startsWith(scope))
@@ -238,7 +242,8 @@ export type ConversationEntry = {
   /** Confirmed send receipts waiting for their canonical stream/history event. */
   acceptedMessages?: readonly QcaEvent[] | undefined
   sentAttachmentIds?: string[] | undefined
-  attachments?: QcaAttachment[] | undefined
+  attachments?: (QcaAttachment & { a2a?: true })[] | undefined
+  a2aFiles?: Record<string, { runId: string; sent: RunArtifact[]; received: RunArtifact[] }>
   pickingAttachment?: boolean | undefined
   /** The projection cursor when the in-flight action started; a later cursor means the stream outran the HTTP response. */
   actionCursor?: string | undefined
@@ -321,11 +326,11 @@ export type WorkspaceAction =
   | { type: "event"; event: QcaEvent }
   | { type: "draft"; sessionId: string; text: string }
   | { type: "pickAttachmentStarted"; sessionId: string }
-  | { type: "pickAttachmentFinished"; sessionId: string; attachment?: QcaAttachment | undefined; error?: string | undefined }
+  | { type: "pickAttachmentFinished"; sessionId: string; attachment?: QcaAttachment | undefined; files?: (QcaAttachment & { a2a: true })[]; error?: string | undefined }
   | { type: "attachmentRemoved"; sessionId: string; id: string }
   | { type: "composerError"; sessionId: string; error?: string }
   | { type: "sendStarted"; sessionId: string; submission: string; sentText?: string; sentAttachmentIds?: string[] }
-  | { type: "sendOk"; sessionId: string; session: QcaSession; acceptedMessage?: QcaEvent | undefined; reloadAfterSend?: true | undefined }
+  | { type: "sendOk"; sessionId: string; session: QcaSession; acceptedMessage?: QcaEvent | undefined; reloadAfterSend?: true | undefined; run?: RunView }
   | { type: "sentWhileAway"; region: QcaRegion; sessionId: string; text: string }
   | { type: "sendError"; sessionId: string; message: string }
   | { type: "confirmStarted"; sessionId: string; toolUseId: string }
@@ -352,7 +357,17 @@ export type WorkspaceAction =
   /** Stream frames: normalized events plus the durable readSeq. `question`: absent keeps, null clears, text sets. */
   | { type: "a2aEvents"; sessionId: string; events: QcaEvent[]; seq?: number; question?: string | null }
   /** Reopen/foreground reconcile against one task snapshot; keeps the local cache as the only history. */
-  | { type: "a2aReconcile"; sessionId: string; session: QcaSession; events: QcaEvent[]; question?: string | null; revision?: number }
+  | { type: "a2aReconcile"; sessionId: string; session: QcaSession; events: QcaEvent[]; question?: string | null; revision?: number; run?: RunView }
+
+function snapshotFiles(held: ConversationEntry["a2aFiles"], run?: RunView) {
+  if (!run?.artifacts?.length) return {}
+  const id = `a2a:${run.taskId}:user`
+  const previous = held?.[id]
+  const files = new Map([...(previous?.sent ?? []), ...(previous?.received ?? []), ...run.artifacts].map(file => [file.revisionId, file]))
+  const sent: RunArtifact[] = [], received: RunArtifact[] = []
+  for (const file of files.values()) (file.source?.direction === "sent" ? sent : received).push(file)
+  return { a2aFiles: { ...held, [id]: { runId: run.taskId, sent, received } } }
+}
 
 export const initialWorkspace: WorkspaceState = {
   width: 1280,
@@ -670,6 +685,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return patchEntry(state, action.sessionId, {
         pickingAttachment: false, actionError: action.error,
         ...(action.attachment && { attachments: [...attachments, action.attachment] }),
+        ...(action.files?.length && { attachments: [...attachments, ...action.files] }),
       })
     }
     case "attachmentRemoved": {
@@ -715,6 +731,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const attachments = entry?.attachments?.filter(file => !entry.sentAttachmentIds?.includes(file.id))
       const next = patchEntry(state, action.sessionId, {
         sending: undefined, sentText: undefined, sentAttachmentIds: undefined, attachments, session, projection, acceptedMessages,
+        ...snapshotFiles(entry?.a2aFiles, action.run),
         ...(action.reloadAfterSend && { load: "loading", reload: (entry?.reload ?? 0) + 1 }),
       })
       // Clear the draft only while it is still exactly what was sent; a thought
@@ -837,6 +854,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const next = patchEntry(state, action.sessionId, {
         load: "ready", stale: false, error: undefined, projection, session,
         a2a: patchA2aRun(entry.a2a, action),
+        ...snapshotFiles(entry.a2aFiles, action.run),
       })
       return { ...next, sessionsByBot: upsertRow(next.sessionsByBot, session) }
     }
@@ -929,6 +947,8 @@ export type WorkspaceApi = {
   reloadSessions: (botId: string) => void
   send: (sessionId: string) => void
   pickAttachment?: (sessionId: string, source: "photos" | "files") => void
+  a2aPickFiles?: (sessionId: string) => void
+  a2aShowFile?: A2aGateway["a2aShowFile"]
   removeAttachment?: (sessionId: string, id: string) => void
   confirm: (sessionId: string, toolUseId: string, decision: "allow" | "deny") => void
   cancel: (sessionId: string) => void
@@ -977,7 +997,8 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
       || (action.type === "disconnected" && action.region === stateRef.current.region)) {
       generationRef.current += 1
       for (const [sessionId, entry] of Object.entries(stateRef.current.conversations)) {
-        for (const { id: attachmentId } of entry.attachments ?? []) {
+        for (const { id: attachmentId, a2a } of entry.attachments ?? []) {
+          if (a2a) continue
           void gateway.removeAttachment?.({ sessionId, attachmentId }).catch(() => {})
         }
       }
@@ -1156,7 +1177,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
           type: "a2aReconcile", sessionId,
           session: run === null ? base : a2aSessionOfRun(base, run),
           events: run === null ? [] : a2aReconcileEvents(sessionId, run, held),
-          ...(run === null ? {} : { question: run.question ?? null, revision: run.revision }),
+          ...(run === null ? {} : { run, question: run.question ?? null, revision: run.revision }),
         })
       }
       void (async () => {
@@ -1181,7 +1202,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
               })
             }
             // The stream ended: one final snapshot appends the terminal answer exactly once.
-            const final = await backend.getRun(runId).catch(() => null)
+            const final = await backend.getRun(runId)
             if (live && final !== null) reconcile(final, base)
           }
         } catch (error) {
@@ -1280,22 +1301,25 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   }, [dispatch, refreshCatalog, loadA2aBots, loadSessions])
 
   /** An A2A send: the vendored backend starts the task; the refresh attaches the stream. */
-  const sendA2a = useCallback((sessionId: string, botId: string, text: string) => {
+  const sendA2a = useCallback((sessionId: string, botId: string, text: string, handles: string[]) => {
     const at = Date.now()
-    const submission = submissionFor(`send:${sessionId}`, JSON.stringify([text]), null)
-    dispatch({ type: "sendStarted", sessionId, submission, sentText: text })
+    const submission = submissionFor(`send:${sessionId}`, JSON.stringify([text, handles]), null)
+    dispatch({ type: "sendStarted", sessionId, submission, sentText: text, sentAttachmentIds: handles })
     void (async () => {
       try {
         const backend = await backendFor(botId)
         const agents = await agentsFor(botId)
         const agent = agents[0]
         if (agent === undefined) throw new Error("The peer published no agent to talk to. Re-import the connection.")
-        const run = await backend.startRun({ agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, idempotencyKey: submission, conversation: sessionId })
+        const run = await backend.startRun({
+          agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, idempotencyKey: submission, conversation: sessionId,
+          ...(handles.length && { fileRefs: handles.map(uploadId => ({ uploadId })) }),
+        })
         keysRef.current.delete(`send:${sessionId}`)
         const base = stateRef.current.conversations[sessionId]?.session
         if (base === undefined) return
         const acceptedMessage: QcaEvent = { id: `a2a:${run.taskId}:user`, sessionId, type: "user.message", at, text }
-        dispatch({ type: "sendOk", sessionId, session: a2aSessionOfRun(base, run), acceptedMessage })
+        dispatch({ type: "sendOk", sessionId, session: a2aSessionOfRun(base, run), acceptedMessage, run })
         dispatch({ type: "a2aRunStarted", sessionId, runId: run.taskId, revision: run.revision })
         dispatch({ type: "refresh", sessionId })
       } catch (error) {
@@ -1311,12 +1335,13 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     const attachmentIds = entry?.attachments?.map(file => file.id) ?? []
     if ((!text && !attachmentIds.length) || entry?.pickingAttachment || !canSend(snapshot, sessionId)) return
     const a2aBotId = botIdOfSession(sessionId)
-    if (isA2aBot(a2aBotId)) {
-      if (attachmentIds.length) {
-        dispatch({ type: "composerError", sessionId, error: "Sending files or images is not supported over A2A." })
-        return
-      }
-      sendA2a(sessionId, a2aBotId!, text)
+    const peer = isA2aBot(a2aBotId)
+    if (entry?.attachments?.some(file => !!file.a2a !== peer)) {
+      dispatch({ type: "composerError", sessionId, error: "The connection changed. Remove the attachments and select them again." })
+      return
+    }
+    if (peer) {
+      sendA2a(sessionId, a2aBotId!, text, attachmentIds)
       return
     }
     const generation = generationRef.current
@@ -1335,6 +1360,23 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     )
   }, [gateway, dispatch, sendA2a])
 
+  const a2aPickFiles = async (sessionId: string) => {
+    const entry = stateRef.current.conversations[sessionId]
+    const botId = entry?.session?.botId
+    if (!gateway.a2aPickFiles || !entry || !botId || !isA2aBot(botId) || entry.pickingAttachment || entry.sending) return
+    const generation = generationRef.current
+    const active = () => current(generation) && stateRef.current.conversations[sessionId]?.session?.botId === botId
+    dispatch({ type: "pickAttachmentStarted", sessionId })
+    try {
+      const picked = await gateway.a2aPickFiles({ botId })
+      if (active()) dispatch({ type: "pickAttachmentFinished", sessionId,
+        files: picked.map(file => ({ id: file.handle, name: file.name, size: file.sizeBytes, a2a: true })),
+      })
+    } catch (error) {
+      if (active()) dispatch({ type: "pickAttachmentFinished", sessionId, error: messageOf(error) })
+    }
+  }
+
   const pickAttachment = useCallback((sessionId: string, source: "photos" | "files") => {
     const entry = stateRef.current.conversations[sessionId]
     if (!gateway.pickAttachment || !entry || entry.pickingAttachment || entry.sending) return
@@ -1351,7 +1393,12 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
 
   const removeAttachment = useCallback((sessionId: string, attachmentId: string) => {
     const entry = stateRef.current.conversations[sessionId]
-    if (!gateway.removeAttachment || !entry || entry.sending) return
+    if (!entry || entry.sending) return
+    if (entry.attachments?.some(file => file.id === attachmentId && file.a2a)) {
+      dispatch({ type: "attachmentRemoved", sessionId, id: attachmentId })
+      return
+    }
+    if (!gateway.removeAttachment) return
     const generation = generationRef.current
     dispatch({ type: "attachmentRemoved", sessionId, id: attachmentId })
     void gateway.removeAttachment({ sessionId, attachmentId }).catch(error => {
@@ -1642,7 +1689,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
         const base = stateRef.current.conversations[sessionId]?.session
         if (base === undefined) return
         const acceptedMessage: QcaEvent = { id: `a2a:${runId}:reply:${submission}`, sessionId, type: "user.message", at, text: answer }
-        dispatch({ type: "sendOk", sessionId, session: a2aSessionOfRun(base, run), acceptedMessage })
+        dispatch({ type: "sendOk", sessionId, session: a2aSessionOfRun(base, run), acceptedMessage, run })
         const current = stateRef.current.conversations[sessionId]?.a2a
         if (current?.runId === runId && current.question === question) {
           dispatch({ type: "a2aEvents", sessionId, events: [], question: null })
@@ -1667,7 +1714,9 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   return {
     state, dispatch, refreshCatalog, reloadSessions: loadSessions, send, confirm, cancel, createSession,
     ...(updateSessionModel && { updateSessionModel }), createBot, ...(createEnvironment && { createEnvironment }),
-    ...(gateway.pickAttachment && { pickAttachment }), ...(gateway.removeAttachment && { removeAttachment }),
+    ...(gateway.pickAttachment && { pickAttachment }), ...((gateway.removeAttachment || gateway.a2aPickFiles) && { removeAttachment }),
+    ...(gateway.a2aPickFiles && { a2aPickFiles }),
+    ...(gateway.a2aShowFile && { a2aShowFile: input => gateway.a2aShowFile!(input) }),
     connect, disconnect, registerNotifications, unregisterNotifications, reloadCredentials,
     ...((gateway.a2aScan || gateway.a2aPaste) && { a2aImport }),
     ...(gateway.a2aRemove && { a2aRemove }),

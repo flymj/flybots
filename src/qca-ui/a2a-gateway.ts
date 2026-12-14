@@ -8,6 +8,8 @@ import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.t
 import type { A2aBot, A2aImportResult } from "./a2a-model.ts"
 
 export interface A2aGateway {
+  a2aPickFiles?(input: { botId: string }): Promise<Array<{ handle: string; name: string; sizeBytes: number; mediaType: string }>>
+  a2aShowFile?(input: { botId: string; runId: string; revisionId: string; name: string; action: "preview" | "save" }): Promise<void>
   a2aBots(): Promise<A2aBot[]>
   /** Opens the native QR scanner; the connection string is parsed and stored by the trusted adapter. */
   a2aScan(): Promise<A2aImportResult>

@@ -5,6 +5,8 @@ import { isQcaCard, qcaCardIdentity } from "../shared/agent-url.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { CollabGrants } from "./collab-grants.ts"
 import type { BotKeyStore } from "./key-store.ts"
+import type { QcaShellService } from "./qca-shell.ts"
+import { workspaceCommand, workspaceTarget } from "./qca-workspace-agent.ts"
 import { qcaApi } from "./qca.ts"
 import { REGISTERED_FRESH_MS } from "./qca-group.ts"
 import { reviewText } from "./qca-review.ts"
@@ -45,6 +47,8 @@ export class QcaOutboundWorker {
   #supportedBackend: AgentBackend | undefined
   #reviewing: (() => boolean) | undefined
   #cancelConfirmation: (() => void) | undefined
+  readonly #workspaceGrants = new Set<string>()
+  readonly #profiles = new Map<string, { generation: number; checked: number; connected: boolean }>()
   readonly #approved = new Map<string, string>()
   /** What the engine said about `qcaOutbound` at the last look (null: not asked yet), and when each managed connection was last registered with it. */
   #capable: boolean | null = null
@@ -79,6 +83,7 @@ export class QcaOutboundWorker {
   } & ({
     remote?: undefined
     confirm: (title: string, detail: string, button: string) => Promise<boolean>
+    workspace?: QcaShellService
     grants: CollabGrants
   } | { remote: RemoteQcaOutbound })) {}
 
@@ -96,6 +101,8 @@ export class QcaOutboundWorker {
     this.#generation++
     this.#reviewing = undefined
     this.#cancelConfirmation?.()
+    this.#workspaceGrants.clear()
+    this.#profiles.clear()
     this.#approved.clear()
     this.#registered.clear()
     for (const turn of this.#active.values()) turn.abort.abort()
@@ -104,7 +111,8 @@ export class QcaOutboundWorker {
   async #poll(): Promise<void> {
     for (const turn of this.#active.values()) if (!turn.authorized()) turn.abort.abort()
     if (this.#polling || !this.deps.ready()) return
-    if (!this.deps.remote && !this.deps.store.read().bots.some(bot => bot.managedQca)) return
+    const shell = this.deps.remote ? undefined : this.deps.workspace
+    if (!shell && !this.deps.remote && !this.deps.store.read().bots.some(bot => bot.managedQca)) return
     const generation = this.#generation
     const live = () => this.#timer !== undefined && this.#generation === generation && this.deps.ready()
     const remote = this.deps.remote
@@ -113,8 +121,23 @@ export class QcaOutboundWorker {
       const backend = await this.deps.registry.call(remote?.engineId ?? "voxloom", async local => local)
       if (!live()) return
       if (remote && (!await remote.verifyBackend(backend) || !live())) return
-      const rows = this.deps.store.read().bots.filter(bot => bot.managedQca && isQcaCard(new URL(bot.agentUrl))
+      const rows: { id: string; name: string; agentUrl: string; description?: string }[] = this.deps.store.read().bots.filter(bot => bot.managedQca && !bot.id.startsWith("qca_workspace_") && isQcaCard(new URL(bot.agentUrl))
         && (!remote || remote.authorization(bot.id) !== undefined))
+      const workspaces = new Map<string, () => boolean>()
+      if (shell) for (const region of ["global", "cn"] as const) {
+        const generation = shell.workspaceGeneration(region)
+        let profile = this.#profiles.get(region)
+        if (!profile || profile.generation !== generation || Date.now() - profile.checked >= 15_000) {
+          const state = await shell.credentialState({ region }).catch(() => undefined)
+          profile = { generation, checked: Date.now(), connected: state?.state === "connected" }
+          this.#profiles.set(region, profile)
+        }
+        if (!profile.connected) continue
+        const target = workspaceTarget(region)
+        rows.push(target)
+        workspaces.set(target.id, () => shell.workspaceGeneration(region) === generation)
+      }
+      if (!live()) return
       for (const id of this.#registered.keys()) if (!rows.some(bot => bot.id === id)) this.#registered.delete(id)
       if (rows.length === 0) return
       if (this.#supportedBackend !== backend) {
@@ -122,6 +145,7 @@ export class QcaOutboundWorker {
         if (!live()) return
         this.#capable = capable
         if (!capable) return
+        this.#workspaceGrants.clear()
         this.#supportedBackend = backend
         this.#registered.clear()
       }
@@ -131,7 +155,7 @@ export class QcaOutboundWorker {
       const inScope = (id: string, card: string) => {
         const pinned = scopes.get(id)
         return live() && this.#supportedBackend === backend && pinned?.card === card && (!remote || (pinned.grant !== undefined && remote.authorization(id) === pinned.grant))
-          && this.deps.store.read().bots.some(bot => bot.id === id && bot.managedQca && bot.agentUrl === card)
+          && (id.startsWith("qca_workspace_") ? workspaces.get(id)?.() === true : this.deps.store.read().bots.some(bot => bot.id === id && bot.managedQca && bot.agentUrl === card))
       }
       for (const bot of rows) {
         if (!inScope(bot.id, bot.agentUrl)) continue
@@ -146,6 +170,7 @@ export class QcaOutboundWorker {
           await backend.registerQcaOutbound!({
             agentId: bot.id, ...identity,
             cardUrl: card.href, name: bot.name,
+            ...(workspaces.has(bot.id) ? { description: bot.description! } : {}),
           })
         } catch (error) {
           if (!remote) throw error
@@ -190,6 +215,16 @@ export class QcaOutboundWorker {
               return
             }
             const { grants, confirm } = this.deps
+            if (pending.target.agentId.startsWith("qca_workspace_")) {
+              const key = this.#workspaceKey(pending)
+              const approve = key !== undefined && allowed() && (this.#workspaceGrants.has(key) || await confirm(
+                "允许本机 Agent 管理 QCA？",
+                `Agent ${pending.callerAgentId} 将能在 ${pending.target.region} 区域查看资源、创建环境和 Bot、提交云端任务并下载自己会话的产物，可能产生费用。授权持续到断开或更换连接、退出应用为止。\n\n本次请求\n${pending.message}`,
+                "允许管理"))
+              if (key && approve && allowed()) this.#workspaceGrants.add(key)
+              if (live()) await backend.decideQcaOutbound!({ deliveryId: pending.deliveryId, digest: pending.digest, approve: approve && allowed() })
+              return
+            }
             let approve = allowed() && grants.has()
             if (allowed() && !approve) {
               const text = reviewText(pending)
@@ -239,6 +274,15 @@ export class QcaOutboundWorker {
       clearInterval(interval)
       if (this.#cancelConfirmation === cancel) this.#cancelConfirmation = undefined
     }
+  }
+
+  #workspaceKey(item: QcaOutboundDelivery | QcaOutboundReview): string | undefined {
+    const shell = this.deps.remote ? undefined : this.deps.workspace
+    const { region, agentId, cardUrl } = item.target
+    const target = workspaceTarget(region)
+    if (!shell || !item.callerAgentId || agentId !== target.id || cardUrl !== target.agentUrl || item.operation !== "start") return undefined
+    try { return JSON.stringify([agentId, shell.workspaceGrant(region, item.callerAgentId)]) }
+    catch { return undefined }
   }
 
   async #deliver(backend: AgentBackend, delivery: QcaOutboundDelivery, authorized: () => boolean, grant: string | undefined): Promise<void> {
@@ -326,6 +370,16 @@ export class QcaOutboundWorker {
     }, 10_000)
     renew.unref()
     try {
+      if (delivery.target.agentId.startsWith("qca_workspace_")) {
+        const key = this.#workspaceKey(delivery)
+        const shell = this.deps.remote ? undefined : this.deps.workspace
+        const allowed = () => authorized() && !turn.abort.signal.aborted && !!key && this.#workspaceGrants.has(key) && key === this.#workspaceKey(delivery)
+        if (!shell || !allowed()) { await send("failed"); return }
+        const result = await workspaceCommand(shell, backend, delivery, allowed)
+        if (!allowed()) { await send("failed"); return }
+        await backend.reportQcaOutbound!({ deliveryId: delivery.deliveryId, leaseId: delivery.leaseId, eventId: crypto.randomUUID(), state: "completed", ...result })
+        return
+      }
       const token = this.deps.keys.get(delivery.target.agentId)
       if (!token) { await send("failed", savedSession); return }
       const api = apiFor(token)

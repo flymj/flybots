@@ -10,6 +10,11 @@
 // logged events forwarded as they are, one end frame (the final RunView, or the error). A stream nobody watches
 // stops; a window that navigates or closes detaches everywhere.
 import { createHash } from "node:crypto"
+import { basename, extname } from "node:path"
+import { readBundleFile, writeBundleFile } from "./bundle-files.ts"
+import { safeFileName, type AttachmentFiles } from "./attachments.ts"
+import { sniffImage } from "./attachment-bytes.ts"
+import type { A2aPickedFile, A2aShowFile } from "../shared/ipc.ts"
 import { AgentApiError, type AgentBackend, type ConversationHistory, type LoggedRunEvent, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
 import type { A2aBot as A2aBotView, A2aImportResult } from "../qca-ui/a2a-model.ts"
@@ -42,6 +47,8 @@ export interface A2aShellDeps {
   registry: BackendRegistry
   bots: BotsService
   clipboard: ClipboardLike
+  files?: Pick<AttachmentFiles, "chooseOpen" | "chooseSave">
+  preview?: (bytes: Uint8Array) => Promise<void>
   options?: A2aShellOptions
 }
 
@@ -78,6 +85,7 @@ export class A2aShellService implements A2aGateway {
   readonly #maxRetained: number
   readonly #shared = new Map<string, LiveRun>()
   readonly #all = new Set<LiveRun>()
+  readonly #picked = new Map<string, { owner: object; bot: A2aBot; view: A2aPickedFile; bytes: Uint8Array; busy: boolean }>()
 
   constructor(deps: A2aShellDeps) {
     this.#deps = deps
@@ -140,14 +148,75 @@ export class A2aShellService implements A2aGateway {
     return await this.#deps.registry.call(botId, async (backend) => ({ meta: await backend.meta(), agents: await backend.agents() }))
   }
 
-  async run(input: A2aShellRunInput): Promise<RunView | ConversationHistory> {
-    this.#peer(input.botId)
+  async pickFiles(botId: string, owner: object): Promise<A2aPickedFile[]> {
+    const bot = this.#peer(botId)
+    if (!this.#deps.files) throw new AgentApiError("unsupported", "File selection is unavailable. Restart Flybots.", 0)
+    const paths = await this.#deps.files.chooseOpen()
+    if (!paths?.length || this.#peer(botId) !== bot) return []
+    const limit = new AgentApiError("invalid_request", "Choose up to 8 files totaling at most 8 MiB.", 400)
+    if (paths.length > 8) throw limit
+    let remaining = 8 * 1024 * 1024
+    const picked = paths.map(path => {
+      const result = readBundleFile(path, remaining)
+      if (!result.ok) {
+        if (result.reason === "too_large") throw limit
+        throw new AgentApiError("invalid_request", "Cannot read the selected file. Choose a readable file.", 400)
+      }
+      const { bytes } = result
+      remaining -= bytes.length
+      const name = safeFileName(basename(path))
+      const types = new Map([[".txt", "text/plain"], [".md", "text/markdown"], [".pdf", "application/pdf"], [".json", "application/json"], [".csv", "text/csv"]])
+      const mediaType = sniffImage(bytes) ?? types.get(extname(name).toLowerCase()) ?? "application/octet-stream"
+      const view = { handle: crypto.randomUUID(), name, sizeBytes: bytes.length, mediaType }
+      return { owner, bot, view, bytes, busy: false }
+    })
+    for (const item of picked) this.#picked.set(item.view.handle, item)
+    let size = 0, count = 0
+    for (const [handle, item] of [...this.#picked].reverse()) {
+      size += item.bytes.length
+      if (++count > 128 || size > 32 * 1024 * 1024) this.#picked.delete(handle)
+    }
+    return picked.map(item => item.view)
+  }
+
+  async showFile(input: A2aShowFile): Promise<void> {
+    const backend = await this.a2aBackend(input)
+    if (!backend.getRunArtifactContent) throw new AgentApiError("unsupported", "Attachment unavailable. Request a new copy.", 0)
+    const { bytes } = await backend.getRunArtifactContent(input.runId, input.revisionId)
+    if (input.action === "preview") {
+      if (this.#deps.preview && sniffImage(bytes)) {
+        try { return await this.#deps.preview(bytes) } catch { /* offer Save below */ }
+      }
+      throw new AgentApiError("unsupported", "Cannot preview this image. Save it to view it locally.", 0)
+    }
+    try {
+      if (!this.#deps.files) throw new Error()
+      const target = await this.#deps.files.chooseSave(safeFileName(input.name))
+      if (target) writeBundleFile(target.path, bytes, { overwrite: target.exists })
+    } catch { throw new AgentApiError("invalid_request", "Could not save this attachment. Choose another location.", 0) }
+  }
+
+  async run(input: A2aShellRunInput, owner?: object): Promise<RunView | ConversationHistory> {
+    const bot = this.#peer(input.botId)
     if (input.op === "start") {
-      const run = await this.#deps.registry.call(input.botId, (backend) => backend.startRun({
-        agent: input.agent, input: input.input, idempotencyKey: crypto.randomUUID(),
-        ...(input.conversation === undefined ? {} : { conversation: input.conversation }),
-        ...(input.context === undefined ? {} : { context: input.context }),
-      }))
+      const items = (input.handles ?? []).map(handle => {
+        const item = this.#picked.get(handle)
+        if (!item || item.owner !== owner || item.bot !== bot || item.busy) throw new AgentApiError("invalid_request", "Attachment unavailable or already sending. Select it again.", 400)
+        return item
+      })
+      if (items.reduce((n, item) => n + item.bytes.length, 0) > 8 * 1024 * 1024) throw new AgentApiError("invalid_request", "Remove files to stay within 8 MiB.", 400)
+      const files = items.map(({ view, bytes }) => ({ name: view.name, mediaType: view.mediaType, contentBase64: Buffer.from(bytes).toString("base64") }))
+      for (const item of items) item.busy = true
+      let run: RunView
+      try {
+        run = await this.#deps.registry.call(input.botId, (backend) => backend.startRun({
+          agent: input.agent, input: input.input, idempotencyKey: crypto.randomUUID(),
+          ...(files.length && { files }),
+          ...(input.conversation === undefined ? {} : { conversation: input.conversation }),
+          ...(input.context === undefined ? {} : { context: input.context }),
+        }))
+        for (const item of items) this.#picked.delete(item.view.handle)
+      } finally { for (const item of items) item.busy = false }
       const stream = this.#open(input.botId, run.taskId, undefined, true)
       stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream, "No subscriber attached in time.") }, this.#attachGraceMs)
       return run
@@ -189,16 +258,23 @@ export class A2aShellService implements A2aGateway {
 
   /** The renderer behind `sink` is gone (navigation, close): drop it everywhere, stop streams nobody watches. */
   detach(sink: A2aFrameSink): void {
+    for (const [handle, item] of this.#picked) if (item.owner === sink) this.#picked.delete(handle)
     for (const stream of [...this.#all]) {
       if (stream.sinks.delete(sink) && stream.sinks.size === 0 && stream.graceTimer === null) this.#close(stream)
     }
   }
 
   /** A bot was removed: stop its streams. */
-  stopBot(botId: string): void { for (const stream of [...this.#all]) if (stream.botId === botId) this.#close(stream, "The bot was removed.") }
+  stopBot(botId: string): void {
+    for (const [handle, item] of this.#picked) if (item.bot.id === botId) this.#picked.delete(handle)
+    for (const stream of [...this.#all]) if (stream.botId === botId) this.#close(stream, "The bot was removed.")
+  }
 
   /** App quit: abort everything. */
-  dispose(): void { for (const stream of [...this.#all]) this.#close(stream, "The app is closing.") }
+  dispose(): void {
+    this.#picked.clear()
+    for (const stream of [...this.#all]) this.#close(stream, "The app is closing.")
+  }
 
   // ------------------------------------------------------------ internals
 

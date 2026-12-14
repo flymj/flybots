@@ -139,9 +139,14 @@ export function ComposerTools({ api, sessionId, botId, model, load, dictation, f
     <div className="composer-tools" role="group" aria-label="Message tools"
       onPointerDown={event => { if (document.activeElement === field.current) event.preventDefault() }}
       onMouseDown={event => { if (document.activeElement === field.current) event.preventDefault() }}>
-      {!listening && api.pickAttachment && <button type="button" className="tool-attach" ref={attachButton}
+      {!listening && (api.pickAttachment || api.a2aPickFiles) && <button type="button" className="tool-attach" ref={attachButton}
         aria-label="Add attachment" title="Add attachment" disabled={entry?.pickingAttachment || !!entry?.sending}
-        aria-expanded={attachmentMenu} onClick={() => {
+        aria-expanded={api.a2aPickFiles ? undefined : attachmentMenu} onClick={() => {
+          if (api.a2aPickFiles) {
+            field.current?.blur()
+            api.a2aPickFiles(sessionId)
+            return
+          }
           api.dispatch({ type: "composerError", sessionId })
           setAttachmentMenu(open => !open)
         }}>

@@ -9,7 +9,7 @@ import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type { PluginListenerHandle } from "@capacitor/core"
 import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
-import { createMobileA2aBackend } from "./a2a-transport.ts"
+import { createMobileA2aBackend, encodeBase64 } from "./a2a-transport.ts"
 import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
 
 export { FlybotsQca, type MobileQcaPlugin }
@@ -51,6 +51,12 @@ function modelFields(override: AgentSessionModelOverride): AgentSessionModelOver
 
 /** Builds the shared gateway on top of the native plugin, including the A2A surface (Task 4). */
 export function mobileGateway(reportStream?: (failure: StreamFailure | undefined) => void): QcaGateway & A2aGateway {
+  const a2aBackend = async ({ botId }: { botId: string }) => {
+    const bots = (await call(FlybotsQca.a2aBots())).bots
+    const bot = bots.find(candidate => candidate.id === botId)
+    if (bot === undefined) throw new Error("This A2A agent is no longer imported on this device. Import the connection again.")
+    return createMobileA2aBackend(FlybotsQca, bot)
+  }
   return {
     credentialState: input => call(FlybotsQca.credentialState(input)),
     connect: input => call(FlybotsQca.connect(input)),
@@ -103,11 +109,13 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
     a2aScan: () => call(FlybotsQca.a2aScan()),
     a2aPaste: () => call(FlybotsQca.a2aPaste()),
     a2aRemove: input => call(FlybotsQca.a2aRemove({ botId: input.botId })),
-    a2aBackend: async input => {
-      const bots = (await call(FlybotsQca.a2aBots())).bots
-      const bot = bots.find(candidate => candidate.id === input.botId)
-      if (bot === undefined) throw new Error("This A2A agent is no longer imported on this device. Import the connection again.")
-      return createMobileA2aBackend(FlybotsQca, bot)
+    a2aBackend,
+    a2aPickFiles: async input => (await call(FlybotsQca.a2aPickFiles(input))).files,
+    a2aShowFile: async ({ botId, runId, revisionId, name, action }) => {
+      const backend = await a2aBackend({ botId })
+      if (!backend.getRunArtifactContent) throw new Error("Update Flybots to open attachments.")
+      const { bytes } = await backend.getRunArtifactContent(runId, revisionId)
+      await call(FlybotsQca.a2aShowFile({ botId, name, action, contentBase64: encodeBase64(bytes) }))
     },
     attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
       let closed = false

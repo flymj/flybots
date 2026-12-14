@@ -392,6 +392,8 @@ export const CHANNELS = {
   a2aShellEvents: "flybots:a2aShell.events",
   a2aShellCancel: "flybots:a2aShell.cancel",
   a2aShellCard: "flybots:a2aShell.card",
+  a2aPickFiles: "flybots:a2a.pickFiles",
+  a2aShowFile: "flybots:a2a.showFile",
 
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
@@ -539,8 +541,10 @@ export interface NewAgentPayload { botId: string; submission: string; name: stri
 // ---------------------------------------------------------------- desktop A2A shell (mobile-A2A plan, Task 3)
 
 /** One run operation of the desktop A2A shell. The page names a bot, a run, a conversation and text only. */
+export type A2aPickedFile = { handle: string; name: string; sizeBytes: number; mediaType: string }
+export type A2aShowFile = { botId: string; runId: string; revisionId: string; name: string; action: "preview" | "save" }
 export type A2aShellRunInput =
-  | { op: "start"; botId: string; agent: AgentTarget; input: string; conversation?: string; context?: RunContextItem[] }
+  | { op: "start"; botId: string; agent: AgentTarget; input: string; conversation?: string; context?: RunContextItem[]; handles?: string[] }
   | { op: "get"; botId: string; runId: string }
   | { op: "reply"; botId: string; runId: string; expectedRevision: number; message: string }
   | { op: "history"; botId: string; conversationId: string; limit?: number }
@@ -854,6 +858,8 @@ export interface Payloads {
   [CHANNELS.a2aShellPaste]: undefined
   [CHANNELS.a2aShellRemove]: { botId: string }
   [CHANNELS.a2aShellCard]: { botId: string }
+  [CHANNELS.a2aPickFiles]: { botId: string }
+  [CHANNELS.a2aShowFile]: A2aShowFile
   [CHANNELS.a2aShellRun]: A2aShellRunInput
   /** `after`: replay from this readSeq. `detach: true`: stop this run's stream for this window (the page stopped watching). */
   [CHANNELS.a2aShellEvents]: { botId: string; runId: string; after?: number; detach?: true }
@@ -1116,6 +1122,8 @@ export interface Responses {
   [CHANNELS.a2aShellPaste]: A2aImportResult
   [CHANNELS.a2aShellRemove]: null
   [CHANNELS.a2aShellCard]: A2aCardView
+  [CHANNELS.a2aPickFiles]: A2aPickedFile[]
+  [CHANNELS.a2aShowFile]: null
   [CHANNELS.a2aShellRun]: RunView | ConversationHistory
   [CHANNELS.a2aShellEvents]: null
   [CHANNELS.a2aShellCancel]: RunView
@@ -1219,6 +1227,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // The A2A shell belongs to the main window's two pages (the shared workspace and the local app): the quick-ask and
   // secure windows never import a peer, drive its runs or read its streams. The key and pin stay in the main process.
   [CHANNELS.a2aShellBots]: WORKSPACE, [CHANNELS.a2aShellPaste]: WORKSPACE, [CHANNELS.a2aShellRemove]: WORKSPACE,
+  [CHANNELS.a2aPickFiles]: WORKSPACE, [CHANNELS.a2aShowFile]: WORKSPACE,
   [CHANNELS.a2aShellRun]: WORKSPACE, [CHANNELS.a2aShellEvents]: WORKSPACE, [CHANNELS.a2aShellCancel]: WORKSPACE, [CHANNELS.a2aShellCard]: WORKSPACE,
 
 }
@@ -2941,19 +2950,29 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
 
   // ---- desktop A2A shell (Task 3). Whitelisted keys only: a credential-shaped field is refused, never trimmed.
   [CHANNELS.a2aShellBots]: nothing,
+  [CHANNELS.a2aPickFiles]: (raw) => ({ botId: opaque(record(raw, "a2a.pickFiles", ["botId"]).botId, "botId") }),
+  [CHANNELS.a2aShowFile]: (raw) => {
+    const r = record(raw, "a2a.showFile", ["botId", "runId", "revisionId", "name", "action"])
+    const name = text(r.name, "name", 512)
+    if (/[/\\\x00-\x1f]/u.test(name) || name === "." || name === "..") throw new IpcValidationError("Expected a file name")
+    if (r.action !== "preview" && r.action !== "save") throw new IpcValidationError("Expected preview or save")
+    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), revisionId: opaque(r.revisionId, "revisionId"), name, action: r.action }
+  },
   [CHANNELS.a2aShellPaste]: nothing,
   [CHANNELS.a2aShellRemove]: (raw) => ({ botId: opaque(record(raw, "a2aShell.remove", ["botId"]).botId, "botId") }),
   [CHANNELS.a2aShellCard]: (raw) => ({ botId: opaque(record(raw, "a2aShell.card", ["botId"]).botId, "botId") }),
   [CHANNELS.a2aShellRun]: (raw) => {
     const op = (raw as Rec | null)?.op
     if (op === "start") {
-      const r = record(raw, "a2aShell.run", ["op", "botId", "agent", "input", "conversation", "context"])
+      const r = record(raw, "a2aShell.run", ["op", "botId", "agent", "input", "conversation", "context", "handles"])
+      const handles = handleList(r.handles === undefined ? [] : r.handles, "handles", ATTACH_LIMITS.runImages)
       const agent = record(r.agent, "agent", ["ownerAccountId", "agentId"])
       const context = r.context === undefined ? undefined : a2aRunContext(r.context)
       return {
         op, botId: opaque(r.botId, "botId"),
         agent: { ownerAccountId: opaque(agent.ownerAccountId, "ownerAccountId"), agentId: opaque(agent.agentId, "agentId") },
-        input: text(r.input, "input", LIMITS.input),
+        input: text(r.input, "input", LIMITS.input, { empty: handles.length > 0 }),
+        ...(handles.length ? { handles } : {}),
         ...(r.conversation === undefined ? {} : { conversation: pattern(r.conversation, "conversation", CONVERSATION_ID) }),
         ...(context === undefined ? {} : { context }),
       }
@@ -3300,6 +3319,8 @@ export interface FlybotsApi {
    * the key, the certificate pin and the Authorization header stay in the main process. `paste` reads
    * the clipboard there and returns the bot view only.
    */
+  a2aPickFiles(input: { botId: string }): Promise<Result<A2aPickedFile[]>>
+  a2aShowFile(input: A2aShowFile): Promise<Result<null>>
   a2aShell: {
     bots(): Promise<Result<A2aBot[]>>
     paste(): Promise<Result<A2aImportResult>>
@@ -3404,8 +3425,9 @@ export function createA2aBackendProxy(client: A2aShellClient, botId: string): Ag
     meta: async () => (await unwrap(shell.card(botId))).meta,
     agents: async () => (await unwrap(shell.card(botId))).agents,
     startRun: async (input: StartRunInput) => {
-      if (input.files !== undefined || input.fileRefs !== undefined || input.images !== undefined) throw unsupported("Sending files or images")
-      return await unwrap(shell.run({ op: "start", botId, agent: input.agent, input: input.input, ...(input.conversation === undefined ? {} : { conversation: input.conversation }), ...(input.context === undefined ? {} : { context: input.context }) })) as RunView
+      if (input.files !== undefined || input.images !== undefined) throw unsupported("Sending files or images")
+      const handles = input.fileRefs?.map(ref => ref.uploadId)
+      return await unwrap(shell.run({ op: "start", botId, agent: input.agent, input: input.input, ...(handles?.length ? { handles } : {}), ...(input.conversation === undefined ? {} : { conversation: input.conversation }), ...(input.context === undefined ? {} : { context: input.context }) })) as RunView
     },
     getRun: async (id) => await unwrap(shell.run({ op: "get", botId, runId: id })) as RunView,
     events,

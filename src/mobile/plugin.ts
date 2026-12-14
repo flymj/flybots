@@ -20,6 +20,10 @@ import type {
 
 /** The native bridge contract. Normalized events arrive on the `qcaEvent` channel. */
 export interface MobileQcaPlugin {
+  a2aPickFiles(input: { botId: string }): Promise<{ files: { handle: string; name: string; sizeBytes: number; mediaType: string }[] }>
+  a2aShowFile(input: { botId: string; name: string; action: "preview" | "save"; contentBase64: string }): Promise<void>
+  a2aReadFiles: NonNullable<import("./a2a-transport.ts").A2aTransportPlugin["a2aReadFiles"]>
+  a2aArtifact: NonNullable<import("./a2a-transport.ts").A2aTransportPlugin["a2aArtifact"]>
   credentialState(options: { region: QcaRegion }): Promise<QcaCredentialState>
   connect(options: { region: QcaRegion }): Promise<QcaCredentialState>
   disconnect(options: { region: QcaRegion }): Promise<QcaCredentialState>
@@ -81,6 +85,10 @@ const ALLOWED_KEYS = {
   a2aPaste: [],
   a2aFinishImport: ["pendingId", "accept"],
   a2aRemove: ["botId"],
+  a2aPickFiles: ["botId"],
+  a2aReadFiles: ["botId", "handles", "release"],
+  a2aArtifact: ["botId", "runId", "revisionId", "contentBase64"],
+  a2aShowFile: ["botId", "name", "action", "contentBase64"],
   a2aRequest: ["botId", "path", "method", "body", "contentType"],
   a2aStream: ["botId", "path", "method", "body", "contentType", "streamId"],
   a2aCancelStream: ["streamId"],
@@ -128,6 +136,10 @@ export const FlybotsQca: MobileQcaPlugin = {
   a2aPaste: async () => verifyA2aImport(FlybotsQca, await native().a2aPaste()),
   a2aFinishImport: guarded("a2aFinishImport") as MobileQcaPlugin["a2aFinishImport"],
   a2aRemove: guarded("a2aRemove") as MobileQcaPlugin["a2aRemove"],
+  a2aPickFiles: guarded("a2aPickFiles") as MobileQcaPlugin["a2aPickFiles"],
+  a2aReadFiles: guarded("a2aReadFiles") as MobileQcaPlugin["a2aReadFiles"],
+  a2aArtifact: guarded("a2aArtifact") as MobileQcaPlugin["a2aArtifact"],
+  a2aShowFile: guarded("a2aShowFile") as MobileQcaPlugin["a2aShowFile"],
   a2aRequest: guarded("a2aRequest") as MobileQcaPlugin["a2aRequest"],
   a2aStream: guarded("a2aStream") as MobileQcaPlugin["a2aStream"],
   a2aCancelStream: guarded("a2aCancelStream") as MobileQcaPlugin["a2aCancelStream"],

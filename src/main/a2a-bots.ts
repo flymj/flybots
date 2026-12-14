@@ -9,6 +9,7 @@
 //    and `bots.test` bounds the whole check, body included, to 10 seconds.
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { createA2aBackend, type A2aBackendOptions } from "../../vendor/voxloom-agent-client/src/a2a.ts"
+import { a2aArtifactCache } from "./a2a-cache.ts"
 import type { AgentBackend, Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
@@ -26,9 +27,9 @@ import { A2A_PIN, pinnedFetch, type A2aConnection, type A2aLookup } from "./a2a-
 export type A2aBackendFactory = (options: A2aBackendOptions) => AgentBackend
 export type FetchLike = (input: Request | string | URL, init?: RequestInit) => Promise<Response>
 
-async function connectBackend(factory: A2aBackendFactory, address: string, key: string | undefined, guarded: FetchLike): Promise<AgentBackend> {
+async function connectBackend(factory: A2aBackendFactory, address: string, key: string | undefined, guarded: FetchLike, artifactCache?: ReturnType<typeof a2aArtifactCache>): Promise<AgentBackend> {
   const url = new URL(address)
-  const options = { fetch: guarded as typeof fetch, ...(key === undefined ? {} : { token: key }) }
+  const options = { fetch: guarded as typeof fetch, ...(key === undefined ? {} : { token: key }), ...(artifactCache && { artifactCache }) }
   if (!isQcaCard(url)) return factory({ ...options, agentUrl: address })
   const loadCard = async () => {
     const response = await guarded(url, { headers: { "A2A-Version": "1.0", ...(key === undefined ? {} : { authorization: `Bearer ${key}` }) }, signal: AbortSignal.timeout(TEST_TIMEOUT_MS) })
@@ -89,6 +90,8 @@ export interface GuardOptions {
   signal?: AbortSignal
 }
 
+const artifactPath = /^\/a2a\/artifacts\/[^/]+$/u
+
 /** `fetch` restricted to one origin, without redirects, with a header deadline. */
 export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike {
   return async (input, init) => {
@@ -99,6 +102,11 @@ export function guardedFetch(base: FetchLike, options: GuardOptions): FetchLike 
     // refused with JSON-RPC -32009. Clamp the header to the implemented version
     // here (the vendor copy is synced, never edited); keep every other header.
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
+    if (artifactPath.test(url.pathname)) {
+      if ((init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase() !== "GET") throw new TypeError("Attachments require GET.")
+      headers.delete("authorization")
+      headers.delete("cookie")
+    }
     headers.set("a2a-version", "1.0")
     const controller = new AbortController()
     const signals = [controller.signal, ...(init?.signal == null ? [] : [init.signal]), ...(options.signal === undefined ? [] : [options.signal])]
@@ -151,6 +159,7 @@ function savePinned(keys: BotKeyStore, record: BotRecord, input: A2aConnection):
 
 export interface A2aBotDeps {
   manageQca?: (record: BotRecord, backend: AgentBackend) => AgentBackend
+  artifactCacheDir?: string
   keys: BotKeyStore
   grants?: CollabGrants
   createBackend?: A2aBackendFactory
@@ -210,7 +219,7 @@ export class A2aBot implements Bot {
     url.hostname = route.address.hostname
     url.port = route.address.port
     const headers = new Headers(init?.headers)
-    if (route.key !== undefined) headers.set("authorization", `Bearer ${route.key}`)
+    if (route.key !== undefined && !artifactPath.test(url.pathname)) headers.set("authorization", `Bearer ${route.key}`)
     return route.fetch(url, { ...init, headers })
   }
 
@@ -248,7 +257,8 @@ export class A2aBot implements Bot {
     if (!isQcaCard(new URL(this.agentUrl))) {
       this.#probe = signal => connectBackend(factory, this.agentUrl, key, guardedFetch(base, { origin, signal }))
     }
-    const pending = connectBackend(factory, this.agentUrl, key, fetchImpl)
+    const cache = this.#deps.artifactCacheDir && a2aArtifactCache(this.#deps.artifactCacheDir, this.id)
+    const pending = connectBackend(factory, this.agentUrl, key, fetchImpl, cache || undefined)
     this.#ordinary = pending
     try { return await pending } catch (error) {
       if (this.#ordinary === pending) this.#ordinary = null

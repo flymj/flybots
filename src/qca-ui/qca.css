@@ -591,6 +591,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 .qca-markdown :is(td, th) { padding: 4px 8px; border: 1px solid var(--qline); }
 .qca-markdown blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--qline); }
 
+.a2a-file { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-block: 4px; white-space: normal; }
+.a2a-file bdi { flex: 1 1 8rem; overflow-wrap: anywhere; }
+.a2a-file button { color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 10px; padding: 6px 10px; min-height: 36px; }
+.a2a-file [role="alert"] { flex-basis: 100%; overflow-wrap: anywhere; }
 .composer-tools, .composer-files { display: flex; align-items: center; gap: 5px; padding-inline: 3px; }
 .composer-tools:empty { display: none; }
 .composer-tools button, .composer-files > button, .composer-file > button {

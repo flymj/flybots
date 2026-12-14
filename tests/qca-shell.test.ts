@@ -3,7 +3,9 @@
 // templates get) captured on 2026-11-23 — paths, headers, envelopes and error
 // codes are the documented ones, not guesses.
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"
+import { createHmac } from "node:crypto"
+import { workspaceCommand } from "../src/main/qca-workspace-agent.ts"
+import { AgentApiError, type AgentBackend, type QcaOutboundDelivery } from "../vendor/voxloom-agent-client/src/index.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
 import { memorySettingsIo } from "../src/main/settings.ts"
@@ -40,7 +42,7 @@ const page = (data: unknown[], over: Record<string, unknown> = {}) => ({ data, f
 
 // ---------------------------------------------------------------- helpers
 
-interface Call { method: string; url: URL; headers: Headers; body: Record<string, unknown> | undefined; signal: AbortSignal | null }
+interface Call { redirect: string | undefined; method: string; url: URL; headers: Headers; body: Record<string, unknown> | undefined; signal: AbortSignal | null }
 type Route = (call: Call) => Response | Promise<Response | undefined> | undefined
 
 let restoreFetch: (() => void) | null = null
@@ -52,7 +54,7 @@ function wire(route: Route) {
     const call: Call = {
       method: init?.method ?? "GET", url: new URL(String(input)), headers: new Headers(init?.headers),
       body: typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined,
-      signal: init?.signal ?? null,
+      signal: init?.signal ?? null, redirect: init?.redirect,
     }
     calls.push(call)
     const response = await route(call)
@@ -107,6 +109,139 @@ async function seeded(options: { io?: ReturnType<typeof memorySettingsIo>; keys?
   const bot = view.bots[0]!
   return { ...built, calls, view, bot }
 }
+
+function workspaceCall(shell: QcaShellService, args: object, caller = "agent_one", backend = {} as AgentBackend) {
+  const delivery = {
+    callerAgentId: caller, operation: "start", deliveryId: "delivery", target: { region: "global" }, message: JSON.stringify(args),
+  } as QcaOutboundDelivery
+  return workspaceCommand(shell, backend, delivery, () => true)
+}
+
+test("workspace session ownership survives refresh and restart, never transferring to another caller or account", async () => {
+  const { service: shell, keys, io, bot, calls, secure } = await seeded({ route: call => {
+    if (call.url.pathname.endsWith("/sessions") && call.method === "GET") return Response.json(page([sessionRow(), sessionRow({ id: "sess_ui" })]))
+    return Response.json(sessionRow())
+  } })
+  const create = { op: "create_session", botId: bot.id }
+  await workspaceCall(shell, create)
+  await workspaceCall(shell, { op: "status", sessionId: "sess_a" })
+  await shell.sessions({ botId: bot.id })
+  const restored = service({ keys, io }).service
+  const expectedOwner = createHmac("sha256", PAT).update(JSON.stringify(["workspace", bot.id, "sess_a", "agent_one"])).digest("hex")
+  expect(JSON.parse(io.read()!).sessions.sess_a.workspaceOwner).toBe(expectedOwner)
+  expect(restored.workspaceSession("global", "sess_a", "agent_one")).toBe(true)
+  keys.set("qoder-account-global", "different-test-pat")
+  expect(restored.workspaceSession("global", "sess_a", "agent_one")).toBe(false)
+  keys.set("qoder-account-global", PAT)
+  expect(restored.workspaceSession("cn", "sess_a", "agent_one")).toBe(false)
+  expect(restored.workspaceSession("global", "sess_ui", "agent_one")).toBe(false)
+  const count = calls.length
+  for (const op of ["send", "cancel", "status", "result", "files", "download"]) {
+    await expect(workspaceCall(restored, { op, sessionId: "sess_a" }, "agent_two")).rejects.toThrow("permission_denied")
+  }
+  expect(calls.length).toBe(count)
+  await expect(workspaceCall(restored, create, "agent_two")).rejects.toThrow("permission_denied")
+  expect(io.read()).not.toContain("agent_one")
+  expect(io.read()).not.toContain(PAT)
+  await shell.connect({ region: "global" })
+  expect(shell.workspaceGeneration("global")).toBe(0)
+  await secure.submit(secure.view()!.requestId, { pat: "replacement-pat-for-test" })
+  expect(shell.workspaceGeneration("global")).toBe(1)
+  expect(shell.workspaceSession("global", "sess_a", "agent_one")).toBe(false)
+  keys.set("qoder-account-global", PAT)
+  expect(service({ keys, io }).service.workspaceSession("global", "sess_a", "agent_one")).toBe(false)
+  await shell.disconnect({ region: "global" })
+  expect(shell.workspaceGeneration("global")).toBe(2)
+  expect(shell.workspaceGeneration("cn")).toBe(0)
+})
+
+test("workspace grants follow the effective PAT and block a bot POST if it changes during catalog", async () => {
+  const { service: shell, keys, calls } = await seeded()
+  const grant = shell.workspaceGrant("global", "agent_one")
+  expect(grant).toBe(qcaApi("https://api.qoder.com", PAT).workspaceOwner("workspace", "0", "agent_one"))
+  expect(shell.workspaceGrant("global", "agent_two")).not.toBe(grant)
+  const pending = shell.createBot({ region: "global", identityId: "idn_a", environmentId: "env_a", name: "Test", purpose: "Testing", submission: "create" })
+  keys.set("qoder-account-global", "another-test-pat")
+  expect(shell.workspaceGrant("global", "agent_one")).not.toBe(grant)
+  await expect(pending).rejects.toThrow("permission_denied")
+  expect(calls.some(call => call.method === "POST")).toBe(false)
+})
+
+test("workspace generation prevents retrying a busy bot creation after disconnect even with the same PAT", async () => {
+  const { service: shell, keys } = service()
+  const calls = wire(async call => {
+    if (call.method === "GET") return catalogRoute(call)
+    await shell.disconnect({ region: "global" })
+    keys.set("qoder-account-global", PAT)
+    return new Response(null, { status: 503 })
+  })
+  await expect(shell.createBot({ region: "global", identityId: "idn_a", environmentId: "env_a", name: "Test", purpose: "Testing", submission: "create" })).rejects.toThrow("permission_denied")
+  expect(calls.filter(call => call.method === "POST")).toHaveLength(1)
+})
+
+test("workspace disconnect rejects an outstanding create receipt", async () => {
+  const { service: shell, bot } = await seeded({ route: () => Response.json(sessionRow()) })
+  const pending = shell.createSession({ botId: bot.id, submission: "create" }, "agent_one")
+  await shell.disconnect({ region: "global" })
+  await expect(pending).rejects.toThrow("permission_denied")
+  expect(shell.workspaceSession("global", "sess_a", "agent_one")).toBe(false)
+})
+
+test("workspace files require matching identity and session, download without forwarding authorization and enforce byte counts", async () => {
+  const file = { id: "file_a", filename: "report.txt", mime_type: "text/plain", size_bytes: 3, downloadable: true,
+    identity_id: "idn_a", scope: { type: "session", id: "sess_a" }, metadata: { hidden: true } }
+  let url = "https://bucket.oss-cn-hangzhou.aliyuncs.com/report?signature=test"
+  let content = "abc"
+  const { service: shell, calls } = await seeded({ route: call => {
+    const path = call.url.pathname
+    if (path.endsWith("/environments")) return Response.json(environmentRow())
+    if (path.endsWith("/templates") || path.endsWith("/templates/tmpl_a")) return Response.json(templateRow())
+    if (path.endsWith("/sessions") || path.endsWith("/sessions/sess_a")) return Response.json(sessionRow())
+    if (path.endsWith("/events")) return Response.json(call.method === "POST" ? { data: [userEvent] } : page([userEvent, agentEvent, idleEvent]))
+    if (call.url.pathname.endsWith("/files")) {
+      if (call.url.searchParams.get("scope_id") !== "sess_a" || call.url.searchParams.get("identity_id") !== "idn_a") return undefined
+      if (call.url.searchParams.get("page") === "next") return Response.json(page([file]))
+      return Response.json(page([{ ...file, id: "file_b", scope: { type: "session", id: "sess_b" } },
+        { ...file, id: "file_c", identity_id: "idn_b" }, { ...file, filename: "../bad" }], { has_more: true, next_page: "next" }))
+    }
+    if (call.url.href === `${GLOBAL}/files/file_a/content?identity_id=idn_a`) return Response.json({ url })
+    if (call.url.href === url) return new Response(content)
+  } })
+  const command = async (args: object) => {
+    const result = await workspaceCall(shell, args)
+    if (!("text" in result)) throw Error("Expected a workspace response")
+    return JSON.parse(result.text)
+  }
+  const catalog = await command({ op: "catalog" })
+  const env = await command({ op: "create_environment", name: "Default environment" })
+  const bot = await command({ op: "create_bot", name: "Support assistant", purpose: "Answer requests", identityId: catalog.identities[0].id, environmentId: env.id })
+  const { id: sessionId } = await command({ op: "create_session", botId: bot.id })
+  await command({ op: "send", sessionId, text: "Continue the analysis." })
+  expect((await command({ op: "status", sessionId })).status).toBe("idle")
+  expect((await command({ op: "result", sessionId })).events[0].text).toBe("Here is the analysis result.")
+  const listed = await workspaceCall(shell, { op: "files", sessionId })
+  expect("text" in listed && JSON.parse(listed.text)).toEqual([{ fileId: "file_a", name: "report.txt", mediaType: "text/plain", size: 3, downloadable: true }])
+  const uploads: unknown[] = []
+  const backend = { uploadFile: async (input: unknown) => { uploads.push(input); return { uploadId: "upload_a" } } } as unknown as AgentBackend
+  const download = (fileId = "file_a") => workspaceCall(shell, { op: "download", sessionId, fileId }, "agent_one", backend)
+  await expect(download("file_b")).rejects.toThrow("permission_denied")
+  await expect(download("file_a/..")).rejects.toThrow("Invalid Qoder file id")
+  expect(await download()).toEqual({ uploadId: "upload_a" })
+  expect(uploads).toEqual([{ name: "report.txt", mediaType: "text/plain", bytes: new TextEncoder().encode("abc") }])
+  expect(calls.at(-1)!.headers.has("authorization")).toBe(false)
+  expect(calls.at(-1)!.redirect).toBe("error")
+  content = "abcd"
+  await expect(download()).rejects.toThrow("download_failed")
+  for (const unsafe of ["https://127.0.0.1/private", "https://files.qoder.com.example.org/file", "http://files.qoder.com/file"]) {
+    url = unsafe
+    await expect(download()).rejects.toThrow("unsafe_download_url")
+    expect(calls.some(c => c.url.href === url)).toBe(false)
+  }
+  file.size_bytes = 20 * 1024 * 1024 + 1
+  await expect(download()).rejects.toThrow("file_too_large")
+  expect(calls.at(-1)!.url.pathname).toBe("/api/v1/forward/files")
+  expect(uploads.length).toBe(1)
+})
 
 function sse(chunks: string[]): Response {
   const encoder = new TextEncoder()

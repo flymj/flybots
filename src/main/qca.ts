@@ -1,4 +1,5 @@
 import { QCA_SETTINGS_SKILL_ID, QCA_SETTINGS_SKILL_VERSION, type AgentSessionModelOverride } from "../shared/agent-settings.ts"
+import { createHmac } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { AgentApiError, openForwardSession, resumeForwardSession } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { QcaCatalog, QcaRegion, QcaSetup } from "../shared/ipc.ts"
@@ -117,11 +118,12 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     const seconds = Number(response.headers.get("retry-after"))
     return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 30) * 1000 : 1000
   }
-  async function request(path: string, init?: { body?: unknown; submission: string }, settings = false, retryBusy = true) {
+  async function request(path: string, init?: { body?: unknown; submission: string; beforeSend?: (() => void) | undefined }, settings = false, retryBusy = true) {
     const multipart = init?.body instanceof FormData
     // A 503 (session materialization busy) is retried with the SAME body and the
     // SAME idempotency key — an uncertain retry never mints a new key.
     for (let attempt = 0; ; attempt++) {
+      init?.beforeSend?.()
       const response = await fetch(base + path, {
         method: init ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(15000),
         headers: {
@@ -297,9 +299,9 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
   }
 
   /** Creates a template and reads back the A2A card and any explicit starting model. */
-  async function createTemplate(input: { name: string; purpose: string; environmentId: string; submission: string; startingModel?: AgentSessionModelOverride }): Promise<{ id: string; name: string; description: string }> {
+  async function createTemplate(input: { name: string; purpose: string; environmentId: string; submission: string; startingModel?: AgentSessionModelOverride }, beforeCreate?: () => void): Promise<{ id: string; name: string; description: string }> {
     const model = input.startingModel === undefined ? undefined : await settings.validateModelChoice(input.startingModel)
-    const created = await request("/templates", { submission: input.submission, body: {
+    const created = await request("/templates", { submission: input.submission, beforeSend: beforeCreate, body: {
       name: input.name, environment_id: input.environmentId, model: model ?? "auto", system: QCA_CLIENT_GUIDANCE,
       a2a: { enabled: true, description: input.purpose, skills: [{ id: "primary", name: input.name, description: input.purpose }] },
     } }, model !== undefined)
@@ -337,6 +339,76 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
       seen.add(cursor)
     }
     return rows
+  }
+
+  // Bind the cached grant to the connection without persisting a PAT or a caller id.
+  function workspaceOwner(botId: string, id: string, caller: string) {
+    return createHmac("sha256", key).update(JSON.stringify(["workspace", botId, id, caller])).digest("hex")
+  }
+
+  const FILE_ID = /^file_[\w-]{1,128}$/u
+  async function sessionFiles(id: string, identity: string) {
+    sessionId(id)
+    if (!/^idn_[\w-]{1,128}$/u.test(identity)) throw invalid("Invalid Qoder identity.")
+    const query = new URLSearchParams({ scope_id: id, identity_id: identity, limit: "100" })
+    const files: { fileId: string; name: string; size: number; mediaType: string; downloadable: boolean }[] = []
+    const seen = new Set<string>()
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const answer = await request("/files?" + query)
+      if (!Array.isArray(answer.data) || answer.data.length > 100) throw invalid("Invalid Qoder file list. Reload the session.")
+      for (const value of answer.data) {
+        const row = object(value)
+        if (!row.scope || object(row.scope).type !== "session" || object(row.scope).id !== id || row.identity_id !== identity) continue
+        const { id: fileId, filename: name, size_bytes: size, mime_type: mime } = row
+        if (typeof fileId !== "string" || !FILE_ID.test(fileId) || typeof name !== "string" || !name.trim() || name.length > 255
+          || /[\\/:\x00-\x1f\x7f]/u.test(name) || /^\.{1,2}$/u.test(name.trim())
+          || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) continue
+        const mediaType = typeof mime === "string" && /^[\w.+-]{1,64}\/[\w.+-]{1,128}$/u.test(mime) ? mime : "application/octet-stream"
+        files.push({ fileId, name, size, mediaType, downloadable: row.downloadable === true })
+      }
+      if (answer.has_more !== true && !answer.next_page) return files
+      const cursor = answer.next_page
+      if (typeof cursor !== "string" || !cursor || cursor.length > 1024 || seen.has(cursor)) break
+      seen.add(cursor)
+      query.set("page", cursor)
+    }
+    throw invalid("Incomplete Qoder file list. Reload the session.")
+  }
+
+  async function downloadSessionFile(id: string, identity: string, fileId: string) {
+    if (!FILE_ID.test(fileId)) throw invalid("Invalid Qoder file id.")
+    const file = (await sessionFiles(id, identity)).find(f => f.fileId === fileId)
+    if (!file?.downloadable) throw Error("permission_denied")
+    if (file.size > 20 * 1024 * 1024) throw Error("file_too_large")
+    const { url } = await request(`/files/${fileId}/content?identity_id=${identity}`)
+    const link = typeof url === "string" && url.length <= 8192 && URL.canParse(url) ? new URL(url) : undefined
+    if (!link || link.protocol !== "https:" || link.username || link.password || link.port || link.hash
+      || !/^(?:[a-z0-9-]+\.)+(?:qoder\.com(?:\.cn)?|oss-[a-z0-9-]+\.aliyuncs\.com)$/u.test(link.hostname)) throw Error("unsafe_download_url")
+    // The signed object request must never inherit Forward authorization or expose its URL in errors.
+    const response = await fetch(link.href, { method: "GET", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(30000) })
+      .catch(() => { throw Error("download_failed") })
+    const length = response.headers.get("content-length")
+    if (response.status !== 200 || !response.body || (length !== null && Number(length) !== file.size)) {
+      await response.body?.cancel().catch(() => undefined)
+      throw Error("download_failed")
+    }
+    const reader = response.body.getReader()
+    const bytes = new Uint8Array(file.size)
+    let offset = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value.length > bytes.length - offset) throw Error("download_failed")
+        bytes.set(value, offset)
+        offset += value.length
+      }
+      if (offset !== file.size) throw Error("download_failed")
+    } catch {
+      await reader.cancel().catch(() => undefined)
+      throw Error("download_failed")
+    }
+    return { name: file.name, mediaType: file.mediaType, bytes }
   }
 
   async function getSession(id: string): Promise<Record<string, unknown>> {
@@ -448,5 +520,5 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
   }
 
-  return { catalog, connectionIdentities, setup, openSession, resumeSession, createTemplate, createEnvironment, listSessions, getSession, createSession, events, send, cancel, stream, ...settings, createMarketplaceSkill, ...qcaConnectionApi((path, init) => request(path, init, true, init === undefined)) }
+  return { catalog, connectionIdentities, setup, openSession, resumeSession, createTemplate, createEnvironment, listSessions, workspaceOwner, sessionFiles, downloadSessionFile, getSession, createSession, events, send, cancel, stream, ...settings, createMarketplaceSkill, ...qcaConnectionApi((path, init) => request(path, init, true, init === undefined)) }
 }

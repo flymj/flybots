@@ -321,6 +321,8 @@ const api: FlybotsApi = {
     unregisterNotifications: () => call(CHANNELS.qcaShellUnregisterNotifications),
 
   },
+  a2aPickFiles: input => call(CHANNELS.a2aPickFiles, input),
+  a2aShowFile: input => call(CHANNELS.a2aShowFile, input),
   a2aShell: {
     bots: () => call(CHANNELS.a2aShellBots),
     paste: () => call(CHANNELS.a2aShellPaste),

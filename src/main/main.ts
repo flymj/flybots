@@ -455,6 +455,24 @@ const core: Core = createCore({
     return answer.canceled || answer.filePaths[0] === undefined ? null : answer.filePaths[0]
   },
   attachmentFiles,
+  async previewA2aImage(bytes) {
+    const win = new BrowserWindow({ width: 900, height: 680, show: false, title: "Attachment preview",
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
+    win.webContents.on("will-navigate", event => event.preventDefault())
+    const handles = core.attachments.handles
+    const handle = handles.mintBytes(win, crypto.randomUUID(), bytes)
+    try {
+      if (!handle) throw new Error("Unsupported image")
+      win.once("closed", () => handles.revokeOwner(win))
+      win.on("page-title-updated", event => event.preventDefault())
+      await win.loadURL(`${BLOB_SCHEME}://${handle}`)
+      win.show()
+    } catch (error) {
+      win.destroy()
+      throw error
+    }
+  },
   imageCodec,
   attachmentsTempDir: join(app.getPath("temp"), `flybots-open-${process.getuid?.() ?? "user"}`),
   a2aFiles,
@@ -465,6 +483,7 @@ const core: Core = createCore({
   qcaHistory: fileCacheIo(join(userData, "managed-qca-history.json")),
   qcaShellIo: fileCacheIo(join(userData, "qca-shell.json")),
   marketplaceCacheDir: join(userData, "vivarium-marketplace"),
+  a2aCacheDir: join(userData, "a2a-artifacts"),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),
   clipboard: { readText: () => clipboard.readText(), writeText: (text: string) => clipboard.writeText(text) },
   desktop,

@@ -76,10 +76,12 @@ export interface CoreOptions {
   chooseSkillFolder?: () => Promise<string | null>
   /** The native dialogs, the clipboard image and the system's opener for files and pictures (phase G4); absent: nothing can be attached. */
   attachmentFiles?: AttachmentFiles
+  previewA2aImage?: (bytes: Uint8Array) => Promise<void>
   /** The image codec (decode, scale, WebP, re-encode); absent: no thumbnails or previews, and a photo that must be re-encoded is refused. */
   imageCodec?: ImageCodec
   /** A private folder for files handed to "Open". */
   attachmentsTempDir?: string
+  a2aCacheDir?: string
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
   imeAssetsDir?: string
   /** Default A2A sharing state when unset in settings.json (packaged builds default true). */
@@ -181,6 +183,7 @@ export function createCore(options: CoreOptions): Core {
   const bots = new BotsService({
     store, keys: keyStore, registry, runs,
     bot: { keys: keyStore, grants,
+      ...(options.a2aCacheDir && { artifactCacheDir: options.a2aCacheDir }),
       ...(a2a.lookup ? { lookup: a2a.lookup } : {}),
       ...(options.qcaHistory && desktop.confirmCloud ? { manageQca: (record, backend) => managedQcaBackend(record, backend, {
         registry, keys: keyStore, owner: () => keys.current()?.account.accountId,
@@ -203,7 +206,10 @@ export function createCore(options: CoreOptions): Core {
   })
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   const clipboard = options.clipboard ?? { readText: async () => "" }
-  const a2aShell = new A2aShellService({ registry, bots, clipboard })
+  const a2aShell = new A2aShellService({ registry, bots, clipboard,
+    ...(options.attachmentFiles && { files: options.attachmentFiles }),
+    ...(options.previewA2aImage && { preview: options.previewA2aImage }),
+  })
   // The secure-input window and what follows an added model. `models` is created after `secure` and read by it only when a request is applied.
   // eslint-disable-next-line prefer-const
   let models: ModelSetup
@@ -246,6 +252,7 @@ export function createCore(options: CoreOptions): Core {
   })
   models = new ModelSetup({ registry, secure, sidecar, sidecarOf: (botId) => servers.engine(botId)?.sidecar })
   const cloudOutbound = desktop.confirmCloud ? new QcaOutboundWorker({
+    workspace: qcaShell,
     registry, store, keys: keyStore, confirm: desktop.confirmCloud, grants,
     ready: () => sidecar.view.state === "running" || sidecar.view.state === "attached",
   }) : undefined

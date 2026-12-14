@@ -11,7 +11,7 @@
 // bypassed.
 import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
-import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { AgentBackend, RunFile } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { checkA2aKey, checkA2aProbeResponse } from "../shared/a2a-key-check.ts"
 
@@ -31,6 +31,8 @@ export type A2aRequestResult = { status: number; headers: Record<string, string>
 
 /** The slice of the native plugin the shim consumes. FlybotsQca satisfies it. */
 export interface A2aTransportPlugin {
+  a2aArtifact?(input: { botId: string; runId: string; revisionId: string; contentBase64?: string }): Promise<{ contentBase64?: string }>
+  a2aReadFiles?(input: { botId: string; handles: string[]; release?: boolean }): Promise<{ files: RunFile[] }>
   a2aRequest(options: A2aRequestInput): Promise<A2aRequestResult>
   a2aStream(options: A2aStreamInput): Promise<void>
   a2aCancelStream(options: { streamId: string }): Promise<void>
@@ -69,10 +71,14 @@ function pathOf(bot: A2aBot, rawUrl: string): string {
   try { url = new URL(rawUrl) } catch {
     throw new Error("The A2A request URL is not a valid URL; the request was refused.")
   }
-  if (url.search !== "" || url.hash !== "") {
+  if (url.username || url.password || url.href.includes("?") || url.href.includes("#")) {
     throw new Error("The A2A request URL carries a query or fragment; the native transport accepts a bare path only. The request was refused.")
   }
   const prefix = base.pathname.replace(/\/+$/u, "")
+  // Artifacts are siblings of /a2a/agents, addressed on the synthetic origin.
+  if (url.origin === base.origin && /^\/a2a\/artifacts\/[\w-]+$/u.test(url.pathname) && url.pathname.length <= 2048) {
+    return url.pathname
+  }
   const inside = url.origin === base.origin && (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))
   if (!inside) {
     throw new Error(`Refusing an A2A request outside bot "${bot.name}" (${bot.agentUrl}). Re-import the connection if the peer's address changed.`)
@@ -107,6 +113,9 @@ async function prepare(bot: A2aBot, input: string | URL | Request, init?: Reques
   else if (rawBody !== undefined && rawBody !== null) throw new Error("Only a text request body can travel over the native A2A transport.")
   else if (request !== null && request.body !== null) body = await request.text()
   const contentType = headers.get("content-type") ?? undefined
+  if (path.startsWith("/a2a/artifacts/") && (method !== "GET" || body !== undefined || headers.get("accept")?.toLowerCase().includes("text/event-stream"))) {
+    throw new Error("A2A attachments require a single GET without a body.")
+  }
   // Only content-type travels. `a2a-version` is deliberately never forwarded:
   // the vendored client sends the card's declared version (e.g. "0.3"), but the
   // vendored wire implements A2A 1.0 only, and the native transport attaches
@@ -263,7 +272,35 @@ export function createA2aStreamFetch(plugin: A2aTransportPlugin, bot: A2aBot): A
  * the key is attached natively and never enters JavaScript.
  */
 export function createMobileA2aBackend(plugin: A2aTransportPlugin, bot: A2aBot): AgentBackend {
-  return createA2aBackend({ agentUrl: bot.agentUrl, fetch: createA2aFetch(plugin, bot) as typeof fetch })
+  const botId = bot.id
+  const backend = createA2aBackend({ agentUrl: bot.agentUrl, fetch: createA2aFetch(plugin, bot) as typeof fetch,
+    artifactCache: {
+      async get(runId, revisionId) {
+        const cached = await plugin.a2aArtifact?.({ botId, runId, revisionId })
+        return cached?.contentBase64 === undefined ? null : decodeBase64(cached.contentBase64)
+      },
+      async put(runId, revisionId, bytes) {
+        await plugin.a2aArtifact?.({ botId, runId, revisionId, contentBase64: encodeBase64(bytes) })
+      },
+    },
+  })
+  const start = backend.startRun.bind(backend)
+  backend.startRun = async ({ fileRefs, ...input }) => {
+    if (!fileRefs?.length) return start(input)
+    if (!plugin.a2aReadFiles || input.files?.length) throw new Error("Select the attachments again in Flybots.")
+    const handles = fileRefs.map(ref => ref.uploadId)
+    const { files } = await plugin.a2aReadFiles({ botId, handles })
+    const result = await start({ ...input, files })
+    await plugin.a2aReadFiles({ botId, handles, release: true }).catch(() => {})
+    return result
+  }
+  return backend
+}
+
+export function encodeBase64(bytes: Uint8Array): string {
+  const parts: string[] = []
+  for (let i = 0; i < bytes.length; i += 24576) parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))))
+  return parts.join("")
 }
 
 /** Replacements are staged natively so a rejected key cannot break the

@@ -6,6 +6,64 @@ import type { BotKeyStore } from "../src/main/key-store.ts"
 import { QcaOutboundWorker } from "../src/main/qca-outbound.ts"
 import { SettingsStore, memorySettingsIo, type BotRecord } from "../src/main/settings.ts"
 import { FakeBot } from "./fakes.ts"
+import type { QcaShellService } from "../src/main/qca-shell.ts"
+
+test("workspace discovery without enrolled bots, separate owner grants and artifact delivery", async () => {
+  const store = new SettingsStore(memorySettingsIo())
+  const grants = collabGrants(store)
+  grants.remember()
+  let target: QcaOutboundTarget | undefined
+  let generation = 1
+  const operations = ["catalog", "download", "catalog", "catalog"]
+  const reports: QcaOutboundReport[] = []
+  const decisions: boolean[] = []
+  let approved: QcaOutboundReview | undefined
+  let prompts = 0
+  const backend = {
+    meta: async () => ({ capabilities: { qcaOutbound: true } }),
+    registerQcaOutbound: async (row: QcaOutboundTarget) => { target = row },
+    reviewQcaOutbound: async () => {
+      const i = decisions.length
+      if (!target || approved || !operations[i]) return []
+      approved = { target, deliveryId: `del${i}`, digest: "digest", callId: `call${i}`, callerAgentId: i === 2 ? "other" : "lead", operation: "start",
+        message: JSON.stringify({ op: operations[i], sessionId: "sess_one", fileId: "file_one" }) }
+      return [approved]
+    },
+    decideQcaOutbound: async ({ approve }: { approve: boolean }) => {
+      decisions.push(approve)
+      if (!approve) approved = undefined
+      if (decisions.length === 3) generation++
+    },
+    claimQcaOutbound: async () => {
+      if (!approved || approved.deliveryId !== `del${decisions.length - 1}` || !decisions.at(-1)) return null
+      const row = approved
+      approved = undefined
+      return { ...row, leaseId: "lease", sessionId: null }
+    },
+    uploadFile: async () => ({ uploadId: "upload-one" }),
+    reportQcaOutbound: async (row: QcaOutboundReport) => { reports.push(row) },
+  }
+  const workspace = {
+    credentialState: async ({ region }: { region: string }) => ({ state: region === "cn" ? "connected" : "missing" }),
+    workspaceGeneration: () => generation,
+    workspaceGrant: (_region: string, caller: string) => `${caller}-${generation}`,
+    catalog: async () => ({ bots: [], environments: [], identities: [] }),
+    workspaceSession: (_region: string, _id: string, caller: string) => caller === "lead",
+    workspaceDownload: async () => ({ name: "test.txt", bytes: new Uint8Array([65]) }),
+  } as unknown as QcaShellService
+  const registry = new BackendRegistry([new FakeBot("voxloom", backend as never)])
+  const worker = new QcaOutboundWorker({ registry, workspace, grants, store, keys: {} as BotKeyStore, ready: () => true, confirm: async () => ++prompts === 1 })
+  worker.start()
+  try {
+    for (let i = 0; i < 200 && decisions.length < 4; i++) await Bun.sleep(50)
+    expect(target?.agentId).toBe("qca_workspace_cn")
+    expect(target?.description).toContain("create_session")
+    expect(decisions).toEqual([true, true, false, false])
+    expect(prompts).toBe(3)
+    expect(reports.map(r => r.state)).toEqual(["completed", "completed"])
+    expect(reports[1]?.uploadId).toBe("upload-one")
+  } finally { worker.stop() }
+}, 12000)
 
 const bot: BotRecord = { id: "qca-test", name: "Qoder", managedQca: true,
   agentUrl: "https://api.qoder.com/api/v1/forward/templates/tmpl_test/a2a/agent-card.json?identity_id=idn_test" }

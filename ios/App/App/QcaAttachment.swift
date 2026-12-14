@@ -97,11 +97,11 @@ final class QcaAttachment {
         return "\n\nFile: " + suffix.dropFirst()
     }
 
-    static func failure(_ message: String) -> QcaFailure {
+    nonisolated static func failure(_ message: String) -> QcaFailure {
         QcaFailure(code: "invalid_attachment", message: message, status: 0)
     }
 
-    static func readFile(_ url: URL) throws -> Data {
+    nonisolated static func readFile(_ url: URL) throws -> Data {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {

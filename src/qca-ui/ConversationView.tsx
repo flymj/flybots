@@ -11,6 +11,8 @@ import { Icon } from "../shared/Icon.tsx"
 import { useTimeline } from "../shared/use-timeline.ts"
 import { PeerActions } from "./A2aConnection.tsx"
 import type { A2aBot } from "./a2a-model.ts"
+import type { RunArtifact } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { ConversationEntry } from "./useQcaWorkspace.ts"
 import type { QcaBot, QcaMessage, QcaStep, QcaTool } from "./model.ts"
 import { BotTile, outcomeDotClass, outcomeLabel } from "./BotList.tsx"
 import { canRespond, canSend, latestSessionOf, relativeTime, type QcaLayout, type WorkspaceApi } from "./useQcaWorkspace.ts"
@@ -203,7 +205,41 @@ const AgentMessage = memo(function AgentMessage({ message }: { message: QcaMessa
   return <div className="msg agent"><div className="bubble-agent"><Markdown text={message.text} /><MessageImages images={message.images} label="Agent image" />{message.streaming && <span className="caret" aria-hidden="true" />}</div></div>
 })
 
-const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, disabled, onDecide }: {
+function A2aFile({ file, botId, runId, show }: {
+  file: RunArtifact; botId: string; runId: string; show: WorkspaceApi["a2aShowFile"]
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const image = /^image\//i.test(file.mediaType)
+  const open = async (action: "preview" | "save") => {
+    if (!show || busy) return
+    setBusy(true)
+    setError("")
+    try {
+      await show({ botId, runId, revisionId: file.revisionId, name: file.name, action })
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message ? cause.message : "Could not open the attachment. Try again.")
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="a2a-file" aria-busy={busy}>
+    <Icon name={image ? "image" : "file"} /><bdi>{file.name}</bdi>
+    {file.source?.unavailable === true ? <small>Attachment unavailable. Request a new copy.</small> : !show
+      ? <small>Open this conversation on a device that supports attachments.</small>
+      : <>
+        <small>{file.sizeBytes.toLocaleString()} B</small>
+        {image && <button type="button" disabled={busy} onClick={() => open("preview")}>Preview</button>}
+        <button type="button" disabled={busy} onClick={() => open("save")}>Save</button>
+      </>}
+    {error && <small role="alert">{error}</small>}
+  </div>
+}
+
+const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, disabled, onDecide, botId, files, show }: {
+  botId: string
+  files: NonNullable<ConversationEntry["a2aFiles"]>[string] | undefined
+  show: WorkspaceApi["a2aShowFile"]
   turn: TurnActivity
   pending: QcaTool | undefined
   confirming: string | undefined
@@ -214,7 +250,7 @@ const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, dis
   const hasTools = activity.some(item => item.kind === "step")
   const stages = activity.filter(item => item.kind === "stage")
   const visibleStages = selectA2aMonologueStages(stages, MONOLOGUE_WINDOW)
-  const hasAgentReply = activity.some(item => item.kind === "message" && item.message.role === "agent" && item.message.text.trim() !== "")
+  const hasAgentReply = !!files?.received.length || activity.some(item => item.kind === "message" && item.message.role === "agent" && item.message.text.trim() !== "")
   const Markdown = useContext(MobileMarkdown) ?? AnswerMarkdown
   const last = activity.at(-1)
   const reply = hasTools && last?.kind === "message" ? last.message : undefined
@@ -224,7 +260,9 @@ const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, dis
     : item.kind === "step" ? item.step.tool.toolUseId !== approval?.toolUseId : true) : []
   const toolCount = details.filter(item => item.kind === "step").length
   return <>
-    {prompt && <div className="msg user"><div className="bubble-user">{prompt.text}<MessageImages images={prompt.images} label="Attached image" /></div></div>}
+    {prompt && <div className="msg user"><div className="bubble-user">{prompt.text}<MessageImages images={prompt.images} label="Attached image" />
+      {files?.sent.map(file => <A2aFile key={file.revisionId} file={file} botId={botId} runId={files.runId} show={show} />)}
+    </div></div>}
     {details.length > 0 && <details className="step run-details">
       <summary>
         <span className="step-chevron" aria-hidden="true">▸</span>
@@ -266,6 +304,9 @@ const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, dis
     {approval && <ApprovalCard tool={approval} disabled={disabled} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
     {reply && <AgentMessage message={reply} />}
     {!hasTools && activity.map(item => item.kind === "message" && <AgentMessage key={item.message.id} message={item.message} />)}
+    {!!files?.received.length && <div className="msg agent"><div className="bubble-agent">
+      {files.received.map(file => <A2aFile key={file.revisionId} file={file} botId={botId} runId={files.runId} show={show} />)}
+    </div></div>}
   </>
 })
 
@@ -345,9 +386,9 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
   }
   const press = useSubmitPress(send)
 
-  // A2A has no attachments or session model overrides: those tools never appear.
   const composerApi: WorkspaceApi = { ...api }
   if (a2a) { delete composerApi.pickAttachment; delete composerApi.updateSessionModel }
+  else delete composerApi.a2aPickFiles
 
   const sessionTitle = (entry?.session?.title || sessions?.rows.find(row => row.id === sessionId)?.title)?.trim()
   const issue = entry?.stale ? "Saved messages" : streamFailure ? "Live updates paused" : undefined
@@ -506,6 +547,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
             </div>
           )}
           {turns.map(turn => <TurnTimeline key={turn.id} turn={turn}
+            botId={bot.id} files={entry.a2aFiles?.[turn.id]} show={api.a2aShowFile}
             pending={pending && (conversation?.outcome === "waiting" || pending.status === "blocked") ? pending : undefined}
             confirming={entry.confirming} disabled={responseDisabled}
             onDecide={decide} />)}
@@ -579,7 +621,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
                 <Icon name="arrow-up" size={19} />
               </button>
             </div>
-            {(dictation || (!a2a && (api.pickAttachment || api.updateSessionModel))) && !composerDisabled &&
+            {(dictation || composerApi.a2aPickFiles || composerApi.pickAttachment || composerApi.updateSessionModel) && !composerDisabled &&
               <ComposerTools key={sessionId} api={composerApi} sessionId={sessionId} botId={bot.id} model={modelOverride}
                 load={loadModels} dictation={dictation} field={textareaRef} listening={dictating} setListening={setDictating} />}
           </div>

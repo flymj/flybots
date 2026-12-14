@@ -26,6 +26,7 @@
 		FB5B0000000000000000000A /* QcaAttachment.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000A /* QcaAttachment.swift */; };
 		FB5B0000000000000000000D /* A2aLanRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000D /* A2aLanRoute.swift */; };
 		FB5B0000000000000000000B /* A2aTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000B /* A2aTransport.swift */; };
+		FB5B000000000000000000AF /* A2aFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A000000000000000000AF /* A2aFiles.swift */; };
 		FB5B0000000000000000000C /* A2aImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB5A0000000000000000000C /* A2aImport.swift */; };
 /* End PBXBuildFile section */
 
@@ -53,6 +54,7 @@
 		FB5A0000000000000000000A /* QcaAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QcaAttachment.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000000D /* A2aLanRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aLanRoute.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000000B /* A2aTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aTransport.swift; sourceTree = "<group>"; };
+		FB5A000000000000000000AF /* A2aFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aFiles.swift; sourceTree = "<group>"; };
 		FB5A0000000000000000000C /* A2aImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = A2aImport.swift; sourceTree = "<group>"; };
 		FB5A00000000000000000007 /* AppDebug.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppDebug.entitlements; sourceTree = "<group>"; };
 		FB5A00000000000000000008 /* AppRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = AppRelease.entitlements; sourceTree = "<group>"; };
@@ -110,6 +112,7 @@
 				FB5A0000000000000000000A /* QcaAttachment.swift */,
 				FB5A0000000000000000000D /* A2aLanRoute.swift */,
 				FB5A0000000000000000000B /* A2aTransport.swift */,
+				FB5A000000000000000000AF /* A2aFiles.swift */,
 				FB5A0000000000000000000C /* A2aImport.swift */,
 				FB5A00000000000000000007 /* AppDebug.entitlements */,
 				FB5A00000000000000000008 /* AppRelease.entitlements */,
@@ -261,6 +264,7 @@
 				FB5B0000000000000000000A /* QcaAttachment.swift in Sources */,
 				FB5B0000000000000000000D /* A2aLanRoute.swift in Sources */,
 				FB5B0000000000000000000B /* A2aTransport.swift in Sources */,
+				FB5B000000000000000000AF /* A2aFiles.swift in Sources */,
 				FB5B0000000000000000000C /* A2aImport.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

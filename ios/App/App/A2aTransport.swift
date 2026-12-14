@@ -77,6 +77,65 @@ enum A2aPin {
     }
 }
 
+// The SDK checks origins before fetching. Map only attachment URL fields from
+// the pinned peer to the synthetic origin, never text or binary file contents.
+final class A2aArtifactMapper {
+    private let origins: [URL]
+    private let synthetic: String
+    private var pending = Data()
+
+    init(bot: String, stored: String?, routed: URL?) {
+        origins = [stored.flatMap(URL.init(string:)), routed].compactMap { $0 }
+        synthetic = "https://\(bot).invalid"
+    }
+
+    func json(_ data: Data) -> Data {
+        guard data.range(of: Data("artifacts".utf8)) != nil || data.range(of: Data("\"url\"".utf8)) != nil,
+              let object = try? JSONSerialization.jsonObject(with: data) else { return data }
+        var changed = false
+        func map(_ value: Any) -> Any {
+            if let array = value as? [Any] { return array.map(map) }
+            guard let dict = value as? [String: Any] else { return value }
+            var result = dict.mapValues(map)
+            if let raw = dict["url"] as? String, raw.contains("/a2a/artifacts/") {
+                changed = true
+                result["url"] = ""
+                if let url = URLComponents(string: raw), url.scheme?.lowercased() == "https", url.host != nil,
+                   url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                   origins.contains(where: { $0.host?.lowercased() == url.host?.lowercased() && ($0.port ?? 443) == (url.port ?? 443) }),
+                   QcaIds.matches(url.percentEncodedPath, "^/a2a/artifacts/[A-Za-z0-9_-]{1,2033}\\z") {
+                    result["url"] = synthetic + url.percentEncodedPath
+                }
+            }
+            return result
+        }
+        let mapped = map(object)
+        return changed ? ((try? JSONSerialization.data(withJSONObject: mapped, options: .withoutEscapingSlashes)) ?? data) : data
+    }
+
+    // URLSession chunks can split a JSON string or a UTF-8 scalar anywhere.
+    func lines(_ chunk: Data, finish: Bool = false) -> Data {
+        var output = Data()
+        var start = chunk.startIndex
+        func flush() {
+            if pending.starts(with: "data:".utf8) {
+                output.append(contentsOf: "data:".utf8)
+                output.append(json(Data(pending.dropFirst(5))))
+            } else { output.append(pending) }
+            pending.removeAll()
+        }
+        while let end = chunk[start...].firstIndex(of: 10) {
+            pending.append(chunk[start..<end])
+            flush()
+            output.append(10)
+            start = end + 1
+        }
+        pending.append(chunk[start...])
+        if finish { flush() }
+        return output
+    }
+}
+
 // MARK: - per-task delegate (pinning, redirect refusal, bounded body)
 
 /// One delegate per task. URLSession serializes its callbacks on the session's
@@ -267,7 +326,17 @@ final class A2aTransport {
         }
         // The URL is rebuilt here from the stored address; a validated path can
         // never move the request to another origin.
-        guard let url = URL(string: record.agentUrl + path),
+        let artifact = path.hasPrefix("/a2a/artifacts/")
+        var address = record.agentUrl + path
+        if artifact {
+            guard method == "GET", body == nil, change == nil,
+                  QcaIds.matches(path, "^/a2a/artifacts/[A-Za-z0-9_-]+\\z"),
+                  var parts = URLComponents(string: record.agentUrl), parts.user == nil, parts.password == nil,
+                  parts.query == nil, parts.fragment == nil else { throw invalid("Invalid attachment request. Reopen the task.") }
+            parts.path = path
+            address = parts.string ?? ""
+        }
+        guard let url = URL(string: address),
               url.scheme?.lowercased() == "https",
               let stored = URL(string: record.agentUrl),
               url.host == stored.host, url.port == stored.port else {
@@ -275,14 +344,21 @@ final class A2aTransport {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        if !artifact { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
         // The vendored wire implements A2A 1.0 only. The shim never forwards
         // the card's declared version (a "0.3" would be refused with JSON-RPC
         // -32009), so the implemented version is attached here, on every
         // one-shot request and stream alike.
         request.setValue("1.0", forHTTPHeaderField: "A2A-Version")
         if let body, !body.isEmpty {
-            guard body.utf8.count <= A2aTaskDelegate.maxResponseBytes else { throw invalid("The request body is too large (at most 8 MiB).") }
+            if body.utf8.count > A2aTaskDelegate.maxResponseBytes {
+                guard body.utf8.count <= 12 * 1024 * 1024, method == "POST",
+                      let rpc = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any], rpc["method"] as? String == "SendMessage",
+                      let params = rpc["params"] as? [String: Any], let message = params["message"] as? [String: Any],
+                      let parts = message["parts"] as? [[String: Any]], parts.contains(where: { $0["raw"] is String }) else {
+                    throw invalid("The request is too large. Shorten the message or select fewer files.")
+                }
+            }
             let type = contentType ?? "application/json"
             guard type.count <= 200, !type.contains("\r"), !type.contains("\n") else { throw invalid("Invalid content type.") }
             request.setValue(type, forHTTPHeaderField: "Content-Type")
@@ -322,6 +398,9 @@ final class A2aTransport {
         let change = store.replacement?.id == botId ? store.replacement : nil
         let prepared = try await routed(botId: botId, path: path, method: method, body: body, contentType: contentType, change: change)
         let config = URLSessionConfiguration.ephemeral
+        config.urlCredentialStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
         config.timeoutIntervalForRequest = 30
         let delegate = A2aTaskDelegate(pin: prepared.pin)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
@@ -338,17 +417,24 @@ final class A2aTransport {
         if let change, method == "POST", store.replacement === change {
             change.observeCheck(status: http.statusCode, data: delegate.bufferedData)
         }
+        if path.hasPrefix("/a2a/artifacts/") {
+            guard !(300..<400).contains(http.statusCode) else { throw invalid("Attachment redirects are refused. Reopen the task.") }
+            return ["status": http.statusCode, "headers": ["content-type": http.mimeType ?? "application/octet-stream"],
+                    "bodyBase64": delegate.bufferedData.base64EncodedString()]
+        }
         var headers: [String: String] = [:]
         for (name, value) in http.allHeaderFields {
             if let name = name as? String, let value = value as? String { headers[name] = value }
         }
-        return ["status": http.statusCode, "headers": headers, "bodyBase64": delegate.bufferedData.base64EncodedString()]
+        let mapper = A2aArtifactMapper(bot: botId, stored: store.record(botId)?.agentUrl, routed: prepared.request.url)
+        return ["status": http.statusCode, "headers": headers, "bodyBase64": mapper.json(delegate.bufferedData).base64EncodedString()]
     }
 
     /// Opens one SSE stream; bytes leave as a2aFrame chunks, then end or fail.
     @MainActor
     func stream(botId: String, path: String, method: String,
                 body: String?, contentType: String?, streamId: String) async throws {
+        guard !path.hasPrefix("/a2a/artifacts/") else { throw invalid("Attachments cannot be streamed as events.") }
         guard QcaIds.matches(streamId, "^[A-Za-z0-9_-]{1,128}\\z") else { throw invalid("Invalid A2A stream id.") }
         // Refuse a duplicate id before anything is built: a URLSession retains
         // its delegate until invalidated, so a session built here and then
@@ -362,8 +448,10 @@ final class A2aTransport {
         guard opening[streamId]?.reservation == reservation else { throw CancellationError() }
         var request = prepared.request
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let mapper = A2aArtifactMapper(bot: botId, stored: store.record(botId)?.agentUrl, routed: request.url)
         let delegate = A2aTaskDelegate(pin: prepared.pin, maxBytes: A2aTaskDelegate.maxStreamBytes) { [weak self] chunk in
-            self?.onFrame?(["streamId": streamId, "kind": "chunk", "chunkBase64": chunk.base64EncodedString()])
+            let mapped = mapper.lines(chunk)
+            if !mapped.isEmpty { self?.onFrame?(["streamId": streamId, "kind": "chunk", "chunkBase64": mapped.base64EncodedString()]) }
         }
         let config = URLSessionConfiguration.ephemeral
         // Quiet or unreachable peers need a bounded wait. The SDK reconciles
@@ -386,6 +474,8 @@ final class A2aTransport {
             switch result {
             case .success(let http):
                 if (200..<300).contains(http.statusCode) {
+                    let tail = mapper.lines(Data(), finish: true)
+                    if !tail.isEmpty { self.onFrame?(["streamId": streamId, "kind": "chunk", "chunkBase64": tail.base64EncodedString()]) }
                     self.onFrame?(["streamId": streamId, "kind": "end"])
                 } else {
                     self.onFrame?(["streamId": streamId, "kind": "fail",

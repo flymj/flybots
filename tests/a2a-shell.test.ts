@@ -1,12 +1,12 @@
 // Task 3 (desktop A2A gateway): the A2aShellService over BotsService/A2aBot, the MAIN-window-only IPC channels,
 // and the renderer-side AgentBackend proxy. Fake backends are injected through BotsService's factory (no module mocks).
 import { afterAll, describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AgentApiError, type AgentBackend, type ConversationHistory, type LoggedRunEvent, type RunView } from "../vendor/voxloom-agent-client/src/index.ts"
-import type { A2aBackendOptions } from "../vendor/voxloom-agent-client/src/a2a.ts"
+import { createA2aBackend, type A2aBackendOptions } from "../vendor/voxloom-agent-client/src/a2a.ts"
 import { BotsService } from "../src/main/a2a-bots.ts"
-import { A2aShellService, type A2aShellOptions } from "../src/main/a2a-shell.ts"
+import { A2aShellService, type A2aShellDeps, type A2aShellOptions } from "../src/main/a2a-shell.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { noBundleFiles, BundleService } from "../src/main/bundles.ts"
 import { noDesktop } from "../src/main/desktop.ts"
@@ -15,7 +15,7 @@ import { BotKeyStore } from "../src/main/key-store.ts"
 import { Runs } from "../src/main/runs.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { fileSettingsIo, SettingsStore } from "../src/main/settings.ts"
-import { a2aRunChannel, CHANNELS, createA2aBackendProxy, type A2aShellClient, type InvokeChannel, type Surface } from "../src/shared/ipc.ts"
+import { a2aRunChannel, CHANNELS, createA2aBackendProxy, type A2aShellClient, type A2aPickedFile, type InvokeChannel, type Surface } from "../src/shared/ipc.ts"
 import type { Result } from "../src/shared/model.ts"
 import type { A2aBot } from "../src/qca-ui/a2a-model.ts"
 import { FakeA2aBackend, FakeBackend, FakeBot, fakeSafeStorage, logged, runView, secureDeps } from "./fakes.ts"
@@ -44,7 +44,7 @@ async function within<T>(pending: Promise<T>, ms: number, what: string): Promise
   try { return await Promise.race([pending, timeout]) } finally { if (timer !== undefined) clearTimeout(timer) }
 }
 
-function setup(options: { clipboard?: string; shell?: A2aShellOptions; onBackend?: (backend: FakeA2aBackend, index: number) => void } = {}) {
+function setup(options: Pick<A2aShellDeps, "files" | "preview"> & { sdk?: (options: A2aBackendOptions) => AgentBackend; clipboard?: string; shell?: A2aShellOptions; onBackend?: (backend: FakeA2aBackend, index: number) => void } = {}) {
   const dir = tempDir()
   const settingsFile = join(dir, "settings.json")
   const keysFile = join(dir, "bot-keys.json")
@@ -61,9 +61,9 @@ function setup(options: { clipboard?: string; shell?: A2aShellOptions; onBackend
     return backend
   }
   const runs = new Runs(registry)
-  const bots = new BotsService({ store, keys, registry, runs, bot: { keys, createBackend } })
+  const bots = new BotsService({ store, keys, registry, runs, bot: { keys, createBackend: options.sdk ?? createBackend, artifactCacheDir: join(dir, "cache") } })
   const clipboard = { readText: async () => options.clipboard ?? "" }
-  const shell = new A2aShellService({ registry, bots, clipboard, options: { attachGraceMs: 100, cancelGraceMs: 100, ...options.shell } })
+  const shell = new A2aShellService({ registry, bots, clipboard, ...(options.files && { files: options.files }), ...(options.preview && { preview: options.preview }), options: { attachGraceMs: 100, cancelGraceMs: 100, ...options.shell } })
   const sent: Array<{ channel: string; message: unknown }> = []
   const listeners = new Map<string, Set<(message: never) => void>>()
   const sink = {
@@ -103,6 +103,49 @@ function setup(options: { clipboard?: string; shell?: A2aShellOptions; onBackend
   }
   return { shell, bots, keys, registry, store, settingsFile, keysFile, built, backends, sent, sink, call, client }
 }
+
+test("desktop attachments pass through proxy, IPC and SDK, then preview and save from the cache", async () => {
+  const dir = tempDir()
+  const source = join(dir, "note.txt"), destination = join(dir, "saved.png")
+  writeFileSync(source, "hello")
+  const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+  let preview = "", sent: unknown, sdkOptions: A2aBackendOptions | undefined
+  const s = setup({
+    files: { chooseOpen: async () => [source], chooseSave: async () => ({ path: destination, exists: false }) },
+    preview: async bytes => { preview = Buffer.from(bytes).toString("base64") },
+    sdk(options) {
+      sdkOptions = options
+      return createA2aBackend({ ...options, card: { name: "Peer" }, fetch: (async (_url, init) => {
+        const request = JSON.parse(String(init?.body))
+        sent = request.params.message.parts
+        return Response.json({ jsonrpc: "2.0", id: request.id, result: { message: { parts: [{ raw: image, filename: "reply.png", mediaType: "image/png" }] } } })
+      }) as typeof fetch })
+    },
+  })
+  const botId = s.bots.add({ name: "Peer", agentUrl: URL1, key: KEY }).id
+  const pick = await s.call<A2aPickedFile[]>(CHANNELS.a2aPickFiles, { botId })
+  if (!pick.ok) throw Error(pick.error.message)
+  const handle = pick.value[0]!.handle
+  expect(pick.value).toEqual([{ handle, name: "note.txt", sizeBytes: 5, mediaType: "text/plain" }])
+  await expect(s.shell.run({ botId, op: "start", agent: AGENT, input: "", handles: [handle] }, {})).rejects.toThrow("Attachment unavailable")
+  const proxy = createA2aBackendProxy(s.client, botId)
+  const input = { agent: AGENT, input: "", fileRefs: [{ uploadId: handle }] }
+  const run = await proxy.startRun(input)
+  expect(sent).toEqual([{ text: "" }, { raw: "aGVsbG8=", filename: "note.txt", mediaType: "text/plain" }])
+  expect(run.artifacts?.map(file => file.source?.direction)).toEqual(["sent", "received"])
+  expect(JSON.stringify(run)).not.toContain(image)
+  await expect(proxy.startRun(input)).rejects.toThrow("Attachment unavailable")
+  const file = { botId, runId: run.taskId, revisionId: run.artifacts![1]!.revisionId, name: "reply.png" }
+  const fresh = createA2aBackend(sdkOptions!)
+  const cached = await fresh.getRunArtifactContent!(file.runId, file.revisionId)
+  expect(Buffer.from(cached.bytes).toString("base64")).toBe(image)
+  expect(await s.call(CHANNELS.a2aShowFile, { ...file, action: "preview" })).toEqual({ ok: true, value: null })
+  expect(preview).toBe(image)
+  expect(await s.call(CHANNELS.a2aShowFile, { ...file, action: "save" })).toEqual({ ok: true, value: null })
+  expect(readFileSync(destination).toString("base64")).toBe(image)
+  expect((await s.call(CHANNELS.a2aShowFile, { ...file, action: "save", name: "../reply.png" })).ok).toBe(false)
+  s.shell.dispose()
+})
 
 describe("a2aBots projection", () => {
   test("projects imported peers with a logical scope, never a callable URL or key", async () => {

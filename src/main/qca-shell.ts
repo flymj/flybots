@@ -61,7 +61,7 @@ export interface QcaShellDeps {
 }
 
 interface CachedBot { region: QcaRegion; templateId: string; identityId: string; name: string; description: string; accent: string }
-interface CachedSession { botId: string; title: string; status: string; updatedAt: number; preview: string; outcome: QcaOutcome; cursor?: string; modelOverride?: AgentSessionModelOverride }
+interface CachedSession { workspaceOwner?: string; botId: string; title: string; status: string; updatedAt: number; preview: string; outcome: QcaOutcome; cursor?: string; modelOverride?: AgentSessionModelOverride }
 interface Cache { bots: Record<string, CachedBot>; sessions: Record<string, CachedSession> }
 
 interface LiveSession {
@@ -144,6 +144,7 @@ export class QcaShellService implements QcaGateway {
   readonly #connectTimeoutMs: number | undefined
   readonly #cache: Cache
   readonly #invalid = new Set<QcaRegion>()
+  readonly #generation = { global: 0, cn: 0 }
   readonly #navigation = new WeakMap<QcaFrameSink, { qcaBotId: string; target?: OpenTarget }>()
   readonly #streams = new Map<string, LiveSession>()
   readonly #settingsWrites = new Map<string, Promise<AgentSettingsView>>()
@@ -189,7 +190,12 @@ export class QcaShellService implements QcaGateway {
     const region = profile.region
     const outcome = secure.openQoder(region,
       async (pat) => { await profile.connection(pat).catalog() },
-      (pat) => { keys.set(profile.slot, pat); this.#invalid.delete(region) })
+      (pat) => {
+        const changed = keys.get(profile.slot) !== pat
+        keys.set(profile.slot, pat)
+        if (changed) this.#revokeWorkspace(region)
+        this.#invalid.delete(region)
+      })
     if (outcome.status === "opened") {
       try {
         await this.#openExternal?.(region === "cn" ? "https://qoder.cn/account/integrations" : "https://qoder.com/account/integrations")
@@ -204,7 +210,52 @@ export class QcaShellService implements QcaGateway {
     this.#stopRegion(region)
     this.#invalid.delete(region)
     this.#keys?.remove(profile.slot)
+    this.#revokeWorkspace(region)
     return { region, state: "missing", detail: "Disconnected. Connect again to use Qoder assistants." }
+  }
+
+  workspaceGeneration(region: QcaRegion): number { return this.#generation[region] }
+
+  workspaceGrant(region: QcaRegion, caller: string): string {
+    if (!caller || this.#invalid.has(region)) throw Error("permission_denied")
+    const api = qcaProfile(this.#env, this.#keys, this.#bots(), region).current()
+    return api.workspaceOwner("workspace", String(this.workspaceGeneration(region)), caller)
+  }
+
+  #revokeWorkspace(region: QcaRegion) {
+    this.#generation[region]++
+    for (const session of Object.values(this.#cache.sessions)) {
+      if (own(this.#cache.bots, session.botId)?.region === region) delete session.workspaceOwner
+    }
+    this.#persist()
+  }
+
+  workspaceBot(region: QcaRegion, botId: string): boolean {
+    const bot = own(this.#cache.bots, botId)
+    return bot?.region === region && botIdentity(region, bot.templateId, bot.identityId).id === botId
+  }
+
+  workspaceSession(region: QcaRegion, sessionId: string, caller: string): boolean {
+    const session = own(this.#cache.sessions, sessionId)
+    if (!caller || !session?.workspaceOwner || !this.workspaceBot(region, session.botId) || this.#invalid.has(region)) return false
+    const api = qcaProfile(this.#env, this.#keys, this.#bots(), region).current()
+    return session.workspaceOwner === api.workspaceOwner(session.botId, sessionId, caller)
+  }
+
+  #workspaceIdentity(region: QcaRegion, sessionId: string) {
+    const { cached } = this.#resolve(sessionId)
+    if (!cached.workspaceOwner || !this.workspaceBot(region, cached.botId)) throw Error("permission_denied")
+    return this.#bot(cached.botId).identityId
+  }
+
+  async workspaceFiles(region: QcaRegion, sessionId: string) {
+    const identity = this.#workspaceIdentity(region, sessionId)
+    return this.#call(region, api => api.sessionFiles(sessionId, identity))
+  }
+
+  async workspaceDownload(region: QcaRegion, sessionId: string, fileId: string) {
+    const identity = this.#workspaceIdentity(region, sessionId)
+    return this.#call(region, api => api.downloadSessionFile(sessionId, identity, fileId))
   }
 
   // ------------------------------------------------------------ bots
@@ -232,12 +283,15 @@ export class QcaShellService implements QcaGateway {
   async createBot(input: QcaBotCreate): Promise<QcaBot> {
     const profile = qcaProfile(this.#env, this.#keys, this.#bots(), input.region, { sleep: this.#sleep })
     const region = profile.region
+    const grant = this.workspaceGrant(region, "createBot")
     const listed = await this.#call(region, (api) => api.catalog())
     if (!listed.identities.some((row) => row.id === input.identityId)) throw invalid("The Qoder identity is unavailable. Reload and choose an enabled identity.")
     if (!listed.environments.some((row) => row.id === input.environmentId)) throw invalid("The Qoder environment is unavailable. Reload and choose an environment.")
     const created = await this.#call(region, (api) => api.createTemplate({
       name: input.name, purpose: input.purpose, environmentId: input.environmentId, submission: input.submission,
       ...(input.startingModel === undefined ? {} : { startingModel: input.startingModel }),
+    }, () => {
+      if (grant !== this.workspaceGrant(region, "createBot")) throw Error("permission_denied")
     }))
     const bot = this.#projectBot(region, created.id, input.identityId, created.name, created.description)
     this.#persist()
@@ -450,15 +504,22 @@ export class QcaShellService implements QcaGateway {
     return this.botModels(this.#bot(botId).region)
   }
 
-  async createSession(input: { botId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }): Promise<QcaSession> {
+  async createSession(input: { botId: string; title?: string; submission: string; modelOverride?: AgentSessionModelOverride }, caller?: string): Promise<QcaSession> {
     const bot = this.#bot(input.botId)
-    const row = await this.#call(bot.region, (api) => api.createSession({
-      identityId: bot.identityId, templateId: bot.templateId,
-      ...(input.modelOverride === undefined ? {} : { modelOverride: input.modelOverride }),
-      ...(input.title !== undefined ? { title: input.title } : {}), submission: input.submission,
-    }))
+    if (caller !== undefined && (!caller || !this.workspaceBot(bot.region, input.botId))) throw Error("permission_denied")
+    const { row, owner } = await this.#call(bot.region, async (api) => {
+      const row = await api.createSession({
+        identityId: bot.identityId, templateId: bot.templateId,
+        ...(input.modelOverride === undefined ? {} : { modelOverride: input.modelOverride }),
+        ...(input.title !== undefined ? { title: input.title } : {}), submission: input.submission,
+      })
+      return { row, owner: caller && api.workspaceOwner(input.botId, row.id as string, caller) }
+    })
     const id = row.id as string
+    const existing = own(this.#cache.sessions, id)
+    if (existing && (existing.botId !== input.botId || existing.workspaceOwner !== owner)) throw Error("permission_denied")
     const cached = this.#summarize(row, input.botId)
+    if (owner) cached.workspaceOwner = owner
     this.#cache.sessions[id] = cached
     this.#persist()
     return toSession(id, cached)
@@ -544,14 +605,17 @@ export class QcaShellService implements QcaGateway {
   /** Every API call goes through here: a 401 marks the region invalid and stops its streams; a success clears the mark. */
   async #call<T>(region: QcaRegion, fn: (api: QcaApi) => Promise<T>): Promise<T> {
     const profile = qcaProfile(this.#env, this.#keys, this.#bots(), region, { sleep: this.#sleep, connectTimeoutMs: this.#connectTimeoutMs })
+    const generation = this.workspaceGeneration(region)
     try {
       const result = await fn(profile.current())
+      if (generation !== this.workspaceGeneration(region)) throw Error("permission_denied")
       this.#invalid.delete(region)
       return result
     } catch (error) {
-      if (error instanceof AgentApiError && error.status === 401) {
+      if (error instanceof AgentApiError && error.status === 401 && generation === this.workspaceGeneration(region)) {
         this.#invalid.add(region)
         this.#stopRegion(region)
+        this.#revokeWorkspace(region)
       }
       throw error
     }
@@ -604,6 +668,7 @@ export class QcaShellService implements QcaGateway {
       preview: prior?.preview ?? "",
       outcome: outcomeFor(status, prior),
       ...(modelOverride === undefined ? {} : { modelOverride }),
+      ...(prior?.workspaceOwner && { workspaceOwner: prior.workspaceOwner }),
       ...(prior?.cursor !== undefined ? { cursor: prior.cursor } : {}),
     }
   }
@@ -859,6 +924,7 @@ export class QcaShellService implements QcaGateway {
           const modelOverride = sessionModelOverride(row.modelOverride, "model")
           sessions[id] = {
             ...(modelOverride === undefined ? {} : { modelOverride }),
+            ...(str(row.workspaceOwner) && /^[a-f0-9]{64}$/u.test(row.workspaceOwner) && { workspaceOwner: row.workspaceOwner }),
             botId: row.botId, title: typeof row.title === "string" ? row.title : "",
             status: typeof row.status === "string" ? row.status : "idle",
             updatedAt: typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt) ? row.updatedAt : 0,

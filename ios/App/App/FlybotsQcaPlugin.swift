@@ -45,6 +45,10 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "a2aPaste", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aFinishImport", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aRemove", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aPickFiles", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aReadFiles", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aArtifact", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aShowFile", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aRequest", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aStream", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aCancelStream", returnType: CAPPluginReturnPromise),
@@ -54,6 +58,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     private let service = QcaService()
     private let attachmentPicker = QcaAttachmentPicker()
     private let a2aStore = A2aStore()
+    private let a2aFiles = A2aFiles()
     private lazy var a2aImport = A2aImportService(store: a2aStore)
     private lazy var a2aTransport = A2aTransport(store: a2aStore)
 
@@ -523,6 +528,51 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         run(call) {
             try self.a2aImport.remove(botId)
             self.a2aTransport.cancelStreams(botId: botId)
+            await self.a2aFiles.remove(botId)
+            return [:]
+        }
+    }
+
+    private func fileBot(_ call: CAPPluginCall) throws -> String {
+        guard let id = call.getString("botId"), A2aConnection.isBotId(id), a2aStore.record(id) != nil else {
+            throw QcaAttachment.failure("This agent is missing. Import its connection again.")
+        }
+        return id
+    }
+
+    @objc func a2aPickFiles(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) {
+            let id = try self.fileBot(call)
+            let urls = try await self.a2aFiles.pick(self.bridge?.viewController)
+            let files = try await Task.detached(priority: .userInitiated) { try A2aFiles.prepare(id, urls) }.value
+            _ = try self.fileBot(call)
+            return ["files": self.a2aFiles.stage(files)]
+        }
+    }
+
+    @objc func a2aReadFiles(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) {
+            guard let handles = call.getArray("handles", String.self) else { throw QcaAttachment.failure("Select the files again.") }
+            return ["files": try self.a2aFiles.read(self.fileBot(call), handles, release: call.getBool("release") == true)]
+        }
+    }
+
+    @objc func a2aArtifact(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) {
+            try await self.a2aFiles.cache.access(bot: self.fileBot(call), run: call.getString("runId") ?? "",
+                revision: call.getString("revisionId") ?? "", content: call.getString("contentBase64"))
+        }
+    }
+
+    @objc func a2aShowFile(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) {
+            _ = try self.fileBot(call)
+            try self.a2aFiles.show(self.bridge?.viewController, name: call.getString("name") ?? "",
+                action: call.getString("action") ?? "", content: call.getString("contentBase64") ?? "")
             return [:]
         }
     }

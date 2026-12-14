@@ -62,6 +62,8 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
     // process; the page gets bot views and the vendored backend over IPC.
     ...(api.a2aShell && typeof api.a2aShell.bots === "function" ? {
       a2aBots: () => unwrap(api.a2aShell.bots()),
+      a2aPickFiles: (input: { botId: string }) => unwrap(api.a2aPickFiles(input)),
+      a2aShowFile: async (input: Parameters<FlybotsApi["a2aShowFile"]>[0]) => { await unwrap(api.a2aShowFile(input)) },
       a2aPaste: () => unwrap(api.a2aShell.paste()),
       a2aRemove: async (input: { botId: string }) => { await unwrap(api.a2aShell.remove(input.botId)) },
       a2aBackend: (input: { botId: string }) => Promise.resolve(createA2aBackendProxy(api, input.botId)),

@@ -1237,7 +1237,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aShellPaste]: handler(CHANNELS.a2aShellPaste, () => a2aShell.a2aPaste()),
     [CHANNELS.a2aShellRemove]: handler(CHANNELS.a2aShellRemove, async ({ botId }) => { await a2aShell.a2aRemove({ botId }); return null }),
     [CHANNELS.a2aShellCard]: handler(CHANNELS.a2aShellCard, ({ botId }) => a2aShell.card(botId)),
-    [CHANNELS.a2aShellRun]: handler(CHANNELS.a2aShellRun, (input) => a2aShell.run(input)),
+    [CHANNELS.a2aPickFiles]: handler(CHANNELS.a2aPickFiles, ({ botId }, { sink }) => a2aShell.pickFiles(botId, sink)),
+    [CHANNELS.a2aShowFile]: handler(CHANNELS.a2aShowFile, async input => { await a2aShell.showFile(input); return null }),
+    [CHANNELS.a2aShellRun]: handler(CHANNELS.a2aShellRun, (input, { sink }) => a2aShell.run(input, sink)),
     [CHANNELS.a2aShellEvents]: handler(CHANNELS.a2aShellEvents, async (input, { sink }) => { a2aShell.attachEvents(input, a2aSinkOf(sink)); return null }),
     [CHANNELS.a2aShellCancel]: handler(CHANNELS.a2aShellCancel, ({ botId, runId }) => a2aShell.cancelRun(botId, runId)),
   }

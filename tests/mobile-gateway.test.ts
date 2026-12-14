@@ -95,6 +95,56 @@ beforeEach(() => {
 })
 
 describe("the bridge is typed-only", () => {
+  test("A2A retries a file-only send and reopens both directions offline for preview and save", async () => {
+    const botId = "a2a-1"
+    const picked = { handle: "h", name: "sent.bin", sizeBytes: 2, mediaType: "application/octet-stream" }
+    const cache = new Map<string, string>()
+    handlers.set("a2aBots", async () => ({ bots: [{ id: botId, agentUrl: "https://a2a-1.invalid/a2a/agents/x" }] }))
+    handlers.set("a2aPickFiles", async () => ({ files: [picked] }))
+    handlers.set("a2aReadFiles", async () => ({ files: [{ name: picked.name, mediaType: picked.mediaType, contentBase64: "AP8=" }] }))
+    handlers.set("a2aArtifact", async raw => {
+      const { botId, runId, revisionId, contentBase64 } = raw as Record<string, string>
+      const key = JSON.stringify([botId, runId, revisionId])
+      if (contentBase64 !== undefined) cache.set(key, contentBase64)
+      return { contentBase64: cache.get(key) }
+    })
+    let offline = true
+    handlers.set("a2aRequest", async raw => {
+      if (offline) throw new Error("offline")
+      const { body } = raw as { body?: string }
+      const task = { id: "run1", status: { state: "TASK_STATE_COMPLETED" }, artifacts: [
+        { artifactId: "reply", parts: [{ raw: "YWJj", filename: "reply.txt", mediaType: "text/plain" }] },
+      ] }
+      const reply = body ? { jsonrpc: "2.0", id: JSON.parse(body).id, result: { task } } : { name: "Peer", capabilities: {} }
+      return { status: 200, headers: { "content-type": "application/json" }, bodyBase64: btoa(JSON.stringify(reply)) }
+    })
+    const gateway = mobileGateway()
+    const files = await gateway.a2aPickFiles!({ botId, ...smuggled })
+    expect(files).toEqual([picked])
+    expect(payloadOf("a2aPickFiles")).toEqual({ botId })
+    const backend = await gateway.a2aBackend({ botId })
+    const input = { agent: { ownerAccountId: "peer.example", agentId: "a2a" }, input: "", fileRefs: [{ uploadId: files[0]!.handle }] }
+    await expect(backend.startRun(input)).rejects.toThrow()
+    expect(payloadOf("a2aReadFiles")).toEqual({ botId, handles: ["h"] })
+    offline = false
+    const run = await backend.startRun(input)
+    expect(payloadOf("a2aReadFiles")).toEqual({ botId, handles: ["h"], release: true })
+    offline = true
+    calls.length = 0
+    for (const [name, contentBase64] of [["sent.bin", "AP8="], ["reply.txt", "YWJj"]] as const) {
+      const revisionId = run.artifacts!.find(file => file.name === name)!.revisionId
+      for (const action of ["preview", "save"] as const) {
+        await mobileGateway().a2aShowFile!({ botId, runId: run.taskId, revisionId, name, action, ...smuggled })
+        expect(payloadOf("a2aShowFile")).toEqual({ botId, name, action, contentBase64 })
+      }
+    }
+    expect(calls.some(call => call.method === "a2aRequest")).toBe(false)
+    cache.clear()
+    await expect(gateway.a2aShowFile!({ botId, runId: run.taskId, revisionId: run.artifacts![0]!.revisionId,
+      name: picked.name, action: "save" })).rejects.toThrow(/expired/)
+    expect(calls.filter(call => call.method === "a2aShowFile")).toHaveLength(4)
+  })
+
   test("native attachment selection and an attachment-only send carry handles and metadata", async () => {
     const gateway = mobileGateway()
     const sessionId = "sess_a"
