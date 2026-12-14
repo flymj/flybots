@@ -99,6 +99,8 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
     return { title: "工作区正被另一个运行占用。", fix: "请等占用工作区的运行结束后重试。" }
   }
   switch (failure.reasonCode) {
+    case "permission_denied":
+      return { title: "权限不足，Agent 无法执行此操作。", fix: "请改用已授权的操作。" }
     case "run_outcome_unknown":
       return { title: "The outcome of this earlier run is unavailable." }
     case "personal_model_unavailable":

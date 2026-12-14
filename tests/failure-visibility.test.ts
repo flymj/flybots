@@ -4,6 +4,12 @@ import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
 import { describeFailure } from "../src/renderer/state/failure.ts"
 import type { RunView } from "../vendor/voxloom-agent-client/src/index.ts"
 
+test("permission denial tells the caller to use authorized operations", () => {
+  const message = describeFailure({ code: "failed", reasonCode: "permission_denied" }, null)
+  expect(message.title).toContain("权限不足")
+  expect(message.fix).toContain("已授权")
+})
+
 function stubRun(overrides: Partial<RunView> = {}): RunView {
   return {
     taskId: "t1",
