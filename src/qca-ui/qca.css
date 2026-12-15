@@ -169,7 +169,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 
 /* Directory and cross-bot search */
 .botlist { display: flex; flex-direction: column; min-height: 0; background: var(--qbg); padding-top: env(safe-area-inset-top); }
-.botlist-head { display: flex; align-items: center; gap: 4px; padding: 16px 14px 12px 18px; }
+.botlist-head { display: flex; align-items: center; gap: 4px; padding: 12px 14px; }
+.botlist-head > .fullscreen-control { margin-right: 4px; }
 .botlist-head h1 { margin: 0 auto 0 0; font-size: 23px; font-weight: 720; letter-spacing: -.035em; line-height: 1.2; }
 .icon-btn { padding: 0; }
 .icon-btn.add-bot { color: var(--quser-text); background: var(--quser); border: 0; border-radius: 50%; margin-left: 4px; }

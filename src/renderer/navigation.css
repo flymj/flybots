@@ -5,10 +5,11 @@
   container-type: inline-size;
   color: var(--text);
 }
-.sidebar-navigation { margin: 10px 12px 2px; }
+.sidebar-navigation { margin: 0; padding: 12px 12px 2px 14px; }
 .qca-back {
   gap: 8px;
-  padding: 5px 4px;
+  min-height: 30px;
+  padding: 4px;
   font-size: 13px;
   font-weight: 550;
   background: transparent;
@@ -117,7 +118,7 @@
 }
 @media (max-height: 490px) {
   .sidebar .rail { padding-block: 3px; }
-  .sidebar-navigation { margin-block: 3px 0; }
+  .sidebar-navigation { padding-bottom: 0; }
   .quick-switch { margin-block: 1px; }
 }
 .status { overflow-wrap: anywhere; max-height: 26dvh; overflow-y: auto; }

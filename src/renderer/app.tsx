@@ -986,10 +986,10 @@ export function App() {
     <div className="app">
       <aside className="sidebar">
         <div className="sidebar-navigation">
+          <ExitFullscreen api={window.flybots} />
           <button type="button" className="qca-back" onClick={() => { void openQca() }} title="Back to the QCA workspace">
             <Icon name="arrow-left" size={16} /> QCA workspace
           </button>
-          <ExitFullscreen api={window.flybots} />
         </div>
         <QuickSwitch onPick={openDestination} source={{
           bots: state.bots, agents: state.railGroups, groups: state.groups.list.rows, selectedGroup: visibleGroupId,

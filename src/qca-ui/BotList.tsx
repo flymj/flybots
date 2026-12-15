@@ -256,8 +256,8 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   return (
     <section className="botlist" aria-label="Bots">
       <header className="botlist-head">
-        <h1>Bots</h1>
         {windowControl}
+        <h1>Bots</h1>
         <button type="button" className="icon-btn plain" aria-label="Refresh bots" title="Refresh bots and conversations" disabled={refreshing} onClick={peersOnly ? onRefreshA2a ?? onRetry : onRetry}>
           <Icon name="refresh" />
         </button>

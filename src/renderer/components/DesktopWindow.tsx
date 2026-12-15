@@ -12,13 +12,13 @@ export function ExitFullscreen({ api }: { api: FlybotsApi }) {
       setFullscreen(value)
       setError(null)
     })
-    void api.fullscreenStatus().then(result => { if (useInitial && result.ok) setFullscreen(result.value) })
+    void api.fullscreenStatus().then(result => { if (useInitial && result.ok) setFullscreen(result.value) }, () => undefined)
     return () => { useInitial = false; unsubscribe() }
   }, [api])
 
   async function exitFullscreen() {
     setError(null)
-    const result = await api.exitFullscreen()
+    const result = await api.exitFullscreen().catch(() => ({ ok: false as const, error: { code: "unavailable" as const, message: "Could not exit full screen." } }))
     if (!result.ok) setError(result.error.message)
   }
 

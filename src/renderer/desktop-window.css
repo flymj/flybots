@@ -1,3 +1,31 @@
 .fullscreen-control { display: inline-flex; flex: none; align-items: center; position: relative; }
-.fullscreen-control button { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--qline-strong, var(--line)); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
-.fullscreen-control [role="status"] { position: absolute; z-index: 5; top: 100%; right: 0; width: 12rem; padding: 6px; background: var(--qpanel, var(--panel)); }
+.fullscreen-control button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--qline-strong, var(--line));
+  border-radius: 8px;
+  background: var(--qsurface, var(--bg));
+  color: var(--qink, var(--text));
+  cursor: pointer;
+  transition: border-color .12s ease, background-color .12s ease;
+}
+.fullscreen-control button:hover:not(:disabled) {
+  border-color: var(--qmuted, var(--muted));
+  background: var(--qpanel, var(--user));
+}
+.fullscreen-control [role="status"] {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 12rem;
+  padding: 6px 8px;
+  border: 1px solid var(--qline-strong, var(--line));
+  border-radius: 8px;
+  background: var(--qpanel, var(--panel));
+  color: var(--qink, var(--text));
+  font-size: 12px;
+}

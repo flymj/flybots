@@ -43,6 +43,7 @@ import { effectiveShortcut, fileCacheIo, fileSettingsIo, readSettings, rememberA
 import { ShortcutManager } from "./shortcut.ts"
 import { closeDecision, trayMenuModel, trayTooltip, unreadHint, type TrayAction } from "./tray-model.ts"
 import { withUnreadDot } from "./unread-dot.ts"
+import { exitWindowFullscreen, FullscreenGuard, isWindowFullscreen, revealWindow } from "./window-state.ts"
 
 // Resolve the profile before Electron takes its single-instance lock or loads any application state.
 const profileOverride = process.env.FLYBOTS_USER_DATA
@@ -90,9 +91,18 @@ const settingsStore = new SettingsStore(fileSettingsIo(settingsFile))
 let currentTheme: Theme = settings.theme ?? DEFAULT_THEME
 nativeTheme.themeSource = nativeThemeSource(currentTheme)
 const surfaces = new WeakMap<BrowserWindow, ThemeSurface>()
+const paintedBackgrounds = new WeakMap<BrowserWindow, string>()
 const backgroundFor = (surface: ThemeSurface): string => themeBackground(currentTheme, nativeTheme.shouldUseDarkColors, surface)
+function paintWindow(win: BrowserWindow, options?: { skipIfFullscreen?: boolean }): void {
+  if (win.isDestroyed()) return
+  if (options?.skipIfFullscreen && isWindowFullscreen(win)) return
+  const color = backgroundFor(surfaces.get(win) ?? "app")
+  if (paintedBackgrounds.get(win) === color) return
+  paintedBackgrounds.set(win, color)
+  win.setBackgroundColor(color)
+}
 function paintWindows(): void {
-  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.setBackgroundColor(backgroundFor(surfaces.get(win) ?? "app"))
+  for (const win of BrowserWindow.getAllWindows()) paintWindow(win)
 }
 function themeChanged(theme: Theme): void {
   currentTheme = theme
@@ -411,8 +421,12 @@ const desktop: DesktopHooks = {
   resizeQuick: (height) => resizeQuick(height),
   showMain: () => { showMain(); hideQuick() },
   showPage: (page) => showPage(page),
-  fullscreenStatus: () => mainWindow?.isFullScreen() ?? false,
-  exitFullscreen: () => { if (mainWindow?.isFullScreen()) mainWindow.setFullScreen(false) },
+  fullscreenStatus: () => isWindowFullscreen(mainWindow) || fullscreenGuard.guarding,
+  exitFullscreen: () => {
+    fullscreenGuard.clear()
+    exitWindowFullscreen(mainWindow)
+    if (mainWindow !== null) sendFullscreen(mainWindow)
+  },
   openInFlybots: (target) => openInFlybots(target),
   showSecureInput: () => showSecure(),
   closeSecureInput: () => closeSecure(),
@@ -609,6 +623,7 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
   // The theme reaches the page before first paint: the background colour here, `data-theme` from the preload (from its arguments).
   const win = new BrowserWindow({ ...options, show: false, backgroundColor: backgroundFor(surface), webPreferences: secureWebPreferences(paths.preload, [themeArgument(currentTheme)]) })
   surfaces.set(win, surface)
+  paintedBackgrounds.set(win, backgroundFor(surface))
   const contents = win.webContents
   // A page loaded later in the same window (the chat window switching pages) starts with the arguments it was created with: tell it the current theme.
   contents.on("dom-ready", () => { if (!contents.isDestroyed()) contents.send(EVENT_THEME_CHANGED, currentTheme) })
@@ -632,15 +647,43 @@ function createWindow(options: Electron.BrowserWindowConstructorOptions, page: s
 
 /** Which of the main window's two pages is loaded. The QCA workspace is the default; the local VoxLoom app is one typed switch away. */
 let mainPage: AppPage = "qca"
+let pageSwitchSeq = 0
+const fullscreenGuard = new FullscreenGuard()
 const pageFile = (page: AppPage): string => (page === "qca" ? paths.qcaIndex : paths.rendererIndex)
+
+function sendFullscreen(win: BrowserWindow): void {
+  if (win.isDestroyed() || win.webContents.isDestroyed()) return
+  win.webContents.send(EVENT_FULLSCREEN_CHANGED, isWindowFullscreen(win) || fullscreenGuard.guarding)
+}
+
+function switchMainPage(win: BrowserWindow, page: AppPage): void {
+  if (mainPage === page) return
+  mainPage = page
+  surfaces.set(win, page === "qca" ? "qca" : "app")
+  paintWindow(win, { skipIfFullscreen: true })
+  fullscreenGuard.beforePageSwitch(win)
+  const seq = ++pageSwitchSeq
+  void win.loadFile(pageFile(page)).catch(() => { /* superseded or failed navigation */ }).finally(() => {
+    if (seq !== pageSwitchSeq) return
+    if (win.isDestroyed()) { fullscreenGuard.clear(); return }
+    fullscreenGuard.afterPageSwitch(win)
+    sendFullscreen(win)
+  })
+}
 
 function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWindow {
   const page = options.page ?? "qca"
   mainPage = page
   const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, pageFile(page), page === "qca" ? "qca" : "app")
-  win.on("enter-full-screen", () => win.webContents.send(EVENT_FULLSCREEN_CHANGED, true))
-  win.on("leave-full-screen", () => win.webContents.send(EVENT_FULLSCREEN_CHANGED, false))
-  win.once("ready-to-show", () => { if (options.show) win.show() })
+  const syncFullscreen = (): void => sendFullscreen(win)
+  const syncLeaveFullscreen = (): void => { if (!fullscreenGuard.guarding) sendFullscreen(win) }
+  win.on("enter-full-screen", syncFullscreen)
+  win.on("leave-full-screen", syncLeaveFullscreen)
+  win.on("enter-html-full-screen", syncFullscreen)
+  win.on("leave-html-full-screen", syncLeaveFullscreen)
+  win.webContents.on("dom-ready", syncFullscreen)
+  win.webContents.on("did-finish-load", syncFullscreen)
+  win.once("ready-to-show", () => { if (options.show && !win.isVisible()) win.show() })
   win.on("close", (event) => {
     const decision = closeDecision({ trayAvailable: tray !== null, quitting })
     if (decision === "hide") { event.preventDefault(); win.hide() } else if (decision === "quit") app.quit()
@@ -648,17 +691,16 @@ function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWi
   // The person is looking at the app: stop asking for attention (a hint, so a desktop that cannot flash is not an error).
   win.on("focus", () => { if (process.platform !== "darwin") attempt(() => win.flashFrame(false)) })
   win.on("closed", () => {
-    if (mainWindow === win) { mainWindow = null; clearUnread() }
+    if (mainWindow === win) { mainWindow = null; fullscreenGuard.clear(); clearUnread() }
   })
   return win
 }
 
 function showMain(): BrowserWindow {
-  if (mainWindow === null || mainWindow.isDestroyed()) mainWindow = createMainWindow({ show: true })
-  const win = mainWindow
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
+  const created = mainWindow === null || mainWindow.isDestroyed()
+  if (created) mainWindow = createMainWindow({ show: true })
+  const win = mainWindow!
+  if (!created) revealWindow(win)
   return win
 }
 
@@ -667,10 +709,8 @@ function showPage(page: AppPage): void {
   hideQuick()
   if (mainWindow === null || mainWindow.isDestroyed()) { mainWindow = createMainWindow({ show: true, page }); return }
   const win = mainWindow
-  if (mainPage !== page) { mainPage = page; surfaces.set(win, page === "qca" ? "qca" : "app"); paintWindows(); void win.loadFile(pageFile(page)) }
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
+  switchMainPage(win, page)
+  revealWindow(win)
 }
 
 function openInFlybots(target: OpenTarget): void {
@@ -681,11 +721,9 @@ function openInFlybots(target: OpenTarget): void {
     win = mainWindow
   } else {
     win = mainWindow
-    if (win.isMinimized()) win.restore()
-    win.show()
-    win.focus()
     // A quick-ask or tray target is a VoxLoom conversation: it lives on the local page, never the QCA workspace.
-    if (mainPage !== "local") { mainPage = "local"; surfaces.set(win, "app"); paintWindows(); void win.loadFile(pageFile("local")) }
+    switchMainPage(win, "local")
+    revealWindow(win)
   }
   const send = (): void => { if (!win.isDestroyed()) win.webContents.send(EVENT_OPEN_CONVERSATION, target) }
   if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send); else send()
@@ -716,7 +754,7 @@ function showQuick(): void {
   win.webContents.send(EVENT_QUICK_SHOWN)
 }
 
-function hideQuick(): void { if (quickWindow !== null && !quickWindow.isDestroyed()) quickWindow.hide() }
+function hideQuick(): void { if (quickIsVisible()) quickWindow!.hide() }
 function toggleQuick(): void { if (quickIsVisible()) hideQuick(); else showQuick() }
 
 function resizeQuick(height: number): void {
