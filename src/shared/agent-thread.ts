@@ -6,6 +6,7 @@
 // conversation id to one Agent per account, so the same id under another Agent or bot is another conversation.
 
 const PREFIX = "agent."
+const TOPIC_PREFIX = "topic."
 const ID = /^[A-Za-z0-9._-]{1,64}$/u
 
 /** 32-bit FNV-1a, hex: a stable short name for an Agent id that does not fit as it is. Not a security boundary. */
@@ -29,5 +30,19 @@ export function agentThreadId(agent: { ownerAccountId: string; agentId: string }
   return `${PREFIX}${safe}.${fnv(`${botId}\n${agent.ownerAccountId}/${agent.agentId}`)}`
 }
 
-/** Whether a conversation id is an Agent's long-term conversation (as opposed to an earlier, separate conversation). */
+/** Creates a fresh interactive topic conversation id (`topic.<hex>`), giving a clean runtime session and (for A2A) a clean remote contextId. */
+export function createTopicThreadId(): string {
+  const raw = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().replaceAll("-", "").slice(0, 16)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
+  return `${TOPIC_PREFIX}${raw}`
+}
+
+/** Whether a conversation id is an Agent's long-term conversation (as opposed to a topic or an earlier conversation). */
 export const isAgentThread = (conversationId: string): boolean => conversationId.startsWith(PREFIX)
+
+/** Whether a conversation id is a user-started fresh topic (interactive, isolated session/context). */
+export const isTopicThread = (conversationId: string): boolean => conversationId.startsWith(TOPIC_PREFIX)
+
+/** Whether a conversation id accepts new turns (the Agent's long-term thread or a user-started topic). */
+export const isInteractiveThread = (conversationId: string): boolean => isAgentThread(conversationId) || isTopicThread(conversationId)

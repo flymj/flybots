@@ -1,4 +1,5 @@
 import { THIS_COMPUTER } from "../../shared/groups.ts"
+import { isTopicThread } from "../../shared/agent-thread.ts"
 import type { AgentView, BotView } from "../../shared/model.ts"
 import type { AppState, ConversationRow, View } from "./app-state.ts"
 import { unreadShown } from "./groups.ts"
@@ -88,7 +89,7 @@ export function jumpItems(source: JumpSource): JumpItem[] {
   }
   for (const row of source.earlier) {
     if (row.draft) continue
-    items.push({ key: "earlier:" + row.id, label: row.title, detail: "Earlier conversation · Read only", icon: "message", target: { kind: "earlier", id: row.id } })
+    items.push({ key: "earlier:" + row.id, label: row.title, detail: isTopicThread(row.id) ? "Topic" : "Earlier conversation · Read only", icon: "message", target: { kind: "earlier", id: row.id } })
   }
   return items
 }

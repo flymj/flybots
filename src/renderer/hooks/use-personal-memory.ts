@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { engineWords } from "../../shared/engine-words.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import type { PersonalMemoryListView, PersonalMemoryScopeChoice, PersonalMemoryUse } from "../../shared/personal-memory.ts"
+import type { PersonalMemoryDreamView, PersonalMemoryListView, PersonalMemoryScopeChoice, PersonalMemoryUse } from "../../shared/personal-memory.ts"
 
 export interface UsePersonalMemoryOptions {
   botId: string | null
@@ -14,6 +14,9 @@ export interface PersonalMemoryApi {
   loading: boolean
   busyId: string | null
   adding: boolean
+  batchBusy?: boolean
+  dreaming?: boolean
+  dreamNotice?: string | null
   error: string | null
   addError: string | null
   refresh(): Promise<void>
@@ -21,6 +24,8 @@ export interface PersonalMemoryApi {
   edit(candidateId: string, content: string, expectedRevision: number): Promise<boolean>
   confirm(candidateId: string, expectedRevision: number, use?: PersonalMemoryUse): Promise<boolean>
   forget(candidateId: string, expectedRevision: number): Promise<boolean>
+  forgetMany?(items: ReadonlyArray<{ candidateId: string; expectedRevision: number }>): Promise<{ forgotten: number; failed: number }>
+  dreamNow?(): Promise<PersonalMemoryDreamView | null>
   clearError(): void
 }
 
@@ -30,6 +35,9 @@ export function usePersonalMemory({ botId, agent, enabled }: UsePersonalMemoryOp
   const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [dreaming, setDreaming] = useState(false)
+  const [dreamNotice, setDreamNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [addError, setAddError] = useState<string | null>(null)
   const latest = useRef({ key, botId, agent })
@@ -42,6 +50,9 @@ export function usePersonalMemory({ botId, agent, enabled }: UsePersonalMemoryOp
     setLoading(false)
     setBusyId(null)
     setAdding(false)
+    setBatchBusy(false)
+    setDreaming(false)
+    setDreamNotice(null)
     setError(null)
     setAddError(null)
   }, [key])
@@ -123,7 +134,60 @@ export function usePersonalMemory({ botId, agent, enabled }: UsePersonalMemoryOp
     return false
   }, [])
 
-  const clearError = useCallback(() => { setError(null); setAddError(null) }, [])
+  const forgetMany = useCallback(async (items: ReadonlyArray<{ candidateId: string; expectedRevision: number }>): Promise<{ forgotten: number; failed: number }> => {
+    const { key: k, botId: b, agent: a } = latest.current
+    if (k === "" || b === null || a === null || items.length === 0) return { forgotten: 0, failed: 0 }
+    setBatchBusy(true)
+    setError(null)
+    let forgotten = 0
+    let failed = 0
+    let lastList: PersonalMemoryListView | null = null
+    let lastError: string | null = null
+    for (const item of items) {
+      if (latest.current.key !== k) break
+      const result = await window.flybots.forgetPersonalMemory(b, a, item)
+      if (latest.current.key !== k) break
+      if (result.ok) {
+        forgotten += 1
+        lastList = result.value.list
+      } else {
+        failed += 1
+        lastError = engineWords(result.error.message)
+      }
+    }
+    if (latest.current.key === k) {
+      setBatchBusy(false)
+      if (lastList !== null) setData(lastList)
+      if (failed > 0 && lastError !== null) setError(`已遗忘 ${forgotten} 条，另有 ${failed} 条失败：${lastError}`)
+    }
+    return { forgotten, failed }
+  }, [])
 
-  return { data, loading, busyId, adding, error, addError, refresh, remember, edit, confirm, forget, clearError }
+  const dreamNow = useCallback(async (): Promise<PersonalMemoryDreamView | null> => {
+    const { key: k, botId: b, agent: a } = latest.current
+    if (k === "" || b === null || a === null) return null
+    setDreaming(true)
+    setDreamNotice(null)
+    setError(null)
+    const result = await window.flybots.dreamPersonalMemory(b, a)
+    if (latest.current.key !== k) return null
+    setDreaming(false)
+    if (result.ok) {
+      const outcome = result.value
+      if (outcome.state === "started") {
+        setDreamNotice(`已启动记忆整理（今日第 ${outcome.used}/${outcome.limit} 次），稍后点击「刷新」查看结果。`)
+      } else if (outcome.state === "already_running") {
+        setDreamNotice("当前已有记忆整理任务正在进行中，请稍后刷新查看。")
+      } else {
+        setDreamNotice(`今日手动整理次数已达上限（${outcome.used}/${outcome.limit}），夜间仍会自动整理。`)
+      }
+      return outcome
+    }
+    setError(engineWords(result.error.message))
+    return null
+  }, [])
+
+  const clearError = useCallback(() => { setError(null); setAddError(null); setDreamNotice(null) }, [])
+
+  return { data, loading, busyId, adding, batchBusy, dreaming, dreamNotice, error, addError, refresh, remember, edit, confirm, forget, forgetMany, dreamNow, clearError }
 }

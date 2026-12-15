@@ -74,11 +74,11 @@ import { useTurnActions } from "./hooks/use-turn-actions.ts"
 import { agentHosts } from "./state/new-agent.ts"
 import { AgentLists } from "./state/agent-lists.ts"
 import { ExitFullscreen } from "./components/DesktopWindow.tsx"
-import { appReducer, navigates, type AppAction, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, type View } from "./state/app-state.ts"
+import { appReducer, navigates, type AppAction, conversationRows, initialState, listsConversations, selectedAgent, selectedBot, selectedGroup, selectedGroupBot, selectedGroupDetail, selectedTimeline, showsGroup, threadAdvanced, viewingAgentThread, viewingEarlier, viewingTopic, type View } from "./state/app-state.ts"
 import { agentChoices, createPayload, defaultGroupHost, machinesFrom, newGroupDialog, startFromAgent, withHost, newGroupReducer, remoteAgentChoices, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "./state/new-group.ts"
 import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
-import { agentThreadId } from "../shared/agent-thread.ts"
+import { agentThreadId, createTopicThreadId } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, emptyChat, nextQueued, visibleTurns, type ChatAction } from "./state/chat.ts"
 import { steerRecovery } from "./state/run-input.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
@@ -793,8 +793,12 @@ export function App() {
     const found = [...state.agents, ...Object.values(state.railGroups).flatMap((group) => group.agents)].find((item) => item.ownerAccountId === target.ownerAccountId && item.agentId === target.agentId)
     return found === undefined ? null : { icon: builtinAgentIcon(found.icon, found.ref), qoder: isQoderApiHost(found.a2aSummary?.host) }
   }
-  // An earlier conversation is read-only: the Agent is talked to in its one long-term conversation.
+  // An earlier conversation is read-only: the Agent is talked to in its long-term conversation or a user-started topic.
   const earlier = viewingEarlier(state)
+  const inTopic = viewingTopic(state)
+  const canStartNewTopic = bot?.kind === "voxloom" && agent !== null && conversationId !== null && !earlier
+  const newTopicBusy = activeTurn(chat) !== null
+  const newTopicEmpty = inTopic && visibleTurns(chat).length === 0
   const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)
   // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
   const imagesOk = bot?.kind === "voxloom" && (bot.capabilities?.runImages === true || bot.capabilities?.runUploads === true) && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
@@ -1071,6 +1075,12 @@ export function App() {
                 onOpenSettings={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" || ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 effort={headerEffort}
                 memory={personalMemoryEnabled ? personalMemory : undefined}
+                newTopic={canStartNewTopic ? {
+                  inTopic,
+                  disabled: newTopicBusy || newTopicEmpty,
+                  onStart: () => { dispatch({ type: "new_topic", id: createTopicThreadId(), now: Date.now() }) },
+                  onReturnMain: () => { dispatch({ type: "open_thread", now: Date.now() }) },
+                } : undefined}
                 a2aInbox={a2aInboxEnabled ? a2aInbox : undefined}
                 onQuickFillInbox={quickFill}
                 sidebarOpen={sidebarOpen}

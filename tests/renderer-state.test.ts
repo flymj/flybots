@@ -4,8 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server"
 // @ts-expect-error The Node test project has no JSX option; Bun renders this component and the renderer project checks it.
 import { BotRail } from "../src/renderer/components/BotRail.tsx"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
-import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
-import { agentThreadId, isAgentThread } from "../src/shared/agent-thread.ts"
+import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, viewingTopic, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
+import { agentThreadId, createTopicThreadId, isAgentThread, isInteractiveThread, isTopicThread } from "../src/shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
@@ -637,6 +637,29 @@ describe("app state", () => {
     expect(agentThreadId({ ownerAccountId: "p", agentId: "main" }, "a2a-1")).not.toBe(agentThreadId({ ownerAccountId: "p", agentId: "main" }, "a2a-2"))
     expect(isAgentThread("agent.x")).toBe(true)
     expect(isAgentThread("qa-1")).toBe(false)
+    const topicId = createTopicThreadId()
+    expect(topicId).toMatch(/^topic\.[A-Za-z0-9._-]{1,58}$/u)
+    expect(isTopicThread(topicId)).toBe(true)
+    expect(isAgentThread(topicId)).toBe(false)
+    expect(isInteractiveThread(topicId)).toBe(true)
+    expect(isInteractiveThread("old-conv")).toBe(false)
+  })
+
+  test("new_topic starts a fresh interactive topic while keeping legacy earlier conversations read-only", () => {
+    let s: AppState = appReducer(initialState, { type: "bots", bots: [loom] })
+    s = appReducer(s, { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent()] } })
+    expect(s.selectedConversation).toBe("agent.a")
+    expect(viewingTopic(s)).toBe(false)
+    expect(viewingEarlier(s)).toBe(false)
+    s = appReducer(s, { type: "new_topic", id: "topic.1234abcd", now: 1000 })
+    expect(s.selectedConversation).toBe("topic.1234abcd")
+    expect(viewingTopic(s)).toBe(true)
+    expect(viewingEarlier(s)).toBe(false)
+    expect(s.drafts.find((d) => d.id === "topic.1234abcd")).toMatchObject({ botId: "voxloom", agentRef: "o/a" })
+    // Returning to main thread switches back to agent.a
+    s = appReducer(s, { type: "open_thread", now: 1100 })
+    expect(s.selectedConversation).toBe("agent.a")
+    expect(viewingTopic(s)).toBe(false)
   })
 
   test("conversations of another Agent are not listed", () => {

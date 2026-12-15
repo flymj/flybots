@@ -641,8 +641,14 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .memory-empty { margin: 0; font-size: 12.5px; }
 .memory-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .memory-item { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; }
+.memory-item.is-selected { border-color: var(--accent, var(--text)); background: var(--panel); }
 .memory-item-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 11.5px; }
+.memory-select-box { margin: 0 2px 0 0; cursor: pointer; }
 .memory-chip-confirmed { border-color: var(--line); font-weight: 600; }
+.memory-chip-pending { border-style: dashed; font-weight: 600; }
+.memory-toolbar { display: flex; align-items: center; gap: 6px; }
+.memory-search { flex: 1; min-width: 0; font: 12.5px/1.4 var(--sans); padding: 5px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.memory-batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; }
 .memory-code { margin-left: auto; font-family: var(--mono); font-size: 11px; }
 .memory-item-text { margin: 0; font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-item-actions { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }

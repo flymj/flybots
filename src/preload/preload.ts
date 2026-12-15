@@ -260,6 +260,7 @@ const api: FlybotsApi = {
   editPersonalMemory: (botId, agent, input) => call(CHANNELS.personalMemoryEdit, { botId, agent, ...input }),
   confirmPersonalMemory: (botId, agent, input) => call(CHANNELS.personalMemoryConfirm, { botId, agent, ...input }),
   forgetPersonalMemory: (botId, agent, input) => call(CHANNELS.personalMemoryForget, { botId, agent, ...input }),
+  dreamPersonalMemory: (botId, agent) => call(CHANNELS.personalMemoryDream, { botId, agent }),
   attachChoose: (scope) => call(CHANNELS.attachChoose, { scope }),
   attachPaste: (scope) => call(CHANNELS.attachPaste, { scope }),
   attachDrop(scope, files) {

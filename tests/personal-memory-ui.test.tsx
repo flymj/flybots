@@ -32,6 +32,9 @@ const makeApi = (over: Partial<PersonalMemoryApi> = {}): PersonalMemoryApi => ({
   edit: async () => true,
   confirm: async () => true,
   forget: async () => true,
+  forgetMany: async () => ({ forgotten: 0, failed: 0 }),
+  dreamNow: async () => ({ state: "started", day: "2026-12-15", used: 1, limit: 2 }),
+  clearError: () => undefined,
   ...over,
 })
 
@@ -122,13 +125,46 @@ describe("PersonalMemoryDrawer UI", () => {
     expect(xssHtml).toContain("&lt;script&gt;alert(1)&lt;/script&gt;")
   })
 
-  test("ConversationHeader shows the memory toggle button with combined agent+person count only when memory prop is present", () => {
+  test("renders pending imported memories, search/batch controls, and manual dream trigger", () => {
+    const html = renderToStaticMarkup(createElement(PersonalMemoryDrawer, {
+      api: makeApi({
+        data: readyData({
+          pending: [item({ candidateId: "pend-1", shortCode: "IMP1", status: "pending", tier: "observation", content: "导入的架构约定。" })],
+        }),
+        dreamNotice: "已启动记忆整理（今日第 1/2 次）",
+      }),
+      agentName: "flyclaw",
+      onClose: () => undefined,
+    }))
+    expect(html).toContain("待确认记忆")
+    expect(html).toContain("导入的架构约定。")
+    expect(html).toContain("常驻确认")
+    expect(html).toContain("按需启用")
+    expect(html).toContain("立即整理")
+    expect(html).toContain("已启动记忆整理（今日第 1/2 次）")
+    expect(html).toContain("批量管理")
+    expect(html).toContain("搜索记忆内容")
+  })
+
+  test("ConversationHeader shows the memory toggle button with combined agent+person+pending count and new topic controls", () => {
     const withMem = renderToStaticMarkup(createElement(ConversationHeader, {
       agentName: "flyclaw",
       agentRef: "acc/a1",
       memory: makeApi({ data: readyData() }),
+      newTopic: { inTopic: true, disabled: false, onStart: () => undefined, onReturnMain: () => undefined },
     }))
     expect(withMem).toContain("记忆 3")
+    expect(withMem).toContain("新话题")
+    expect(withMem).toContain("返回主对话")
+
+    const withPending = renderToStaticMarkup(createElement(ConversationHeader, {
+      agentName: "flyclaw",
+      agentRef: "acc/a1",
+      memory: makeApi({
+        data: readyData({ pending: [item({ candidateId: "pend-1", status: "pending" })] }),
+      }),
+    }))
+    expect(withPending).toContain("记忆 4 · 1待确认")
 
     const withoutMem = renderToStaticMarkup(createElement(ConversationHeader, {
       agentName: "flyclaw",

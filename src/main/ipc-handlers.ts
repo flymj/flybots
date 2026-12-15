@@ -1187,6 +1187,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.personalMemoryEdit]: handler(CHANNELS.personalMemoryEdit, ({ botId, agent, candidateId, content, expectedRevision }) => personalMemory.edit(botId, agent, { candidateId, content, expectedRevision })),
     [CHANNELS.personalMemoryConfirm]: handler(CHANNELS.personalMemoryConfirm, ({ botId, agent, candidateId, expectedRevision, use }) => personalMemory.confirm(botId, agent, { candidateId, expectedRevision, ...(use === undefined ? {} : { use }) })),
     [CHANNELS.personalMemoryForget]: handler(CHANNELS.personalMemoryForget, ({ botId, agent, candidateId, expectedRevision }) => personalMemory.forget(botId, agent, { candidateId, expectedRevision })),
+    [CHANNELS.personalMemoryDream]: handler(CHANNELS.personalMemoryDream, ({ botId, agent }) => personalMemory.dream(botId, agent)),
     // Files and pictures (phase G4). Handles in, words out: no path, hash or byte crosses to the page.
     [CHANNELS.attachChoose]: handler(CHANNELS.attachChoose, ({ scope }, { sink }) => attach().choose(sink, scope)),
     [CHANNELS.attachPaste]: handler(CHANNELS.attachPaste, ({ scope }, { sink }) => attach().paste(sink, scope)),

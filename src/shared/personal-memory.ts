@@ -32,8 +32,15 @@ export interface PersonalMemoryListView {
   supported: boolean
   agent: PersonalMemoryItemView[]
   person: PersonalMemoryItemView[]
+  /** Pending entries (e.g. imported `.vxagent` observations or candidates awaiting owner confirmation). */
+  pending?: PersonalMemoryItemView[]
   outcomes: PersonalMemoryItemView[]
 }
+
+export type PersonalMemoryDreamView =
+  | { state: "started"; day: string; used: number; limit: number }
+  | { state: "already_running" }
+  | { state: "limit_reached"; used: number; limit: number }
 
 export type PersonalMemoryRememberedView =
   | { kind: "entry"; candidateId: string; shortCode: string }
@@ -52,7 +59,7 @@ export interface PersonalMemoryTarget {
 export const NO_PERSONAL_MEMORY = "This engine does not offer personal memory management yet. Update VoxLoom (voxloom update), then reopen."
 export const NOT_VOXLOOM_PERSONAL_MEMORY = "Personal memory is only available with a VoxLoom engine."
 
-export const EMPTY_PERSONAL_MEMORY: PersonalMemoryListView = { supported: false, agent: [], person: [], outcomes: [] }
+export const EMPTY_PERSONAL_MEMORY: PersonalMemoryListView = { supported: false, agent: [], person: [], pending: [], outcomes: [] }
 
 export function memoryTierLabel(item: Pick<PersonalMemoryItemView, "tier" | "status">): string {
   if (item.status === "pending") return "待确认"

@@ -53,6 +53,13 @@ export interface HeaderRemoteA2aProps {
   onRefresh(): void
   onRemove(): void
 }
+/** Start a clean interactive topic (fresh runtime session / remote A2A context) or return to the Agent's main long-term thread. */
+export interface HeaderNewTopicProps {
+  inTopic: boolean
+  disabled: boolean
+  onStart(): void
+  onReturnMain(): void
+}
 
 function compactModelSummary(model: HeaderModelProps): string {
   const current = model.options.find((option) => option.value === model.value)
@@ -97,7 +104,7 @@ function renderModelOptions(options: readonly ModelOption[]) {
   )
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, a2aInbox, onQuickFillInbox, remoteA2a, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { newGroup?: HeaderNewGroupProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; a2aInbox?: A2aInboxApi | undefined; onQuickFillInbox?: ((prompt: string) => void) | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
+export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, a2aInbox, onQuickFillInbox, remoteA2a, newTopic, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { newGroup?: HeaderNewGroupProps | undefined; newTopic?: HeaderNewTopicProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; a2aInbox?: A2aInboxApi | undefined; onQuickFillInbox?: ((prompt: string) => void) | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openRuntime, setOpenRuntime] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
@@ -115,7 +122,8 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
     return () => { document.removeEventListener("mousedown", onPointerDown) }
   }, [openRuntime])
   const shown = builtinAgentIcon(icon, agentRef ?? agentName ?? "")
-  const memoryCount = memory?.data?.supported === true ? memory.data.agent.length + memory.data.person.length : null
+  const pendingCount = memory?.data?.supported === true ? (memory.data.pending?.length ?? 0) : 0
+  const memoryCount = memory?.data?.supported === true ? memory.data.agent.length + memory.data.person.length + pendingCount : null
   const inboxCount = a2aInbox?.supported === true ? a2aInbox.items.length : null
   const hasRuntimeControl = model !== undefined || effort !== undefined
   const runtimeBusy = model?.busy === true || effort?.busy === true
@@ -186,8 +194,34 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
           setPicking(false); setOpenRuntime(false); setOpenInbox(false); setOpenRemote(false); setOpenMemory(next)
           if (next) void memory.refresh()
         }}>
-          记忆{memoryCount === null ? "" : ` ${memoryCount}`}
+          记忆{memoryCount === null ? "" : ` ${memoryCount}`}{pendingCount > 0 ? ` · ${pendingCount}待确认` : ""}
         </button>
+      )}
+      {newTopic !== undefined && (
+        <>
+          <button
+            type="button"
+            className="header-cap-toggle"
+            disabled={newTopic.disabled}
+            title="开启全新上下文的话题（不携带当前对话历史，保留长期记忆）"
+            onClick={() => {
+              setPicking(false); setOpenRuntime(false); setOpenMemory(false); setOpenInbox(false); setOpenRemote(false)
+              newTopic.onStart()
+            }}
+          >
+            新话题
+          </button>
+          {newTopic.inTopic && (
+            <button
+              type="button"
+              className="header-cap-toggle"
+              title="返回本 Agent 的主对话"
+              onClick={newTopic.onReturnMain}
+            >
+              返回主对话
+            </button>
+          )}
+        </>
       )}
       {a2aInbox !== undefined && (
         <button
@@ -238,6 +272,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
       {openRemote && remoteA2a !== undefined && (
         <section className="header-capabilities card" aria-label="Remote A2A provider">
           <p className="muted">Runs remotely on <strong>{remoteA2a.summary.host}</strong>. Model, skills, and tools stay on that provider.</p>
+          <p className="muted">记忆隔离：远程 A2A 助手不读取你的本地记忆，仅在当前话题保持多轮上下文；切换不相关主题时请点「新话题」。</p>
           <div className="choices">
             <span className="chip">{remoteA2a.summary.pinned ? "TLS pinned" : "Standard HTTPS"}</span>
             <span className="chip">{remoteA2a.summary.auth === "bearer" ? "Bearer key stored in VoxLoom" : "No authentication"}</span>

@@ -2,7 +2,7 @@
 import type { AgentExchangeView, AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget, Result } from "../../shared/model.ts"
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
 import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
-import { agentThreadId, isAgentThread } from "../../shared/agent-thread.ts"
+import { agentThreadId, isAgentThread, isInteractiveThread, isTopicThread } from "../../shared/agent-thread.ts"
 import type { GroupDetailView, GroupSummaryView } from "../../shared/groups.ts"
 import { groupKey, groupsReducer, initialGroups, type GroupsAction, type GroupsState, type GroupTimeline } from "./groups.ts"
 
@@ -75,8 +75,10 @@ export type AppAction =
   /** The engine woke this Agent (finished background work) in a conversation that is not open: its rail row shows the unread dot. */
   | { type: "wake_unread"; botId: string; agent: { ownerAccountId: string; agentId: string } }
   | { type: "select_conversation"; id: string | null }
-  /** Back to the selected Agent's long-term conversation (from an earlier conversation). */
+  /** Back to the selected Agent's long-term conversation (from a topic or earlier conversation). */
   | { type: "open_thread"; now: number }
+  /** Start a fresh interactive topic for the selected Agent (clean session and remote context). */
+  | { type: "new_topic"; id: string; now: number }
   | { type: "open_target"; target: OpenTarget; now: number }
   | { type: "chat"; conversationId: string; action: ChatAction }
   | { type: "change"; action: ChangesAction }
@@ -141,7 +143,7 @@ function withThread(state: AppState, now: number): AppState {
 export function navigates(action: AppAction): boolean {
   switch (action.type) {
     case "show_view": case "select_bot": case "select_agent": case "select_group":
-    case "select_conversation": case "open_thread": case "open_target": return true
+    case "select_conversation": case "open_thread": case "new_topic": case "open_target": return true
     default: return false
   }
 }
@@ -259,6 +261,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const next = withThread({ ...leaveGroup(state), selectedConversation: null }, action.now)
       return clearViewedUnread(next)
     }
+    case "new_topic": {
+      const agent = selectedAgent(state)
+      if (agent === null || state.selectedBotId === null) return state
+      const known = state.conversations.some((conversation) => conversation.id === action.id) || state.drafts.some((draft) => draft.id === action.id)
+      const drafts = known ? state.drafts : [{ id: action.id, botId: state.selectedBotId, agentRef: agent.ref, createdAt: action.now }, ...state.drafts]
+      return { ...leaveGroup(state), drafts, selectedConversation: action.id, botOf: { ...state.botOf, [action.id]: state.selectedBotId } }
+    }
     case "open_target": {
       const opened = { ...leaveGroup(switchBot(state, action.target.botId)), view: "chat" as const, settingsOpen: false, pendingOpen: action.target }
       // Same bot and its Agents are already here: resolve at once; otherwise the `agents` action does it.
@@ -325,8 +334,10 @@ export function conversationRows(state: AppState, now: number): ConversationRow[
 }
 
 export const selectedAgent = (state: AppState): AgentView | null => state.agents.find((agent) => agent.ref === state.selectedAgentRef) ?? null
-/** Whether the selected conversation is an earlier one (read-only: the Agent is talked to in its long-term conversation). */
-export const viewingEarlier = (state: AppState): boolean => state.selectedConversation !== null && !isAgentThread(state.selectedConversation)
+/** Whether the selected conversation is a legacy earlier one (read-only; main thread `agent.*` and user topics `topic.*` are interactive). */
+export const viewingEarlier = (state: AppState): boolean => state.selectedConversation !== null && !isInteractiveThread(state.selectedConversation)
+/** Whether the selected conversation is a user-started fresh topic (`topic.*`) rather than the Agent's main long-term thread. */
+export const viewingTopic = (state: AppState): boolean => state.selectedConversation !== null && isTopicThread(state.selectedConversation)
 export const selectedBot = (state: AppState): BotView | null => state.bots.find((bot) => bot.id === state.selectedBotId) ?? null
 /** Agent refs with unread background/scheduled runs on the currently selected bot. */
 export const unreadAgentsOf = (state: AppState): ReadonlySet<string> => new Set(state.selectedBotId === null ? [] : (state.unreadByBot[state.selectedBotId] ?? []))
