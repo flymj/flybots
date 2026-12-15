@@ -858,8 +858,8 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
           {section === "servers" && (
             <div className="network-detail-stack">
               <form className="card form" onSubmit={(event) => { event.preventDefault(); void addServer() }} aria-label="Run bots on another machine">
-                <p className="card-title">通过 SSH 添加远程机器</p>
-                <p className="muted">远程 Agent 将以你的身份访问该机器上的文件。请先配置免密 SSH 登录。</p>
+                <p className="card-title">通过 SSH 部署远程 Flybots 引擎</p>
+                <p className="muted">仅当需要在远程机器上部署独立的 VoxLoom 引擎并常驻运行 Agent 时才需添加（需免密 SSH 登录）。普通本机 Agent 可直接通过 SSH 访问任何能连通的远程机器干活，无需在此配置。</p>
                 <label>主机<input type="text" value={serverHost} placeholder="devbox or me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setServerHost(event.target.value)} /></label>
                 {serverMessage !== null && <p className={`note ${serverMessage.tone === "warn" ? "warn" : ""}`} role={serverMessage.tone === "warn" ? "alert" : "status"}>{serverMessage.text}</p>}
                 <div className="choices"><button type="submit" className="primary" disabled={busy || serverHost.trim() === ""}>添加机器…</button></div>

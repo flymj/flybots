@@ -17,10 +17,11 @@ describe("what a run is told", () => {
   test("the house rules stay small and name the one way in for skills and for secrets", () => {
     expect(HOUSE_RULES_NOTE.length).toBeLessThanOrEqual(HOUSE_RULES_MAX)
     expect(HOUSE_RULES_MAX).toBeGreaterThan(CONVERSATION_STYLE_MAX)
-    for (const phrase of ["host_skills.install", "~/.claude/skills", "绝对路径", "不出现在对话和工具参数里", "安全窗口", "serverId"]) {
+    for (const phrase of ["host_skills.install", "~/.claude/skills", "绝对路径", "不出现在对话和工具参数里", "安全窗口", "serverId", "能访问就是可以用", "ssh"]) {
       expect(HOUSE_RULES_NOTE).toContain(phrase)
     }
     expect(HOUSE_RULES_NOTE).not.toContain("secretEnvNames")
+    expect(HOUSE_RULES_NOTE).not.toContain("不要用远程命令工具冒充")
   })
   test("with one machine there is nothing to say about machines", () => {
     expect(machinesNote({ here: null, others: [] })).toBeNull()
@@ -46,22 +47,25 @@ describe("the machines note and `placement`", () => {
     expect(note).toContain("Create on 机器名")
     expect(note).toContain("只能填上面列出的名字")
     expect(note).toContain("「devbox」（已连接）")
-    // The sentence that sent the owner to the dialog is gone, and the rule against a local Agent that merely knows the address stays.
+    // The sentence that sent the owner to the dialog is gone, and SSH remote access is clearly separated from remote Flybots deployment.
     expect(note).not.toContain("Runs on")
     expect(note).not.toContain("左上角点 +")
-    expect(note).not.toContain("无法指定别的机器")
-    expect(note).toContain("不要在本机建一个只是记着对方地址的 Agent")
+    expect(note).not.toContain("无法指定别的托管引擎")
+    expect(note).not.toContain("不要在本机建一个只是记着对方地址的 Agent")
+    expect(note).not.toContain("不要用远程命令工具冒充")
+    expect(note).toContain("能 ssh 访问就能用")
     expect(note).toContain("@desktop")
     // The next bullet starts on its own line.
-    expect(note).toMatch(/\n- 其他机器上主人自己的 Agent/u)
+    expect(note).toMatch(/\n- 其他托管机器上主人自己的 Agent/u)
   })
-  test("an engine without it keeps the old wording exactly (no placement argument is mentioned)", () => {
+  test("an engine without it keeps the non-placement wording while separating SSH remote access from remote engine deployment", () => {
     for (const placement of [undefined, false]) {
       const note = machinesNote({ here: null, others, ...(placement === undefined ? {} : { placement }) })!
       expect(note).toContain('"Runs on"')
-      expect(note).toContain("无法指定别的机器")
+      expect(note).toContain("无法指定别的托管引擎")
       expect(note).not.toContain("placement")
-      expect(note).toContain("不要在本机建一个只是记着对方地址的 Agent")
+      expect(note).not.toContain("不要在本机建一个只是记着对方地址的 Agent")
+      expect(note).toContain("能 ssh 访问就能用")
     }
     expect(machinesNote({ here: null, others, placement: false })).toBe(machinesNote({ here: null, others }))
   })
