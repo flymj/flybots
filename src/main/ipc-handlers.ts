@@ -1260,5 +1260,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aShellRun]: handler(CHANNELS.a2aShellRun, (input, { sink }) => a2aShell.run(input, sink)),
     [CHANNELS.a2aShellEvents]: handler(CHANNELS.a2aShellEvents, async (input, { sink }) => { a2aShell.attachEvents(input, a2aSinkOf(sink)); return null }),
     [CHANNELS.a2aShellCancel]: handler(CHANNELS.a2aShellCancel, ({ botId, runId }) => a2aShell.cancelRun(botId, runId)),
+    [CHANNELS.a2aShellHistoryRead]: handler(CHANNELS.a2aShellHistoryRead, () => a2aShell.a2aLoadHistory()),
+    [CHANNELS.a2aShellHistoryWrite]: handler(CHANNELS.a2aShellHistoryWrite, async (input) => { await a2aShell.a2aSaveHistory(input); return null }),
   }
 }

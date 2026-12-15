@@ -57,8 +57,8 @@ function qcaContextFetch(guarded: FetchLike): FetchLike {
     if (typeof init?.body !== "string") return guarded(target, init)
     const rpc = JSON.parse(init.body)
     const message = rpc.method === "SendMessage" ? rpc.params?.message : undefined
-    if (rpc.method === "ListTasks" && typeof rpc.params?.contextId === "string") {
-      const context = contexts.get(rpc.params.contextId)
+    if (rpc.method === "ListTasks") {
+      const context = typeof rpc.params?.contextId === "string" ? contexts.get(rpc.params.contextId) : undefined
       // Never list across all of the identity's sessions when the local thread has no cloud context.
       if (!context) return Response.json({ jsonrpc: "2.0", id: rpc.id, result: { tasks: [] } })
       rpc.params.contextId = context

@@ -10,6 +10,7 @@
 import type { AgentModelOption } from "../shared/agent-settings.ts"
 import type { QcaAttachment } from "../qca-ui/gateway.ts"
 import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import type { A2aBotHistorySnapshot, A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { verifyA2aImport } from "./a2a-transport.ts"
 import type { A2aFrame, A2aRequestInput, A2aRequestResult, A2aStreamInput } from "./a2a-transport.ts"
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core"
@@ -57,6 +58,8 @@ export interface MobileQcaPlugin {
   a2aRequest(options: A2aRequestInput): Promise<A2aRequestResult>
   a2aStream(options: A2aStreamInput): Promise<void>
   a2aCancelStream(options: { streamId: string }): Promise<void>
+  a2aHistoryRead(): Promise<{ history: A2aHistoryMap }>
+  a2aHistoryWrite(options: { botId: string; snapshot: A2aBotHistorySnapshot }): Promise<void>
   addListener(eventName: "a2aFrame", listenerFunc: (frame: A2aFrame) => void): Promise<PluginListenerHandle>
 }
 
@@ -92,6 +95,8 @@ const ALLOWED_KEYS = {
   a2aRequest: ["botId", "path", "method", "body", "contentType"],
   a2aStream: ["botId", "path", "method", "body", "contentType", "streamId"],
   a2aCancelStream: ["streamId"],
+  a2aHistoryRead: [],
+  a2aHistoryWrite: ["botId", "snapshot"],
 } as const satisfies Record<string, readonly string[]>
 
 type GuardedMethod = keyof typeof ALLOWED_KEYS
@@ -143,6 +148,8 @@ export const FlybotsQca: MobileQcaPlugin = {
   a2aRequest: guarded("a2aRequest") as MobileQcaPlugin["a2aRequest"],
   a2aStream: guarded("a2aStream") as MobileQcaPlugin["a2aStream"],
   a2aCancelStream: guarded("a2aCancelStream") as MobileQcaPlugin["a2aCancelStream"],
+  a2aHistoryRead: guarded("a2aHistoryRead") as MobileQcaPlugin["a2aHistoryRead"],
+  a2aHistoryWrite: guarded("a2aHistoryWrite") as MobileQcaPlugin["a2aHistoryWrite"],
   notificationState: () => native().notificationState(),
   registerNotifications: () => native().registerNotifications(),
   unregisterNotifications: () => native().unregisterNotifications(),

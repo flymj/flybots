@@ -7,6 +7,7 @@ import { useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { createA2aBackendProxy, type FlybotsApi } from "../shared/ipc.ts"
 import type { Result } from "../shared/model.ts"
+import type { A2aBotHistorySnapshot } from "../qca-ui/a2a-history.ts"
 import { QcaSettingsError, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
@@ -67,6 +68,8 @@ function desktopGateway(api: FlybotsApi, reportStream: (failure: StreamFailure |
       a2aPaste: () => unwrap(api.a2aShell.paste()),
       a2aRemove: async (input: { botId: string }) => { await unwrap(api.a2aShell.remove(input.botId)) },
       a2aBackend: (input: { botId: string }) => Promise.resolve(createA2aBackendProxy(api, input.botId)),
+      ...(typeof api.a2aShell.historyRead === "function" ? { a2aLoadHistory: () => unwrap(api.a2aShell.historyRead()) } : {}),
+      ...(typeof api.a2aShell.historyWrite === "function" ? { a2aSaveHistory: async (input: { botId: string; snapshot: A2aBotHistorySnapshot }) => { await unwrap(api.a2aShell.historyWrite(input.botId, input.snapshot)) } } : {}),
     } : {}),
     attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
       // Subscribe first, then ask the main process to open the stream.

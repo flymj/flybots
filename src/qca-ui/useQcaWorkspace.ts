@@ -13,6 +13,10 @@ import type { QcaEnvironmentDraft, QcaEnvironmentView } from "../shared/qca-envi
 import type { AgentBackend, AgentInfo, LoggedRunEvent, RunArtifact, RunView } from "../../vendor/voxloom-agent-client/src/types.ts"
 import { isKind } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aGateway } from "./a2a-gateway.ts"
+import {
+  a2aReconcileHistoryRuns, groupA2aRecentRuns, hydrateA2aProjection, sanitizeA2aBotHistory,
+  type A2aBotHistorySnapshot, type A2aHistoryMap, type A2aStoredConversation, type A2aStoredFiles,
+} from "./a2a-history.ts"
 import type { A2aBot } from "./a2a-model.ts"
 import type { QcaAttachment, QcaGateway, QcaUnsubscribe } from "./gateway.ts"
 import type {
@@ -345,7 +349,8 @@ export type WorkspaceAction =
   // A2A (mobile-A2A plan, Task 4). The list and import sheet are platform-neutral;
   // the run actions fold the vendored backend's events through the same projection.
   | { type: "a2aBotsLoading" }
-  | { type: "a2aBots"; bots: A2aBot[] }
+  | { type: "a2aBots"; bots: A2aBot[]; history?: A2aHistoryMap }
+  | { type: "a2aHistoryMerged"; botId: string; conversations: A2aStoredConversation[] }
   | { type: "a2aBotsError"; message: string }
   | { type: "a2aImport"; open: boolean; botId?: string }
   | { type: "a2aImportStarted" }
@@ -356,8 +361,8 @@ export type WorkspaceAction =
   | { type: "a2aAnswerDraft"; sessionId: string; runId: string; question: string; text: string }
   /** Stream frames: normalized events plus the durable readSeq. `question`: absent keeps, null clears, text sets. */
   | { type: "a2aEvents"; sessionId: string; events: QcaEvent[]; seq?: number; question?: string | null }
-  /** Reopen/foreground reconcile against one task snapshot; keeps the local cache as the only history. */
-  | { type: "a2aReconcile"; sessionId: string; session: QcaSession; events: QcaEvent[]; question?: string | null; revision?: number; run?: RunView }
+  /** Reopen/foreground reconcile against task history or snapshot; merges persisted + peer state. */
+  | { type: "a2aReconcile"; sessionId: string; session: QcaSession; events: QcaEvent[]; question?: string | null; revision?: number; runId?: string; run?: RunView; files?: A2aStoredFiles }
 
 function snapshotFiles(held: ConversationEntry["a2aFiles"], run?: RunView) {
   if (!run?.artifacts?.length) return {}
@@ -779,8 +784,20 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return patchEntry(state, action.sessionId, { updatingModel: undefined })
     case "a2aBotsLoading":
       return { ...state, a2a: { ...(state.a2a ?? emptyA2aList()), load: "loading" } }
-    case "a2aBots":
-      return { ...state, a2a: { ...(state.a2a ?? emptyA2aList()), load: "ready", error: undefined, bots: action.bots } }
+    case "a2aBots": {
+      let next: WorkspaceState = { ...state, a2a: { ...(state.a2a ?? emptyA2aList()), load: "ready", error: undefined, bots: action.bots } }
+      if (action.history) {
+        for (const bot of action.bots) {
+          const snapshot = action.history[bot.id]
+          if (snapshot && snapshot.conversations.length > 0) next = mergeA2aStoredConversations(next, bot.id, snapshot.conversations)
+        }
+      }
+      return next
+    }
+    case "a2aHistoryMerged": {
+      if (state.a2a?.bots.some(bot => bot.id === action.botId) !== true) return state
+      return mergeA2aStoredConversations(state, action.botId, action.conversations)
+    }
     case "a2aBotsError": {
       const held = state.a2a ?? emptyA2aList()
       return { ...state, a2a: { ...held, load: held.bots.length ? "ready" : "error", error: action.message } }
@@ -854,7 +871,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       const next = patchEntry(state, action.sessionId, {
         load: "ready", stale: false, error: undefined, projection, session,
         a2a: patchA2aRun(entry.a2a, action),
-        ...snapshotFiles(entry.a2aFiles, action.run),
+        ...(action.files !== undefined ? { a2aFiles: action.files } : snapshotFiles(entry.a2aFiles, action.run)),
       })
       return { ...next, sessionsByBot: upsertRow(next.sessionsByBot, session) }
     }
@@ -863,12 +880,101 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
   }
 }
 
+function mergeA2aStoredConversations(state: WorkspaceState, botId: string, storedList: readonly A2aStoredConversation[]): WorkspaceState {
+  if (storedList.length === 0) return state
+  let sessionsByBot = state.sessionsByBot
+  const conversations = { ...state.conversations }
+  let changed = false
+  for (const stored of storedList) {
+    if (stored.session.botId !== botId) continue
+    const sessionId = stored.session.id
+    const existing = conversations[sessionId]
+    const existingCount = existing?.projection?.conversation.messages.length ?? 0
+    const activeInFlight = existing !== undefined && (existing.sending !== undefined || existing.cancelling === true || existing.load === "loading")
+    if (existing === undefined) {
+      conversations[sessionId] = {
+        load: "ready",
+        stale: false,
+        projection: hydrateA2aProjection(stored),
+        session: stored.session,
+        reload: 0,
+        a2a: {
+          ...(stored.runId !== undefined ? { runId: stored.runId } : {}),
+          ...(stored.question !== undefined ? { question: stored.question } : {}),
+          ...(stored.revision !== undefined ? { revision: stored.revision } : {}),
+          lastSeq: 0,
+        },
+        ...(stored.files !== undefined ? { a2aFiles: stored.files } : {}),
+      }
+      changed = true
+    } else if (!activeInFlight && existingCount < stored.messages.length) {
+      conversations[sessionId] = {
+        ...existing,
+        load: "ready",
+        stale: false,
+        projection: hydrateA2aProjection(stored),
+        session: existing.session && existing.session.updatedAt > stored.session.updatedAt ? existing.session : stored.session,
+        a2a: {
+          ...existing.a2a,
+          ...(stored.runId !== undefined ? { runId: stored.runId } : {}),
+          ...(stored.question !== undefined ? { question: stored.question } : {}),
+          ...(stored.revision !== undefined ? { revision: stored.revision } : {}),
+        },
+        ...(stored.files !== undefined ? { a2aFiles: { ...stored.files, ...(existing.a2aFiles ?? {}) } } : {}),
+      }
+      changed = true
+    }
+    const currentRow = sessionsByBot[botId]?.rows.find(row => row.id === sessionId)
+    if (currentRow === undefined || stored.session.updatedAt > currentRow.updatedAt) {
+      sessionsByBot = upsertRow(sessionsByBot, stored.session)
+      changed = true
+    }
+  }
+  if (!changed) return state
+  const botSessions = sessionsByBot[botId]
+  if (botSessions !== undefined && botSessions.rows.length > 1) {
+    const sortedRows = [...botSessions.rows].sort((a, b) => (b.updatedAt - a.updatedAt) || b.id.localeCompare(a.id))
+    sessionsByBot = { ...sessionsByBot, [botId]: { ...botSessions, rows: sortedRows } }
+  }
+  return selectDefaultSession({ ...state, sessionsByBot, conversations }, botId)
+}
+
+/** Extracts a clean, bounded persisted history snapshot for one A2A bot from live workspace state. */
+export function extractA2aBotHistory(state: WorkspaceState, botId: string): A2aBotHistorySnapshot {
+  const rows = state.sessionsByBot[botId]?.rows ?? []
+  const byId = new Map<string, QcaSession>(rows.map(row => [row.id, row]))
+  for (const [sessionId, entry] of Object.entries(state.conversations)) {
+    if (entry.session?.botId === botId && !byId.has(sessionId)) byId.set(sessionId, entry.session)
+  }
+  const conversations: A2aStoredConversation[] = []
+  for (const [sessionId, row] of byId) {
+    const entry = state.conversations[sessionId]
+    const session = entry?.session ?? row
+    const messages = (entry?.projection?.conversation.messages ?? []).map(msg => ({ ...msg, streaming: false }))
+    const runId = entry?.a2a?.runId
+    const question = entry?.a2a?.question
+    const revision = entry?.a2a?.revision
+    const files = entry?.a2aFiles
+    if (messages.length === 0 && runId === undefined && session.preview === "" && files === undefined) continue
+    conversations.push({
+      session,
+      messages,
+      ...(runId !== undefined ? { runId } : {}),
+      ...(question !== undefined ? { question } : {}),
+      ...(revision !== undefined ? { revision } : {}),
+      ...(files !== undefined ? { files } : {}),
+    })
+  }
+  return sanitizeA2aBotHistory({ version: 1, botId, conversations }, botId) ?? { version: 1, botId, conversations: [] }
+}
+
 const emptyA2aList = (): A2aListState => ({ load: "loading", bots: [], import: { open: false, busy: false } })
 
 /** The run bookkeeping after one a2a action: the stream cursor, the question card and the task revision. */
-function patchA2aRun(held: A2aRunState | undefined, action: { seq?: number; question?: string | null; revision?: number }): A2aRunState {
+function patchA2aRun(held: A2aRunState | undefined, action: { seq?: number; question?: string | null; revision?: number; runId?: string }): A2aRunState {
   return {
     ...held,
+    ...(action.runId !== undefined ? { runId: action.runId } : {}),
     ...(action.seq !== undefined ? { lastSeq: Math.max(held?.lastSeq ?? 0, action.seq) } : {}),
     ...(action.question !== undefined && action.question !== held?.question
       ? { question: action.question ?? undefined, answerDraft: undefined } : {}),
@@ -1053,15 +1159,71 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     return held
   }
   const peerRead = useRef(0)
+  const a2aSavedJson = useRef(new Map<string, string>())
+  const a2aPendingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const a2aPendingSnapshots = useRef(new Map<string, A2aBotHistorySnapshot>())
+  const a2aHistoryLoaded = useRef(false)
+  const a2aDiscovered = useRef(new Set<string>())
+
+  const flushA2aSave = useCallback((botId?: string) => {
+    const save = gateway.a2aSaveHistory
+    if (!save) return
+    const ids = botId !== undefined ? [botId] : [...a2aPendingSnapshots.current.keys()]
+    for (const id of ids) {
+      const timer = a2aPendingTimers.current.get(id)
+      if (timer !== undefined) { clearTimeout(timer); a2aPendingTimers.current.delete(id) }
+      const snapshot = a2aPendingSnapshots.current.get(id)
+      if (snapshot === undefined) continue
+      a2aPendingSnapshots.current.delete(id)
+      a2aSavedJson.current.set(id, JSON.stringify(snapshot))
+      void save({ botId: id, snapshot }).catch(() => { /* best-effort persistence; next change retries */ })
+    }
+  }, [gateway])
+
+  const discoverA2aRecent = useCallback((botId: string, force = false) => {
+    if (!gateway.a2aBackend) return
+    if (!force && a2aDiscovered.current.has(botId)) return
+    a2aDiscovered.current.add(botId)
+    void (async () => {
+      try {
+        const backend = await backendFor(botId)
+        if (typeof backend.listRecentRuns !== "function") return
+        const recent = await backend.listRecentRuns({ limit: 50 })
+        if (!recent.length) return
+        const conversations = groupA2aRecentRuns(botId, recent)
+        if (conversations.length > 0) dispatch({ type: "a2aHistoryMerged", botId, conversations })
+      } catch {
+        // Optional peer discovery: unsupported peers or offline states keep local history intact.
+        a2aDiscovered.current.delete(botId)
+      }
+    })()
+  }, [gateway, dispatch])
+
   const loadA2aBots = useCallback(() => {
     if (!gateway.a2aBots) return
     const read = ++peerRead.current
     dispatch({ type: "a2aBotsLoading" })
-    void gateway.a2aBots().then(
-      bots => { if (read === peerRead.current) dispatch({ type: "a2aBots", bots }) },
+    const historyPromise = !a2aHistoryLoaded.current && gateway.a2aLoadHistory
+      ? gateway.a2aLoadHistory().catch(() => undefined)
+      : Promise.resolve(undefined)
+    void Promise.all([gateway.a2aBots(), historyPromise]).then(
+      ([bots, history]) => {
+        if (read !== peerRead.current) return
+        if (history !== undefined) {
+          a2aHistoryLoaded.current = true
+          for (const bot of bots) {
+            const snap = history[bot.id]
+            if (snap) a2aSavedJson.current.set(bot.id, JSON.stringify(snap))
+          }
+        }
+        dispatch({ type: "a2aBots", bots, ...(history !== undefined ? { history } : {}) })
+        for (const bot of bots) {
+          if (bot.state === "ready") discoverA2aRecent(bot.id)
+        }
+      },
       error => { if (read === peerRead.current) dispatch({ type: "a2aBotsError", message: messageOf(error) }) },
     )
-  }, [gateway, dispatch])
+  }, [gateway, dispatch, discoverA2aRecent])
 
   const loadSessions = useCallback((botId: string) => {
     // A2A conversations are local: the cached rows are the only history source.
@@ -1163,8 +1325,9 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   useEffect(() => {
     if (selectedSessionId === undefined) return
     const sessionId = selectedSessionId
-    // An A2A conversation: the local cache is the only history. Reopen reconciles
-    // against the task snapshot, then a working task resubscribes at its readSeq.
+    // An A2A conversation: persisted local history shows immediately; reopen reconciles
+    // against peer task history (`conversationRuns` / ListTasks, falling back to `getRun`),
+    // then a working task resubscribes at its readSeq.
     const a2aBotId = botIdOfSession(sessionId)
     if (a2aBotId !== undefined && isA2aBot(a2aBotId) && gateway.a2aBackend) {
       const botId = a2aBotId
@@ -1177,32 +1340,67 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
           type: "a2aReconcile", sessionId,
           session: run === null ? base : a2aSessionOfRun(base, run),
           events: run === null ? [] : a2aReconcileEvents(sessionId, run, held),
-          ...(run === null ? {} : { run, question: run.question ?? null, revision: run.revision }),
+          ...(run === null ? {} : { run, runId: run.taskId, question: run.question ?? null, revision: run.revision }),
         })
       }
       void (async () => {
         try {
-          const backend = await backendFor(botId)
-          if (!live) return
           const entry = stateRef.current.conversations[sessionId]
           const base = entry?.session ?? stateRef.current.sessionsByBot[botId]?.rows.find(row => row.id === sessionId)
           if (base === undefined) return
           const runId = entry?.a2a?.runId
-          const run = runId === undefined ? null : await backend.getRun(runId)
+          const heldMessages = entry?.projection?.conversation.messages ?? []
+          if (runId === undefined && heldMessages.length === 0) {
+            reconcile(null, base)
+            return
+          }
+          const backend = await backendFor(botId)
           if (!live) return
-          reconcile(run, base)
-          if (run !== null && runId !== undefined && a2aRunBusy(run)) {
+          let activeRun: RunView | null = null
+          let usedHistory = false
+          if (typeof backend.conversationRuns === "function") {
+            try {
+              const history = await backend.conversationRuns(sessionId, { limit: 50 })
+              if (!live) return
+              const runs = history.runs.map(item => item.run)
+              if (runs.length > 0) {
+                usedHistory = true
+                const currentEntry = stateRef.current.conversations[sessionId]
+                const currentHeld = currentEntry?.projection?.conversation.messages ?? []
+                const currentBase = currentEntry?.session ?? base
+                const merged = a2aReconcileHistoryRuns(sessionId, runs, currentHeld, currentEntry?.a2aFiles)
+                activeRun = merged.latest ?? null
+                dispatch({
+                  type: "a2aReconcile", sessionId,
+                  session: activeRun === null ? currentBase : a2aSessionOfRun(currentBase, activeRun),
+                  events: merged.events,
+                  ...(merged.files !== undefined ? { files: merged.files } : {}),
+                  ...(activeRun === null ? {} : { run: activeRun, runId: activeRun.taskId, question: activeRun.question ?? null, revision: activeRun.revision }),
+                })
+              }
+            } catch (error) {
+              const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code) : ""
+              if (code !== "not_found" && code !== "unsupported") throw error
+            }
+          }
+          if (!usedHistory) {
+            activeRun = runId === undefined ? null : await backend.getRun(runId)
+            if (!live) return
+            reconcile(activeRun, base)
+          }
+          const streamRunId = activeRun?.taskId ?? runId
+          if (activeRun !== null && streamRunId !== undefined && a2aRunBusy(activeRun)) {
             const after = stateRef.current.conversations[sessionId]?.a2a?.lastSeq ?? 0
-            for await (const frame of backend.events(runId, { after, signal: abort.signal })) {
+            for await (const frame of backend.events(streamRunId, { after, signal: abort.signal })) {
               if (!live) return
               const question = isKind(frame.event, "question") ? frame.event.text : undefined
               dispatch({
-                type: "a2aEvents", sessionId, events: a2aEventsOf(sessionId, runId, frame), seq: frame.readSeq,
+                type: "a2aEvents", sessionId, events: a2aEventsOf(sessionId, streamRunId, frame), seq: frame.readSeq,
                 ...(question !== undefined ? { question } : isKind(frame.event, "terminal") ? { question: null } : {}),
               })
             }
             // The stream ended: one final snapshot appends the terminal answer exactly once.
-            const final = await backend.getRun(runId)
+            const final = await backend.getRun(streamRunId)
             if (live && final !== null) reconcile(final, base)
           }
         } catch (error) {
@@ -1249,6 +1447,41 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     })()
     return () => { live = false; unsubscribe?.() }
   }, [gateway, selectedSessionId, reload])
+
+  // Persist A2A conversation snapshots when messages or session summaries settle, and flush on background/hide.
+  useEffect(() => {
+    if (!gateway.a2aSaveHistory || !state.a2a) return
+    for (const bot of state.a2a.bots) {
+      const snapshot = extractA2aBotHistory(state, bot.id)
+      const json = JSON.stringify(snapshot)
+      if (a2aSavedJson.current.get(bot.id) === json) continue
+      const streaming = (state.sessionsByBot[bot.id]?.rows ?? []).some(row =>
+        state.conversations[row.id]?.projection?.conversation.messages.some(msg => msg.streaming) === true)
+      a2aPendingSnapshots.current.set(bot.id, snapshot)
+      if (streaming) {
+        if (!a2aPendingTimers.current.has(bot.id)) {
+          a2aPendingTimers.current.set(bot.id, setTimeout(() => flushA2aSave(bot.id), 350))
+        }
+      } else {
+        flushA2aSave(bot.id)
+      }
+    }
+  }, [gateway, state.a2a, state.sessionsByBot, state.conversations, flushA2aSave])
+
+  useEffect(() => {
+    const surfaces = globalThis as { document?: { visibilityState?: string; addEventListener?: (t: string, f: () => void) => void; removeEventListener?: (t: string, f: () => void) => void }; window?: { addEventListener?: (t: string, f: () => void) => void; removeEventListener?: (t: string, f: () => void) => void } }
+    const doc = surfaces.document
+    const win = surfaces.window
+    const onHide = () => { if (doc?.visibilityState === "hidden") flushA2aSave() }
+    const onPageHide = () => { flushA2aSave() }
+    doc?.addEventListener?.("visibilitychange", onHide)
+    win?.addEventListener?.("pagehide", onPageHide)
+    return () => {
+      doc?.removeEventListener?.("visibilitychange", onHide)
+      win?.removeEventListener?.("pagehide", onPageHide)
+      flushA2aSave()
+    }
+  }, [flushA2aSave])
 
   // Foreground reconcile (mobile-A2A plan, Task 4): when the page becomes
   // visible again or the window regains focus, the open A2A conversation is
@@ -1649,10 +1882,11 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
           else dispatch({ type: "refresh", sessionId: resume })
         }
         if (before.a2a?.load === "loading") loadA2aBots()
+        discoverA2aRecent(bot.id, true)
       },
       error => dispatch({ type: "a2aImportError", message: messageOf(error) }),
     )
-  }, [gateway, dispatch, startSession, loadA2aBots])
+  }, [gateway, dispatch, startSession, loadA2aBots, discoverA2aRecent])
 
   const a2aRemove = useCallback((botId: string) => {
     if (!gateway.a2aRemove) return
@@ -1660,6 +1894,11 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
       () => {
         a2aBackends.current.delete(botId)
         a2aAgents.current.delete(botId)
+        a2aDiscovered.current.delete(botId)
+        a2aSavedJson.current.delete(botId)
+        a2aPendingSnapshots.current.delete(botId)
+        const timer = a2aPendingTimers.current.get(botId)
+        if (timer !== undefined) { clearTimeout(timer); a2aPendingTimers.current.delete(botId) }
         dispatch({ type: "a2aRemoved", botId })
         if (stateRef.current.a2a?.load === "loading") loadA2aBots()
       },
@@ -1704,6 +1943,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
   }, [gateway, dispatch])
 
   const a2aRetry = useCallback(() => {
+    a2aDiscovered.current.clear()
     if (stateRef.current.a2a?.load !== "loading") loadA2aBots()
     const sessionId = stateRef.current.selectedSessionId
     if (sessionId === undefined || !isA2aBot(botIdOfSession(sessionId))) return

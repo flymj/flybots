@@ -38,6 +38,7 @@ import { BUNDLE_KNOWLEDGE_MODES, BUNDLE_MEMORY_MODES } from "../../vendor/voxloo
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/errors.ts"
 import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, LoggedRunEvent, Meta, RunContextItem, RunView, StartRunInput } from "../../vendor/voxloom-agent-client/src/types.ts"
 import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
+import { sanitizeA2aBotHistory, type A2aBotHistorySnapshot, type A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
@@ -397,6 +398,8 @@ export const CHANNELS = {
   a2aShellEvents: "flybots:a2aShell.events",
   a2aShellCancel: "flybots:a2aShell.cancel",
   a2aShellCard: "flybots:a2aShell.card",
+  a2aShellHistoryRead: "flybots:a2aShell.historyRead",
+  a2aShellHistoryWrite: "flybots:a2aShell.historyWrite",
   a2aPickFiles: "flybots:a2a.pickFiles",
   a2aShowFile: "flybots:a2a.showFile",
 
@@ -555,6 +558,9 @@ export type A2aShellRunInput =
   | { op: "get"; botId: string; runId: string }
   | { op: "reply"; botId: string; runId: string; expectedRevision: number; message: string }
   | { op: "history"; botId: string; conversationId: string; limit?: number }
+  | { op: "recent"; botId: string; limit?: number }
+
+export type A2aRecentRun = { conversationId: string; run: RunView }
 
 /** What the card channel answers: the vendored meta and agent rows of one A2A peer. No credential is in either. */
 export interface A2aCardView { meta: Meta; agents: AgentInfo[] }
@@ -876,6 +882,8 @@ export interface Payloads {
   /** `after`: replay from this readSeq. `detach: true`: stop this run's stream for this window (the page stopped watching). */
   [CHANNELS.a2aShellEvents]: { botId: string; runId: string; after?: number; detach?: true }
   [CHANNELS.a2aShellCancel]: { botId: string; runId: string }
+  [CHANNELS.a2aShellHistoryRead]: undefined
+  [CHANNELS.a2aShellHistoryWrite]: { botId: string; snapshot: A2aBotHistorySnapshot }
 
 }
 export interface Responses {
@@ -1141,9 +1149,11 @@ export interface Responses {
   [CHANNELS.a2aShellCard]: A2aCardView
   [CHANNELS.a2aPickFiles]: A2aPickedFile[]
   [CHANNELS.a2aShowFile]: null
-  [CHANNELS.a2aShellRun]: RunView | ConversationHistory
+  [CHANNELS.a2aShellRun]: RunView | ConversationHistory | A2aRecentRun[]
   [CHANNELS.a2aShellEvents]: null
   [CHANNELS.a2aShellCancel]: RunView
+  [CHANNELS.a2aShellHistoryRead]: A2aHistoryMap
+  [CHANNELS.a2aShellHistoryWrite]: null
 
 }
 
@@ -1250,6 +1260,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.a2aShellBots]: WORKSPACE, [CHANNELS.a2aShellPaste]: WORKSPACE, [CHANNELS.a2aShellRemove]: WORKSPACE,
   [CHANNELS.a2aPickFiles]: WORKSPACE, [CHANNELS.a2aShowFile]: WORKSPACE,
   [CHANNELS.a2aShellRun]: WORKSPACE, [CHANNELS.a2aShellEvents]: WORKSPACE, [CHANNELS.a2aShellCancel]: WORKSPACE, [CHANNELS.a2aShellCard]: WORKSPACE,
+  [CHANNELS.a2aShellHistoryRead]: WORKSPACE, [CHANNELS.a2aShellHistoryWrite]: WORKSPACE,
 
 }
 
@@ -3019,7 +3030,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       if (r.limit !== undefined && (typeof r.limit !== "number" || !Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 100)) throw new IpcValidationError("limit must be a whole number from 1 to 100")
       return { op, botId: opaque(r.botId, "botId"), conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID), ...(r.limit === undefined ? {} : { limit: r.limit }) }
     }
-    throw new IpcValidationError("op must be start, get, reply or history")
+    if (op === "recent") {
+      const r = record(raw, "a2aShell.run", ["op", "botId", "limit"])
+      if (r.limit !== undefined && (typeof r.limit !== "number" || !Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 100)) throw new IpcValidationError("limit must be a whole number from 1 to 100")
+      return { op, botId: opaque(r.botId, "botId"), ...(r.limit === undefined ? {} : { limit: r.limit }) }
+    }
+    throw new IpcValidationError("op must be start, get, reply, history or recent")
   },
   [CHANNELS.a2aShellEvents]: (raw) => {
     const r = record(raw, "a2aShell.events", ["botId", "runId", "after", "detach"])
@@ -3029,6 +3045,22 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), ...(r.after === undefined ? {} : { after: r.after }), ...(r.detach === true ? { detach: true as const } : {}) }
   },
   [CHANNELS.a2aShellCancel]: (raw) => { const r = record(raw, "a2aShell.cancel", ["botId", "runId"]); return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId") } },
+  [CHANNELS.a2aShellHistoryRead]: nothing,
+  [CHANNELS.a2aShellHistoryWrite]: (raw) => {
+    const r = record(raw, "a2aShell.historyWrite", ["botId", "snapshot"])
+    const botId = opaque(r.botId, "botId")
+    const snap = record(r.snapshot, "snapshot", ["version", "botId", "conversations"])
+    if (snap.version !== 1) throw new IpcValidationError("snapshot.version must be 1")
+    if (snap.botId !== undefined && snap.botId !== botId) throw new IpcValidationError("snapshot.botId must match botId")
+    if (!Array.isArray(snap.conversations)) throw new IpcValidationError("snapshot.conversations must be a list")
+    assertNoForbiddenHistoryKeys(snap)
+    let encoded: string
+    try { encoded = JSON.stringify(snap) } catch { throw new IpcValidationError("snapshot must be JSON-serializable") }
+    if (new TextEncoder().encode(encoded).length > 1_048_576) throw new IpcValidationError("A2A history snapshot exceeds size limit")
+    const sanitized = sanitizeA2aBotHistory(snap, botId)
+    if (sanitized === null) throw new IpcValidationError("Invalid A2A history snapshot")
+    return { botId, snapshot: sanitized }
+  },
 }
 
 /** Context items of an A2A shell run: the engine's own bounded shape (text only, never a path or bytes). */
@@ -3039,6 +3071,23 @@ function a2aRunContext(raw: unknown): RunContextItem[] {
     if (r.kind !== "selection" && r.kind !== "file" && r.kind !== "note") throw new IpcValidationError("context kind must be selection, file or note")
     return { kind: r.kind, label: text(r.label, "label", 200), text: text(r.text, "text", LIMITS.input) }
   })
+}
+
+const FORBIDDEN_HISTORY_KEYS = new Set([
+  "pat", "token", "authorization", "cookie", "secret", "key", "pin",
+  "origin", "url", "agenturl", "headers", "apikey", "password",
+])
+
+function assertNoForbiddenHistoryKeys(value: unknown, depth = 0): void {
+  if (depth > 16 || value === null || typeof value !== "object") return
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoForbiddenHistoryKeys(item, depth + 1)
+    return
+  }
+  for (const [k, v] of Object.entries(value as Rec)) {
+    if (FORBIDDEN_HISTORY_KEYS.has(k.toLowerCase())) throw new IpcValidationError(`Unexpected field '${k}' in A2A history`)
+    assertNoForbiddenHistoryKeys(v, depth + 1)
+  }
 }
 
 /** The shape of `window.flybots`, implemented by the preload script. Every call resolves to a Result, never rejects. */
@@ -3361,10 +3410,12 @@ export interface FlybotsApi {
     paste(): Promise<Result<A2aImportResult>>
     remove(botId: string): Promise<Result<null>>
     card(botId: string): Promise<Result<A2aCardView>>
-    run(input: A2aShellRunInput): Promise<Result<RunView | ConversationHistory>>
+    run(input: A2aShellRunInput): Promise<Result<RunView | ConversationHistory | A2aRecentRun[]>>
     /** Subscribe with `onA2aRun` first. `detach: true` stops the run's stream for this window. */
     events(input: { botId: string; runId: string; after?: number; detach?: true }): Promise<Result<null>>
     cancel(botId: string, runId: string): Promise<Result<RunView>>
+    historyRead(): Promise<Result<A2aHistoryMap>>
+    historyWrite(botId: string, snapshot: A2aBotHistorySnapshot): Promise<Result<null>>
   }
   /** One A2A shell run's frames; the run id may only name its own channel. */
   onA2aRun(runId: string, listener: (message: A2aRunStreamMessage) => void): () => void
@@ -3471,5 +3522,6 @@ export function createA2aBackendProxy(client: A2aShellClient, botId: string): Ag
     cancel: async (id) => await unwrap(shell.cancel(botId, id)),
     conversations: async () => { throw unsupported("Listing conversations") },
     conversationRuns: async (id, options) => await unwrap(shell.run({ op: "history", botId, conversationId: id, ...(options?.limit === undefined ? {} : { limit: options.limit }) })) as ConversationHistory,
+    listRecentRuns: async (options) => await unwrap(shell.run({ op: "recent", botId, ...(options?.limit === undefined ? {} : { limit: options.limit }) })) as A2aRecentRun[],
   }
 }

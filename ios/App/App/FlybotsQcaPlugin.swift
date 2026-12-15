@@ -52,6 +52,8 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "a2aRequest", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aStream", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aCancelStream", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aHistoryRead", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "a2aHistoryWrite", returnType: CAPPluginReturnPromise),
         ]
     }
 
@@ -59,6 +61,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     private let attachmentPicker = QcaAttachmentPicker()
     private let a2aStore = A2aStore()
     private let a2aFiles = A2aFiles()
+    private let a2aHistory = A2aHistoryStore()
     private lazy var a2aImport = A2aImportService(store: a2aStore)
     private lazy var a2aTransport = A2aTransport(store: a2aStore)
 
@@ -529,6 +532,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             try self.a2aImport.remove(botId)
             self.a2aTransport.cancelStreams(botId: botId)
             await self.a2aFiles.remove(botId)
+            self.a2aHistory.remove(botId)
             return [:]
         }
     }
@@ -617,6 +621,33 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         run(call) {
             self.a2aTransport.cancelStream(streamId)
+            return [:]
+        }
+    }
+
+    @objc func a2aHistoryRead(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) {
+            let known = Set(self.a2aStore.all().map(\.id))
+            return self.a2aHistory.readAll(knownBotIds: known)
+        }
+    }
+
+    @objc func a2aHistoryWrite(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        guard let botId = call.getString("botId"), A2aConnection.isBotId(botId) else {
+            call.reject("Invalid A2A agent id.", "invalid_request")
+            return
+        }
+        guard let snapshot = call.getObject("snapshot") else {
+            call.reject("Invalid A2A history snapshot.", "invalid_request")
+            return
+        }
+        run(call) {
+            guard self.a2aStore.record(botId) != nil else {
+                throw QcaFailure(code: "not_found", message: "This A2A agent is not on this device. Import its connection again.", status: 0)
+            }
+            try self.a2aHistory.save(botId: botId, snapshot: snapshot)
             return [:]
         }
     }

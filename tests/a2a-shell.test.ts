@@ -92,6 +92,8 @@ function setup(options: Pick<A2aShellDeps, "files" | "preview"> & { sdk?: (optio
       run: (input) => call(CHANNELS.a2aShellRun, input),
       events: (input) => call(CHANNELS.a2aShellEvents, input),
       cancel: (botId, runId) => call(CHANNELS.a2aShellCancel, { botId, runId }),
+      historyRead: () => call(CHANNELS.a2aShellHistoryRead),
+      historyWrite: (botId, snapshot) => call(CHANNELS.a2aShellHistoryWrite, { botId, snapshot }),
     },
     onA2aRun(runId, listener) {
       const channel = a2aRunChannel(runId)

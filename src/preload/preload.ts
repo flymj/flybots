@@ -345,6 +345,8 @@ const api: FlybotsApi = {
     run: (input) => call(CHANNELS.a2aShellRun, input),
     events: (input) => call(CHANNELS.a2aShellEvents, input),
     cancel: (botId, runId) => call(CHANNELS.a2aShellCancel, { botId, runId }),
+    historyRead: () => call(CHANNELS.a2aShellHistoryRead),
+    historyWrite: (botId, snapshot) => call(CHANNELS.a2aShellHistoryWrite, { botId, snapshot }),
   },
   onSecureRequested(listener) {
     const wrapped = (): void => listener()

@@ -5,11 +5,16 @@
 // `a2aBackend` returns the vendored A2A client over an adapter-owned fetch, so
 // the protocol implementation is never forked per platform.
 import type { AgentBackend } from "../../vendor/voxloom-agent-client/src/types.ts"
+import type { A2aBotHistorySnapshot, A2aHistoryMap } from "./a2a-history.ts"
 import type { A2aBot, A2aImportResult } from "./a2a-model.ts"
 
 export interface A2aGateway {
   a2aPickFiles?(input: { botId: string }): Promise<Array<{ handle: string; name: string; sizeBytes: number; mediaType: string }>>
   a2aShowFile?(input: { botId: string; runId: string; revisionId: string; name: string; action: "preview" | "save" }): Promise<void>
+  /** Loads persisted local A2A conversation snapshots (never keys, pins or origins). */
+  a2aLoadHistory?(): Promise<A2aHistoryMap>
+  /** Persists one A2A bot's bounded conversation history snapshot locally. */
+  a2aSaveHistory?(input: { botId: string; snapshot: A2aBotHistorySnapshot }): Promise<void>
   a2aBots(): Promise<A2aBot[]>
   /** Opens the native QR scanner; the connection string is parsed and stored by the trusted adapter. */
   a2aScan(): Promise<A2aImportResult>

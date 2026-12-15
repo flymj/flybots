@@ -17,14 +17,17 @@ import { sniffImage } from "./attachment-bytes.ts"
 import type { A2aPickedFile, A2aShowFile } from "../shared/ipc.ts"
 import { AgentApiError, type AgentBackend, type ConversationHistory, type LoggedRunEvent, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
+import type { A2aBotHistorySnapshot, A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import type { A2aBot as A2aBotView, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { a2aRunChannel, type A2aCardView, type A2aRunStreamMessage, type A2aShellRunInput } from "../shared/ipc.ts"
 import type { RunStreamMessage } from "../shared/model.ts"
 import { A2aBot, type BotsService } from "./a2a-bots.ts"
 import { readConnection } from "./a2a-connection.ts"
+import { A2aHistoryStore } from "./a2a-history-store.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { ClipboardLike } from "./desktop.ts"
 import { toIpcError } from "./project.ts"
+import { memorySettingsIo, type SettingsIo } from "./settings.ts"
 
 /**
  * What an A2A run stream writes to. The renderer's sink (the runs' RunSink) carries every frame family on its own
@@ -47,6 +50,8 @@ export interface A2aShellDeps {
   registry: BackendRegistry
   bots: BotsService
   clipboard: ClipboardLike
+  /** Where imported A2A conversation history lives (`a2a-history.json`); in memory when absent (tests). */
+  historyIo?: SettingsIo
   files?: Pick<AttachmentFiles, "chooseOpen" | "chooseSave">
   preview?: (bytes: Uint8Array) => Promise<void>
   options?: A2aShellOptions
@@ -86,12 +91,14 @@ export class A2aShellService implements A2aGateway {
   readonly #shared = new Map<string, LiveRun>()
   readonly #all = new Set<LiveRun>()
   readonly #picked = new Map<string, { owner: object; bot: A2aBot; view: A2aPickedFile; bytes: Uint8Array; busy: boolean }>()
+  readonly #history: A2aHistoryStore
 
   constructor(deps: A2aShellDeps) {
     this.#deps = deps
     this.#attachGraceMs = deps.options?.attachGraceMs ?? 15_000
     this.#cancelGraceMs = deps.options?.cancelGraceMs ?? 10_000
     this.#maxRetained = deps.options?.maxRetainedEvents ?? 20_000
+    this.#history = new A2aHistoryStore(deps.historyIo ?? memorySettingsIo())
   }
 
   /** Number of streams currently open (tests, and a guard against leaks). */
@@ -133,6 +140,19 @@ export class A2aShellService implements A2aGateway {
   async a2aRemove({ botId }: { botId: string }): Promise<void> {
     this.#deps.bots.remove(botId)
     this.stopBot(botId)
+    this.#history.removeBot(botId)
+  }
+
+  /** Local sanitized conversation history for imported A2A peers (offline-readable; no keys or origins). */
+  async a2aLoadHistory(): Promise<A2aHistoryMap> {
+    const peerIds = this.#deps.registry.list().filter((bot): bot is A2aBot => bot instanceof A2aBot).map((bot) => bot.id)
+    return this.#history.readAll(peerIds)
+  }
+
+  /** Persist sanitized conversation history for one imported A2A peer. */
+  async a2aSaveHistory({ botId, snapshot }: { botId: string; snapshot: A2aBotHistorySnapshot }): Promise<void> {
+    this.#peer(botId)
+    this.#history.saveBot(botId, snapshot)
   }
 
   /** The real vendored backend, for main-process callers. The page gets the IPC proxy instead. */
@@ -196,7 +216,7 @@ export class A2aShellService implements A2aGateway {
     } catch { throw new AgentApiError("invalid_request", "Could not save this attachment. Choose another location.", 0) }
   }
 
-  async run(input: A2aShellRunInput, owner?: object): Promise<RunView | ConversationHistory> {
+  async run(input: A2aShellRunInput, owner?: object): Promise<RunView | ConversationHistory | Array<{ conversationId: string; run: RunView }>> {
     const bot = this.#peer(input.botId)
     if (input.op === "start") {
       const items = (input.handles ?? []).map(handle => {
@@ -223,6 +243,11 @@ export class A2aShellService implements A2aGateway {
     }
     if (input.op === "get") return await this.#deps.registry.call(input.botId, (backend) => backend.getRun(input.runId))
     if (input.op === "reply") return await this.#deps.registry.call(input.botId, (backend) => backend.reply(input.runId, { expectedRevision: input.expectedRevision, message: input.message }))
+    if (input.op === "recent") {
+      return await this.#deps.registry.call(input.botId, async (backend) =>
+        backend.listRecentRuns ? await backend.listRecentRuns({ ...(input.limit === undefined ? {} : { limit: input.limit }) }) : [],
+      )
+    }
     return await this.#deps.registry.call(input.botId, (backend) => backend.conversationRuns(input.conversationId, { limit: input.limit ?? 100 }))
   }
 

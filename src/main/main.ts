@@ -562,6 +562,7 @@ const core: Core = createCore({
   settingsIo: fileSettingsIo(settingsFile),
   qcaHistory: fileCacheIo(join(userData, "managed-qca-history.json")),
   qcaShellIo: fileCacheIo(join(userData, "qca-shell.json")),
+  a2aHistoryIo: fileCacheIo(join(userData, "a2a-history.json")),
   marketplaceCacheDir: join(userData, "vivarium-marketplace"),
   a2aCacheDir: join(userData, "a2a-artifacts"),
   keyStore: new BotKeyStore(paths.botKeysFile(userData), secureStorage),

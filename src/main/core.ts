@@ -60,6 +60,8 @@ export interface CoreOptions {
   qcaHistory?: SettingsIo
   /** Where qca-shell.json lives (the QCA view cache); in memory when absent (tests). */
   qcaShellIo?: SettingsIo
+  /** Where a2a-history.json lives (imported A2A conversation history); in memory when absent (tests). */
+  a2aHistoryIo?: SettingsIo
   marketplaceCacheDir?: string
   /** Encrypted bot keys; a store that refuses keys when absent (tests, sessions without one). */
   keyStore?: BotKeyStore
@@ -207,6 +209,7 @@ export function createCore(options: CoreOptions): Core {
   const bundles = new BundleService({ registry, files: options.bundleFiles ?? noBundleFiles, ...options.bundles })
   const clipboard = options.clipboard ?? { readText: async () => "" }
   const a2aShell = new A2aShellService({ registry, bots, clipboard,
+    ...(options.a2aHistoryIo && { historyIo: options.a2aHistoryIo }),
     ...(options.attachmentFiles && { files: options.attachmentFiles }),
     ...(options.previewA2aImage && { preview: options.previewA2aImage }),
   })

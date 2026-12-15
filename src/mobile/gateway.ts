@@ -8,6 +8,7 @@ import { QCA_SETTINGS_EFFORT_ID, QCA_SETTINGS_MODEL_ID } from "../shared/agent-s
 import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type { PluginListenerHandle } from "@capacitor/core"
 import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
+import { sanitizeA2aBotHistory, sanitizeA2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import { createMobileA2aBackend, encodeBase64 } from "./a2a-transport.ts"
 import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
@@ -109,6 +110,15 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
     a2aScan: () => call(FlybotsQca.a2aScan()),
     a2aPaste: () => call(FlybotsQca.a2aPaste()),
     a2aRemove: input => call(FlybotsQca.a2aRemove({ botId: input.botId })),
+    a2aLoadHistory: async () => sanitizeA2aHistoryMap((await call(FlybotsQca.a2aHistoryRead())).history),
+    a2aSaveHistory: async input => {
+      const botId = own(input, "botId")
+      const rawSnapshot = own(input, "snapshot")
+      if (typeof botId !== "string" || !botId) throw new Error("Saving A2A history needs a valid agent id.")
+      const snapshot = sanitizeA2aBotHistory(rawSnapshot, botId)
+      if (!snapshot) throw new Error("Invalid A2A history snapshot.")
+      await call(FlybotsQca.a2aHistoryWrite({ botId, snapshot }))
+    },
     a2aBackend,
     a2aPickFiles: async input => (await call(FlybotsQca.a2aPickFiles(input))).files,
     a2aShowFile: async ({ botId, runId, revisionId, name, action }) => {
