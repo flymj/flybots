@@ -749,6 +749,23 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       await desktop.checkForUpdates()
       return null
     }),
+    [CHANNELS.updatesStatus]: handler(CHANNELS.updatesStatus, async () => {
+      if (!desktop.releaseUpdates) throw new AgentApiError("unsupported", "Release update checking is unavailable in this environment.", 0)
+      return desktop.releaseUpdates.status()
+    }),
+    [CHANNELS.updatesCheck]: handler(CHANNELS.updatesCheck, async () => {
+      if (!desktop.releaseUpdates) throw new AgentApiError("unsupported", "Release update checking is unavailable in this environment.", 0)
+      return await desktop.releaseUpdates.check()
+    }),
+    [CHANNELS.updatesDownload]: handler(CHANNELS.updatesDownload, async () => {
+      if (!desktop.releaseUpdates) throw new AgentApiError("unsupported", "Release update downloading is unavailable in this environment.", 0)
+      return await desktop.releaseUpdates.download()
+    }),
+    [CHANNELS.updatesOpenPage]: handler(CHANNELS.updatesOpenPage, async () => {
+      if (!desktop.releaseUpdates) throw new AgentApiError("unsupported", "Release page link is unavailable in this environment.", 0)
+      desktop.releaseUpdates.openPage()
+      return null
+    }),
     [CHANNELS.settingsUpdate]: handler(CHANNELS.settingsUpdate, async (patch) => await withLiveRelay(await deps.settings.update(patch))),
     [CHANNELS.quickLoad]: handler(CHANNELS.quickLoad, async () => deps.store.read().quickAsk),
     [CHANNELS.quickSave]: handler(CHANNELS.quickSave, async (prefs) => {

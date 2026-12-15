@@ -1,10 +1,16 @@
 // What the IPC handlers need from the desktop shell (windows, tray, global shortcut). main.ts implements it with
 // Electron; tests pass fakes. Everything is optional-safe: with no shell, the handlers that need one say so.
-import type { LaunchAtLoginView, OpenTarget, SecureEndedView, ShortcutStatus } from "../shared/model.ts"
+import type { LaunchAtLoginView, OpenTarget, ReleaseUpdateView, SecureEndedView, ShortcutStatus } from "../shared/model.ts"
 import type { AppPage } from "../shared/ipc.ts"
 
 export interface DesktopHooks {
   checkForUpdates?(): Promise<void>
+  releaseUpdates?: {
+    status(): ReleaseUpdateView
+    check(): Promise<ReleaseUpdateView>
+    download(): Promise<ReleaseUpdateView>
+    openPage(): void
+  }
   showPlazaNotice?: import("./pzone-notifications.ts").ShowPlazaNotice
   plazaFiles?: import("./bundles.ts").BundleFiles
   shortcut(): ShortcutStatus

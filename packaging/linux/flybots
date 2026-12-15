@@ -23,6 +23,12 @@ elif [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null
 elif [ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo 1)" = "0" ]; then
   SANDBOX="--no-sandbox"
   log "unprivileged user namespaces disabled; Chromium sandbox disabled"
+elif [ "$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo 1)" = "0" ]; then
+  SANDBOX="--no-sandbox"
+  log "user.max_user_namespaces is 0; Chromium sandbox disabled"
+elif [ "${FLYBOTS_NO_SANDBOX:-}" != "0" ] && { [ -f /etc/centos-release ] || grep -qiE '^ID="?centos"?' "${FLYBOTS_OS_RELEASE:-/etc/os-release}" 2>/dev/null; }; then
+  SANDBOX="--no-sandbox"
+  log "CentOS detected; Chromium sandbox disabled by default"
 elif [ "${FLYBOTS_NO_SANDBOX:-}" = "1" ]; then
   SANDBOX="--no-sandbox"
   log "FLYBOTS_NO_SANDBOX=1; Chromium sandbox disabled"

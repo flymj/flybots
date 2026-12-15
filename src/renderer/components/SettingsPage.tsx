@@ -1,7 +1,8 @@
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react"
-import type { AppStatus, BotView, Result, SettingsView, StandingApprovalView, StandingListOutcome } from "../../shared/model.ts"
+import type { AppStatus, BotView, ReleaseUpdateView, Result, SettingsView, StandingApprovalView, StandingListOutcome } from "../../shared/model.ts"
 import { THEME_LABELS } from "../../shared/theme.ts"
 import { AppearanceSection } from "./AppearanceSection.tsx"
+import { formatMegabytes } from "./UpdateBanner.tsx"
 import { describeHostEnvironment } from "../state/host-env-view.ts"
 import { shortcutNote } from "../state/status-text.ts"
 import { dataDirWarning, describeEngine } from "../state/engine-view.ts"
@@ -15,7 +16,7 @@ import {
 const tabs = ["General", "Input", "Engine", "Access"] as const
 type SettingsTab = typeof tabs[number]
 
-export function SettingsPage({ status, bot = null }: { status: AppStatus | null; bot?: BotView | null }) {
+export function SettingsPage({ status, bot = null, update = null }: { status: AppStatus | null; bot?: BotView | null; update?: ReleaseUpdateView | null }) {
   const id = useId()
   const [tab, setTab] = useState<SettingsTab>("General")
   const [view, setView] = useState<SettingsView | null>(null)
@@ -77,19 +78,64 @@ export function SettingsPage({ status, bot = null }: { status: AppStatus | null;
   const engine = describeEngine(status, bot)
   const packaged = status?.sidecar.bundled !== undefined && status.sidecar.remote === undefined
   const dirWarning = dataDirWarning(dataDir, packaged)
+  const updateBusy = update?.state === "checking" || update?.state === "downloading" || update?.state === "installing"
+  const updatePct = update !== null && update.sizeBytes !== null && update.sizeBytes > 0
+    ? Math.min(100, Math.round((update.downloadedBytes / update.sizeBytes) * 100))
+    : null
   const sections: Record<SettingsTab, ReactNode> = {
     General: <>
-      {view.canCheckForUpdates && <section className="settings-row" aria-label="Flybots updates">
-        <button type="button" disabled={busy} onClick={async () => {
-          setBusy(true)
-          setMessage({ tone: "ok", text: "Checking the shared Flybots release directory…" })
-          try {
-            const result = await window.flybots.checkForUpdates()
-            setMessage(result.ok ? null : { tone: "warn", text: result.error.message })
-          } catch { setMessage({ tone: "warn", text: "Could not check for updates. Reopen Flybots and try again." }) }
-          finally { setBusy(false) }
-        }}>Check for updates…</button>
-      </section>}
+      <section className="settings-row" aria-label="Flybots updates">
+        <h3>应用更新</h3>
+        <p className="muted">
+          当前版本：{update ? `v${update.currentVersion}` : "—"}{update?.currentCommit ? ` (${update.currentCommit.slice(0, 7)})` : ""}
+        </p>
+        {update?.state === "available" && (
+          <p>
+            <strong>发现新版本 v{update.latestVersion}</strong>
+            {update.sizeBytes !== null ? ` (${formatMegabytes(update.sizeBytes)})` : ""}
+            {update.notes ? ` · ${update.notes}` : ""}
+          </p>
+        )}
+        {update?.state === "current" && (
+          <p className="muted">当前已是最新版本{update.latestVersion ? ` (v${update.latestVersion})` : ""}。</p>
+        )}
+        {update?.state === "checking" && <p className="muted">正在检查发布页更新…</p>}
+        {update?.state === "downloading" && (
+          <p>
+            正在下载 v{update.latestVersion}
+            {updatePct !== null ? ` ${updatePct}%` : ""}
+            {update.sizeBytes !== null ? ` · ${formatMegabytes(update.downloadedBytes)} / ${formatMegabytes(update.sizeBytes)}` : ""}
+          </p>
+        )}
+        {update?.state === "installing" && <p>{update.message ?? `正在校验并安装 v${update.latestVersion}…`}</p>}
+        {update?.state === "downloaded" && <p>{update.message ?? `v${update.latestVersion} 已下载完成。`}</p>}
+        {update?.state === "error" && update.message && <p className="note warn">{update.message}</p>}
+        <div className="choices">
+          <button type="button" disabled={busy || updateBusy} onClick={async () => {
+            setMessage(null)
+            try {
+              const result = await window.flybots.checkReleaseUpdate()
+              if (!result.ok) setMessage({ tone: "warn", text: result.error.message })
+            } catch { setMessage({ tone: "warn", text: "检查更新失败，请稍后重试。" }) }
+          }}>{update?.state === "checking" ? "检查中…" : "检查更新"}</button>
+          {(update?.state === "available" || (update?.state === "error" && update.latestVersion !== null)) && (
+            <button type="button" className="primary" disabled={busy || updateBusy} onClick={async () => {
+              setMessage(null)
+              try {
+                const result = await window.flybots.downloadReleaseUpdate()
+                if (!result.ok) setMessage({ tone: "warn", text: result.error.message })
+              } catch { setMessage({ tone: "warn", text: "下载更新失败，请稍后重试。" }) }
+            }}>{update.canInstallInPlace ? "下载并安装" : "下载更新"}</button>
+          )}
+          <button type="button" className="quiet" disabled={busy} onClick={async () => {
+            setMessage(null)
+            try {
+              const result = await window.flybots.openReleasePage()
+              if (!result.ok) setMessage({ tone: "warn", text: result.error.message })
+            } catch { setMessage({ tone: "warn", text: "无法打开发布页。" }) }
+          }}>打开发布页</button>
+        </div>
+      </section>
       <AppearanceSection theme={view.theme} busy={busy} onChoose={theme => {
         void save({ theme }, theme === "system" ? "Following system appearance." : `${THEME_LABELS[theme]} theme applied.`)
       }} />

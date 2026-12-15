@@ -38,6 +38,11 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .muted { color: var(--muted); }
 .note { color: var(--muted); margin: 6px 12px; }
 .note.warn { color: var(--warn); }
+.update-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 12px 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 8px; background: color-mix(in srgb, var(--accent) 10%, var(--panel)); font-size: 13px; }
+.update-banner-body { min-width: 0; overflow-wrap: anywhere; }
+.update-banner-notes { color: var(--muted); }
+.update-banner-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.update-banner-actions button.primary { padding: 3px 10px; font-size: 12.5px; }
 
 .app { display: grid; grid-template-columns: clamp(232px, 25vw, 300px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: 100%; overflow: hidden; }
 .sidebar { grid-row: 1; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }

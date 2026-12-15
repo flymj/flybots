@@ -41,7 +41,7 @@ import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, THINKING_EFFORT_LEVELS } from "./model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -170,6 +170,10 @@ export const CHANNELS = {
   a2aMigrateLegacy: "flybots:a2a.migrateLegacy",
   settingsGet: "flybots:settings.get",
   checkForUpdates: "flybots:app.checkForUpdates",
+  updatesStatus: "flybots:updates.status",
+  updatesCheck: "flybots:updates.check",
+  updatesDownload: "flybots:updates.download",
+  updatesOpenPage: "flybots:updates.openPage",
   settingsUpdate: "flybots:settings.update",
   quickLoad: "flybots:quick.load",
   quickSave: "flybots:quick.save",
@@ -427,6 +431,7 @@ export const EVENT_ATTACH_PROGRESS = "flybots:attach.progress"
  * itself, so the page needs no call for it. The secure-input window is included: it is sent this one-way event and gains no channel it can call.
  */
 export const EVENT_THEME_CHANGED = "flybots:app.themeChanged"
+export const EVENT_UPDATE_CHANGED = "flybots:updates.changed"
 /** Which pages are sent each event (the main process sends to those windows only). */
 export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = {
   [EVENT_STATUS_CHANGED]: ["main", "quick"],
@@ -439,6 +444,7 @@ export const EVENT_SURFACES: { readonly [event: string]: readonly Surface[] } = 
   [EVENT_GROUP]: ["main"],
   [EVENT_ATTACH_PROGRESS]: ["main"],
   [EVENT_THEME_CHANGED]: ["main", "quick", "secure", "qca"],
+  [EVENT_UPDATE_CHANGED]: ["main"],
 }
 /** Each live run has its own channel, so a renderer listens to exactly the runs it asked for. */
 export const runChannel = (runId: string): string => `flybots:run:${runId}`
@@ -618,6 +624,10 @@ export interface Payloads {
   [CHANNELS.a2aMigrateLegacy]: { botId: string }
   [CHANNELS.settingsGet]: undefined
   [CHANNELS.checkForUpdates]: undefined
+  [CHANNELS.updatesStatus]: undefined
+  [CHANNELS.updatesCheck]: undefined
+  [CHANNELS.updatesDownload]: undefined
+  [CHANNELS.updatesOpenPage]: undefined
   [CHANNELS.settingsUpdate]: SettingsPatch
   [CHANNELS.quickLoad]: undefined
   [CHANNELS.quickSave]: QuickPrefs
@@ -923,6 +933,10 @@ export interface Responses {
   [CHANNELS.a2aMigrateLegacy]: A2aMigrateOutcome
   [CHANNELS.settingsGet]: SettingsView
   [CHANNELS.checkForUpdates]: null
+  [CHANNELS.updatesStatus]: ReleaseUpdateView
+  [CHANNELS.updatesCheck]: ReleaseUpdateView
+  [CHANNELS.updatesDownload]: ReleaseUpdateView
+  [CHANNELS.updatesOpenPage]: null
   [CHANNELS.settingsUpdate]: SettingsView
   [CHANNELS.quickLoad]: QuickPrefs
   [CHANNELS.quickSave]: null
@@ -1160,6 +1174,10 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
   [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
+  [CHANNELS.updatesStatus]: MAIN,
+  [CHANNELS.updatesCheck]: MAIN,
+  [CHANNELS.updatesDownload]: MAIN,
+  [CHANNELS.updatesOpenPage]: MAIN,
   [CHANNELS.quickLoad]: QUICK, [CHANNELS.quickSave]: QUICK, [CHANNELS.quickClipboard]: QUICK, [CHANNELS.quickHide]: QUICK, [CHANNELS.quickResize]: QUICK, [CHANNELS.quickOpen]: QUICK, [CHANNELS.quickShowMain]: QUICK,
   // Files are read and written in the main process through native dialogs, for the chat window only.
   [CHANNELS.bundlesExport]: MAIN, [CHANNELS.bundlesImportPreview]: MAIN, [CHANNELS.bundlesImportConfirm]: MAIN, [CHANNELS.bundlesImportCancel]: MAIN,
@@ -1853,6 +1871,10 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.settingsGet]: nothing,
   [CHANNELS.checkForUpdates]: nothing,
+  [CHANNELS.updatesStatus]: nothing,
+  [CHANNELS.updatesCheck]: nothing,
+  [CHANNELS.updatesDownload]: nothing,
+  [CHANNELS.updatesOpenPage]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
     const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "p2pRelay", "stripImageMetadata", "appearOffline", "theme"])
     const out: SettingsPatch = {}
@@ -3063,6 +3085,11 @@ export interface FlybotsApi {
   testBot(target: BotTestPayload): Promise<Result<BotTestResult>>
   getSettings(): Promise<Result<SettingsView>>
   checkForUpdates(): Promise<Result<null>>
+  getUpdateStatus(): Promise<Result<ReleaseUpdateView>>
+  checkReleaseUpdate(): Promise<Result<ReleaseUpdateView>>
+  downloadReleaseUpdate(): Promise<Result<ReleaseUpdateView>>
+  openReleasePage(): Promise<Result<null>>
+  onUpdateChanged(listener: (view: ReleaseUpdateView) => void): () => void
   updateSettings(patch: SettingsPatch): Promise<Result<SettingsView>>
   quickLoad(): Promise<Result<QuickPrefs>>
   quickSave(prefs: QuickPrefs): Promise<Result<null>>

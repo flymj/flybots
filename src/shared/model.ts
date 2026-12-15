@@ -264,6 +264,22 @@ export interface P2pRelayView {
   connected: boolean
 }
 
+export interface ReleaseUpdateView {
+  state: "idle" | "checking" | "current" | "available" | "downloading" | "installing" | "downloaded" | "error"
+  currentVersion: string
+  currentCommit: string | null
+  latestVersion: string | null
+  latestCommit: string | null
+  releasedAt: string | null
+  notes: string | null
+  filename: string | null
+  sizeBytes: number | null
+  downloadedBytes: number
+  canInstallInPlace: boolean
+  checkedAt: number | null
+  message: string | null
+}
+
 export interface SettingsView {
   canCheckForUpdates?: true
   shortcut: ShortcutStatus

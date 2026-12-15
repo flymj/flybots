@@ -18,6 +18,7 @@ import { Chat, type PeerLookup } from "./components/Chat.tsx"
 import { isQoderApiHost } from "../shared/agent-url.ts"
 import { ApprovalDock } from "./components/ApprovalDock.tsx"
 import { A2aApprovalBanner, upsertA2aApproval, type A2aApprovalItem } from "./components/A2aApprovalBanner.tsx"
+import { UpdateBanner } from "./components/UpdateBanner.tsx"
 import { WatchDock } from "./components/WatchDock.tsx"
 import { Watches, emptyWatchScope } from "./state/watches.ts"
 import { DreamCard } from "./components/DreamCard.tsx"
@@ -88,7 +89,7 @@ import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
 import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLevels, effortValue, showsEffortControl } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
 import { LIMITS, type AccountHint } from "../shared/ipc.ts"
-import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ScheduleView, SecureEndedView } from "../shared/model.ts"
+import type { BotView, OpenTarget, ModelAddedView, NewAgentRef, ReleaseUpdateView, ScheduleView, SecureEndedView } from "../shared/model.ts"
 
 /** After a change of the model catalog, when the lists are read again (VoxLoom settles within seconds; a busy executor swaps later). */
 const MODEL_SETTLE_MS = [800, 2_000, 5_000, 12_000] as const
@@ -110,6 +111,12 @@ export function App() {
   const [qoderRequest, setQoderRequest] = useState<ReturnType<typeof qoderSetupRequest>>(null)
   const [qoderError, setQoderError] = useState<string | null>(null)
   const [a2aApprovals, setA2aApprovals] = useState<A2aApprovalItem[]>([])
+  const [releaseUpdate, setReleaseUpdate] = useState<ReleaseUpdateView | null>(null)
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null)
+  useEffect(() => {
+    void unwrap(window.flybots.getUpdateStatus()).then((r) => { if (r.ok) setReleaseUpdate(r.value) })
+    return window.flybots.onUpdateChanged((next) => setReleaseUpdate(next))
+  }, [])
   const [qoderBusy, setQoderBusy] = useState(false)
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
@@ -1011,7 +1018,7 @@ export function App() {
           onNew={() => openNewGroup(defaultGroupHost(state.bots))} />
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
-          <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}</summary>
+          <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}{releaseUpdate?.state === "available" && <span className="badge" aria-label="Update available">新</span>}</summary>
           <nav className="views" aria-label="Views">
           {pages.map(({ view, label, icon }) => {
             const waiting = view === "changes" ? totalChangesBadge : 0
@@ -1019,6 +1026,7 @@ export function App() {
               <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} aria-haspopup={view === "settings" ? "dialog" : undefined} onClick={() => show(view)}>
                 <Icon name={icon} size={16} />{label}
                 {waiting > 0 && <span className="badge" aria-label={`${waiting} waiting`}>{waiting}</span>}
+                {view === "settings" && releaseUpdate?.state === "available" && <span className="badge" aria-label="Update available">新</span>}
               </button>
             )
           })}
@@ -1030,6 +1038,13 @@ export function App() {
         {!showingComposer && dropNotice}
         {workspaceError && <div role="alert" className="note warn">{workspaceError} <button onClick={() => setWorkspaceError(null)}>Dismiss</button></div>}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
+        <UpdateBanner
+          update={releaseUpdate}
+          dismissedKey={dismissedUpdateKey}
+          onDownload={() => { void unwrap(window.flybots.downloadReleaseUpdate()).then((r) => { if (r.ok) setReleaseUpdate(r.value) }) }}
+          onOpenPage={() => { void window.flybots.openReleasePage() }}
+          onDismiss={(key) => setDismissedUpdateKey(key)}
+        />
         <A2aApprovalBanner items={a2aApprovals} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? null} onDismiss={(item) => setA2aApprovals((items) => items.filter((i) => !(i.botId === item.botId && i.taskId === item.taskId)))} />
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
@@ -1146,7 +1161,7 @@ export function App() {
       </main>
       {state.settingsOpen &&
         <AgentSettingsDialog title="Flybots settings" className="app-settings-dialog" onDismiss={() => dispatch({ type: "close_settings" })}>
-          <SettingsPage status={status} bot={settingsBot} />
+          <SettingsPage status={status} bot={settingsBot} update={releaseUpdate} />
         </AgentSettingsDialog>}
       {state.view === "chat" && ownedSettingsTarget !== null && settingsTarget === ownedSettingsTarget && agent !== null && botId !== null &&
         <AgentSettingsDialog key={ownedSettingsTarget} title={`${agent.name} settings`} onDismiss={() => setSettingsTarget(null)}>

@@ -3,12 +3,12 @@
 // `ipcRenderer` through this bridge with arbitrary values.
 
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron"
-import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
+import { a2aRunChannel, CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_GROUP, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, OPAQUE_ID, QCA_SESSION_ID, parseAccountHint, qcaSessionChannel, runChannel, type A2aRunStreamMessage, type FlybotsApi, type InvokeChannel } from "../shared/ipc.ts"
 import { isTheme, themeAttribute, themeFromArguments, type Theme } from "../shared/theme.ts"
 import { parseGroupStreamView } from "../shared/groups.ts"
 import { ATTACHMENT_HANDLE, type UploadProgressView } from "../shared/attachments.ts"
 
-import type { AppStatus, OpenTarget, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
+import type { AppStatus, OpenTarget, ReleaseUpdateView, Result, RunStreamMessage, SecureEndedView } from "../shared/model.ts"
 import type { QcaEvent } from "../qca-ui/model.ts"
 
 // The colour theme, before the page paints: the main process names it in this window's arguments (`additionalArguments`,
@@ -83,6 +83,19 @@ const api: FlybotsApi = {
   testBot: (target) => call(CHANNELS.botsTest, target),
   getSettings: () => call(CHANNELS.settingsGet),
   checkForUpdates: () => call(CHANNELS.checkForUpdates),
+  getUpdateStatus: () => call(CHANNELS.updatesStatus),
+  checkReleaseUpdate: () => call(CHANNELS.updatesCheck),
+  downloadReleaseUpdate: () => call(CHANNELS.updatesDownload),
+  openReleasePage: () => call(CHANNELS.updatesOpenPage),
+  onUpdateChanged(listener) {
+    const wrapped = (_event: IpcRendererEvent, raw: unknown): void => {
+      if (typeof raw === "object" && raw !== null && typeof (raw as { state?: unknown }).state === "string") {
+        listener(raw as ReleaseUpdateView)
+      }
+    }
+    ipcRenderer.on(EVENT_UPDATE_CHANGED, wrapped)
+    return () => { ipcRenderer.removeListener(EVENT_UPDATE_CHANGED, wrapped) }
+  },
   updateSettings: (patch) => call(CHANNELS.settingsUpdate, patch),
   quickLoad: () => call(CHANNELS.quickLoad),
   quickSave: (prefs) => call(CHANNELS.quickSave, prefs),

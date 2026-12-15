@@ -390,7 +390,13 @@ describe("Linux install and uninstall", () => {
 describe("the Linux launcher", () => {
   const sandboxLocked = (): boolean => {
     const value = (path: string, fallback: string): string => { try { return readFileSync(path, "utf8").trim() } catch { return fallback } }
-    return process.getuid?.() === 0 || value("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "0") === "1" || value("/proc/sys/kernel/unprivileged_userns_clone", "1") === "0"
+    const osRelease = value("/etc/os-release", "")
+    return process.getuid?.() === 0
+      || value("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "0") === "1"
+      || value("/proc/sys/kernel/unprivileged_userns_clone", "1") === "0"
+      || value("/proc/sys/user/max_user_namespaces", "1") === "0"
+      || existsSync("/etc/centos-release")
+      || /^ID="?centos"?$/im.test(osRelease)
   }
   const run = (env: Record<string, string | undefined> = {}) => {
     const pkg = fakePackage()
@@ -404,13 +410,27 @@ describe("the Linux launcher", () => {
     if (!sandboxLocked()) expect(result.stdout).not.toContain("--no-sandbox")
     expect(result.stdout).toContain(`LAUNCHER:${pkg}/flybots`)
   })
+  test("CentOS disables the Chromium sandbox by default unless FLYBOTS_NO_SANDBOX=0 overrides it", () => {
+    const osRelease = join(tempDir(), "os-release")
+    writeFileSync(osRelease, 'NAME="CentOS Linux"\nID="centos"\nVERSION_ID="7"\n')
+    const { result, home } = run({ FLYBOTS_OS_RELEASE: osRelease })
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain("ARGS:--no-sandbox --hidden x y")
+    const log = readFileSync(join(home, ".config", "Flybots", "desktop.log"), "utf8")
+    expect(log).toContain("Chromium sandbox disabled")
+    if (!sandboxLocked()) {
+      expect(log).toContain("CentOS detected")
+      const forced = run({ FLYBOTS_OS_RELEASE: osRelease, FLYBOTS_NO_SANDBOX: "0" })
+      expect(forced.result.stdout).not.toContain("--no-sandbox")
+    }
+  })
   test("FLYBOTS_NO_SANDBOX=1 forces it, with a notice and a log line", () => {
     const { result, home } = run({ FLYBOTS_NO_SANDBOX: "1" })
     expect(result.stdout).toContain("ARGS:--no-sandbox --hidden x y")
     expect(result.stderr).toContain("--no-sandbox")
     const log = readFileSync(join(home, ".config", "Flybots", "desktop.log"), "utf8")
     expect(log).toContain("Chromium sandbox disabled")
-    // Where the system already locks the sandbox (root, AppArmor, disabled userns) the launcher logs that reason first.
+    // Where the system already locks the sandbox (root, AppArmor, disabled userns, CentOS) the launcher logs that reason first.
     if (!sandboxLocked()) expect(log).toContain("FLYBOTS_NO_SANDBOX=1")
   })
 })

@@ -9,7 +9,7 @@ import { API_MAJOR, API_REVISION } from "../../vendor/voxloom-agent-client/src/i
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 
 import { BLOB_SCHEME } from "../shared/attachments.ts"
-import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
+import { CHANNELS, EVENT_ACCOUNT_CHANGED, EVENT_ATTACH_PROGRESS, EVENT_FULLSCREEN_CHANGED, EVENT_OPEN_CONVERSATION, EVENT_QUICK_SHOWN, EVENT_SECURE_ENDED, EVENT_SECURE_REQUESTED, EVENT_STATUS_CHANGED, EVENT_THEME_CHANGED, EVENT_UPDATE_CHANGED, surfaceOfUrl, type AppPage, type InvokeChannel } from "../shared/ipc.ts"
 
 import type { OpenTarget, P2pRelaySettings, ProxySettings, SecureEndedView } from "../shared/model.ts"
 import { A2A_FILE_EXTENSION, type A2aFiles } from "./a2a-transfer.ts"
@@ -27,6 +27,7 @@ import { bundledChecker } from "./bundled-voxloom.ts"
 import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { linuxUpdateAction, runPackageUpdate } from "./linux-update.ts"
+import { installVerifiedLinuxArchive, ReleaseUpdater } from "./release-updates.ts"
 import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
 import { appPaths, LAST_ENGINE_DIRECTORY_FILE, linuxUserData } from "./paths.ts"
@@ -195,6 +196,76 @@ const bundledVoxloom = app.isPackaged ? bundledChecker(join(process.resourcesPat
 
 const dialogParent = (): BrowserWindow | undefined => (mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined)
 
+function restartInstalledLinux(version: string): void {
+  if (quitting) return
+  const launcher = realpathSync(join(app.getPath("home"), ".local", "bin", "flybots"))
+  if (readFileSync(join(dirname(launcher), "FLYBOTS_VERSION"), "utf8").trim() !== version) {
+    throw new Error("The installed launcher changed. Check for updates again.")
+  }
+  accessSync(launcher, constants.X_OK)
+  // Keep the user's profile, keyring, display and other launch options. A manual restart opens the window.
+  const args = process.argv.slice(1).filter(arg => arg !== HIDDEN_FLAG)
+  app.relaunch({ execPath: launcher, args })
+  app.quit()
+}
+
+function readCurrentBuildInfo(): ReturnType<typeof parseBuildInfo> {
+  try { return parseBuildInfo(readFileSync(join(app.getAppPath(), "dist", "build-info.json"), "utf8")) } catch { return null }
+}
+
+const canInstallLinuxRelease = app.isPackaged
+  && process.platform === "linux"
+  && process.arch === "x64"
+  && existsSync(join(dirname(process.execPath), "update.py"))
+  && existsSync(join(dirname(process.execPath), "install.sh"))
+
+const releaseUpdater = new ReleaseUpdater({
+  origin: process.env.FLYBOTS_RELEASE_ORIGIN,
+  currentVersion: app.getVersion(),
+  currentBuild: readCurrentBuildInfo(),
+  openExternal,
+  async chooseSavePath(defaultFilename) {
+    if (quitting) return null
+    const parent = dialogParent()
+    const options = {
+      title: "保存 Flybots 更新包",
+      buttonLabel: "下载保存",
+      defaultPath: join(app.getPath("downloads"), defaultFilename),
+      properties: ["createDirectory" as const, "showOverwriteConfirmation" as const],
+    }
+    const answer = parent === undefined ? await dialog.showSaveDialog(options) : await dialog.showSaveDialog(parent, options)
+    return answer.canceled || !answer.filePath ? null : answer.filePath
+  },
+  revealFile(path) { shell.showItemInFolder(path) },
+  async confirmInstall({ version, currentVersion, notes }) {
+    if (quitting) return false
+    const parent = dialogParent()
+    const detail = [
+      `当前版本：v${currentVersion}，新版本：v${version}（已通过 SHA-256 校验）。`,
+      ...(notes ? [notes] : []),
+      "安装完成后将重启 Flybots，正在运行的本地任务会被中断。",
+    ].join("\n\n")
+    const options = {
+      type: "question" as const,
+      title: "安装 Flybots 更新",
+      message: `立即安装 Flybots v${version} 并重启？`,
+      detail,
+      buttons: ["安装并重启", "取消"],
+      defaultId: 0,
+      cancelId: 1,
+    }
+    const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+    return !quitting && result.response === 0
+  },
+  ...(canInstallLinuxRelease ? {
+    installLinux: ({ archivePath, version }) => installVerifiedLinuxArchive({ runningDir: dirname(process.execPath), archivePath, version }),
+    restartLinux: restartInstalledLinux,
+  } : {}),
+  onChange(view) {
+    if (mainWindow !== null && !mainWindow.isDestroyed()) mainWindow.webContents.send(EVENT_UPDATE_CHANGED, view)
+  },
+})
+
 const checkForUpdates = app.isPackaged && process.platform === "linux" && process.arch === "x64" ? linuxUpdateAction({
   runningVersion: app.getVersion(),
   run: (expected) => runPackageUpdate(join(dirname(process.execPath), "flybots"), expected),
@@ -205,18 +276,7 @@ const checkForUpdates = app.isPackaged && process.platform === "linux" && proces
     const result = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
     return !quitting && action !== undefined && result.response === 0
   },
-  restart(version) {
-    if (quitting) return
-    const launcher = realpathSync(join(app.getPath("home"), ".local", "bin", "flybots"))
-    if (readFileSync(join(dirname(launcher), "FLYBOTS_VERSION"), "utf8").trim() !== version) {
-      throw new Error("The installed launcher changed. Check for updates again.")
-    }
-    accessSync(launcher, constants.X_OK)
-    // Keep the user's profile, keyring, display and other launch options. A manual restart opens the window.
-    const args = process.argv.slice(1).filter(arg => arg !== HIDDEN_FLAG)
-    app.relaunch({ execPath: launcher, args })
-    app.quit()
-  },
+  restart: restartInstalledLinux,
 }) : undefined
 
 function makeTransferFiles(spec: { saveTitle: string; openTitle: string; filterName: string; saveExtensions: string[]; openExtensions: string[]; suffix: string }): BundleFiles {
@@ -329,6 +389,12 @@ const shortcuts = new ShortcutManager(
 
 const desktop: DesktopHooks = {
   ...(checkForUpdates && { checkForUpdates }),
+  releaseUpdates: {
+    status: () => releaseUpdater.status(),
+    check: () => releaseUpdater.check({ silent: false }),
+    download: () => releaseUpdater.downloadAndApply(),
+    openPage: () => releaseUpdater.openReleasePage(),
+  },
   showPlazaNotice(handle, type, open) {
     if (!Notification.isSupported()) return
     const notification = new Notification({ title: "PZone · @" + handle, body: type === "reply" ? "有人回复了你的帖子。点击查看讨论。" : "有人在讨论中提到了你。点击查看。" })
@@ -720,10 +786,30 @@ function aboutContent(): ReturnType<typeof aboutText> {
 
 function showAbout(): void {
   const about = aboutContent()
-  const options = { type: "info" as const, title: about.title, message: about.message, detail: about.detail, buttons: checkForUpdates ? ["OK", "Check for updates…"] : ["OK"], defaultId: 0, cancelId: 0 }
+  const options = { type: "info" as const, title: about.title, message: about.message, detail: about.detail, buttons: ["OK", "Check for updates…"], defaultId: 0, cancelId: 0 }
   const parent = dialogParent()
   void (parent === undefined ? dialog.showMessageBox(options) : dialog.showMessageBox(parent, options))
-    .then(({ response }) => { if (response === 1) return checkForUpdates?.() })
+    .then(async ({ response }) => {
+      if (response !== 1 || quitting) return
+      const checked = await releaseUpdater.check({ silent: false })
+      if (quitting) return
+      const p = dialogParent()
+      if (checked.state === "available") {
+        const actionLabel = checked.canInstallInPlace ? "下载并安装" : "下载更新"
+        const detail = [
+          `当前版本：v${checked.currentVersion}，最新版本：v${checked.latestVersion}`,
+          ...(checked.notes ? [checked.notes] : []),
+        ].join("\n\n")
+        const prompt = { type: "info" as const, title: "Flybots 更新", message: `发现新版本 Flybots v${checked.latestVersion}`, detail, buttons: [actionLabel, "打开发布页", "取消"], defaultId: 0, cancelId: 2 }
+        const choice = p ? await dialog.showMessageBox(p, prompt) : await dialog.showMessageBox(prompt)
+        if (choice.response === 0) await releaseUpdater.downloadAndApply()
+        else if (choice.response === 1) releaseUpdater.openReleasePage()
+      } else {
+        const prompt = { type: checked.state === "error" ? "warning" as const : "info" as const, title: "Flybots 更新", message: checked.message ?? `当前已是最新版本（v${checked.currentVersion}）。`, buttons: ["好", "打开发布页"], defaultId: 0, cancelId: 0 }
+        const choice = p ? await dialog.showMessageBox(p, prompt) : await dialog.showMessageBox(prompt)
+        if (choice.response === 1) releaseUpdater.openReleasePage()
+      }
+    })
 }
 
 function refreshTray(): void {
@@ -916,6 +1002,10 @@ if (singleInstance) {
     await prepareRuntimeEnv()
     if (quitting) return
     void core.start().catch((error) => console.error("[flybots] sidecar start failed", error instanceof Error ? error.name : "error"))
+    if (process.env.FLYBOTS_E2E !== "1") {
+      setTimeout(() => { if (!quitting) void releaseUpdater.check({ silent: true }) }, 4_000).unref?.()
+      setInterval(() => { if (!quitting) void releaseUpdater.check({ silent: true }) }, 6 * 60 * 60_000).unref?.()
+    }
   })
 
   // Hiding to the tray keeps windows alive; without a tray the main window's close already quit the app.
