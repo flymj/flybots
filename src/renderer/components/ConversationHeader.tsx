@@ -272,7 +272,7 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
       {openRemote && remoteA2a !== undefined && (
         <section className="header-capabilities card" aria-label="Remote A2A provider">
           <p className="muted">Runs remotely on <strong>{remoteA2a.summary.host}</strong>. Model, skills, and tools stay on that provider.</p>
-          <p className="muted">记忆隔离：远程 A2A 助手不读取你的本地记忆，仅在当前话题保持多轮上下文；切换不相关主题时请点「新话题」。</p>
+          <p className="muted">分层记忆：该导入助手在远端为你维护独立的持续记忆（与主 Agent 及其他调用方严格隔离，持续生长）；通用知识与经验由远端 Dream 定期蒸馏更新回主 Agent。</p>
           <div className="choices">
             <span className="chip">{remoteA2a.summary.pinned ? "TLS pinned" : "Standard HTTPS"}</span>
             <span className="chip">{remoteA2a.summary.auth === "bearer" ? "Bearer key stored in VoxLoom" : "No authentication"}</span>

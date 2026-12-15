@@ -129,6 +129,9 @@ describe("PersonalMemoryDrawer UI", () => {
     const html = renderToStaticMarkup(createElement(PersonalMemoryDrawer, {
       api: makeApi({
         data: readyData({
+          agent: [
+            item({ candidateId: "c-a2a", shortCode: "A9", origin: "a2a_dream", tier: "observation", use: "retrieval", content: "B300 NVFP4 块级缩放因子为 E4M3。" }),
+          ],
           pending: [item({ candidateId: "pend-1", shortCode: "IMP1", status: "pending", tier: "observation", content: "导入的架构约定。" })],
         }),
         dreamNotice: "已启动记忆整理（今日第 1/2 次）",
@@ -137,6 +140,8 @@ describe("PersonalMemoryDrawer UI", () => {
       onClose: () => undefined,
     }))
     expect(html).toContain("待确认记忆")
+    expect(html).toContain("A2A 沉淀")
+    expect(html).toContain("B300 NVFP4 块级缩放因子为 E4M3。")
     expect(html).toContain("导入的架构约定。")
     expect(html).toContain("常驻确认")
     expect(html).toContain("按需启用")

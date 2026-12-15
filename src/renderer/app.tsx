@@ -803,7 +803,7 @@ export function App() {
   // An earlier conversation is read-only: the Agent is talked to in its long-term conversation or a user-started topic.
   const earlier = viewingEarlier(state)
   const inTopic = viewingTopic(state)
-  const canStartNewTopic = bot?.kind === "voxloom" && agent !== null && conversationId !== null && !earlier
+  const canStartNewTopic = bot?.kind === "voxloom" && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
   const newTopicBusy = activeTurn(chat) !== null
   const newTopicEmpty = inTopic && visibleTurns(chat).length === 0
   const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)

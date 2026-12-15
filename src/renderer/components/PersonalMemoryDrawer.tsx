@@ -21,6 +21,7 @@ function matchesFilter(item: PersonalMemoryItemView, query: string): boolean {
     || item.shortCode.toLowerCase().includes(needle)
     || memoryKindLabel(item.kind).toLowerCase().includes(needle)
     || memoryTierLabel(item).toLowerCase().includes(needle)
+    || (item.origin === "a2a_dream" && ("a2a 沉淀".includes(needle) || "a2a_dream".includes(needle)))
 }
 
 function MemoryRow({ item, busy, selecting, selected, onToggleSelect, onEdit, onConfirm, onForget }: MemoryRowProps) {
@@ -49,6 +50,7 @@ function MemoryRow({ item, busy, selecting, selected, onToggleSelect, onEdit, on
         )}
         <span className={`chip${item.tier === "confirmed" ? " memory-chip-confirmed" : item.status === "pending" ? " memory-chip-pending" : ""}`}>{memoryTierLabel(item)}</span>
         <span className="chip">{memoryKindLabel(item.kind)}</span>
+        {item.origin === "a2a_dream" && <span className="chip">A2A 沉淀</span>}
         {item.use === "profile" && <span className="chip">常驻</span>}
         <span className="muted memory-code">#{item.shortCode}</span>
       </div>

@@ -127,7 +127,7 @@ export function A2aInboxDrawer({
 
       <div className="memory-drawer-body">
         <p className="muted" style={{ margin: 0, fontSize: "12.5px" }}>
-          外部应用（如 QwenWork）通过 A2A 发给本 Agent 的消息记录。你在主对话里发下一条消息时会自动摘要告知，也可以直接让 Agent 调用 <code>a2a_inbox</code> 读取完整原文。可在「网络 → Active A2A invites」为调用方命名或开启自动唤醒。
+          外部调用方通过 A2A 发给本 Agent 的消息记录。默认仅保存在收件箱（不再自动混入主对话），每个外部调用方拥有独立的持续记忆层，并由 Dream 将通用知识与经验蒸馏沉淀回主 Agent。可在「网络 → Active A2A invites」为调用方命名或按需开启上下文摘要 / 自动唤醒。
         </p>
 
         {api.error !== null && <p className="note warn" role="alert">{api.error}</p>}
