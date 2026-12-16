@@ -9,11 +9,15 @@ import { chatReducer, emptyChat, type ChatState } from "../src/renderer/state/ch
 import { emptyTimeline, type GroupTimeline as Timeline } from "../src/renderer/state/groups.ts"
 import { toTurnView } from "../src/main/project.ts"
 import { builtinAgentIcon } from "../src/shared/agent-icons.ts"
+import type { GroupAttachmentView } from "../src/shared/attachments.ts"
 import type { ConversationTurn } from "../vendor/voxloom-agent-client/src/index.ts"
 
 const AT = Date.UTC(2026, 11, 16, 6, 30)
+const AT_LATER = Date.UTC(2026, 11, 16, 6, 35)
 const timeWords = new Date(AT).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+const laterTimeWords = new Date(AT_LATER).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const iso = new Date(AT).toISOString()
+const fullTitle = new Date(AT).toLocaleString()
 
 const sdkRun = (extra: Record<string, unknown> = {}) => ({
   taskId: "run-t1", status: "completed", revision: 3, title: "t", input: "hello there", agent: { ref: "o/a", ownerAccountId: "o", agentId: "a", revision: 1 }, createdAt: AT, revokedAt: null, question: null,
@@ -34,14 +38,23 @@ describe("the time under my own message in a chat", () => {
     const time = html.indexOf('class="user-time muted"')
     expect(time).toBeGreaterThan(bubble)
     expect(html).toContain(`dateTime="${iso}"`)
+    expect(html).toContain(`title="${fullTitle}"`)
     expect(html).toContain(timeWords)
     expect(time).toBeLessThan(html.indexOf("done."))
   })
 
-  test("no time is invented when the run has none", () => {
-    const html = draw(loaded([toTurnView(turn({}, { createdAt: 0 }))]))
-    expect(html).toContain('class="bubble user"')
-    expect(html).not.toContain("user-time")
+  test("no time is invented when the run has none, is still sending, or has an out-of-range timestamp", () => {
+    const zeroHtml = draw(loaded([toTurnView(turn({}, { createdAt: 0 }))]))
+    expect(zeroHtml).toContain('class="bubble user"')
+    expect(zeroHtml).not.toContain("user-time")
+
+    const sendingHtml = draw(chatReducer(emptyChat, { type: "sending", key: "local:1", input: "on its way" }))
+    expect(sendingHtml).toContain('class="bubble user"')
+    expect(sendingHtml).not.toContain("user-time")
+
+    const overflowHtml = draw(loaded([toTurnView(turn({}, { createdAt: Number.MAX_SAFE_INTEGER }))]))
+    expect(overflowHtml).toContain('class="bubble user"')
+    expect(overflowHtml).not.toContain("user-time")
   })
 
   test("a queued message shows its own queued time", () => {
@@ -51,11 +64,47 @@ describe("the time under my own message in a chat", () => {
     expect(html).toContain('class="user-time muted"')
     expect(html).toContain(timeWords)
   })
+
+  test("a steered message shows its own steer time", () => {
+    const view = toTurnView(turn({ steers: [{ id: "st-1", text: "actually focus on tests", at: AT_LATER }] }))
+    const html = draw(loaded([view]))
+    expect(html).toContain("actually focus on tests")
+    expect(html).toContain(timeWords)
+    expect(html).toContain(laterTimeWords)
+  })
+
+  test("an attachment-only message still shows the time line under its attachments", () => {
+    const view = { ...toTurnView(turn({ input: "" }, { input: "" })), images: [{ name: "diagram.png" }] }
+    const html = draw(loaded([view]))
+    expect(html).not.toContain('class="bubble user"')
+    const attachment = html.indexOf("diagram.png")
+    const time = html.indexOf('class="user-time muted"')
+    expect(attachment).toBeGreaterThan(-1)
+    expect(time).toBeGreaterThan(attachment)
+    expect(html).toContain(timeWords)
+  })
+
+  test("routine and wake turns do not show a user time line", () => {
+    const routineHtml = draw(loaded([toTurnView(turn({ origin: "routine" }))]))
+    expect(routineHtml).not.toContain("user-time")
+
+    const wakeHtml = draw(loaded([toTurnView(turn({ origin: "wake", wake: { kind: "background", title: "done" } }))]))
+    expect(wakeHtml).not.toContain("user-time")
+  })
 })
 
-const groupTimeline = (at: number): Timeline => ({
+const docAttachment: GroupAttachmentView = {
+  handle: "a".repeat(64),
+  kind: "file",
+  name: "plan.pdf",
+  mediaType: "application/pdf",
+  size: 2048,
+  typeWords: "PDF document",
+}
+
+const groupTimeline = (at: number, text = "hello group", attachments?: GroupAttachmentView[]): Timeline => ({
   ...emptyTimeline, loaded: true,
-  items: [{ kind: "message", seq: 1, at, eventId: "evt-1", author: { kind: "you" }, text: "hello group", mentions: [] }],
+  items: [{ kind: "message", seq: 1, at, eventId: "evt-1", author: { kind: "you" }, text, mentions: [], ...(attachments === undefined ? {} : { attachments }) }],
 })
 const drawGroup = (tl: Timeline): string => renderToStaticMarkup(createElement(GroupTimeline, {
   timeline: tl, detail: undefined, iconOf: () => builtinAgentIcon(undefined, "o/a"),
@@ -70,6 +119,7 @@ describe("the time under my own message in a group", () => {
     const time = html.indexOf('class="user-time muted"')
     expect(time).toBeGreaterThan(bubble)
     expect(html).toContain(`dateTime="${iso}"`)
+    expect(html).toContain(`title="${fullTitle}"`)
     expect(html).toContain(timeWords)
   })
 
@@ -77,5 +127,40 @@ describe("the time under my own message in a group", () => {
     const html = drawGroup(groupTimeline(0))
     expect(html).toContain('class="bubble user"')
     expect(html).not.toContain("user-time")
+  })
+
+  test("a message with text and attachments places the time line after the attachments", () => {
+    const html = drawGroup(groupTimeline(AT, "see attached", [docAttachment]))
+    const bubble = html.indexOf('class="bubble user"')
+    const attachment = html.indexOf("plan.pdf")
+    const time = html.indexOf('class="user-time muted"')
+    expect(bubble).toBeGreaterThan(-1)
+    expect(attachment).toBeGreaterThan(bubble)
+    expect(time).toBeGreaterThan(attachment)
+  })
+
+  test("an attachment-only message places the time line after the attachments", () => {
+    const html = drawGroup(groupTimeline(AT, "", [docAttachment]))
+    expect(html).not.toContain('class="bubble user"')
+    const attachment = html.indexOf("plan.pdf")
+    const time = html.indexOf('class="user-time muted"')
+    expect(attachment).toBeGreaterThan(-1)
+    expect(time).toBeGreaterThan(attachment)
+  })
+
+  test("a pending or queued group message shows its own time line under the bubble", () => {
+    const tl: Timeline = {
+      ...emptyTimeline,
+      loaded: true,
+      pending: [{ eventId: "evt-pending", text: "queued group note", mentions: [], at: AT, status: "queued" }],
+    }
+    const html = drawGroup(tl)
+    const bubble = html.indexOf('class="bubble user"')
+    const time = html.indexOf('class="user-time muted"')
+    const state = html.indexOf('class="phase group-state')
+    expect(bubble).toBeGreaterThan(-1)
+    expect(time).toBeGreaterThan(bubble)
+    expect(state).toBeGreaterThan(time)
+    expect(html).toContain(timeWords)
   })
 })

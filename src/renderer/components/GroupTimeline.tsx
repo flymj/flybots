@@ -46,6 +46,7 @@ function PendingBubble({ post, actions, homeName, progress }: { post: PendingPos
     <article className={`group-msg group-you pending ${post.status}`} data-event-id={post.eventId}>
       {post.text !== "" && <div className="bubble user">{post.text}</div>}
       {post.files !== undefined && post.files.length > 0 && <StagedChips staged={post.files} progress={progress} locked onRemove={() => undefined} />}
+      <UserTime at={post.at} />
       {post.status === "sending" && <p className="phase group-state" role="status">Sending…</p>}
       {post.status === "queued" && (
         <p className="phase group-state group-queued" role="status" data-queued={post.eventId}>{waitingForText(homeName)[0]!.toUpperCase()}{waitingForText(homeName).slice(1)}: it is sent when it is back.{" "}
@@ -136,7 +137,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
             <AttachmentList attachments={item.attachments} removed={(handle) => timeline.removedFiles[handle] === true} lostSome={timeline.removedInMessage[item.seq] === true} mayRemove={files?.canRemove(item.author) === true}
               actions={files ?? NO_FILE_ACTIONS} />
           )
-          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}>{item.text !== "" && <div className="bubble user">{item.text}</div>}<UserTime at={item.at} />{attachments}</article>
+          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}>{item.text !== "" && <div className="bubble user">{item.text}</div>}{attachments}<UserTime at={item.at} /></article>
           return (
             <div key={item.seq} className="agent-message group-msg" role="group" aria-label={who.name} data-seq={item.seq}>
               {who.icon !== null && <AgentAvatar icon={who.icon} />}
