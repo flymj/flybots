@@ -19,6 +19,7 @@ import { QuestionCard } from "./QuestionCard.tsx"
 import { Steps } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Author } from "./GroupTimeline.tsx"
+import { UserTime } from "./UserTime.tsx"
 import type { PeerReplyView } from "../../shared/model.ts"
 import { chatReplies, exchangeNotes, timelineBlocks, withoutSilentToken, type ExchangeNote } from "../state/chat-timeline.ts"
 import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
@@ -204,7 +205,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
           {i === 0 && turn.origin !== "routine" && turn.images !== undefined && turn.images.length > 0 && <TurnImages images={turn.images} />}
           {i === 0 && turn.origin !== "routine" && attachedFiles !== undefined && attachedFiles.length > 0 && <TurnFiles files={attachedFiles} />}
           {i === 0 && turn.origin === "wake" && <p className="phase wake-line" data-wake={turn.wake?.kind ?? "background"}>{wakeLine(turn.wake)}</p>}
-          {showUserBubble && <div className="bubble user">{reply.input}</div>}
+          {showUserBubble && <><div className="bubble user">{reply.input}</div><UserTime at={reply.at} /></>}
           <TurnBody turn={turn} peers={peers} showPeers={i === 0} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
             blocks={reply.blocks} interrupted={next !== undefined} notices={replyNotices} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} onContinue={index === turns.length - 1 ? onContinue : undefined} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
@@ -233,6 +234,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
         item.status === "sending" && latest?.status === "starting" && latest.input === item.input ? null :
         <article className="turn" key={`queued:${item.id}`} data-queued="true">
           <div className="bubble user queued">{item.input}</div>
+          <UserTime at={item.at} />
           {item.status === "failed" ? (
             <p className="note warn queue-failed" role="alert">
               Queue paused. Check whether this message arrived before retrying.

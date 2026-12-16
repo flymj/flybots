@@ -10,6 +10,7 @@ import { AgentAvatar } from "./AgentAvatar.tsx"
 import { A2aChip } from "./A2aChip.tsx"
 import { PinProposalRow, PinTrace, type PinActions } from "./GroupPins.tsx"
 import { Markdown } from "./Markdown.tsx"
+import { UserTime } from "./UserTime.tsx"
 import { AttachmentList, StagedChips, type FileActions } from "./Attachments.tsx"
 import { type ProgressMap } from "../state/attachments.ts"
 
@@ -135,7 +136,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
             <AttachmentList attachments={item.attachments} removed={(handle) => timeline.removedFiles[handle] === true} lostSome={timeline.removedInMessage[item.seq] === true} mayRemove={files?.canRemove(item.author) === true}
               actions={files ?? NO_FILE_ACTIONS} />
           )
-          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}>{item.text !== "" && <div className="bubble user">{item.text}</div>}{attachments}</article>
+          if (item.author.kind === "you") return <article key={item.seq} className="group-msg group-you" data-seq={item.seq}>{item.text !== "" && <div className="bubble user">{item.text}</div>}<UserTime at={item.at} />{attachments}</article>
           return (
             <div key={item.seq} className="agent-message group-msg" role="group" aria-label={who.name} data-seq={item.seq}>
               {who.icon !== null && <AgentAvatar icon={who.icon} />}
