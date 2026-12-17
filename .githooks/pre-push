@@ -1,0 +1,39 @@
+#!/bin/sh
+# Flybots Tier 1 pre-push gate: full unit shards + build + path-aware Playwright/Swift/Electron checks.
+# Pushing to main/master always runs Tier 1 (`checkin`). On feature branches, FLYBOTS_PUSH_TIER=fast
+# can optionally downgrade to Tier 0 for WIP pushes; FLYBOTS_SKIP_HOOK=1 bypasses locally (CI still enforces).
+set -eu
+
+if [ "${FLYBOTS_SKIP_HOOK:-0}" = "1" ]; then
+  echo "flybots pre-push: skipped (FLYBOTS_SKIP_HOOK=1)" >&2
+  exit 0
+fi
+
+if ! command -v bun >/dev/null 2>&1; then
+  echo "flybots pre-push: bun is not on PATH; install bun or set PATH before pushing." >&2
+  exit 1
+fi
+
+pushing_main=0
+base_sha=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${local_ref:-}" ] && continue
+  case "${remote_ref:-}" in
+    refs/heads/main|refs/heads/master) pushing_main=1 ;;
+  esac
+  if [ -z "$base_sha" ] && [ -n "${remote_sha:-}" ] && [ "$remote_sha" != "0000000000000000000000000000000000000000" ]; then
+    base_sha="$remote_sha"
+  fi
+done
+
+tier="${FLYBOTS_PUSH_TIER:-checkin}"
+if [ "$pushing_main" = "1" ] && [ "$tier" = "fast" ]; then
+  echo "flybots pre-push: pushing to main/master requires at least tier=checkin (ignoring FLYBOTS_PUSH_TIER=fast)." >&2
+  tier="checkin"
+fi
+
+if [ -n "$base_sha" ] && git rev-parse --verify --quiet "$base_sha" >/dev/null 2>&1; then
+  exec bun scripts/checkin.ts --tier "$tier" --base "$base_sha"
+else
+  exec bun scripts/checkin.ts --tier "$tier"
+fi

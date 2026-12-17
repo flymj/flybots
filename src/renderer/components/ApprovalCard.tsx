@@ -152,7 +152,8 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide, refreshKey, comp
       <p className="card-title">The Agent needs your approval</p>
       {decidable.map((item) => {
         const choice = placementChoice(item.placement)
-        const standing = choice === null && !noStanding ? approvalStandingOffer(item) : null
+        const isDws = item.detail?.kind === "mcp_tool" && isDwsGateApproval(item.detail.server)
+        const standing = choice === null && !noStanding && !isDws ? approvalStandingOffer(item) : null
         return (
           <div className="approval-item" key={item.approvalId}>
             {item.target !== undefined && <p className="card-text">{item.target}</p>}
@@ -162,9 +163,9 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide, refreshKey, comp
             {standing !== null && <StandingScopeLine scope={standing} />}
             <div className="choices">
               {choice === null
-                ? <button className="primary" disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "approve")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Approve</button>
+                ? <button className="primary" disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "approve")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>{isDws ? "批准发送" : "Approve"}</button>
                 : <PlacementButtons choice={choice} busy={busy} decide={(where) => { void decide(item.approvalId, "approve", where) }} />}
-              <button disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "reject")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Reject</button>
+              <button disabled={busy} onClick={async () => { if ((await onDecide(item.approvalId, "reject")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>{isDws ? "拒绝" : "Reject"}</button>
               {standing !== null && (
                 <button disabled={busy} title="批准并以后同类自动批准" onClick={async () => { if ((await onDecide(item.approvalId, "approve_always")).consoleOnly) setRefused(new Set([...refused, item.approvalId])) }}>Approve &amp; always allow this kind</button>
               )}

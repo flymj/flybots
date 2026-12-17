@@ -64,9 +64,10 @@ export function standingOffer(change: ChangeView): StandingScopeView | null {
   return scope === undefined || standingClassDenied(scope.toolClass) ? null : scope
 }
 
-/** The same offer for a host approval; a console-only one cannot be decided here at all. */
+/** The same offer for a host approval; a console-only one, DWS physical gate, or external_send/destructive MCP call cannot become standing. */
 export function approvalStandingOffer(item: ApprovalView): StandingScopeView | null {
   if (item.consoleOnly || item.standingEligible !== true) return null
+  if (item.detail?.kind === "mcp_tool" && (item.detail.server === "dws" || item.detail.reason === "external_send" || item.detail.reason === "destructive")) return null
   const scope = item.standingScope
   return scope === undefined || standingClassDenied(scope.toolClass) ? null : scope
 }

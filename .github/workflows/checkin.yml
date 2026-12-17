@@ -1,0 +1,93 @@
+name: Check-in Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Check-in tier to run (fast | checkin | full)"
+        required: true
+        default: "checkin"
+        type: choice
+        options: [fast, checkin, full]
+
+concurrency:
+  group: checkin-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checkin-linux:
+    name: Tiered Check-in (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium and xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgbm1 libnss3 libasound2t64 || sudo apt-get install -y xvfb libgbm1 libnss3 libasound2
+          bunx playwright-core install chromium
+
+      - name: Run check-in suite
+        env:
+          CI: "true"
+        run: |
+          TIER="${{ github.event.inputs.tier || 'checkin' }}"
+          BASE_REF="${{ github.event.pull_request.base.sha || github.event.before || 'HEAD~1' }}"
+          if [ "$TIER" = "full" ]; then
+            xvfb-run -a bun scripts/checkin.ts --tier full --shards 4
+          elif [ "$TIER" = "fast" ]; then
+            bun scripts/checkin.ts --tier fast
+          else
+            xvfb-run -a bun scripts/checkin.ts --tier checkin --base "$BASE_REF" --shards 4
+          fi
+
+  mobile-swift-macos:
+    name: Mobile / Swift Native Boundary (macOS)
+    runs-on: macos-15
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check if mobile or iOS files changed
+        id: filter
+        run: |
+          BASE_REF="${{ github.event.pull_request.base.sha || github.event.before || 'HEAD~1' }}"
+          if git diff --name-only "$BASE_REF"...HEAD | grep -Eq '^(ios/|src/mobile/|capacitor\.config\.ts|scripts/mobile-build\.ts)'; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.filter.outputs.changed == 'true'
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        if: steps.filter.outputs.changed == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Run Swift native boundary tests & mobile web build
+        if: steps.filter.outputs.changed == 'true'
+        run: |
+          bun test tests/a2a-native.test.ts tests/a2a-history.test.ts tests/mobile-files.test.ts tests/mobile-gateway.test.ts tests/qca-agent-settings.test.ts
+          bun scripts/mobile-build.ts --no-sync

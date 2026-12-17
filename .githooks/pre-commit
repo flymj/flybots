@@ -1,0 +1,15 @@
+#!/bin/sh
+# Flybots Tier 0 pre-commit gate: repo hygiene + full typecheck + core invariants + ACP & DWS/permissions golden suite.
+set -eu
+
+if [ "${FLYBOTS_SKIP_HOOK:-0}" = "1" ]; then
+  echo "flybots pre-commit: skipped (FLYBOTS_SKIP_HOOK=1)" >&2
+  exit 0
+fi
+
+if ! command -v bun >/dev/null 2>&1; then
+  echo "flybots pre-commit: bun is not on PATH; install bun or set PATH before committing." >&2
+  exit 1
+fi
+
+exec bun scripts/checkin.ts --tier fast --staged

@@ -980,7 +980,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 /* Application preferences keep the category bar in place while long sections scroll. */
 .app-settings-dialog {
   width: min(520px, calc(100vw - 24px));
-  height: min(392px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px);
+  height: min(504px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px);
 }
 .app-settings-dialog .agent-settings-dialog-body,
 .app-settings { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding: 0; }

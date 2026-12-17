@@ -119,17 +119,26 @@ git push git@gitlab.alibaba-inc.com:luoti.mj/flybots.git HEAD:refs/heads/master
 Verify that both destination refs point to the published commit with
 `git ls-remote`. Report any failed push and never force-push.
 
-## Validation
+## Validation (tiered check-in workflow)
+
+Check-in tests are tiered (`scripts/checkin.ts`) and wired into versioned git hooks (`.githooks/`, installed by `bun run hooks:install` / `postinstall`):
+
+- **Tier 0 — Fast pre-commit (`bun run check:fast`, ~10–15s)**: repo hygiene, full `typecheck` (node + renderer + e2e + relay), core security/IPC/vendor invariants, golden **ACP stability** (`bun run checkin:acp`) and **DWS & tool-permission** (`bun run checkin:permissions`) suites, plus changed unit tests. Runs automatically in `.githooks/pre-commit`.
+- **Tier 1 — Check-in gate (`bun run checkin`, ~45–90s)**: Tier 0 + all pure JS/TS unit tests in parallel shards + `bun run build` + path-aware heavy checks (UI → Playwright browser tests + `smoke:qca-ui` + `smoke:qca-a2a-files`; mobile/iOS → Swift boundary tests + mobile bundle; main/ACP/permissions → Electron E2E `--settings` + core VoxLoom integration). Runs automatically in `.githooks/pre-push` and CI (`.gitlab-ci.yml`, `.github/workflows/checkin.yml`). Use `--all` to force every heavy suite.
+- **Tier 2 — Full regression / release (`bun run verify:full`)**: all 200+ tests (unit + browser + Swift + all `integration-*`), full Electron `e2e` + `e2e:files`, Chromium smokes, and `mobile:build`.
 
 ```bash
 bun install --frozen-lockfile
-bun test
-bun run typecheck
-bun run build
-bun run mobile:build   # dist/mobile web build + Capacitor iOS sync
-bun run relay:test
-bun run smoke:qca-ui
+bun run check:fast          # Tier 0: pre-commit fast gate (~12s)
+bun run checkin             # Tier 1: required before push / merge to main or master
+bun run checkin:acp         # Focused ACP stability golden suite
+bun run checkin:permissions # Focused DWS & tool-permissions golden suite
+bun run verify:full         # Tier 2: full regression before release or large merges
 ```
+
+Multi-worktree & regression discipline:
+- Before merging any feature/fix worktree into `main` or `master`, rebase/merge the latest mainline first and re-run `bun run checkin` cleanly.
+- Every fixed regression must add a failing-first test in the appropriate layer (logic/protocol in `tests/checkin-*.test.ts`, interactive layout/DOM in Playwright browser tests or E2E smoke).
 
 Packaging (`bun run package:linux`, `bun run smoke:package`) is described in `docs/release.md`; the VoxLoom binary is
 always an input, never built here. The default bundle is VoxLoom's A2A-enabled build from `../voxloom/dist/`

@@ -38,7 +38,7 @@ const defaultSpawn: AcpSpawn = (command, args, cwd) => spawn(command, args, { cw
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const unsupported = (what: string): AgentApiError => new AgentApiError("unsupported", `${what} is not supported over ACP.`, 0)
 
-interface Pending { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+interface Pending { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> | null }
 interface Permission { rpcId: string | number; sessionId: string; approvalId: string; optionIds: { approve?: string; reject?: string }; summary: string }
 
 interface AcpRun {
@@ -69,6 +69,7 @@ export interface AcpBackendOptions {
   cwd?: string
   spawn?: AcpSpawn
   requestTimeoutMs?: number
+  onDead?: (error: Error) => void
 }
 
 /** One CLI process, one ACP connection. `connectAcpBackend` starts it and completes the initialize handshake. */
@@ -88,16 +89,21 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
   let promptCapabilities: Record<string, unknown> = {}
 
   const fail = (error: Error): void => {
+    const firstDeath = dead === null
     dead ??= error
-    for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(error) }
+    for (const entry of pending.values()) { if (entry.timer !== null) clearTimeout(entry.timer); entry.reject(error) }
     pending.clear()
     for (const run of runs.values()) {
-      if (run.status === "running" || run.status === "queued") {
+      if (!run.stopped && (run.status === "running" || run.status === "queued" || run.status === "waiting_for_approval")) {
+        run.stopped = true
+        run.permission = null
         run.status = "failed"
+        run.revision += 1
         push(run, { kind: "terminal", code: "failed", reasonCode: "connection_lost" })
       }
       wake(run)
     }
+    if (firstDeath) options.onDead?.(dead)
   }
   child.on("error", (error) => fail(new AgentApiError("unavailable", `"${command}" could not be started: ${error.message}. Check that the CLI is installed and on PATH, or set its full path.`, 0)))
   child.on("exit", (code) => fail(new AgentApiError("unavailable", `The ACP agent "${command}" exited${code === null ? "" : ` (code ${code})`}.`, 0)))
@@ -107,13 +113,14 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
     if (dead !== null) throw dead
     child.stdin.write(`${JSON.stringify(message)}\n`)
   }
-  const request = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+  const request = (method: string, params: Record<string, unknown>, opts?: { timeoutMs?: number | null }): Promise<unknown> => {
     if (dead !== null) return Promise.reject(dead)
     const id = nextId++
+    const limit = opts?.timeoutMs === undefined ? timeoutMs : opts.timeoutMs
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(id); reject(new AgentApiError("timeout", `The ACP agent did not answer ${method} in time.`, 0)) }, timeoutMs)
+      const timer = limit === null ? null : setTimeout(() => { pending.delete(id); reject(new AgentApiError("timeout", `The ACP agent did not answer ${method} in time.`, 0)) }, limit)
       pending.set(id, { resolve, reject, timer })
-      try { send({ jsonrpc: "2.0", id, method, params }) } catch (error) { clearTimeout(timer); pending.delete(id); reject(error as Error) }
+      try { send({ jsonrpc: "2.0", id, method, params }) } catch (error) { if (timer !== null) clearTimeout(timer); pending.delete(id); reject(error as Error) }
     })
   }
   const respond = (id: string | number, result: Record<string, unknown>): void => { try { send({ jsonrpc: "2.0", id, result }) } catch { /* the process is gone; fail() settles the runs */ } }
@@ -123,6 +130,8 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
   const push = (run: AcpRun, event: RunEvent): void => { run.events.push({ readSeq: run.events.length + 1, at: Date.now(), event }); wake(run) }
 
   const finish = (run: AcpRun, stopReason: unknown): void => {
+    if (run.stopped) return
+    run.stopped = true
     const reason = typeof stopReason === "string" ? stopReason : "end_turn"
     if (run.permission !== null) { respond(run.permission.rpcId, { outcome: { outcome: "cancelled" } }); run.permission = null }
     run.revision += 1
@@ -220,7 +229,7 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
       const entry = pending.get(message.id)
       if (entry === undefined) continue
       pending.delete(message.id)
-      clearTimeout(entry.timer)
+      if (entry.timer !== null) clearTimeout(entry.timer)
       if (isRecord(message.error)) entry.reject(new AgentApiError("internal_error", typeof message.error.message === "string" ? message.error.message : "The ACP agent refused the call.", 0))
       else entry.resolve(message.result)
     }
@@ -255,10 +264,13 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
     run.status = "running"
     run.revision += 1
     push(run, { kind: "status", code: "running" })
-    const done = request("session/prompt", { sessionId: run.sessionId, prompt: [{ type: "text", text }] })
+    // Prompt turns can stream for minutes or wait on owner permission; settle via JSON-RPC reply, cancel, close, or process exit.
+    const done = request("session/prompt", { sessionId: run.sessionId, prompt: [{ type: "text", text }] }, { timeoutMs: null })
       .then((result) => { if (!run.stopped) finish(run, isRecord(result) ? result.stopReason : "end_turn") })
       .catch((error: unknown) => {
         if (run.stopped) return
+        run.stopped = true
+        if (run.permission !== null) { respond(run.permission.rpcId, { outcome: { outcome: "cancelled" } }); run.permission = null }
         run.status = "failed"
         run.revision += 1
         push(run, { kind: "terminal", code: "failed", reasonCode: error instanceof AgentApiError ? error.code : "internal_error" })
@@ -335,7 +347,12 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
     },
     async reply(id, input): Promise<RunView> {
       const previous = needRun(id)
-      if (previous.status === "running" || previous.status === "queued") throw new AgentApiError("conversation_busy", "This run is still answering.", 409)
+      const session = sessions.get(previous.sessionId)
+      const isBusy = (candidate: AcpRun | undefined): boolean =>
+        candidate !== undefined && (candidate.status === "running" || candidate.status === "queued" || candidate.status === "waiting_for_approval")
+      if (isBusy(previous) || (session !== undefined && session.runs.some(taskId => isBusy(runs.get(taskId))))) {
+        throw new AgentApiError("conversation_busy", "This run is still answering.", 409)
+      }
       const run: AcpRun = {
         taskId: `acp-run-${crypto.randomUUID()}`, sessionId: previous.sessionId, conversation: previous.conversation,
         input: input.message, title: input.message.slice(0, 80), createdAt: Date.now(), status: "queued", revision: 1,
@@ -363,6 +380,11 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
     async cancel(id: string): Promise<RunView> {
       const run = needRun(id)
       run.cancellationRequested = true
+      if (run.permission !== null) {
+        const pendingPerm = run.permission
+        run.permission = null
+        respond(pendingPerm.rpcId, { outcome: { outcome: "cancelled" } })
+      }
       if (run.status === "running" || run.status === "queued" || run.status === "waiting_for_approval") {
         try { send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: run.sessionId } }) } catch { /* gone */ }
       }
@@ -377,7 +399,7 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
         .map(([id, session]) => ({
           id, agent: { ownerAccountId: OWNER, agentId: preset.id }, title: session.title,
           runCount: session.runs.length, createdAt: session.createdAt, lastActivityAt: session.lastActivityAt,
-          busy: session.runs.some(taskId => runs.get(taskId)?.status === "running"),
+          busy: session.runs.some(taskId => { const s = runs.get(taskId)?.status; return s === "running" || s === "queued" || s === "waiting_for_approval" }),
         }))
     },
     async conversationRuns(id: string, options?: { limit?: number }): Promise<ConversationHistory> {
@@ -462,20 +484,30 @@ export class AcpBot implements Bot {
   async backend(): Promise<AgentBackend> {
     if (this.#backend !== null) return this.#backend
     const connect = this.#deps.connect ?? connectAcpBackend
+    let ready: Promise<AgentBackend> | null = null
     const pending = connect({
       preset: this.#record.preset,
       displayName: this.name,
       ...(this.#record.command === undefined ? {} : { command: this.#record.command }),
       ...(this.#deps.spawn === undefined ? {} : { spawn: this.#deps.spawn }),
       ...(this.#deps.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: this.#deps.requestTimeoutMs }),
+      onDead: () => {
+        if (ready !== null && this.#backend === ready) {
+          this.#backend = null
+          this.#close = null
+        }
+      },
     })
-    const ready = pending.then(({ backend, close }) => {
+    ready = pending.then(({ backend, close }) => {
       this.#close = close
       return backend
     })
     this.#backend = ready
     try { return await ready } catch (error) {
-      if (this.#backend === ready) this.#backend = null
+      if (this.#backend === ready) {
+        this.#backend = null
+        this.#close = null
+      }
       throw error
     }
   }

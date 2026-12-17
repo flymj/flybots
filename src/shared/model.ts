@@ -433,6 +433,8 @@ export function standingClassDenied(toolClass: string): boolean {
  */
 export function standingViewOf(raw: Record<string, unknown>, agent: { ownerAccountId: string; agentId: string } | null): { standingEligible?: true; standingScope?: StandingScopeView } {
   if (raw.standingEligible !== true || agent === null) return {}
+  // Physical DWS outbound gate and external_send/destructive MCP approvals never become standing approvals.
+  if (raw.serverId === "dws" || raw.reason === "external_send" || raw.reason === "destructive") return {}
   // The record's own tool is checked too: a destructive action never crosses as eligible, whatever its scope claims.
   if (typeof raw.tool === "string" && standingClassDenied(raw.tool)) return {}
   const scope = raw.standingScope

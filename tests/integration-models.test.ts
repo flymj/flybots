@@ -53,9 +53,13 @@ suite(`Add a model against the real VoxLoom (${voxloomUnderTest(options)})`, () 
       // 1. The app's creation path on a modelless server: the tool's own code, no message parsing.
       const refused = bad(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "11111111-aaaa-bbbb-cccc-000000000001", name: "Scout", skills: [] }))
       expect(refused.code).toBe("default_model_unavailable")
-      // ...and the model list says why: there is no model to choose (the dialog turns Create off and offers Add a model provider).
+      // ...and the model list says why: there is no configured LLM model to choose (auto-discovered local ACP CLIs may appear, never as default).
       const empty = ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))
-      expect(empty).toMatchObject({ status: "listed", models: [] })
+      expect(empty.status).toBe("listed")
+      if (empty.status !== "listed") return
+      const isAcp = (id: string) => id.startsWith("acp:")
+      expect(empty.models.filter((m) => !isAcp(m.id))).toEqual([])
+      expect(empty.models.filter((m) => m.isDefault)).toEqual([])
       // This engine (SDK 1.4.17+) says whether its executor has read the model configuration: the page may say "loading the new model" from it.
       expect(typeof (empty as { executorCurrent?: unknown }).executorCurrent).toBe("boolean")
 
@@ -114,18 +118,19 @@ suite(`Add a model against the real VoxLoom (${voxloomUnderTest(options)})`, () 
       expect(created).toMatchObject({ status: "done", agent: { name: "Scout" } })
       if (created.status !== "done") return
 
-      // 9. The models the app can offer: both, one of them the default, ids and labels only.
+      // 9. The models the app can offer: both configured provider models, one of them the default, ids and labels only.
       const models = ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))
       expect(models.status).toBe("listed")
       if (models.status !== "listed") return
-      expect(models.models).toHaveLength(2)
+      const providerModels = models.models.filter((m) => !isAcp(m.id))
+      expect(providerModels).toHaveLength(2)
       // The executor reads the new model configuration when it is idle: the engine's own flag turns true (no timer of the app's decides it).
       for (let i = 0; i < 100 && !(await (async () => { const again = ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" })); return again.status === "listed" && again.executorCurrent === true })()); i++) await new Promise((resolve) => setTimeout(resolve, 200))
       expect(ok<ModelListOutcome>(await main(CHANNELS.modelsList, { botId: "voxloom" }))).toMatchObject({ status: "listed", executorCurrent: true })
-      expect(models.models.filter((m) => m.isDefault)).toHaveLength(1)
+      expect(providerModels.filter((m) => m.isDefault)).toHaveLength(1)
       expect(JSON.stringify(models)).not.toContain("127.0.0.1")
       expect(JSON.stringify(models)).not.toContain(KEY)
-      const other = models.models.find((m) => !m.isDefault)!
+      const other = providerModels.find((m) => !m.isDefault)!
       // 10. A bot with the other model: the server stores exactly that model; an id it does not list is refused before anything is created.
       const pinned = ok<NewAgentOutcome>(await main(CHANNELS.agentsCreate, { botId: "voxloom", submission: "11111111-aaaa-bbbb-cccc-000000000002", name: "Pinned", skills: [], model: other.id }))
       expect(pinned.status).toBe("done")
