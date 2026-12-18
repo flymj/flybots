@@ -40,6 +40,8 @@ export const systemClock: Clock = {
 export interface SidecarConfig {
   /** `voxloomBin` from settings.json. */
   binSetting?: string | undefined
+  /** `dwsBin` from settings.json (absolute path to a dws binary or executable script). */
+  dwsBinSetting?: string | undefined
   /** Data directory (setting or FLYBOTS_VOXLOOM_DATA_DIR); undefined lets VoxLoom use its default. */
   dataDir?: string | undefined
   env: Readonly<Record<string, string | undefined>>
@@ -212,9 +214,11 @@ export class SidecarManager {
   #a2aDisabled = false
   /** Variables of the user's environment the packaged engine was not given (they belong to another VoxLoom install). */
   #droppedEnv: string[] = []
+  #dwsBinSetting: string | undefined
 
   constructor(config: SidecarConfig, deps: SidecarDeps = {}) {
     this.#config = config
+    this.#dwsBinSetting = config.dwsBinSetting
     this.#dataGuard = deps.engineDataGuard ?? new EngineDataGuard()
     this.#spawn = deps.spawn ?? ((command, args, options) => nodeSpawn(command, args, options))
     this.#readEndpoint = deps.readEndpoint ?? sdkReadEndpoint
@@ -260,15 +264,34 @@ export class SidecarManager {
   get shim(): string | null { return this.#shim }
   #shim: string | null = null
 
+  /** Updates the configured local `dws` binary/script path for the next engine launch. */
+  setDwsBin(path: string | undefined): void {
+    const trimmed = path?.trim()
+    this.#dwsBinSetting = trimmed && isAbsolute(trimmed) && !trimmed.includes("\0") ? trimmed : undefined
+  }
+
+  #effectiveDwsBin(): string | undefined {
+    if (this.#remote !== null) return undefined
+    if (this.#dwsBinSetting !== undefined) return this.#dwsBinSetting
+    const fromEnv = this.#config.env.FLYBOTS_DWS_BIN?.trim()
+    return fromEnv !== undefined && fromEnv !== "" && isAbsolute(fromEnv) && !fromEnv.includes("\0") ? fromEnv : undefined
+  }
+
   /**
    * The environment of a local child (`voxloom up`, `voxloom endpoint`): the packaged engine gets the user's environment without
    * another install's `VOXLOOM_*` wiring, and its own `voxloom` command first on PATH. Any other binary gets the environment as it is.
+   * An explicit Flybots DWS binary/script setting (`dwsBin` or `FLYBOTS_DWS_BIN`) is passed as `VOXLOOM_DWS_BINARY`.
    */
   childEnv(): Record<string, string | undefined> {
-    if (this.#remote !== null || this.#bundled === null) { this.#droppedEnv = []; return { ...this.#config.env } }
+    const dwsBin = this.#effectiveDwsBin()
+    if (this.#remote !== null || this.#bundled === null) {
+      this.#droppedEnv = []
+      return dwsBin === undefined ? { ...this.#config.env } : { ...this.#config.env, VOXLOOM_DWS_BINARY: dwsBin }
+    }
     const { env, dropped } = packagedEngineEnv(this.#config.env)
     this.#droppedEnv = dropped
-    return this.#shim === null ? env : { ...env, PATH: [join(this.#shim, ".."), ...(env.PATH ?? "").split(delimiter).filter(Boolean)].join(delimiter) }
+    const withDws = dwsBin === undefined ? env : { ...env, VOXLOOM_DWS_BINARY: dwsBin }
+    return this.#shim === null ? withDws : { ...withDws, PATH: [join(this.#shim, ".."), ...(withDws.PATH ?? "").split(delimiter).filter(Boolean)].join(delimiter) }
   }
 
   /** Writes the engine's own `voxloom` command. Failing to is not a reason not to start: the engine runs, only a bare `voxloom` in an Agent's shell is then the system's. */

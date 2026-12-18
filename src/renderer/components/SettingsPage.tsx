@@ -23,6 +23,7 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
   const [shortcut, setShortcut] = useState("")
   const [bin, setBin] = useState("")
   const [dataDir, setDataDir] = useState("")
+  const [dwsBin, setDwsBin] = useState("")
   const [message, setMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [imePreference, setImePreference] = useState<BuiltinImePreference>(() => readBuiltinImePreference())
@@ -36,6 +37,7 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
       setShortcut(result.value.shortcut.accelerator)
       setBin(result.value.voxloomBin ?? "")
       setDataDir(result.value.dataDir ?? "")
+      setDwsBin(result.value.dwsBin ?? "")
     } catch { setMessage({ tone: "warn", text: "Could not load settings. Try again." }) }
   }
   useEffect(() => { void load() }, [])
@@ -50,6 +52,7 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
       if ("shortcut" in patch) setShortcut(result.value.shortcut.accelerator)
       if ("voxloomBin" in patch) setBin(result.value.voxloomBin ?? "")
       if ("dataDir" in patch) setDataDir(result.value.dataDir ?? "")
+      if ("dwsBin" in patch) setDwsBin(result.value.dwsBin ?? "")
       setMessage({ tone: "ok", text: done })
     } catch { setMessage({ tone: "warn", text: "Could not save this setting. Try again." }) }
     finally { setBusy(false) }
@@ -203,16 +206,18 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
       <details className="settings-row"><summary>VoxLoom paths</summary>
         <form aria-label="VoxLoom" onSubmit={e => {
           e.preventDefault()
-          void save({ voxloomBin: bin.trim() || null, dataDir: dataDir.trim() || null }, "Saved. Restart Flybots to use these paths.")
+          void save({ voxloomBin: bin.trim() || null, dataDir: dataDir.trim() || null, dwsBin: dwsBin.trim() || null }, "Saved. Restart Flybots to use these paths.")
         }}>
-          {packaged && <p className="muted">Leave both fields empty to use the bundled engine and its own data directory.</p>}
+          {packaged && <p className="muted">Leave VoxLoom fields empty to use the bundled engine and its own data directory.</p>}
           <label className="settings-field"><span>voxloom binary</span><input type="text" value={bin} disabled={busy} placeholder={packaged ? "Packaged VoxLoom" : "voxloom on PATH"}
             autoComplete="off" spellCheck={false} onChange={e => setBin(e.target.value)} /></label>
           <label className="settings-field"><span>Data directory</span><input type="text" value={dataDir} disabled={busy} placeholder={packaged ? "Flybots' own data directory" : "VoxLoom's default"}
             autoComplete="off" spellCheck={false} onChange={e => setDataDir(e.target.value)} /></label>
+          <label className="settings-field"><span>DWS binary</span><input type="text" value={dwsBin} disabled={busy} placeholder="Auto-detect dws on PATH (binary or executable script)"
+            autoComplete="off" spellCheck={false} onChange={e => setDwsBin(e.target.value)} /></label>
           {packaged && bin.trim() !== "" && <p className="note warn">A custom binary can attach Flybots to an existing VoxLoom installation.</p>}
           {dirWarning && <p className="note warn">{dirWarning}</p>}
-          <p className="muted">Use an absolute data directory. A binary change asks for confirmation and takes effect after restart. Empty fields also respect FLYBOTS_VOXLOOM_BIN and FLYBOTS_VOXLOOM_DATA_DIR.</p>
+          <p className="muted">Use absolute paths for Data directory and DWS binary (a native binary or executable #! script). A binary change asks for confirmation and takes effect after restart. Empty fields also respect FLYBOTS_VOXLOOM_BIN, FLYBOTS_VOXLOOM_DATA_DIR, and FLYBOTS_DWS_BIN.</p>
           <button type="submit" className="primary" disabled={busy}>Save</button>
         </form>
       </details>

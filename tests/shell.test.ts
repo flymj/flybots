@@ -288,8 +288,9 @@ describe("settings", () => {
     const store = new SettingsStore(fileSettingsIo(join(dir, "settings.json")))
     const keys = new BotKeyStore(join(dir, "k.json"), fakeSafeStorage(false))
     const calls: string[] = []
-    const desktop: DesktopHooks = { ...noDesktop, applyShortcut: (acc) => { calls.push(`apply:${acc}`); return acc === "Alt+Taken" ? { accelerator: acc, state: "failed", reason: "taken" } : { accelerator: acc ?? "", state: acc === null ? "off" : "registered" } }, confirmBinaryChange: async (path) => { calls.push(`confirm:${path}`); return true }, ...overrides }
-    return { svc: new SettingsService({ store, keys, desktop }), store, calls, dir }
+    const desktop: DesktopHooks = { ...noDesktop, applyShortcut: (acc) => { calls.push(`apply:${acc}`); return acc === "Alt+Taken" ? { accelerator: acc, state: "failed", reason: "taken" } : { accelerator: acc ?? "", state: acc === null ? "off" : "registered" } }, confirmBinaryChange: async (path, kind) => { calls.push(kind === "dws" ? `confirm:dws:${path}` : `confirm:${path}`); return true }, ...overrides }
+    const dwsChanges: Array<string | undefined> = []
+    return { svc: new SettingsService({ store, keys, desktop, onDwsBinChanged: (next) => { dwsChanges.push(next) } }), store, calls, dwsChanges, dir }
   }
 
   test("a shortcut is applied at once and stored only when the system accepted it", async () => {
@@ -336,6 +337,39 @@ describe("settings", () => {
     expect(store.read()).toMatchObject({ bots: [] })
     expect(store.read().voxloomBin).toBeUndefined()
     expect(store.read().dataDir).toBeUndefined()
+  })
+
+  test("dwsBin accepts an executable script, rejects missing or non-executable files, requires native confirmation, and clears cleanly", async () => {
+    const { svc, store, calls, dwsChanges, dir } = service()
+    const missing = join(dir, "missing-dws.sh")
+    await expect(svc.update({ dwsBin: missing })).rejects.toMatchObject({ code: "invalid_request" })
+
+    const nonExec = join(dir, "noexec-dws.sh")
+    writeFileSync(nonExec, "#!/bin/sh\necho hi\n", { mode: 0o644 })
+    await expect(svc.update({ dwsBin: nonExec })).rejects.toMatchObject({ code: "invalid_request", message: expect.stringContaining("not executable") })
+
+    const dwsScript = join(dir, "my-dws.sh")
+    writeFileSync(dwsScript, "#!/bin/sh\necho dws\n", { mode: 0o755 })
+
+    const declining = service({ confirmBinaryChange: async () => false })
+    await expect(declining.svc.update({ dwsBin: dwsScript })).rejects.toMatchObject({ code: "not_granted" })
+    expect(declining.store.read().dwsBin).toBeUndefined()
+
+    const savedView = await svc.update({ dwsBin: dwsScript })
+    expect(calls).toContain(`confirm:dws:${dwsScript}`)
+    expect(savedView.dwsBin).toBe(dwsScript)
+    expect(store.read().dwsBin).toBe(dwsScript)
+    expect(dwsChanges).toEqual([dwsScript])
+
+    // Unchanged path skips confirmation
+    calls.length = 0
+    await svc.update({ dwsBin: dwsScript })
+    expect(calls).toEqual([])
+
+    const clearedView = await svc.update({ dwsBin: null })
+    expect(clearedView.dwsBin).toBeNull()
+    expect(store.read().dwsBin).toBeUndefined()
+    expect(dwsChanges).toEqual([dwsScript, undefined])
   })
 })
 

@@ -91,6 +91,7 @@ export interface CoreOptions {
   listA2aInterfaces?: () => A2aInterfaceOption[]
   onProxyChanged?: (proxy: ProxySettings | undefined) => void
   onP2pRelayChanged?: (p2pRelay: P2pRelaySettings | undefined) => void
+  onDwsBinChanged?: (dwsBin: string | undefined) => void
   /** The colour theme was changed in Settings (the windows and `nativeTheme` follow). */
   onThemeChanged?: (theme: Theme) => void
   restartSidecar?: () => Promise<void>
@@ -203,6 +204,10 @@ export function createCore(options: CoreOptions): Core {
     ...(options.listA2aInterfaces === undefined ? {} : { listA2aInterfaces: options.listA2aInterfaces }),
     ...(options.onProxyChanged === undefined ? {} : { onProxyChanged: options.onProxyChanged }),
     ...(options.onP2pRelayChanged === undefined ? {} : { onP2pRelayChanged: options.onP2pRelayChanged }),
+    onDwsBinChanged: (dwsBin) => {
+      sidecar.setDwsBin(dwsBin)
+      options.onDwsBinChanged?.(dwsBin)
+    },
     onAppearOfflineChanged: (value) => { void presence.setAppearOffline(value) },
     ...(options.onThemeChanged === undefined ? {} : { onThemeChanged: options.onThemeChanged }),
   })

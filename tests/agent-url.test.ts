@@ -55,11 +55,13 @@ describe("accelerators", () => {
     for (const bad of ["", "Space", "Ctrl+", "Ctrl+Ctrl+K", "Hyper+K", "Ctrl+Foo", "Ctrl+Shift+Space+K", "Ctrl+F25"]) expect(checkAccelerator(bad)).toMatchObject({ ok: false })
   })
 
-  test("settings.update validation: shortcut, binary path, data directory", () => {
-    expect(parsers[CHANNELS.settingsUpdate]({ shortcut: "", voxloomBin: "  ", dataDir: null })).toEqual({ shortcut: "", voxloomBin: null, dataDir: null })
-    expect(parsers[CHANNELS.settingsUpdate]({ dataDir: "/srv/voxloom" })).toEqual({ dataDir: "/srv/voxloom" })
+  test("settings.update validation: shortcut, binary path, data directory, dws binary", () => {
+    expect(parsers[CHANNELS.settingsUpdate]({ shortcut: "", voxloomBin: "  ", dataDir: null, dwsBin: "  " })).toEqual({ shortcut: "", voxloomBin: null, dataDir: null, dwsBin: null })
+    expect(parsers[CHANNELS.settingsUpdate]({ dataDir: "/srv/voxloom", dwsBin: "/Users/alice/scripts/my-dws.sh" })).toEqual({ dataDir: "/srv/voxloom", dwsBin: "/Users/alice/scripts/my-dws.sh" })
     expect(() => parsers[CHANNELS.settingsUpdate]({ dataDir: "relative/dir" })).toThrow(IpcValidationError)
+    expect(() => parsers[CHANNELS.settingsUpdate]({ dwsBin: "scripts/my-dws.sh" })).toThrow(IpcValidationError)
     expect(() => parsers[CHANNELS.settingsUpdate]({ shortcut: "oops" })).toThrow(IpcValidationError)
     expect(() => parsers[CHANNELS.settingsUpdate]({ voxloomBin: "a\0b" })).toThrow(IpcValidationError)
+    expect(() => parsers[CHANNELS.settingsUpdate]({ dwsBin: "/tmp/a\0b" })).toThrow(IpcValidationError)
   })
 })

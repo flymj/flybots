@@ -287,6 +287,7 @@ export interface SettingsView {
   defaultShortcut: string
   voxloomBin: string | null
   dataDir: string | null
+  dwsBin: string | null
   /** Whether keys of added bots can be stored here (the system's secure storage is usable). */
   keyStorage: "available" | "unavailable"
   /** The system's actual state, read now (not a stored wish). */

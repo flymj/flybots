@@ -96,6 +96,27 @@ describe("the engine's own `voxloom` command", () => {
     expect(m.droppedEnv).toEqual([])
     await m.stop()
   })
+
+  test("an explicit Flybots dwsBin setting or FLYBOTS_DWS_BIN passes VOXLOOM_DWS_BINARY to the packaged engine without allowing ambient shell overrides", async () => {
+    const dir = tempDir()
+    const seen = join(dir, "seen-dws")
+    const dwsScript = script(join(dir, "scripts"), "my-dws.sh", "echo custom-dws")
+    const envDwsScript = script(join(dir, "scripts"), "env-dws.sh", "echo env-dws")
+    const bundled = bundle(`if [ "$3" = "up" ]; then echo "DWS=\${VOXLOOM_DWS_BINARY-unset}" > '${seen}'; echo '${READY}'; cat >/dev/null; fi`)
+    const m = new SidecarManager({
+      dwsBinSetting: dwsScript,
+      env: { PATH: "/usr/bin:/bin", VOXLOOM_DWS_BINARY: "/foreign/other-dws", FLYBOTS_DWS_BIN: envDwsScript },
+      bundled: bundledChecker(bundled), ownDataDir: join(dir, "own"), shimDir: join(dir, "shim"), ...fast,
+    }, { readEndpoint: () => null })
+    expect(await m.start()).toMatchObject({ state: "running" })
+    expect(readFileSync(seen, "utf8").trim()).toBe(`DWS=${dwsScript}`)
+    expect(m.childEnv().VOXLOOM_DWS_BINARY).toBe(dwsScript)
+    expect(m.droppedEnv).toContain("VOXLOOM_DWS_BINARY")
+    // Clearing dwsBinSetting falls back to FLYBOTS_DWS_BIN
+    m.setDwsBin(undefined)
+    expect(m.childEnv().VOXLOOM_DWS_BINARY).toBe(envDwsScript)
+    await m.stop()
+  })
 })
 
 describe("hints in the words of the engine in use", () => {

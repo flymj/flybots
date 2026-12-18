@@ -537,6 +537,7 @@ export interface SettingsPatch {
   shortcut?: string
   voxloomBin?: string | null
   dataDir?: string | null
+  dwsBin?: string | null
   launchAtLogin?: boolean
   proxy?: ProxySettings
   a2aSharing?: A2aSharingPatch
@@ -1887,7 +1888,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.updatesDownload]: nothing,
   [CHANNELS.updatesOpenPage]: nothing,
   [CHANNELS.settingsUpdate]: (raw) => {
-    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "launchAtLogin", "proxy", "a2aSharing", "p2pRelay", "stripImageMetadata", "appearOffline", "theme"])
+    const r = record(raw, "settings.update", ["shortcut", "voxloomBin", "dataDir", "dwsBin", "launchAtLogin", "proxy", "a2aSharing", "p2pRelay", "stripImageMetadata", "appearOffline", "theme"])
     const out: SettingsPatch = {}
     if (r.shortcut !== undefined) {
       const value = text(r.shortcut, "shortcut", 64, { empty: true }).trim()
@@ -1896,6 +1897,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
     if (r.voxloomBin !== undefined) out.voxloomBin = pathOrNull(r.voxloomBin, "voxloomBin", { absolute: false })
     if (r.dataDir !== undefined) out.dataDir = pathOrNull(r.dataDir, "dataDir", { absolute: true })
+    if (r.dwsBin !== undefined) out.dwsBin = pathOrNull(r.dwsBin, "dwsBin", { absolute: true })
     if (r.launchAtLogin !== undefined) { if (typeof r.launchAtLogin !== "boolean") throw new IpcValidationError("launchAtLogin must be true or false"); out.launchAtLogin = r.launchAtLogin }
     if (r.stripImageMetadata !== undefined) { if (typeof r.stripImageMetadata !== "boolean") throw new IpcValidationError("stripImageMetadata must be true or false"); out.stripImageMetadata = r.stripImageMetadata }
     if (r.appearOffline !== undefined) { if (typeof r.appearOffline !== "boolean") throw new IpcValidationError("appearOffline must be true or false"); out.appearOffline = r.appearOffline }

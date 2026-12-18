@@ -29,7 +29,7 @@ export interface DesktopHooks {
   /** Shows the main window on this conversation. */
   openInFlybots(target: OpenTarget): void
   /** A native confirmation that the page cannot click: used before the app is pointed at another binary. */
-  confirmBinaryChange(path: string): Promise<boolean>
+  confirmBinaryChange(path: string, kind?: "voxloom" | "dws"): Promise<boolean>
   a2aSharing?: {
     /** Fixed audience the engine uses to issue and authenticate this invite. */
     origin: string

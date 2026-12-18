@@ -1,7 +1,7 @@
 // The Settings view's backend: the quick-ask shortcut, the VoxLoom binary path and the data directory. The shortcut
 // applies at once (and is stored only if the system accepted it); the other two are stored and take effect at the next
 // start, which the view says. A new binary path needs a native confirmation the page cannot give.
-import { existsSync, statSync } from "node:fs"
+import { accessSync, constants, existsSync, statSync } from "node:fs"
 import { dirname } from "node:path"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
@@ -21,6 +21,7 @@ export interface SettingsServiceDeps {
   listA2aInterfaces?: () => A2aInterfaceOption[]
   onProxyChanged?: (proxy: ProxySettings | undefined) => void
   onP2pRelayChanged?: (p2pRelay: P2pRelaySettings | undefined) => void
+  onDwsBinChanged?: (dwsBin: string | undefined) => void
   /** "Appear offline in groups" was changed: every engine is told now. */
   onAppearOfflineChanged?: (value: boolean) => void
   /** The colour theme was changed (and stored): the windows are told now. */
@@ -35,6 +36,7 @@ export class SettingsService {
   readonly #listA2aInterfaces: () => A2aInterfaceOption[]
   readonly #onProxyChanged: ((proxy: ProxySettings | undefined) => void) | undefined
   readonly #onP2pRelayChanged: ((p2pRelay: P2pRelaySettings | undefined) => void) | undefined
+  readonly #onDwsBinChanged: ((dwsBin: string | undefined) => void) | undefined
   readonly #onAppearOfflineChanged: ((value: boolean) => void) | undefined
   readonly #onThemeChanged: ((theme: Theme) => void) | undefined
 
@@ -46,6 +48,7 @@ export class SettingsService {
     this.#listA2aInterfaces = deps.listA2aInterfaces ?? (() => [])
     this.#onProxyChanged = deps.onProxyChanged
     this.#onP2pRelayChanged = deps.onP2pRelayChanged
+    this.#onDwsBinChanged = deps.onDwsBinChanged
     this.#onAppearOfflineChanged = deps.onAppearOfflineChanged
     this.#onThemeChanged = deps.onThemeChanged
   }
@@ -62,6 +65,7 @@ export class SettingsService {
       defaultShortcut: DEFAULT_SHORTCUT,
       voxloomBin: settings.voxloomBin ?? null,
       dataDir: settings.dataDir ?? null,
+      dwsBin: settings.dwsBin ?? null,
       keyStorage: this.#keys.available() ? "available" : "unavailable",
       launchAtLogin: this.#desktop.launchAtLogin(),
       proxy: settings.proxy ?? { mode: "system" },
@@ -94,6 +98,14 @@ export class SettingsService {
     }
     if (patch.dataDir !== undefined && patch.dataDir !== null && !isUsableDirectory(patch.dataDir)) {
       throw new AgentApiError("invalid_request", "This is not a directory, and its parent directory does not exist either.", 0)
+    }
+    if (patch.dwsBin !== undefined && patch.dwsBin !== null) {
+      if (!isFile(patch.dwsBin)) {
+        throw new AgentApiError("invalid_request", "There is no file at this path. Give the absolute path of an executable dws binary or script.", 0)
+      }
+      if (!isExecutable(patch.dwsBin)) {
+        throw new AgentApiError("invalid_request", "This file is not executable. Run chmod +x on the dws binary or script and try again.", 0)
+      }
     }
     let nextProxy: ProxySettings | undefined
     if (patch.proxy !== undefined) {
@@ -151,7 +163,10 @@ export class SettingsService {
       nextP2pRelay = { enabled, ...(url === undefined ? {} : { url }), ...(certPin === undefined ? {} : { certPin }) }
     }
     if (patch.voxloomBin !== undefined && patch.voxloomBin !== null && patch.voxloomBin !== current.voxloomBin) {
-      if (!(await this.#desktop.confirmBinaryChange(patch.voxloomBin))) throw new AgentApiError("not_granted", "The change was not confirmed, so it was not applied.", 0)
+      if (!(await this.#desktop.confirmBinaryChange(patch.voxloomBin, "voxloom"))) throw new AgentApiError("not_granted", "The change was not confirmed, so it was not applied.", 0)
+    }
+    if (patch.dwsBin !== undefined && patch.dwsBin !== null && patch.dwsBin !== current.dwsBin) {
+      if (!(await this.#desktop.confirmBinaryChange(patch.dwsBin, "dws"))) throw new AgentApiError("not_granted", "The change was not confirmed, so it was not applied.", 0)
     }
     if (patch.shortcut !== undefined) {
       const status = this.#desktop.applyShortcut(patch.shortcut === "" ? null : patch.shortcut)
@@ -169,6 +184,7 @@ export class SettingsService {
       if (patch.shortcut !== undefined) raw.quickAskShortcut = patch.shortcut
       if (patch.voxloomBin !== undefined) { if (patch.voxloomBin === null) delete raw.voxloomBin; else raw.voxloomBin = patch.voxloomBin }
       if (patch.dataDir !== undefined) { if (patch.dataDir === null) delete raw.dataDir; else raw.dataDir = patch.dataDir }
+      if (patch.dwsBin !== undefined) { if (patch.dwsBin === null) delete raw.dwsBin; else raw.dwsBin = patch.dwsBin }
       if (nextProxy !== undefined) raw.proxy = nextProxy
       if (nextA2a !== undefined) raw.a2aSharing = nextA2a
       if (nextP2pRelay !== undefined) raw.p2pRelay = nextP2pRelay
@@ -178,6 +194,7 @@ export class SettingsService {
     })
     if (nextProxy !== undefined) this.#onProxyChanged?.(saved.proxy)
     if (nextP2pRelay !== undefined) this.#onP2pRelayChanged?.(saved.p2pRelay)
+    if (patch.dwsBin !== undefined && saved.dwsBin !== current.dwsBin) this.#onDwsBinChanged?.(saved.dwsBin)
     if (patch.appearOffline !== undefined) this.#onAppearOfflineChanged?.(patch.appearOffline)
     if (patch.theme !== undefined) this.#onThemeChanged?.(saved.theme ?? DEFAULT_THEME)
     return this.view()
@@ -185,6 +202,7 @@ export class SettingsService {
 }
 
 const isFile = (path: string): boolean => { try { return statSync(path).isFile() } catch { return false } }
+const isExecutable = (path: string): boolean => { try { accessSync(path, process.platform === "win32" ? constants.F_OK : constants.X_OK); return true } catch { return false } }
 function isUsableDirectory(path: string): boolean {
   try { return statSync(path).isDirectory() } catch { return existsSync(dirname(path)) }
 }

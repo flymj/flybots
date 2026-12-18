@@ -186,6 +186,7 @@ async function prepareRuntimeEnv(): Promise<void> {
     console.error("[flybots] Could not prepare the TLS identity for SSH Agent collaboration.")
   }
   syncNetworkIntoSidecarEnv(currentSettings.proxy, currentSettings.p2pRelay)
+  core.sidecar.setDwsBin(currentSettings.dwsBin)
 }
 
 /** Electron's safeStorage, except that Linux's plain-text fallback ("basic_text", no keyring) does not count as secure. */
@@ -431,9 +432,18 @@ const desktop: DesktopHooks = {
   showSecureInput: () => showSecure(),
   closeSecureInput: () => closeSecure(),
   secureEnded: (view) => secureEnded(view),
-  async confirmBinaryChange(path) {
+  async confirmBinaryChange(path, kind = "voxloom") {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
-    const options = { type: "warning" as const, buttons: ["Use this binary", "Cancel"], defaultId: 1, cancelId: 1, title: "Change the VoxLoom binary", message: "Flybots will start this program the next time it launches:", detail: path }
+    const isDws = kind === "dws"
+    const options = {
+      type: "warning" as const,
+      buttons: [isDws ? "Use this DWS binary" : "Use this binary", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+      title: isDws ? "Change the DWS binary" : "Change the VoxLoom binary",
+      message: isDws ? "Flybots will run this DWS binary or script the next time the engine starts:" : "Flybots will start this program the next time it launches:",
+      detail: path,
+    }
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
@@ -521,7 +531,7 @@ const desktop: DesktopHooks = {
 }
 
 const core: Core = createCore({
-  sidecar: { binSetting: settings.voxloomBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
+  sidecar: { binSetting: settings.voxloomBin, dwsBinSetting: settings.dwsBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
   sidecarDeps: { engineDataGuard: new EngineDataGuard({
     file: join(userData, LAST_ENGINE_DIRECTORY_FILE),
     reportWriteFailure: message => dialog.showErrorBox("Flybots engine directory", message),

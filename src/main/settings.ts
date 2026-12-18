@@ -72,6 +72,8 @@ export interface Settings {
   voxloomBin?: string
   /** Data directory handed to `voxloom --data-dir`. Absolute. */
   dataDir?: string
+  /** Absolute path of the `dws` binary or executable wrapper script. */
+  dwsBin?: string
   bots: BotRecord[]
   acpBots: AcpBotRecord[]
   /** The quick-ask accelerator; the empty string turns the global shortcut off. Absent: the default. */
@@ -342,6 +344,10 @@ export function parseSettings(text: string | null): Settings {
   if (collabGrantAt !== undefined) out.collabGrantAt = collabGrantAt
   if (typeof record.voxloomBin === "string" && record.voxloomBin.trim() !== "" && record.voxloomBin.length <= MAX && !record.voxloomBin.includes("\0")) out.voxloomBin = record.voxloomBin.trim()
   if (typeof record.dataDir === "string" && record.dataDir !== "") out.dataDir = record.dataDir
+  if (typeof record.dwsBin === "string") {
+    const trimmed = record.dwsBin.trim()
+    if (trimmed !== "" && isAbsolute(trimmed) && trimmed.length <= MAX && !trimmed.includes("\0")) out.dwsBin = trimmed
+  }
   if (typeof record.quickAskShortcut === "string" && record.quickAskShortcut.length <= 64) out.quickAskShortcut = record.quickAskShortcut
   const proxy = parseProxy(record.proxy)
   if (proxy !== undefined) out.proxy = proxy
@@ -365,6 +371,13 @@ export function resolveDataDir(settings: Pick<Settings, "dataDir">, env: Readonl
   if (settings.dataDir !== undefined) return settings.dataDir
   const fromEnv = env.FLYBOTS_VOXLOOM_DATA_DIR?.trim()
   return fromEnv !== undefined && fromEnv !== "" && isAbsolute(fromEnv) ? fromEnv : undefined
+}
+
+/** Explicit DWS binary/script path: setting first, then `FLYBOTS_DWS_BIN` (must be absolute). */
+export function resolveDwsBin(settings: Pick<Settings, "dwsBin">, env: Readonly<Record<string, string | undefined>>): string | undefined {
+  if (settings.dwsBin !== undefined) return settings.dwsBin
+  const fromEnv = env.FLYBOTS_DWS_BIN?.trim()
+  return fromEnv !== undefined && fromEnv !== "" && isAbsolute(fromEnv) && fromEnv.length <= MAX && !fromEnv.includes("\0") ? fromEnv : undefined
 }
 
 /** The accelerator to register: the setting, the default when unset, or null when the user turned the shortcut off. */
