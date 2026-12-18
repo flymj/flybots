@@ -1,4 +1,4 @@
-import { isTerminalStatus, type Result, type RunViewModel } from "../../shared/model.ts"
+import { isTerminalStatus, type IpcError, type Result, type RunViewModel } from "../../shared/model.ts"
 import type { CHANNELS, Responses } from "../../shared/ipc.ts"
 
 export async function finishedAfterRejection(
@@ -20,14 +20,18 @@ export async function finishedAfterRejection(
 /**
  * What a refused steer means for the message that was not taken.
  * - `reconciled`: the run did finish after all; its final view is the caller's to apply before sending the message anew.
- * - `superseded`: the engine says it did not take the message and the run is still not final (it belongs to another
- *   process, it is closing, or it is parked on a question). The page stops waiting on it and sends the message as a
- *   new run; if the engine still considers the conversation busy, `startRun` says so and the draft stays.
+ * - `superseded`: the engine says it did not take the message (`deferred`) and the run is still not final (it belongs to
+ *   another process, it is closing, or it is parked). The caller may try starting a new run, and ONLY mark the old turn
+ *   superseded if the new run actually starts.
+ * - `unsupported`: the backend explicitly does not accept mid-turn steering and the run is still active. The caller may
+ *   attempt a new run only without stepping the active turn aside first; if the conversation is busy, the active turn
+ *   (and its Stop control) stays intact.
  * - `unknown`: delivery could not be confirmed. Never sent again from here: it may already have been delivered.
  */
 export type SteerRecovery =
   | { kind: "reconciled"; run: RunViewModel }
   | { kind: "superseded" }
+  | { kind: "unsupported" }
   | { kind: "unknown" }
 
 export async function steerRecovery(
@@ -38,5 +42,35 @@ export async function steerRecovery(
   if (!receipt.ok) return { kind: "unknown" }
   if (receipt.value !== "deferred" && receipt.value !== "unsupported") return { kind: "unknown" }
   const finished = await finishedAfterRejection(receipt, readRun)
-  return finished === null ? { kind: "superseded" } : { kind: "reconciled", run: finished }
+  if (finished !== null) return { kind: "reconciled", run: finished }
+  return receipt.value === "unsupported" ? { kind: "unsupported" } : { kind: "superseded" }
+}
+
+export type SteerFallbackOutcome =
+  | { kind: "reconciled"; run: RunViewModel }
+  | { kind: "superseded_started"; run: RunViewModel }
+  | { kind: "still_busy"; reason: "unsupported" | "deferred" }
+  | { kind: "start_failed"; error: IpcError }
+  | { kind: "unknown" }
+
+/**
+ * Resolves a non-accepted steer without ever stranding the user in a superseded+busy trap:
+ * the old turn is only marked superseded AFTER a replacement run actually starts.
+ * If starting a replacement fails with `conversation_busy`, the old turn remains active
+ * so its live stream and Stop button stay usable.
+ */
+export async function resolveRejectedSteer(
+  receipt: Result<Responses[typeof CHANNELS.runsSteer]>,
+  readRun: () => Promise<Result<RunViewModel>>,
+  tryStartNewRun: () => Promise<Result<RunViewModel>>,
+): Promise<SteerFallbackOutcome> {
+  const recovery = await steerRecovery(receipt, readRun)
+  if (recovery.kind === "unknown") return { kind: "unknown" }
+  if (recovery.kind === "reconciled") return { kind: "reconciled", run: recovery.run }
+  const started = await tryStartNewRun()
+  if (started.ok) return { kind: "superseded_started", run: started.value }
+  if (started.error.code === "conversation_busy") {
+    return { kind: "still_busy", reason: recovery.kind === "unsupported" ? "unsupported" : "deferred" }
+  }
+  return { kind: "start_failed", error: started.error }
 }

@@ -81,7 +81,7 @@ import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
 import { agentThreadId, createTopicThreadId } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, emptyChat, nextQueued, visibleTurns, type ChatAction } from "./state/chat.ts"
-import { steerRecovery } from "./state/run-input.ts"
+import { resolveRejectedSteer } from "./state/run-input.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
@@ -685,7 +685,13 @@ export function App() {
       },
     })
     const r = await unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId, ...(staged.length === 0 ? {} : { images: staged.map((item) => item.handle) }) }))
-    if (!r.ok) { dispatch({ type: "chat", conversationId, action: { type: "send_failed", key, error: r.error } }); return false }
+    if (!r.ok) {
+      dispatch({ type: "chat", conversationId, action: { type: "send_failed", key, error: r.error } })
+      if (r.error.code === "conversation_busy" && activeTurn(latest.current.chats[conversationId] ?? emptyChat) === null) {
+        void loadHistory(conversationId)
+      }
+      return false
+    }
     dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value } })
     if (botId === state.selectedBotId) void refreshConversations()
     return true
@@ -751,22 +757,40 @@ export function App() {
       return true
     }
     if (!result.ok || result.value !== "accepted") {
-      const recovery = await steerRecovery(result, () => window.flybots.getRun(botId, runId))
-      if (recovery.kind === "reconciled") {
+      const outcome = await resolveRejectedSteer(
+        result,
+        () => window.flybots.getRun(botId, runId),
+        () => unwrap(window.flybots.startRun(botId, { agent: { ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }, input: text, conversation: conversationId })),
+      )
+      if (outcome.kind === "reconciled") {
         const current = latest.current.chats[conversationId] ?? emptyChat
-        const reconciled = { type: "reconciled", run: recovery.run } as const
+        const reconciled = { type: "reconciled", run: outcome.run } as const
         chatDispatch(reconciled)
         if (activeTurn(chatReducer(current, reconciled)) === null) return startMessage(text, { botId, conversationId, agent })
       }
-      // The engine did not take the message and the run is still not final (it is closing, belongs to another process, or
-      // this page lost its stream). Stop waiting on it and send the message as a new run; if the engine still considers
-      // the conversation busy, `startMessage` says so and the draft stays.
-      if (recovery.kind === "superseded") {
+      if (outcome.kind === "superseded_started") {
+        // The replacement run actually started: step the old turn aside and attach the newly started turn.
+        const key = `local:${counter.current += 1}`
         chatDispatch({ type: "superseded", runId })
-        return startMessage(text, { botId, conversationId, agent })
+        dispatch({ type: "chat", conversationId, action: { type: "sending", key, input: text } })
+        dispatch({ type: "chat", conversationId, action: { type: "started", key, run: outcome.run } })
+        if (botId === state.selectedBotId) void refreshConversations()
+        return true
+      }
+      if (outcome.kind === "still_busy") {
+        // The engine still holds this conversation busy on the active turn: keep it active so Stop stays usable.
+        const message = outcome.reason === "unsupported"
+          ? "当前 Agent 暂不支持在回答中途插入消息。你可以点击右侧「Stop」停止当前回答，或等它完成后再发送；草稿已保留。"
+          : "上一条回复仍在运行，暂时无法插入新消息。你可以点击右侧「Stop」停止当前回答，或稍后再试；草稿已保留。"
+        chatDispatch({ type: "notice", error: { code: "steer_not_accepted", message } })
+        return false
+      }
+      if (outcome.kind === "start_failed") {
+        chatDispatch({ type: "notice", error: outcome.error })
+        return false
       }
       const message = !result.ok ? "Could not confirm delivery to this run. Check the conversation before sending again."
-        : result.value === "unsupported" ? "This bot cannot accept messages during a run. Your draft is ready to send when it finishes."
+        : result.value === "unsupported" ? "当前 Agent 暂不支持在回答中途插入消息。你可以点击右侧「Stop」停止当前回答，或等它完成后再发送；草稿已保留。"
         : "This run is closing or not ready for input. Your draft is still here."
       chatDispatch({ type: "notice", error: { code: "steer_not_accepted", message } })
       return false
@@ -806,7 +830,8 @@ export function App() {
   const canStartNewTopic = bot?.kind === "voxloom" && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
   const newTopicBusy = activeTurn(chat) !== null
   const newTopicEmpty = inTopic && visibleTurns(chat).length === 0
-  const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: chatGate(chat).canCancel } : chatGate(chat)
+  const liveGate = chatGate(chat)
+  const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: liveGate.canCancel, ...(liveGate.cancelling === true ? { cancelling: true } : {}) } : liveGate
   // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
   const imagesOk = bot?.kind === "voxloom" && (bot.capabilities?.runImages === true || bot.capabilities?.runUploads === true) && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
   const imagesReason = bot?.kind === "voxloom" && bot.capabilities?.runImages !== true && bot.capabilities?.runUploads !== true && agent !== null && agent.kind !== "a2a" ? engineWords(NO_RUN_IMAGES) : null

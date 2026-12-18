@@ -6,7 +6,7 @@ import { BotRail } from "../src/renderer/components/BotRail.tsx"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
 import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, viewingTopic, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, createTopicThreadId, isAgentThread, isInteractiveThread, isTopicThread } from "../src/shared/agent-thread.ts"
-import { activeTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { activeTurn, cancellableTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
 import { renderMarkdown } from "../src/renderer/state/markdown.ts"
@@ -245,7 +245,10 @@ describe("chat reducer", () => {
     // The engine said it did not take the message and the run never reached a final state: the turn steps aside.
     const refused = chatReducer(started(), { type: "superseded", runId: "r1" })
     expect(activeTurn(refused)).toBeNull()
+    expect(cancellableTurn(refused)?.runId).toBe("r1")
     expect(composerGate(refused).enabled).toBe(true)
+    expect(composerGate(refused).canCancel).toBe(true)
+    expect(chatGate(refused).canCancel).toBe(true)
     expect(runsToFollow(refused)).toEqual([])
     expect(refused.turns[0]).toMatchObject({ status: "running", superseded: true, streamEnded: true })
     // The message then goes out as a new run, which becomes the active turn.
@@ -434,8 +437,11 @@ describe("chat reducer", () => {
   test("cancel: the request is reflected, the terminal event ends the turn as cancelled", () => {
     let s = chatReducer(started(), { type: "run", run: view({ cancellationRequested: true }) })
     expect(composerGate(s).canCancel).toBe(false) // already asked
+    expect(composerGate(s).cancelling).toBe(true)
+    expect(chatGate(s).cancelling).toBe(true)
     s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "cancelled" }) })
     expect(s.turns[0]).toMatchObject({ status: "cancelled", failure: null })
+    expect(chatGate(s)).toEqual({ enabled: true, reason: null, canCancel: false })
   })
 
   test("a failed run carries its reason; a model-less failure becomes guidance", () => {
@@ -519,20 +525,32 @@ describe("app state", () => {
     expect(await finishedAfterRejection({ ok: false, error: { code: "unavailable", message: "Connection lost" } }, unexpected)).toBeNull()
   })
 
-  test("a refused steer that never settles is sent as a new message; an unconfirmed one is never sent again", async () => {
-    const { steerRecovery } = await import("../src/renderer/state/run-input.ts")
+  test("a refused steer that never settles is handled safely without losing the Stop button on busy conversations", async () => {
+    const { resolveRejectedSteer, steerRecovery } = await import("../src/renderer/state/run-input.ts")
     const read = async (status: RunViewModel["status"]) => ({ ok: true as const, value: view({ status }) })
     const unexpected = () => { throw new Error("This receipt must never trigger a retry") }
     // The run finished after all: the caller applies its final view and sends the message anew.
     expect(await steerRecovery({ ok: true, value: "deferred" }, () => read("completed"))).toEqual({ kind: "reconciled", run: view({ status: "completed" }) })
-    // The engine did not take the message and the run never reached a final state: send it as a new run.
+    // Deferred + still running -> candidate for supersede; unsupported + still running -> explicitly unsupported.
     expect(await steerRecovery({ ok: true, value: "deferred" }, () => read("running"))).toEqual({ kind: "superseded" })
-    expect(await steerRecovery({ ok: true, value: "unsupported" }, () => read("running"))).toEqual({ kind: "superseded" })
+    expect(await steerRecovery({ ok: true, value: "unsupported" }, () => read("running"))).toEqual({ kind: "unsupported" })
     // The run cannot be read any more (the engine no longer knows it): nothing was delivered, so it is still superseded.
     expect(await steerRecovery({ ok: true, value: "deferred" }, async () => ({ ok: false as const, error: { code: "not_found", message: "No such run" } }))).toEqual({ kind: "superseded" })
     // Delivery could not be confirmed: it may already have been delivered, so it is never sent again from here.
     expect(await steerRecovery({ ok: false, error: { code: "unavailable", message: "Connection lost" } }, unexpected)).toEqual({ kind: "unknown" })
     expect(await steerRecovery({ ok: true, value: "accepted" }, unexpected)).toEqual({ kind: "unknown" })
+
+    // Regression: when the engine still holds the conversation busy (409 conversation_busy), resolveRejectedSteer
+    // must NOT supersede the active turn — keeping the Stop button visible and avoiding the false "sent as new round" banner.
+    const busy = async () => ({ ok: false as const, error: { code: "conversation_busy", message: "busy" } })
+    expect(await resolveRejectedSteer({ ok: true, value: "unsupported" }, () => read("running"), busy)).toEqual({ kind: "still_busy", reason: "unsupported" })
+    expect(await resolveRejectedSteer({ ok: true, value: "deferred" }, () => read("running"), busy)).toEqual({ kind: "still_busy", reason: "deferred" })
+    // Only when a replacement run actually starts does resolveRejectedSteer report superseded_started.
+    const replacement = view({ runId: "r2", status: "running" })
+    expect(await resolveRejectedSteer({ ok: true, value: "deferred" }, () => read("running"), async () => ({ ok: true as const, value: replacement }))).toEqual({ kind: "superseded_started", run: replacement })
+    expect(await resolveRejectedSteer({ ok: true, value: "unsupported" }, () => read("running"), async () => ({ ok: true as const, value: replacement }))).toEqual({ kind: "superseded_started", run: replacement })
+    // Reconciled runs settle before any replacement attempt.
+    expect(await resolveRejectedSteer({ ok: true, value: "deferred" }, () => read("completed"), unexpected)).toEqual({ kind: "reconciled", run: view({ status: "completed" }) })
   })
 
   test("a late import refresh changes only its source bot and a later Bot choice wins", () => {

@@ -3,13 +3,13 @@
 import { describe, expect, mock, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { Chat, type TurnActions } from "../src/renderer/components/Chat.tsx"
-import { chatReducer, emptyChat, runsAwaitingOutcome, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { chatGate, chatReducer, emptyChat, runsAwaitingOutcome, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { useRunFollower } from "../src/renderer/hooks/use-run-follower.ts"
 import { builtinAgentIcon } from "../src/shared/agent-icons.ts"
 import type { IpcError, Result, RunViewModel } from "../src/shared/model.ts"
 
 const view = (partial: Partial<RunViewModel> = {}): RunViewModel => ({ runId: "r1", status: "running", revision: 1, title: "t", input: "hi", question: null, resultText: null, approvals: [], cancellationRequested: false, conversation: "c1", createdAt: 1, changes: [], ...partial })
-const actions: TurnActions = { reply: async () => false, loadApprovals: () => undefined, decide: async () => ({ consoleOnly: false }), reload: () => undefined, openInFlybots: () => undefined }
+const actions: TurnActions = { reply: async () => false, loadApprovals: () => undefined, decide: async () => ({ consoleOnly: false }), cancelRun: () => undefined, reload: () => undefined, openInFlybots: () => undefined }
 const draw = (chat: ChatState): string => renderToStaticMarkup(<Chat chat={chat} agentName="Helper" agentIcon={builtinAgentIcon(undefined, "o/a")} status={null} busyKeys={new Set()} actions={actions} />)
 const superseded = (): ChatState => chatReducer(
   chatReducer(chatReducer(emptyChat, { type: "sending", key: "k1", input: "hi" }), { type: "started", key: "k1", run: view() }),
@@ -17,11 +17,18 @@ const superseded = (): ChatState => chatReducer(
 )
 
 describe("the superseded notice", () => {
-  test("says in Chinese that the message went out as a new run and the old outcome is still being confirmed", () => {
-    const html = draw(superseded())
+  test("says in Chinese that the message went out as a new run and still lets the user stop the unfinished old reply", () => {
+    const state = superseded()
+    const html = draw(state)
     expect(html).toContain("这条回复还没结束就不再接受新消息，你的消息已作为新一轮发送")
     expect(html).toContain("最终结果")
+    expect(html).toContain("停止这条回复")
     expect(html).not.toContain("This run stopped accepting messages")
+    expect(chatGate(state).canCancel).toBe(true)
+
+    const stopping = chatReducer(state, { type: "run", run: view({ cancellationRequested: true }) })
+    expect(draw(stopping)).toContain("正在停止…")
+    expect(chatGate(stopping).cancelling).toBe(true)
   })
 
   test("once the engine settles the run the notice is gone and the final answer shows", () => {

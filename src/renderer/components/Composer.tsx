@@ -66,7 +66,8 @@ export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDis
             if (Array.from(event.clipboardData.items).some((item) => item.kind === "file" && item.type.startsWith("image/"))) { event.preventDefault(); void staging.paste() }
           }}
           onKeyDown={(event) => { if (shouldSend({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }, text, enabled, hasFiles)) { event.preventDefault(); if (!event.repeat) void send() } }} />
-        {gate.canCancel && <button className="quiet" aria-label="Stop the run" onClick={onCancel}>Stop</button>}
+        {gate.canCancel && <button type="button" className="quiet" aria-label="Stop the run" onClick={onCancel}>Stop</button>}
+        {!gate.canCancel && gate.cancelling === true && <button type="button" className="quiet" aria-label="Stopping the run" disabled>Stopping…</button>}
         <button type="button" className="primary" disabled={!canSend} aria-keyshortcuts="Enter" title="Enter to send, Shift+Enter for a new line"
           onMouseDown={(event) => event.preventDefault()} onClick={() => void send()}>Send</button>
       </div>

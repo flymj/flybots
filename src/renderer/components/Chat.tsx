@@ -29,6 +29,7 @@ export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
   loadApprovals(turn: Turn): void | Promise<unknown>
   decide(turn: Turn, approvalId: string, decision: ApprovalDecision, where?: PlaceChoice): Promise<{ consoleOnly: boolean }>
+  cancelRun?(turn: Turn): void
   reload(): void
   openInFlybots(): void
 }
@@ -377,7 +378,14 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
         : <p className="note warn" role="alert">{standingFailedText(turn.run.standing.message)}</p>)}
       {turn.status === "cancelled" && <p className="note">{turn.run?.resultText ? "Interrupted." : "Cancelled."}</p>}
       {turn.superseded === true && (
-        <p className="note warn" role="status">这条回复还没结束就不再接受新消息，你的消息已作为新一轮发送。已显示的内容保留在这里；这条回复的最终结果仍在向引擎确认，确认后会自动更新。</p>
+        <p className="note warn" role="status">
+          这条回复还没结束就不再接受新消息，你的消息已作为新一轮发送。已显示的内容保留在这里；这条回复的最终结果仍在向引擎确认，确认后会自动更新。
+          {turn.runId !== null && !isTerminalTurn(turn.status) && actions.cancelRun !== undefined && (
+            turn.run?.cancellationRequested === true
+              ? <> <button type="button" className="quiet" disabled>正在停止…</button></>
+              : <> <button type="button" className="quiet" onClick={() => actions.cancelRun?.(turn)}>停止这条回复</button></>
+          )}
+        </p>
       )}
       {failure !== null && (
         <div className="card failure" role="alert">

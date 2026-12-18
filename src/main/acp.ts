@@ -38,6 +38,22 @@ const defaultSpawn: AcpSpawn = (command, args, cwd) => spawn(command, args, { cw
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 const unsupported = (what: string): AgentApiError => new AgentApiError("unsupported", `${what} is not supported over ACP.`, 0)
 
+function buildAcpSteerPrompt(messages: readonly string[]): string {
+  return [
+    "<flybots_user_interjection>",
+    "The user interjected while you were working and provided additional information or updated instructions.",
+    "Merge this new input with the original user goal and intention:",
+    "- Keep valid findings and work already completed that still align with the merged goal.",
+    "- Abandon or revise any assumptions or steps invalidated by the new input.",
+    "- Continue directly toward the merged goal and provide a clear, complete final response.",
+    "",
+    "<new_user_input>",
+    messages.join("\n\n"),
+    "</new_user_input>",
+    "</flybots_user_interjection>",
+  ].join("\n")
+}
+
 interface Pending { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> | null }
 interface Permission { rpcId: string | number; sessionId: string; approvalId: string; optionIds: { approve?: string; reject?: string }; summary: string }
 
@@ -56,6 +72,9 @@ interface AcpRun {
   question: string | null
   result: { text: string; completedAt: number } | null
   cancellationRequested: boolean
+  steerInterrupting: boolean
+  steers: Map<string, string>
+  pendingSteers: string[]
   promptDone: Promise<unknown> | null
   events: LoggedRunEvent[]
   waiters: Array<() => void>
@@ -163,6 +182,7 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
       if (run.sessionId !== params.sessionId || run.stopped) continue
       const kind = update.sessionUpdate
       if ((kind === "agent_message_chunk" || kind === "agent_thought_chunk") && isRecord(update.content) && typeof update.content.text === "string") {
+        if (run.steerInterrupting) continue
         if (kind === "agent_message_chunk") {
           if (run.text === "") push(run, { kind: "body.start", outputId: run.outputId })
           run.text += update.content.text
@@ -181,7 +201,7 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
   const onAgentRequest = (id: string | number, method: string, params: Record<string, unknown>): void => {
     if (method === "session/request_permission") {
       const run = [...runs.values()].find(candidate => candidate.sessionId === params.sessionId && !candidate.stopped)
-      if (run === undefined || run.permission !== null) { respond(id, { outcome: { outcome: "cancelled" } }); return }
+      if (run === undefined || run.permission !== null || run.steerInterrupting || run.cancellationRequested) { respond(id, { outcome: { outcome: "cancelled" } }); return }
       const optionsList = Array.isArray(params.options) ? params.options.filter(isRecord) : []
       const optionIds: Permission["optionIds"] = {}
       for (const option of optionsList) {
@@ -266,7 +286,19 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
     push(run, { kind: "status", code: "running" })
     // Prompt turns can stream for minutes or wait on owner permission; settle via JSON-RPC reply, cancel, close, or process exit.
     const done = request("session/prompt", { sessionId: run.sessionId, prompt: [{ type: "text", text }] }, { timeoutMs: null })
-      .then((result) => { if (!run.stopped) finish(run, isRecord(result) ? result.stopReason : "end_turn") })
+      .then((result) => {
+        if (run.stopped) return
+        if (!run.cancellationRequested && run.pendingSteers.length > 0) {
+          const batch = run.pendingSteers.splice(0)
+          if (run.text !== "") push(run, { kind: "body.reset", outputId: run.outputId, reasonCode: "cancelled" })
+          run.outputId = `out-${crypto.randomUUID()}`
+          run.text = ""
+          run.steerInterrupting = false
+          startPrompt(run, buildAcpSteerPrompt(batch))
+          return
+        }
+        finish(run, isRecord(result) ? result.stopReason : "end_turn")
+      })
       .catch((error: unknown) => {
         if (run.stopped) return
         run.stopped = true
@@ -294,7 +326,7 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
         capabilities: {
           transport: "acp", acpProtocolVersion: ACP_PROTOCOL_VERSION,
           runs: true, events: "push", tokenStreaming: true, context: true, files: false, approvals: true,
-          conversations: true, taskGrouping: false, bundles: false,
+          steer: true, conversations: true, taskGrouping: false, bundles: false,
           prompt: promptCapabilities,
         },
       }
@@ -316,7 +348,8 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
         taskId: `acp-run-${crypto.randomUUID()}`, sessionId, conversation: sessionId, input: input.input,
         title: input.input.slice(0, 80), createdAt: Date.now(), status: "queued", revision: 1, text: "",
         outputId: `out-${crypto.randomUUID()}`, stopped: false, question: null, result: null,
-        cancellationRequested: false, promptDone: null, events: [], waiters: [], permission: null,
+        cancellationRequested: false, steerInterrupting: false, steers: new Map(), pendingSteers: [],
+        promptDone: null, events: [], waiters: [], permission: null,
       }
       runs.set(run.taskId, run)
       const session = sessions.get(sessionId)!
@@ -357,7 +390,8 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
         taskId: `acp-run-${crypto.randomUUID()}`, sessionId: previous.sessionId, conversation: previous.conversation,
         input: input.message, title: input.message.slice(0, 80), createdAt: Date.now(), status: "queued", revision: 1,
         text: "", outputId: `out-${crypto.randomUUID()}`, stopped: false, question: null, result: null,
-        cancellationRequested: false, promptDone: null, events: [], waiters: [], permission: null,
+        cancellationRequested: false, steerInterrupting: false, steers: new Map(), pendingSteers: [],
+        promptDone: null, events: [], waiters: [], permission: null,
       }
       runs.set(run.taskId, run)
       sessions.get(run.sessionId)?.runs.push(run.taskId)
@@ -377,9 +411,30 @@ export function createAcpConnection(options: AcpBackendOptions): { backend: Agen
       respond(permission.rpcId, { outcome: { outcome: "selected", optionId } })
       return viewOf(run)
     },
+    async steer(id, input): Promise<"accepted" | "deferred" | "unsupported"> {
+      const run = needRun(id)
+      const existing = run.steers.get(input.inputId)
+      if (existing !== undefined) {
+        if (existing !== input.message) throw new AgentApiError("invalid_request", "inputId already used with a different message.", 409)
+        return "accepted"
+      }
+      if (run.stopped || run.cancellationRequested || (run.status !== "running" && run.status !== "queued")) return "deferred"
+      const message = input.message.trim()
+      if (message === "") throw new AgentApiError("invalid_request", "Steer message must not be empty.", 400)
+      run.steers.set(input.inputId, input.message)
+      run.pendingSteers.push(message)
+      push(run, { kind: "user.steer", inputId: input.inputId, text: input.message })
+      if (!run.steerInterrupting) {
+        run.steerInterrupting = true
+        try { send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: run.sessionId } }) } catch { /* gone */ }
+      }
+      return "accepted"
+    },
     async cancel(id: string): Promise<RunView> {
       const run = needRun(id)
       run.cancellationRequested = true
+      run.steerInterrupting = false
+      run.pendingSteers.length = 0
       if (run.permission !== null) {
         const pendingPerm = run.permission
         run.permission = null

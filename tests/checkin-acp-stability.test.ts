@@ -371,4 +371,62 @@ describe("ACP check-in stability suite", () => {
       close()
     }
   })
+
+  test("mid-turn steer() softly cancels the in-flight prompt, merges user input on the same ACP session, and honors idempotency", async () => {
+    let promptRound = 0
+    let activePromptId: unknown = null
+    const prompts: string[] = []
+    const { spawn, clis } = makeSpawner((message, cli) => {
+      if (baseHandshake(message, cli)) return
+      if (message.method === "session/prompt") {
+        promptRound += 1
+        const text = String((message.params as { prompt?: Array<{ text?: string }> })?.prompt?.[0]?.text ?? "")
+        prompts.push(text)
+        if (promptRound === 1) {
+          activePromptId = message.id
+          cli.notify("session/update", { sessionId: "sess-stable-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Searching without token..." } } })
+          return
+        }
+        cli.notify("session/update", { sessionId: "sess-stable-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Merged reply: ${text.includes("token=XYZ") ? "has-token" : "no-token"}` } } })
+        cli.reply(message.id, { stopReason: "end_turn" })
+        return
+      }
+      if (message.method === "session/cancel" && activePromptId !== null) {
+        const id = activePromptId
+        activePromptId = null
+        // Trailing chunk emitted while cancelling must be ignored.
+        cli.notify("session/update", { sessionId: "sess-stable-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "STALE-AFTER-STEER" } } })
+        setTimeout(() => cli.reply(id, { stopReason: "cancelled" }), 15)
+      }
+    })
+
+    const { backend, close } = await connectAcpBackend({ preset: "qodercli", spawn })
+    try {
+      expect((await backend.meta()).capabilities.steer).toBe(true)
+      const [agent] = await backend.agents()
+      const ref = { ownerAccountId: agent!.ownerAccountId, agentId: agent!.agentId }
+      const run = await backend.startRun({ agent: ref, input: "Connect to remote agent" })
+      await waitUntil(async () => clis[0]!.received.some(m => m.method === "session/prompt"))
+
+      expect(await backend.steer!(run.taskId, { inputId: "steer-1", message: "token=XYZ，继续完成" })).toBe("accepted")
+      // Repeating the same inputId + message is idempotent; changing the text is rejected.
+      expect(await backend.steer!(run.taskId, { inputId: "steer-1", message: "token=XYZ，继续完成" })).toBe("accepted")
+      await expect(backend.steer!(run.taskId, { inputId: "steer-1", message: "different" })).rejects.toMatchObject({ code: "invalid_request" })
+
+      const events = await drainEvents(backend, run.taskId)
+      expect(events.some(e => e.kind === "user.steer")).toBe(true)
+      expect(events.some(e => e.kind === "body.reset")).toBe(true)
+      expect(events.at(-1)).toMatchObject({ kind: "terminal", code: "completed" })
+
+      const done = await backend.getRun(run.taskId)
+      expect(done.status).toBe("completed")
+      expect(done.result?.text).toBe("Merged reply: has-token")
+      expect(prompts).toHaveLength(2)
+      expect(prompts[1]).toContain("token=XYZ，继续完成")
+      // Late steer after completion defers cleanly.
+      expect(await backend.steer!(run.taskId, { inputId: "steer-late", message: "too late" })).toBe("deferred")
+    } finally {
+      close()
+    }
+  })
 })

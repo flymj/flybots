@@ -2,7 +2,7 @@ import { useState } from "react"
 import type { IpcError, PlacedView, Result } from "../../shared/model.ts"
 import type { TurnActions } from "../components/Chat.tsx"
 import type { ChatAction, ChatState, Turn } from "../state/chat.ts"
-import { activeTurn } from "../state/chat.ts"
+import { cancellableTurn } from "../state/chat.ts"
 
 /** What a chat does with its turns: reply to a question, decide an approval, cancel the run. Shared by the chat and quick-ask windows. */
 export function useTurnActions(options: {
@@ -55,14 +55,18 @@ export function useTurnActions(options: {
       refuse(r.error)
       return { consoleOnly: false }
     }),
+    cancelRun: (turn) => {
+      if (turn.runId === null || botId === null) return
+      void window.flybots.cancel(botId, turn.runId).then((r) => { if (r.ok) dispatchChat({ type: "run", run: r.value }); else refuse(r.error) })
+    },
     reload: () => { options.reload?.() },
     openInFlybots: () => { options.openInFlybots?.() },
   }
 
   const cancel = (chat: ChatState): void => {
-    const active = activeTurn(chat)
-    if (active?.runId == null || botId === null) return
-    void window.flybots.cancel(botId, active.runId).then((r) => { if (r.ok) dispatchChat({ type: "run", run: r.value }); else refuse(r.error) })
+    const target = cancellableTurn(chat)
+    if (target?.runId == null || botId === null) return
+    void window.flybots.cancel(botId, target.runId).then((r) => { if (r.ok) dispatchChat({ type: "run", run: r.value }); else refuse(r.error) })
   }
 
   return { actions, busyKeys, cancel, refuse }

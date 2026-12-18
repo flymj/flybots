@@ -431,6 +431,12 @@ export const visibleTurns = (state: ChatState): Turn[] => state.turns.filter((tu
 /** The interactive turn that is still in progress, if any (background routine runs do not block chatting). */
 export const activeTurn = (state: ChatState): Turn | null => state.turns.find((turn) => turn.origin !== "routine" && !isTerminalTurn(turn.status) && turn.superseded !== true) ?? null
 
+/** The unfinished turn the Stop button acts on: the active turn, or a stepped-aside turn the engine has not settled yet. */
+export const cancellableTurn = (state: ChatState): Turn | null =>
+  activeTurn(state)
+  ?? state.turns.findLast((turn) => turn.origin !== "routine" && turn.superseded === true && turn.runId !== null && !isTerminalTurn(turn.status))
+  ?? null
+
 /** Runs whose stream the renderer should be listening to: until the stream ends (a finished run still delivers its last message). */
 export const runsToFollow = (state: ChatState): string[] => state.turns.flatMap((turn) => (turn.runId !== null && !turn.streamEnded ? [turn.runId] : []))
 
@@ -445,28 +451,34 @@ export function nextQueued(state: ChatState): QueuedMessage | null {
   return active === null || active.status === "running" ? first : null
 }
 
-export interface ComposerGate { enabled: boolean; reason: string | null; canCancel: boolean }
+export interface ComposerGate { enabled: boolean; reason: string | null; canCancel: boolean; cancelling?: boolean }
+
+function cancelControls(turn: Turn | null): Pick<ComposerGate, "canCancel" | "cancelling"> {
+  if (turn === null || turn.runId === null) return { canCancel: false }
+  if (turn.run?.cancellationRequested === true) return { canCancel: false, cancelling: true }
+  return { canCancel: true }
+}
 
 /** Enabled unless a run of this conversation is in progress (the server would answer `conversation_busy`). */
 export function composerGate(state: ChatState): ComposerGate {
   const active = activeTurn(state)
-  if (active === null) return { enabled: true, reason: null, canCancel: false }
+  if (active === null) return { enabled: true, reason: null, ...cancelControls(cancellableTurn(state)) }
   const reason = active.status === "waiting_input" ? "The Agent is waiting for your answer above."
     : active.status === "waiting_approval" ? "The Agent is waiting for an approval above."
     : active.status === "starting" ? "Sending…"
     : "The Agent is answering. You can send the next message when it is done."
-  return { enabled: false, reason, canCancel: active.runId !== null && active.run?.cancellationRequested !== true }
+  return { enabled: false, reason, ...cancelControls(active) }
 }
 
 /** The chat input stays editable while a run is active. */
 export function chatGate(state: ChatState): ComposerGate {
   const active = activeTurn(state)
-  if (active === null) return { enabled: true, reason: null, canCancel: false }
+  if (active === null) return { enabled: true, reason: null, ...cancelControls(cancellableTurn(state)) }
   const reason = active.status === "waiting_input" ? "The Agent is waiting for your answer. Type it below to reply."
     : active.status === "waiting_approval" ? "The Agent is waiting for an approval above. Messages you send now are queued until it resumes."
     : active.status === "starting" ? "Sending…"
     : null
-  return { enabled: true, reason, canCancel: active.runId !== null && active.run?.cancellationRequested !== true }
+  return { enabled: true, reason, ...cancelControls(active) }
 }
 
 export { isTerminalStatus }
