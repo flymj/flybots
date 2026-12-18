@@ -121,9 +121,10 @@ export function App() {
   const [remoteBusy, setRemoteBusy] = useState(false)
   const [remoteError, setRemoteError] = useState<string | null>(null)
   const [deleteDialog, setDeleteDialog] = useState<{ bot: BotView; agent?: AgentView | undefined; busy: boolean; error: string | null } | null>(null)
-  // On compact windows the inspector floats above the chat. Keep the
+  // On compact windows the inspector floats above the chat so the default
+  // 1100px desktop window gives the conversation room to breathe. Keep the
   // user's wide-window preference independent of the temporary overlay.
-  const [compact, setCompact] = useState(() => window.innerWidth < 1040)
+  const [compact, setCompact] = useState(() => window.innerWidth < 1220)
   const [wideDetails, setWideDetails] = useState(true)
   const [overlay, setOverlay] = useState(false)
   const layoutRef = useRef<HTMLDivElement>(null)
@@ -135,7 +136,7 @@ export function App() {
     setSidebarOpen(false)
   }, [setSidebarOpen])
   useEffect(() => {
-    const resize = () => setCompact(window.innerWidth < 1040)
+    const resize = () => setCompact(window.innerWidth < 1220)
     window.addEventListener("resize", resize)
     return () => window.removeEventListener("resize", resize)
   }, [])

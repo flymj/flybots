@@ -85,10 +85,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 
 /* ---------------------------------------------------------------- layout */
 .qca[data-layout="phone"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "main"; }
-.qca[data-layout="tablet"] { grid-template-columns: clamp(260px, 31vw, 288px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "bots main"; }
-.qca[data-layout="desktop"] { grid-template-columns: clamp(272px, 23vw, 320px) minmax(0, 1fr) clamp(270px, 22vw, 320px); grid-template-rows: minmax(0, 1fr); grid-template-areas: "bots main inspector"; }
+.qca[data-layout="tablet"] { grid-template-columns: clamp(252px, 30vw, 284px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "bots main"; }
+.qca[data-layout="desktop"] { grid-template-columns: clamp(244px, 21vw, 296px) minmax(0, 1fr) clamp(252px, 21vw, 304px); grid-template-rows: minmax(0, 1fr); grid-template-areas: "bots main inspector"; }
 .qca > .botlist { grid-area: bots; }
-.qca[data-layout="desktop"][data-details="false"] { grid-template-columns: clamp(272px, 23vw, 320px) minmax(0, 1fr); grid-template-areas: "bots main"; }
+.qca[data-layout="desktop"][data-details="false"] { grid-template-columns: clamp(244px, 21vw, 296px) minmax(0, 1fr); grid-template-areas: "bots main"; }
 .qca > .chat, .qca > .workspace-home, .qca > .qca-placeholder { flex: 1; overflow: auto; overflow-wrap: anywhere; grid-area: main; }
 .qca > .inspector { grid-area: inspector; }
 /* Phone shows one level at a time in the single cell: the Bots level must not
