@@ -401,7 +401,7 @@ final class A2aTransport {
         config.urlCredentialStorage = nil
         config.httpShouldSetCookies = false
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForRequest = 120
         let delegate = A2aTaskDelegate(pin: prepared.pin)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         let task = session.dataTask(with: prepared.request)
@@ -456,7 +456,7 @@ final class A2aTransport {
         let config = URLSessionConfiguration.ephemeral
         // Quiet or unreachable peers need a bounded wait. The SDK reconciles
         // via GetTask after a lost subscription, without resubmitting a message.
-        config.timeoutIntervalForRequest = 45
+        config.timeoutIntervalForRequest = 90
         config.timeoutIntervalForResource = 24 * 3600
         // Main actor owns the reservation; delegate completions use the lock.
         let session = makeSession(config, delegate)

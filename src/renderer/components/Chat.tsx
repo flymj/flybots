@@ -283,7 +283,7 @@ function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConf
   const onViewArtifact = (artifact: RunArtifactView) => fileActions.view(artifactToAttachment(artifact))
   const showImagegenSetup = !interrupted && onConfigureImagegen !== undefined && isTerminalTurn(turn.status) && needsImagegenConfig(turn, blocks)
   const timeline = groupTimeline(timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status), interrupted)
-  const showPhase = !interrupted && turn.superseded !== true && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && turn.streamError === null
+  const showPhase = !interrupted && turn.superseded !== true && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && (turn.streamError === null || turn.streamReconnecting === true)
   const lastGroup = timeline.at(-1)
   const hasLiveMonologue = lastGroup?.kind === "agent" && lastGroup.items.some((part) => part.kind === "monologue")
   const fallbackMonologue = showPhase && !hasLiveMonologue && turn.runId !== null
@@ -398,7 +398,9 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
           )}
         </div>
       )}
-      {turn.streamError !== null && (
+      {turn.streamReconnecting === true && !isTerminalTurn(turn.status) ? (
+        <p className="phase stream-reconnecting" role="status"><span className="dot dot-busy" aria-hidden="true" />Reconnecting to live updates… <button type="button" className="quiet" onClick={actions.reload}>Reload</button></p>
+      ) : turn.streamError !== null && (
         <p className="note warn" role="alert">Lost the connection to this run ({turn.streamError.message}). <button className="quiet" onClick={actions.reload}>Reload</button></p>
       )}
       {steps !== undefined && turn.runId !== null && isTerminalTurn(turn.status) && (

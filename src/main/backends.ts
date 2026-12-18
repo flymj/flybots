@@ -104,25 +104,43 @@ export class BackendRegistry {
     return await fn(await bot.backend())
   }
 
-  /** The run's event stream with the same one-refresh rule, applied when the stream cannot be opened. */
+  /** The run's event stream: refreshes a rotated credential once (including mid-stream via `after`) and seamlessly continues across quiet SSE connection closes while the run remains active. */
   async *events(botId: string, runId: string, options: EventsOptions = {}): AsyncGenerator<LoggedRunEvent> {
     const bot = this.#require(botId)
     let refreshed = false
     let cursor = options.after
+    let idleResumes = 0
+    let terminalDrained = false
     for (;;) {
-      let yielded = false
       try {
         const backend = await bot.backend()
         for await (const logged of backend.events(runId, { ...(cursor === undefined ? {} : { after: cursor }), ...(options.signal === undefined ? {} : { signal: options.signal }) })) {
-          yielded = true
+          idleResumes = 0
           cursor = logged.readSeq
           yield logged
         }
         return
       } catch (error) {
-        // Only a failure to open the stream is retried; once events flowed, the SDK has already resumed what it could.
-        if (yielded || refreshed || !isUnauthorized(error) || !(await bot.refreshCredential())) throw error
-        refreshed = true
+        if (options.signal?.aborted) throw error
+        if (!refreshed && isUnauthorized(error) && (await bot.refreshCredential())) {
+          refreshed = true
+          continue
+        }
+        if (idleResumes < MAX_IDLE_STREAM_RESUMES && isIdleStreamClose(error)) {
+          const run = await this.call(botId, (backend) => backend.getRun(runId)).catch(() => null)
+          if (run !== null) {
+            if (!isTerminalRunStatus(run.status)) {
+              idleResumes += 1
+              continue
+            }
+            if (!terminalDrained) {
+              terminalDrained = true
+              continue
+            }
+            return
+          }
+        }
+        throw error
       }
     }
   }
@@ -134,7 +152,11 @@ export class BackendRegistry {
   }
 }
 
+const MAX_IDLE_STREAM_RESUMES = 24
 const isUnauthorized = (error: unknown): boolean => error instanceof AgentApiError && error.code === "unauthorized"
+const isIdleStreamClose = (error: unknown): boolean =>
+  error instanceof AgentApiError && error.code === "unavailable" && error.message.includes("the connection closed before the run finished")
+const isTerminalRunStatus = (status: string): boolean => status === "completed" || status === "failed" || status === "cancelled"
 
 export interface LocalVoxloomDeps {
   sidecar: SidecarManager

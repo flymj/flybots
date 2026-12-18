@@ -5,7 +5,7 @@
 // peers share the same Bots list and chat; their inspector is a plain peer card
 // with retry / re-import / remove, never QCA settings. `streamFailure` lets an
 // adapter report a stream it could not open — the UI never guesses one.
-import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { A2aImportDialog, A2aInspector } from "./A2aConnection.tsx"
 import { QcaModal, AccountPanel } from "./AccountPanel.tsx"
 import { BotInspector, type OpenCollaboration } from "./BotInspector.tsx"
@@ -90,6 +90,45 @@ export function QcaWorkspace({ dictation, windowControl, gateway, streamFailure,
     if (!onSecureEnded) return
     return onSecureEnded(() => { api.reloadCredentials(); setSecureRevision(value => value + 1) })
   }, [onSecureEnded, api.reloadCredentials])
+
+  // Automatically recover a broken QCA live stream on focus/online or after a short backoff.
+  const streamRetryRef = useRef({ sessionId: "", count: 0 })
+  const conversationsRef = useRef(state.conversations)
+  conversationsRef.current = state.conversations
+  const activeStreamFailure = streamFailure !== undefined && streamFailure.sessionId === state.selectedSessionId ? streamFailure : undefined
+  useEffect(() => {
+    const selectedId = state.selectedSessionId ?? ""
+    if (streamRetryRef.current.sessionId !== selectedId) {
+      streamRetryRef.current = { sessionId: selectedId, count: 0 }
+    }
+    if (!activeStreamFailure) {
+      if (streamRetryRef.current.count === 0) return
+      // Keep the backoff count across the brief detach/attach cycle of a retry;
+      // reset once the stream stays healthy.
+      const settle = setTimeout(() => { streamRetryRef.current.count = 0 }, 10_000)
+      return () => { clearTimeout(settle) }
+    }
+    const { sessionId } = activeStreamFailure
+    const retryNow = () => {
+      const entry = conversationsRef.current[sessionId]
+      if (!entry || entry.load === "loading" || entry.sending !== undefined || entry.cancelling || entry.confirming) return
+      dispatch({ type: "refresh", sessionId })
+    }
+    const delays = [4_000, 8_000, 15_000] as const
+    const delay = streamRetryRef.current.count < delays.length ? delays[streamRetryRef.current.count] : undefined
+    const timer = delay === undefined ? undefined : setTimeout(() => {
+      streamRetryRef.current.count += 1
+      retryNow()
+    }, delay)
+    const onOnline = () => { streamRetryRef.current.count = 0; retryNow() }
+    window.addEventListener("online", onOnline)
+    window.addEventListener("focus", retryNow)
+    return () => {
+      if (timer !== undefined) clearTimeout(timer)
+      window.removeEventListener("online", onOnline)
+      window.removeEventListener("focus", retryNow)
+    }
+  }, [activeStreamFailure, state.selectedSessionId, dispatch])
 
   const inspectorVisible = !!bot && (layout === "desktop" ? !hideDetails : state.inspectorOpen)
   const inspector = inspectorVisible && bot && (a2aBot

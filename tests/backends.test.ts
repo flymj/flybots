@@ -58,6 +58,61 @@ describe("BackendRegistry.call", () => {
     expect(seen).toEqual([1])
     expect(bot.refreshes).toBe(1)
   })
+
+  test("events: mid-stream unauthorized refreshes once and resumes from after cursor without duplicating events", async () => {
+    const backend = new FakeBackend()
+    const afters: Array<number | undefined> = []
+    let opens = 0
+    backend.events = (_id, options) => {
+      opens += 1
+      afters.push(options?.after)
+      if (opens === 1) {
+        return (async function* () {
+          yield logged(1, { kind: "status", code: "running" })
+          yield logged(2, { kind: "body.delta", outputId: "o1", delta: "Hel" })
+          throw unauthorized()
+        })()
+      }
+      return (async function* () {
+        yield logged(3, { kind: "body.commit", outputId: "o1", text: "Hello" })
+        yield logged(4, { kind: "terminal", code: "completed" })
+      })()
+    }
+    const bot = new FakeBot("b", backend)
+    const seen: number[] = []
+    for await (const event of new BackendRegistry([bot]).events("b", "run-1")) seen.push(event.readSeq)
+    expect(seen).toEqual([1, 2, 3, 4])
+    expect(afters).toEqual([undefined, 2])
+    expect(bot.refreshes).toBe(1)
+  })
+
+  test("events: quiet SSE idle close while run is active seamlessly continues from after cursor", async () => {
+    const backend = new FakeBackend()
+    backend.run.status = "running"
+    const afters: Array<number | undefined> = []
+    let opens = 0
+    backend.events = (_id, options) => {
+      opens += 1
+      afters.push(options?.after)
+      if (opens === 1) {
+        return (async function* () {
+          yield logged(1, { kind: "status", code: "running" })
+          throw new AgentApiError("unavailable", "The event stream was lost: the connection closed before the run finished", 0)
+        })()
+      }
+      return (async function* () {
+        backend.run.status = "completed"
+        yield logged(2, { kind: "body.commit", outputId: "o1", text: "Done after long tool" })
+        yield logged(3, { kind: "terminal", code: "completed" })
+      })()
+    }
+    const bot = new FakeBot("b", backend)
+    const seen: number[] = []
+    for await (const event of new BackendRegistry([bot]).events("b", "run-1")) seen.push(event.readSeq)
+    expect(seen).toEqual([1, 2, 3])
+    expect(afters).toEqual([undefined, 1])
+    expect(opens).toBe(2)
+  })
 })
 
 describe("LocalVoxloomBot", () => {

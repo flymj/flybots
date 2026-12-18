@@ -80,6 +80,8 @@ export interface QcaApiOptions {
   sleep?: (ms: number) => Promise<void>
   /** Connect-phase deadline for opening the SSE tail (tests); the established stream itself has no timeout. */
   connectTimeoutMs?: number | undefined
+  /** Per-request HTTP timeout for Forward JSON/multipart calls (tests). */
+  requestTimeoutMs?: number | undefined
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -125,7 +127,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     for (let attempt = 0; ; attempt++) {
       init?.beforeSend?.()
       const response = await fetch(base + path, {
-        method: init ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(15000),
+        method: init ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(options.requestTimeoutMs ?? 35000),
         headers: {
           authorization: `Bearer ${key}`,
           ...(init && { "idempotency-key": "flybots-" + init.submission }),
@@ -471,7 +473,7 @@ export function qcaApi(origin: string, key: string, options: QcaApiOptions = {})
     const connect = new AbortController()
     const deadline = setTimeout(() => {
       connect.abort(new AgentApiError("unavailable", "Qoder did not open the event stream in time. Check the network; Flybots reconnects automatically.", 0))
-    }, options.connectTimeoutMs ?? 15000)
+    }, options.connectTimeoutMs ?? 30000)
     // One abort forward per connection, removed when the body settles: a
     // long-lived caller signal must not accumulate a listener per reconnect.
     const forward = () => { connect.abort(signal.reason) }

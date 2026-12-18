@@ -1518,9 +1518,19 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     }
     const onOnline = () => {
       if (doc?.visibilityState === "hidden") return
-      const { catalog, region, credentials, selectedBotId, sessionsByBot } = stateRef.current
+      const snapshot = stateRef.current
+      const { catalog, region, credentials, selectedBotId, sessionsByBot, selectedSessionId, conversations } = snapshot
       if (catalog.error && catalog.load !== "loading" && credentials[region]?.state === "connected") refreshCatalog()
       else if (selectedBotId && sessionsByBot[selectedBotId]?.error) loadSessions(selectedBotId)
+      if (selectedSessionId !== undefined) {
+        const entry = conversations[selectedSessionId]
+        const busyQca = entry !== undefined && !isA2aBot(botIdOfSession(selectedSessionId))
+          && (entry.session?.outcome === "running" || entry.projection?.conversation.outcome === "running")
+        if (busyQca && entry.load !== "loading" && entry.sending === undefined && !entry.cancelling && !entry.confirming && !entry.updatingModel) {
+          dispatch({ type: "refresh", sessionId: selectedSessionId })
+          return
+        }
+      }
       onForeground()
     }
     doc?.addEventListener?.("visibilitychange", onForeground)

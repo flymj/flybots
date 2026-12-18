@@ -46,6 +46,8 @@ export interface Turn {
   failure: Failure | null
   /** The event stream broke before the run finished. */
   streamError: IpcError | null
+  /** True while the follower is automatically re-establishing an interrupted live stream. */
+  streamReconnecting?: boolean
   streamEnded: boolean
   run: RunViewModel | null
   /** What main decided about the control plane for this message (known for messages sent here; null for history). */
@@ -118,6 +120,10 @@ export type ChatAction =
   | { type: "queue_status"; id: string; status: "waiting" | "sending" | "failed" }
   /** The held message was accepted or removed by the user. */
   | { type: "dequeued"; id: string }
+  /** Marks an interrupted active turn as quietly reconnecting while waiting for backoff. */
+  | { type: "stream_reconnecting"; runId: string }
+  /** Re-opens subscription for an active turn after a transient stream interruption. */
+  | { type: "stream_retry"; runId: string }
 
 const PHASES: Record<string, string> = {
   waiting_account: "Waiting for sign-in…",
@@ -203,7 +209,8 @@ function recordSteer(turn: Turn, item: Steer, logged = false): Turn {
 export function applyEvent(turn: Turn, logged: LoggedRunEvent): Turn {
   if (turn.streamEnded && isTerminalTurn(turn.status) && logged.event.kind.startsWith("body.")) return turn
   if (turn.lastReadSeq !== undefined && logged.readSeq <= turn.lastReadSeq) return turn
-  turn = { ...turn, lastReadSeq: logged.readSeq }
+  const { streamReconnecting: _reconnecting, ...clean } = turn
+  turn = { ...clean, lastReadSeq: logged.readSeq, streamError: null }
   const event = logged.event as Record<string, unknown> & { kind: string }
   // A run view fetched early can already say "failed" or "completed" while its events are still on the way: the events
   // still count (they carry the reason and the text), they just cannot move a finished turn back to working.
@@ -264,7 +271,7 @@ function settledAnswer(answer: AnswerState, run: RunViewModel, lastSteer?: Steer
 /** A turn the page stopped waiting on takes the engine's final state; a run that is not final leaves it as it is. */
 function settleSuperseded(turn: Turn, run: RunViewModel): Turn {
   if (turn.superseded !== true || !isTerminalStatus(run.status)) return turn
-  const { superseded: _gone, ...rest } = turn
+  const { superseded: _gone, streamReconnecting: _reconnecting, ...rest } = turn
   const final = applyView({ ...rest, phase: null, question: null, streamEnded: true, streamError: null }, run, true)
   return { ...final, answer: { ...final.answer, pending: [] } }
 }
@@ -378,13 +385,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (turn.streamEnded && isTerminalTurn(turn.status)) return turn
       // A turn the page stopped waiting on takes the engine's final state when the stream ends with one; it never goes back to working.
       if (turn.superseded === true) return action.run === null ? turn : settleSuperseded(turn, action.run)
-      const base: Turn = { ...turn, streamEnded: true, streamError: action.error }
+      const { streamReconnecting: _reconnecting, ...clean } = turn
+      const base: Turn = { ...clean, streamEnded: true, streamError: action.error }
       return action.run === null ? base : applyView(base, action.run)
     })
     case "reconciled": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) => {
       if (!isTerminalStatus(action.run.status) || (turn.streamEnded && isTerminalTurn(turn.status) && (action.run.status !== "cancelled" || action.run.resultText === null))) return turn
       if (turn.superseded === true) return settleSuperseded(turn, action.run)
-      const final = applyView({ ...turn, phase: null, streamEnded: true, streamError: null }, action.run, true)
+      const { streamReconnecting: _reconnecting, ...clean } = turn
+      const final = applyView({ ...clean, phase: null, streamEnded: true, streamError: null }, action.run, true)
       return { ...final, answer: { ...final.answer, pending: [] } }
     })
     case "run": return mapTurn(state, (turn) => turn.runId === action.run.runId, (turn) =>
@@ -398,8 +407,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "steered": return mapTurn({ ...state, notice: null }, turn => turn.runId === action.runId, turn => recordSteer(turn, { id: action.id, input: action.input, at: action.at }))
     case "superseded": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => {
       if (isTerminalTurn(turn.status) || turn.superseded === true) return turn
+      const { streamReconnecting: _reconnecting, ...clean } = turn
       // What the turn showed is kept; it is no longer the turn that blocks the next message.
-      return { ...turn, superseded: true, phase: null, question: null, streamEnded: true, answer: { ...turn.answer, pending: [] } }
+      return { ...clean, superseded: true, phase: null, question: null, streamEnded: true, answer: { ...turn.answer, pending: [] } }
     })
     case "settled": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => settleSuperseded(turn, action.run))
     case "queued": return { ...state, notice: null, queued: [...(state.queued ?? []).filter(item => item.id !== action.id), { id: action.id, input: action.input, at: action.at }] }
@@ -412,6 +422,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const queued = (state.queued ?? []).filter(item => item.id !== action.id)
       return queued.length === (state.queued ?? []).length ? state : { ...state, queued }
     }
+    case "stream_reconnecting": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) =>
+      isTerminalTurn(turn.status) || turn.superseded === true ? turn : { ...turn, streamReconnecting: true })
+    case "stream_retry": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) =>
+      isTerminalTurn(turn.status) || turn.superseded === true || !turn.streamEnded ? turn : { ...turn, streamEnded: false, streamReconnecting: true })
   }
 }
 

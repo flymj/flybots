@@ -13,7 +13,7 @@ type Route = { origin: string; host: string }
 const DISCOVERY_DELAY_MS = 200
 const DIAL_TIMEOUT_MS = 5_000
 const MAX_CANDIDATES = 8
-const BODY_IDLE_MS = 45_000
+const BODY_IDLE_MS = 90_000
 
 export function isA2aIPv4(host: string): boolean {
   if (!isIPv4(host)) return false
@@ -138,6 +138,7 @@ function boundedBody(body: ReadableStream<Uint8Array>, events: boolean, signal: 
         if (chunk.done) controller.close()
         else controller.enqueue(chunk.value)
       } catch {
+        if (expired && events && !signal?.aborted) { controller.close(); return }
         controller.error(signal?.aborted ? signal.reason :
           new AgentApiError("unavailable", "The A2A connection was interrupted. Reopen the conversation to check its status.", 0))
       } finally { clearTimeout(timer) }

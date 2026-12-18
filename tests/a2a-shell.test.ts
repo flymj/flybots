@@ -435,6 +435,16 @@ describe("the AgentBackend proxy", () => {
     let thrown: AgentApiError | undefined
     try { await iterating } catch (error) { thrown = error as AgentApiError }
     expect(thrown?.code).toBe("unavailable")
+
+    // Immediate retry within 5s opens a fresh stream rather than replaying the broken stream's cached error.
+    s.backends[0]!.feed = new FakeA2aBackend().feed
+    s.backends[0]!.feed.emit(logged(1, { kind: "body.commit", outputId: "o1", text: "recovered answer" }))
+    s.backends[0]!.run = runView({ status: "completed", result: { text: "recovered answer", completedAt: 3 } })
+    s.backends[0]!.feed.finish()
+    const recovered: LoggedRunEvent[] = []
+    for await (const event of proxy.events(run.taskId)) recovered.push(event)
+    expect(recovered).toHaveLength(1)
+    expect(recovered[0]?.event).toMatchObject({ kind: "body.commit", text: "recovered answer" })
   })
 })
 

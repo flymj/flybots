@@ -454,12 +454,16 @@ export function App() {
     loaded.current.add(conversationId)
     void loadHistory(conversationId)
   }, [conversationId, ready, showingConversation, state.drafts, loadHistory])
-  // The Agent's conversation is shared with quick ask: coming back to this window, read it again (live turns here are kept).
+  // The Agent's conversation is shared with quick ask: coming back to this window or regaining network reads it again (live turns here are kept).
   useEffect(() => {
     if (conversationId === null || !ready) return
-    const onFocus = (): void => { if (loaded.current.has(conversationId)) void loadHistory(conversationId) }
-    window.addEventListener("focus", onFocus)
-    return () => window.removeEventListener("focus", onFocus)
+    const onWake = (): void => { if (loaded.current.has(conversationId)) void loadHistory(conversationId) }
+    window.addEventListener("focus", onWake)
+    window.addEventListener("online", onWake)
+    return () => {
+      window.removeEventListener("focus", onWake)
+      window.removeEventListener("online", onWake)
+    }
   }, [conversationId, ready, loadHistory])
 
   // ---- configuration Changes (revision 4): the inbox and the cards' calls; an A2A bot and an old server have none

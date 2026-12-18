@@ -93,8 +93,8 @@ export class Runs {
       this.#join(stream, sink)
       return
     }
-    if (stream !== undefined && stream.ended !== null && stream.log !== null) {
-      // Finished moments ago and still retained: replay from memory rather than asking the server again.
+    if (stream !== undefined && stream.botId === botId && stream.ended?.type === "end" && stream.ended.error === null && stream.log !== null) {
+      // Finished cleanly moments ago and still retained: replay from memory rather than asking the server again.
       this.#replay(stream, sink)
       return
     }
@@ -213,8 +213,9 @@ export class Runs {
     if (stream.cancelTimer !== null) clearTimeout(stream.cancelTimer)
     stream.graceTimer = stream.cancelTimer = null
     this.#all.delete(stream)
-    if (stream.log === null && this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
-    else if (stream.log !== null) setTimeout(() => { if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId) }, 5_000).unref?.()
+    const retain = stream.log !== null && stream.ended?.type === "end" && stream.ended.error === null
+    if (!retain && this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
+    else if (retain) setTimeout(() => { if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId) }, 5_000).unref?.()
   }
 
   #close(stream: LiveStream): void {

@@ -265,7 +265,7 @@ export class A2aShellService implements A2aGateway {
     }
     if (existing !== undefined && existing.botId !== input.botId) throw new AgentApiError("invalid_request", "This run belongs to another bot.", 0)
     if (existing !== undefined && existing.log !== null && existing.ended === null) { this.#join(existing, sink, input.after); return }
-    if (existing !== undefined && existing.ended !== null && existing.log !== null) { this.#replay(existing, sink, input.after); return }
+    if (existing !== undefined && existing.ended?.type === "end" && existing.ended.error === null && existing.log !== null) { this.#replay(existing, sink, input.after); return }
     // No live stream, or one that outgrew its log: this subscriber gets its own, replayed by the backend.
     const stream = this.#open(input.botId, input.runId, input.after, existing === undefined)
     this.#join(stream, sink, input.after)
@@ -375,8 +375,9 @@ export class A2aShellService implements A2aGateway {
     if (stream.cancelTimer !== null) clearTimeout(stream.cancelTimer)
     stream.graceTimer = stream.cancelTimer = null
     this.#all.delete(stream)
-    if (stream.log === null && this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
-    else if (stream.log !== null) setTimeout(() => { if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId) }, 5_000).unref?.()
+    const retain = stream.log !== null && stream.ended?.type === "end" && stream.ended.error === null
+    if (!retain && this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId)
+    else if (retain) setTimeout(() => { if (this.#shared.get(stream.runId) === stream) this.#shared.delete(stream.runId) }, 5_000).unref?.()
   }
 
   /**

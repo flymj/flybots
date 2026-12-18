@@ -144,4 +144,30 @@ describe("Runs", () => {
     backend.feed.finish()
     await waitFor(() => late.kinds.at(-1) === "end" && first.kinds.at(-1) === "end")
   })
+
+  test("a failed stream is never cached for 5s replay: an immediate re-attach opens a fresh backend stream", async () => {
+    const { backend, runs } = setup()
+    const first = new Sink()
+    await runs.start("b", input)
+    runs.attach("b", "run-1", first)
+    backend.feed.emit(logged(1, { kind: "status", code: "running" }))
+    await waitFor(() => first.kinds.length === 1)
+    backend.feed.fail(new AgentApiError("unavailable", "transient disconnect", 0))
+    await waitFor(() => first.kinds.at(-1) === "end")
+    expect(first.messages.at(-1)?.message).toMatchObject({ type: "end", error: { code: "unavailable" } })
+
+    // Backend recovers immediately; a fresh attach within 5s must re-open events(), not replay the cached failure.
+    backend.feed = new FakeBackend().feed
+    backend.feed.emit(logged(1, { kind: "status", code: "running" }))
+    backend.feed.emit(logged(2, { kind: "body.commit", outputId: "o1", text: "Recovered" }))
+    backend.feed.emit(logged(3, { kind: "terminal", code: "completed" }))
+    backend.run = runView({ status: "completed", result: { text: "Recovered", completedAt: 2 } })
+    backend.feed.finish()
+
+    const second = new Sink()
+    runs.attach("b", "run-1", second)
+    await waitFor(() => second.kinds.at(-1) === "end")
+    expect(second.kinds).toEqual(["status", "body.commit", "terminal", "end"])
+    expect(second.messages.at(-1)?.message).toMatchObject({ type: "end", error: null, run: { status: "completed", resultText: "Recovered" } })
+  })
 })

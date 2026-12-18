@@ -189,6 +189,8 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .run-inspection > summary { cursor: pointer; width: fit-content; }
 .progress { color: var(--muted); font-size: 12.5px; margin: 4px 12px; white-space: pre-wrap; }
 .phase { color: var(--muted); font-size: 12.5px; margin: 4px 12px; }
+.phase.stream-reconnecting { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 6px 2px; }
+.phase.stream-reconnecting .dot { width: 7px; height: 7px; }
 .markdown > :first-child { margin-top: 0; } .markdown > :last-child { margin-bottom: 0; }
 .markdown a { color: var(--accent); }
 .markdown code { font: 12.5px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }

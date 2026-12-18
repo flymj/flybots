@@ -46,3 +46,37 @@ test("approvals show one copy during handoff and keep recovery actions in this c
   expect(html).toContain("Remove from queue")
   expect(html).not.toContain("Ask Helper anything")
 })
+
+test("transient stream drops show quiet reconnecting status, resume on stream_retry, and clear error on live events", () => {
+  const baseRun = {
+    runId: "r1", status: "running", revision: 1, title: "hi", input: "hi", question: null,
+    resultText: null, completedAt: null, createdAt: 1, conversationId: "c1", cancellationRequested: false,
+    approvals: [], changes: [],
+  }
+  let chat = chatReducer(emptyChat, { type: "sending", key: "k1", input: "hi" })
+  chat = chatReducer(chat, { type: "started", key: "k1", run: baseRun })
+  chat = chatReducer(chat, { type: "end", runId: "r1", run: null, error: { code: "unavailable", message: "socket reset" } })
+  chat = chatReducer(chat, { type: "stream_reconnecting", runId: "r1" })
+
+  // While auto-reconnecting, show a quiet status instead of the jarring role="alert" warning.
+  const reconnectingHtml = draw(chat)
+  expect(reconnectingHtml).toContain("Reconnecting to live updates")
+  expect(reconnectingHtml).not.toContain("Lost the connection to this run")
+
+  // stream_retry re-enables stream following; incoming event clears streamError and streamReconnecting.
+  chat = chatReducer(chat, { type: "stream_retry", runId: "r1" })
+  expect(chat.turns[0]?.streamEnded).toBe(false)
+  expect(chat.turns[0]?.streamReconnecting).toBe(true)
+
+  chat = chatReducer(chat, {
+    type: "event",
+    runId: "r1",
+    event: { readSeq: 1, at: 2, event: { kind: "body.commit", outputId: "o1", text: "All good" } },
+  })
+  expect(chat.turns[0]?.streamError).toBeNull()
+  expect(chat.turns[0]?.streamReconnecting).toBeUndefined()
+  const liveHtml = draw(chat)
+  expect(liveHtml).toContain("All good")
+  expect(liveHtml).not.toContain("Reconnecting to live updates")
+  expect(liveHtml).not.toContain("Lost the connection to this run")
+})

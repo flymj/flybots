@@ -77,7 +77,7 @@ function qcaContextFetch(guarded: FetchLike): FetchLike {
   }
 }
 
-export const HEADERS_TIMEOUT_MS = 30_000
+export const HEADERS_TIMEOUT_MS = 120_000
 export const TEST_TIMEOUT_MS = 10_000
 export const DESCRIBE_TIMEOUT_MS = 8_000
 
