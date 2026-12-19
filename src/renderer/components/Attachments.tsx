@@ -109,7 +109,7 @@ export function FileChip({ file, actions, mayRemove }: { file: GroupAttachmentVi
         <span className="file-chip-meta muted">{file.typeWords} · {formatBytes(file.size)}{file.private === true && <> · <span title="The group's Agents do not keep notes that rest on this file.">private</span></>}</span>
         <span className="file-chip-actions">
           <button type="button" className="quiet" disabled={busy} onClick={() => actions.save(file.handle)}>Save as…</button>
-          <button type="button" className="quiet" disabled={busy} onClick={() => actions.open(file.handle)}>Open</button>
+          <button type="button" className="quiet" disabled={busy} onClick={() => file.kind === "image" ? actions.view(file) : actions.open(file.handle)}>Open</button>
           {mayRemove && <RemoveFile name={file.name} busy={busy} onRemove={() => actions.remove(file.handle)} />}
         </span>
       </span>
@@ -138,8 +138,11 @@ export function AttachmentList({ attachments, removed, lostSome = false, mayRemo
   )
 }
 
-/** A picture at its full size over the page: Escape or a click outside closes it. Pixels only: Save as… is the way to keep it. */
+const zoomLevels = [25, 50, 75, 100, 125, 150, 200, 300, 400, 600, 800]
+const fitIndex = zoomLevels.indexOf(100)
+
 export function Lightbox({ picture, onClose, onSave }: { picture: GroupAttachmentView; onClose(): void; onSave?(handle: string): void }) {
+  const [level, setLevel] = useState(fitIndex)
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") onClose() }
     window.addEventListener("keydown", onKey)
@@ -148,9 +151,16 @@ export function Lightbox({ picture, onClose, onSave }: { picture: GroupAttachmen
   return (
     <div className="lightbox" role="dialog" aria-modal="true" aria-label={picture.name} onClick={onClose}>
       <figure className="lightbox-figure" onClick={(event) => event.stopPropagation()}>
-        <Picture handle={picture.handle} name={picture.name} className="lightbox-picture" />
+        <div className="lightbox-viewport" onClick={event => { if (event.target === event.currentTarget) onClose() }}>
+          <img className="picture lightbox-picture" src={blobUrl(picture.handle)} alt={picture.name} draggable={false} style={{ zoom: zoomLevels[level]! / 100 }} />
+        </div>
         <figcaption className="lightbox-caption">
           <span className="lightbox-name">{picture.name}</span> <span className="muted">{picture.typeWords}{picture.width !== undefined && picture.height !== undefined ? ` · ${picture.width}×${picture.height}` : ""} · {formatBytes(picture.size)}</span>
+          <span className="lightbox-zoom">
+            <button type="button" aria-label="Zoom out" disabled={level === 0} onClick={() => setLevel(level - 1)}>-</button>
+            <button type="button" title="Fit to window" onClick={() => setLevel(fitIndex)}>{zoomLevels[level]}%</button>
+            <button type="button" aria-label="Zoom in" disabled={level === zoomLevels.length - 1} onClick={() => setLevel(level + 1)}>+</button>
+          </span>
           {onSave !== undefined && <button type="button" className="quiet" onClick={() => onSave(picture.handle)}>Save as…</button>}
           <button type="button" className="lightbox-close" autoFocus onClick={onClose}>Close</button>
         </figcaption>

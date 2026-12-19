@@ -1,5 +1,5 @@
 import { QUIET_WORDS, useQuiet } from "../hooks/use-quiet.ts"
-import { FileChip, Lightbox, Picture, PictureGrid, type FileActions } from "./Attachments.tsx"
+import { FileChip, Lightbox, Picture, type FileActions } from "./Attachments.tsx"
 import { MessageList } from "./MessageList.tsx"
 import { useMemo, useState, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView, ApprovalDecision, RunArtifactView, RunFileView, RunImageView } from "../../shared/model.ts"
@@ -120,14 +120,12 @@ function GroupPart({ part, artifacts, onViewArtifact }: { part: GroupItem; artif
   )
 }
 
-/** Artifacts published by an Agent turn: images & safe SVG previews in a grid/lightbox, other files as Save/Open chips. */
+/** Markdown owns inline pictures. Keep the artifact list compact. */
 export function TurnArtifacts({ artifacts, fileActions }: { artifacts: readonly RunArtifactView[]; fileActions: FileActions }) {
   if (artifacts.length === 0) return null
-  const visual = artifacts.filter((item) => item.kind === "image" || item.kind === "svg").map(artifactToAttachment)
-  const files = artifacts.filter((item) => item.kind === "file").map(artifactToAttachment)
+  const files = artifacts.map(artifactToAttachment)
   return (
     <div className="attachments turn-artifacts">
-      {visual.length > 0 && <PictureGrid pictures={visual} onView={fileActions.view} />}
       {files.map((file) => <FileChip key={file.handle} file={file} actions={fileActions} mayRemove={false} />)}
     </div>
   )
