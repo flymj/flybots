@@ -767,6 +767,9 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .group-row .agent-name { flex: 1; min-width: 0; }
 .badge.group-unread { margin-left: auto; flex: none; background: var(--busy); }
 .group-owner-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 6px 8px; background: var(--panel); border-radius: 8px; font-size: 13px; }
+.group-picker-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.group-picker-tools input { flex: 1; min-width: 0; }
+.group-picker-list { max-height: min(30vh, 260px); overflow-y: auto; overscroll-behavior: contain; }
 .choice.group-agent { align-items: center; }
 .choice.group-agent.disabled { opacity: .7; }
 .choice.group-agent > span { min-width: 0; overflow-wrap: anywhere; }

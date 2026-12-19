@@ -249,6 +249,58 @@ const fullAppLayoutSource = `
   createRoot(document.getElementById("root")).render(<Harness />)
 `
 
+browserTest("dragging at the rail edge scrolls continuously and drops beyond the original viewport", async () => {
+  await withBundledPage(fullAppLayoutSource, async page => {
+    const list = page.locator(".rail-agents > .agents")
+    const first = list.locator(".agent-line").first()
+    const key = await first.getAttribute("data-agent-key")
+    const handle = (await first.locator(".agent-more").boundingBox())!
+    const box = (await list.boundingBox())!
+    await page.mouse.move(handle.x + 10, handle.y + 10)
+    await page.mouse.down()
+    await page.mouse.move(handle.x + 10, box.y + box.height - 2)
+    await page.waitForFunction(() => document.querySelector('.rail-agents > .agents')!.scrollTop > 100)
+    await page.mouse.up()
+    expect(await first.getAttribute("data-agent-key")).not.toBe(key)
+    const moved = list.locator(`[data-agent-key=${JSON.stringify(key)}] .agent-more`)
+    await moved.hover()
+    await page.mouse.down()
+    await page.mouse.move(handle.x + 10, box.y + 2)
+    await page.waitForFunction(() => document.querySelector('.rail-agents > .agents')!.scrollTop === 0)
+    await page.mouse.up()
+    expect(await first.getAttribute("data-agent-key")).toBe(key)
+    expect(await list.locator("[data-dragging]").count()).toBe(0)
+  }, { viewport: { width: 800, height: 480 } })
+})
+
+browserTest("create and invite with filtered Agent selections across searches", async () => {
+  await withBundledPage(`
+    import { createRoot } from 'react-dom/client'
+    import { useReducer } from 'react'
+    import { NewGroupDialogView } from '../src/renderer/components/NewGroupDialog.tsx'
+    import { newGroupDialog, newGroupReducer } from '../src/renderer/state/new-group.ts'
+    function Form() {
+      const [dialog, dispatch] = useReducer(newGroupReducer, newGroupDialog('voxloom'))
+      const choices = ['Dev A','Dev B','Dev C','Ops'].map(name => ({key:name, name, target:{}, disabled:name==='Dev C'?'Unavailable':null}))
+      return <NewGroupDialogView dialog={dialog} dispatch={dispatch} choices={choices} hosts={[]} agentsError={null}
+        canInvite onCreate={invite => document.title = JSON.stringify([invite, dialog.picked])} />
+    }
+    createRoot(document.getElementById('root')).render(<Form />)
+  `, async page => {
+    await page.getByLabel('Name', { exact: true }).fill('Team')
+    const search = page.getByPlaceholder('Search Agents')
+    await search.fill('dev')
+    await page.getByText('Select all', { exact: true }).click()
+    await search.fill('ops')
+    await page.locator('.group-agent input').check()
+    await page.getByText('Create and invite', { exact: true }).click()
+    expect(JSON.parse(await page.title())).toEqual([true, ['Dev A','Dev B','Ops']])
+    await page.getByText('Clear selection', { exact: true }).click()
+    await page.getByText('Create', { exact: true }).click()
+    expect(JSON.parse(await page.title())).toEqual([null, ['Dev A','Dev B']])
+  })
+})
+
 browserTest("fullscreen & compact layouts strictly lock viewport height, bound Agent list without crowding Groups or bottom menu, keep AgentActions unclipped, and lock drawer headers", async () => {
   await withBundledPage(fullAppLayoutSource, async (page) => {
     await page.getByRole("button", { name: "Agents", exact: true }).waitFor()

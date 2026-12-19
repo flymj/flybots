@@ -36,6 +36,7 @@ import { ConversationList } from "./components/ConversationList.tsx"
 import { GroupRail } from "./components/GroupRail.tsx"
 import { GroupView } from "./components/GroupView.tsx"
 import { JoinGroupDialog } from "./components/JoinGroupDialog.tsx"
+import { InviteDialog } from "./components/InviteDialog.tsx"
 import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
@@ -175,6 +176,7 @@ export function App() {
   const groups = useGroups({ state, status: state.status, dispatch, watching: readingGroup })
   useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: visibleGroupId, held: heldDrafts, pendingTwinDrafts: pendingTwinDrafts.length }))
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
+  const [inviteGroup, setInviteGroup] = useState<{ botId: string; groupId: string } | null>(null)
   const [joining, setJoining] = useState(false)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
   // The machines a group can live on (and how each is linked), and YOUR Agents on every one of them: the New group dialog picks across machines.
@@ -1246,18 +1248,24 @@ export function App() {
         }} />
       <NewAgentDialogView state={newAgent} hosts={agentHosts(state.bots)} onHost={(id) => dispatch({ type: "select_bot", id })} {...(openAddModel === undefined ? {} : { onAddModel: () => openAddModel("new_agent") })} />
       {joining && <JoinGroupDialog onClose={() => setJoining(false)} onJoined={(joinedBot, groupId) => { setJoining(false); dispatch({ type: "select_group", botId: joinedBot, groupId }) }} />}
+      {inviteGroup && <InviteDialog {...inviteGroup} onClose={() => setInviteGroup(null)} />}
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
+        canInvite={state.bots.find(bot => bot.id === newGroup.botId)?.capabilities?.groupInvitations === true}
         choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
         hosts={hostMachines} openRouting={state.bots.find((bot) => bot.id === newGroup.botId)?.capabilities?.groupOpenRouting === true}
         onHost={(id) => { setNewGroup((current) => (current === null ? current : withHost(current, id))); void readAgents(id) }}
         onClose={() => setNewGroup(null)}
-        onCreate={() => {
+        onCreate={invite => {
           const choices = newGroupChoices(newGroup)
           const payload = createPayload(newGroup, choices)
           if (payload === null) return
           dispatchNewGroup({ type: "creating" })
-          void groups.create(newGroup.botId, payload).then((result) => { if (result.ok) setNewGroup(null); else dispatchNewGroup({ type: "failed", message: result.error.message }) })
+          void groups.create(newGroup.botId, payload).then(result => {
+            if (!result.ok) return dispatchNewGroup({ type: "failed", message: result.error.message })
+            setNewGroup(null)
+            if (invite) setInviteGroup({ botId: newGroup.botId, groupId: result.value.groupId })
+          })
         }} />}
       <AddModelDialogView state={addModel} />
       <AddImagegenDialog open={addImagegenOpen} botId={botId} onClose={() => setAddImagegenOpen(false)} onConfigured={() => { reloadAfterModel() }} />

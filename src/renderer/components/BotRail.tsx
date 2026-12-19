@@ -128,15 +128,37 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
     const gesture = { key, pointerId: event.pointerId, start: event.clientY, active: false }
     drag.current = gesture
 
+    const list = event.currentTarget
+    let y = gesture.start
+    let frame = 0
+    const updateDrop = () => {
+      const target = destinationKey(y, gesture.key)
+      if (target !== undefined) setPreview(previous => previous?.target === target && previous.key === gesture.key ? previous : { key: gesture.key, target })
+    }
+    const scroll = () => {
+      frame = 0
+      const { top, bottom, height } = list.getBoundingClientRect()
+      const edge = Math.min(36, height / 3)
+      const delta = y < top + edge ? y - top - edge : Math.max(0, y - bottom + edge)
+      const before = list.scrollTop
+      list.scrollTop += Math.max(-14, Math.min(14, delta / 3))
+      if (list.scrollTop === before) return
+      updateDrop()
+      frame = requestAnimationFrame(scroll)
+    }
+
     // Track via window listeners instead of eager setPointerCapture on pointerdown so plain clicks on ⋯ are never disrupted on X11/Linux.
     const onMove = (moveEvent: globalThis.PointerEvent) => {
       if (drag.current !== gesture || moveEvent.pointerId !== gesture.pointerId) return
       if (!gesture.active && Math.abs(moveEvent.clientY - gesture.start) < 5) return
       gesture.active = true
-      const target = destinationKey(moveEvent.clientY, gesture.key)
-      if (target !== undefined) setPreview({ key: gesture.key, target })
+      y = moveEvent.clientY
+      updateDrop()
+      if (!frame) frame = requestAnimationFrame(scroll)
     }
     const stop = () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener("blur", stop)
       window.removeEventListener("pointermove", onMove)
       window.removeEventListener("pointerup", onUp)
       window.removeEventListener("pointercancel", onCancel)
@@ -160,6 +182,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
       if (drag.current !== gesture || cancelEvent.pointerId !== gesture.pointerId) return
       stop()
     }
+    window.addEventListener("blur", stop)
     window.addEventListener("pointermove", onMove)
     window.addEventListener("pointerup", onUp)
     window.addEventListener("pointercancel", onCancel)
