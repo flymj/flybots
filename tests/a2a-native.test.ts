@@ -215,6 +215,19 @@ describe("the native import stores secrets and returns a bot view only", () => {
     expect(body).toContain("qcaForwardCard")
   })
 
+  test("first-time import stages the connection without writing credentials or a ready bot", () => {
+    const source = read("A2aImport.swift")
+    const start = source.indexOf("func importConnection(")
+    const finish = source.indexOf("func finish(", start)
+    const stage = source.slice(start, finish)
+    expect(stage).toContain('"pendingId"')
+    expect(stage).not.toContain("keys.set(")
+    expect(stage).not.toContain("store.replace(")
+    const commit = source.slice(finish, source.indexOf("func paste()", finish))
+    expect(commit.indexOf("guard change.verified")).toBeGreaterThan(-1)
+    expect(commit.indexOf("guard change.verified")).toBeLessThan(commit.indexOf("keys.set("))
+  })
+
   test("key and pin are stored in the Keychain under the derived bot id", () => {
     const source = read("A2aImport.swift")
     expect(source).toContain("KeychainStore.a2aKeyAccount(parsed.botId)")
@@ -228,6 +241,16 @@ describe("the native import stores secrets and returns a bot view only", () => {
     expect(keychain).toContain("static func a2aPinAccount(")
   })
 
+  test("iOS permits IP-address A2A shares without a global ATS exception", () => {
+    const plist = read("Info.plist")
+    expect(plist).toMatch(/<key>NSAppTransportSecurity<\/key>\s*<dict>\s*<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/)
+    const exceptions = plist.slice(plist.indexOf("<key>NSExceptionDomains</key>"), plist.indexOf("<key>NSLocalNetworkUsageDescription</key>"))
+    for (const range of ["0.0.0.0/0", "::/0"]) {
+      expect(exceptions.split(`<key>${range}</key>`)[1]).toMatch(/^\s*<dict>\s*<key>NSExceptionAllowsInsecureHTTPLoads<\/key>\s*<true\/>/)
+    }
+    expect(plist).not.toContain("NSAllowsArbitraryLoads")
+  })
+
   test("the bot view is the only import result and holds no secret", () => {
     const source = read("A2aImport.swift")
     const start = source.indexOf("static func view(")
@@ -238,7 +261,7 @@ describe("the native import stores secrets and returns a bot view only", () => {
     }
     expect(body).not.toContain('"key"')
     expect(body).not.toContain('"pin"')
-    expect(source).toContain('["bot": A2aStore.view(record)]')
+    expect(source).toContain('["bot": A2aStore.view(record), "pendingId":')
   })
 
   test("remove deletes the pin before the key and the record only after both", () => {

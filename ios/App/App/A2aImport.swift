@@ -139,14 +139,17 @@ enum A2aConnection {
     }
 }
 
-// An opaque handle lets the vendored SDK check a replacement without
-// exposing it to normal traffic or overwriting a working Keychain record.
+// An opaque handle lets the vendored SDK check a connection before saving it.
 final class A2aReplacement {
     let id = "a2a-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     let candidate: A2aConnection.Parsed
+    let previous: A2aStore.Record?
     private(set) var verified = false
 
-    init(_ candidate: A2aConnection.Parsed) { self.candidate = candidate }
+    init(_ candidate: A2aConnection.Parsed, previous: A2aStore.Record? = nil) {
+        self.candidate = candidate
+        self.previous = previous
+    }
 
     func permits(method: String, path: String, body: String?) -> Bool {
         if method == "GET" { return path == "/.well-known/agent-card.json" && body == nil }
@@ -265,42 +268,46 @@ final class A2aImportService {
         }
         let existing = store.record(parsed.botId)
         let record = A2aStore.Record(id: parsed.botId, name: parsed.name, agentUrl: parsed.agentUrl, description: existing?.description ?? "")
-        store.replacement = nil
-        if let existing {
-            let current = try keys.string(for: KeychainStore.a2aKeyAccount(parsed.botId))
-            if existing.agentUrl != parsed.agentUrl || current != parsed.key {
-                let change = A2aReplacement(parsed)
-                store.replacement = change
-                let id = change.id
-                DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(75)) { [weak self] in
-                    if self?.store.replacement?.id == id { self?.store.replacement = nil }
-                }
-                return ["bot": A2aStore.view(record), "pendingId": id]
-            }
-        } else {
-            try keys.set(parsed.key, for: KeychainStore.a2aKeyAccount(parsed.botId))
-            try keys.set(parsed.pin, for: KeychainStore.a2aPinAccount(parsed.botId))
+        let change = A2aReplacement(parsed, previous: existing)
+        store.replacement = change
+        let id = change.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(75)) { [weak self] in
+            if self?.store.replacement?.id == id { self?.store.replacement = nil }
         }
-        try store.replace(record)
-        return ["bot": A2aStore.view(record)]
+        return ["bot": A2aStore.view(record), "pendingId": id, "replacing": existing != nil]
     }
 
     func finish(_ id: String, accept: Bool) throws {
-        let invalid = QcaFailure(code: "invalid_request", message: "The new connection was not verified. Your previous connection was kept. Ask the owner for a current connection and try again.", status: 0)
+        let invalid = QcaFailure(code: "invalid_request", message: "The connection could not be verified. Ask the owner for a current connection and try again.", status: 0)
         guard let change = store.replacement, change.id == id else { throw invalid }
         store.replacement = nil
         guard accept else { return }
         let parsed = change.candidate
-        guard change.verified, let old = store.record(parsed.botId),
-              try keys.string(for: KeychainStore.a2aPinAccount(old.id)) == parsed.pin else { throw invalid }
-        let account = KeychainStore.a2aKeyAccount(old.id)
-        let previous = try keys.string(for: account)
-        if previous != parsed.key { try keys.set(parsed.key, for: account) }
+        guard change.verified else { throw invalid }
+        let keyAccount = KeychainStore.a2aKeyAccount(parsed.botId)
+        let pinAccount = KeychainStore.a2aPinAccount(parsed.botId)
+        let previousKey = try keys.string(for: keyAccount)
+        let previousPin = try keys.string(for: pinAccount)
+        if change.previous != nil && previousPin != parsed.pin { throw invalid }
+        var wroteKey = false
+        var wrotePin = false
         do {
-            try store.replace(A2aStore.Record(id: old.id, name: parsed.name, agentUrl: parsed.agentUrl, description: old.description))
+            if previousKey != parsed.key {
+                try keys.set(parsed.key, for: keyAccount)
+                wroteKey = true
+            }
+            if previousPin != parsed.pin {
+                try keys.set(parsed.pin, for: pinAccount)
+                wrotePin = true
+            }
+            try store.replace(A2aStore.Record(id: parsed.botId, name: parsed.name, agentUrl: parsed.agentUrl,
+                                              description: change.previous?.description ?? ""))
         } catch {
-            if previous != parsed.key {
-                if let previous { try keys.set(previous, for: account) } else { try keys.remove(account) }
+            if wrotePin {
+                if let previousPin { try? keys.set(previousPin, for: pinAccount) } else { try? keys.remove(pinAccount) }
+            }
+            if wroteKey {
+                if let previousKey { try? keys.set(previousKey, for: keyAccount) } else { try? keys.remove(keyAccount) }
             }
             throw error
         }

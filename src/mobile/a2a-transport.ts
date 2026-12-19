@@ -303,11 +303,10 @@ export function encodeBase64(bytes: Uint8Array): string {
   return parts.join("")
 }
 
-/** Replacements are staged natively so a rejected key cannot break the
- * existing Bot. Only the vendored SDK builds the read-only ListTasks RPC. */
+/** Connections are staged natively. Only the vendored SDK builds the read-only ListTasks RPC. */
 export async function verifyA2aImport(
   plugin: A2aTransportPlugin & { a2aFinishImport(input: { pendingId: string; accept: boolean }): Promise<void> },
-  result: A2aImportResult & { pendingId?: string },
+  result: A2aImportResult & { pendingId?: string; replacing?: boolean },
 ): Promise<A2aImportResult> {
   const { pendingId, bot } = result
   if (!pendingId) return result
@@ -317,7 +316,8 @@ export async function verifyA2aImport(
   } catch (error) {
     await plugin.a2aFinishImport({ pendingId, accept: false }).catch(() => {})
     const reason = error instanceof Error ? error.message : "The new connection could not be verified."
-    throw new Error(reason + " Your previous connection was kept. Ask the owner for a current connection and try again.")
+    const outcome = result.replacing === false ? " This connection was not added." : " Your previous connection was kept."
+    throw new Error(reason + outcome + " Ask the owner for a current connection and try again.")
   }
   await plugin.a2aFinishImport({ pendingId, accept: true })
   return { bot }

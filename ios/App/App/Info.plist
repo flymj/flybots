@@ -24,6 +24,27 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Flybots uses the camera to scan an Agent's connection QR when you add an A2A agent.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<!-- Imported IP shares use their pinned certificate as the trust anchor.
+		     A2aTransport still requires HTTPS and refuses redirects. Named hosts
+		     such as the Qoder API keep the default ATS policy. -->
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>0.0.0.0/0</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+			<key>::/0</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Flybots uses your local network to reach shared Agents and find them again when their IP address changes.</string>
 	<key>NSMicrophoneUsageDescription</key>
