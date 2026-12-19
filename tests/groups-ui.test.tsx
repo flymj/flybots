@@ -121,7 +121,8 @@ describe("New group dialog", () => {
     expect(view(dialog({ type: "failed", message: "Group not created: the engine said no." }))).toContain("Group not created: the engine said no.")
     const creating = view(dialog({ type: "name", value: "Crew" }, { type: "toggle", key: `${O}/a1`, on: true }, { type: "creating" }))
     expect(creating).toContain("Creating the group…")
-    expect(buttons(creating)).toEqual(["Creating…", "Cancel"])
+    expect(buttons(creating)).toEqual(["Select all", "Creating…", "Cancel"])
+    expect(creating).toMatch(/<fieldset class="choice-group" disabled="">(?:(?!<\/fieldset>).)*Select all<\/button>/su)
     expect(creating).toMatch(/<button class="primary" disabled="">Creating…/u)
   })
 
