@@ -1,7 +1,8 @@
-// What a run did, as the chat draws it: the model's thinking, its tool calls, the notes it wrote along the way and the calls it made to
+// What a run did, as the chat draws it: its tool calls, the notes it wrote along the way and the calls it made to
 // other Agents (with what those Agents did, nested). Pure: pages arrive from the main process (already whitelisted and bounded) and are
 // merged here; `stepRows` turns them into the rows of the timeline. Every sentence the timeline shows is in this file.
 import type { ActivityItemView, AgentCallView, RunActivityView } from "../../shared/model.ts"
+export { durationText } from "../../shared/process-summary.ts"
 
 export interface RunSteps {
   items: readonly ActivityItemView[]
@@ -67,7 +68,6 @@ export function activityRunIds(activity: TurnActivity, rootRunId: string): strin
 
 export type ToolState = "running" | "done" | "failed" | "cancelled" | "waiting_approval"
 export type StepRow =
-  | { kind: "thinking"; key: string; at: number; text: string }
   /** What the Agent wrote for the reader between its steps. */
   | { kind: "note"; key: string; at: number; text: string }
   | { kind: "tool"; key: string; at: number; label: string; subject: string; name: string; state: ToolState; input?: string; output?: string; summary?: string; errorCode?: string }
@@ -165,7 +165,8 @@ export function stepRows(activity: TurnActivity, runId: string, options: { notes
   const hidden = new Set<string>()
   for (const item of steps.items) {
     const key = `${runId}:${item.seq}`
-    if (item.kind === "thinking") { rows.push({ kind: "thinking", key, at: item.at, text: item.text }); continue }
+    // Reasoning is not a row: waiting and thinking are said only on the live line.
+    if (item.kind === "thinking") continue
     if (item.kind === "notice") { rows.push({ kind: "notice", key, at: item.at, text: NOTICE_TEXT[item.code] ?? "" }); continue }
     const operation = agentCallOperation(item.name, item.input)
     // The call cards say this already: neither the request nor its outcome (which carries no arguments to tell by) is listed again.
@@ -203,46 +204,48 @@ export function stepRows(activity: TurnActivity, runId: string, options: { notes
 
 // ---------------------------------------------------------------- the one-line summary
 
-const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
-
-function count(rows: readonly StepRow[]): { thoughts: number; tools: number; calls: string[] } {
-  const total = { thoughts: 0, tools: 0, calls: [] as string[] }
-  for (const row of rows) {
-    if (row.kind === "thinking") total.thoughts += 1
-    else if (row.kind === "tool") total.tools += 1
-    else if (row.kind === "call") total.calls.push(row.call.agentName ?? "another Agent")
-  }
-  return total
+/** The tool call or call to another Agent that is going on right now, in words; `idle` when none is. */
+export function liveStepText(rows: readonly { kind: string }[], idle: string): string {
+  const last = rows.at(-1) as StepRow | undefined
+  if (last?.kind === "tool" && last.state === "running") return `${last.label}${last.subject === "" ? "" : `: ${last.subject}`}…`
+  if (last?.kind === "call" && !callSettled(last.call.state)) return `${last.title}…`
+  return idle
 }
 
-export function durationText(ms: number): string {
-  const seconds = Math.max(1, Math.round(ms / 1000))
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60), rest = seconds % 60
-  return rest === 0 ? `${minutes}m` : `${minutes}m ${rest}s`
+const FILE_WRITERS: ReadonlySet<string> = new Set(["write_file", "edit_file"])
+
+/** What the read steps establish about the outcome. A file counts as changed only when a call that writes it succeeded. */
+export function outcomeFacts(rows: readonly StepRow[]): { asked: string[]; filesChanged: number; failed: number } {
+  const asked: string[] = [], files = new Set<string>()
+  let failed = 0
+  for (const row of rows) {
+    if (row.kind === "call") {
+      asked.push(row.call.agentName ?? "another Agent")
+      if (row.call.state === "failed") failed += 1
+    }
+    if (row.kind !== "tool") continue
+    if (row.state === "failed") failed += 1
+    const args = row.state === "done" && FILE_WRITERS.has(row.name) ? parsed(row.input) : null
+    const path = args?.path ?? args?.file_path
+    if (typeof path === "string" && path !== "") files.add(path)
+  }
+  return { asked, filesChanged: files.size, failed }
 }
 
 /**
- * The header of a turn's steps: what is going on now while it runs, what it took once it is done. `idle`: what to say while it runs and
- * no tool or call is open (the run's own phase, such as "Writing the reply…").
+ * Rows that are shown even while the process is folded: a call to another Agent that needs someone, an approval being
+ * waited for, and a failure nothing later made good (no later success of the same tool).
  */
-export function stepsSummary(rows: readonly StepRow[], live: boolean, idle = "Thinking…"): string {
-  if (live) {
-    const last = rows.at(-1)
-    if (last?.kind === "tool" && last.state === "running") return `${last.label}${last.subject === "" ? "" : `: ${last.subject}`}…`
-    if (last?.kind === "call" && !callSettled(last.call.state)) return `${last.title}…`
-    return idle
+export function needsAttention(rows: readonly StepRow[]): ReadonlySet<string> {
+  const keys = new Set<string>()
+  const succeeded = new Set<string>()
+  for (const row of [...rows].reverse()) {
+    if (row.kind === "call" && (row.call.state === "failed" || row.call.state === "input_required" || row.call.state === "auth_required")) keys.add(row.key)
+    if (row.kind !== "tool") continue
+    if (row.state === "done") succeeded.add(row.name)
+    else if (row.state === "waiting_approval" || (row.state === "failed" && !succeeded.has(row.name))) keys.add(row.key)
   }
-  const { thoughts, tools, calls } = count(rows)
-  const parts: string[] = []
-  const first = rows[0]?.at ?? 0, lastAt = rows.at(-1)?.at ?? 0
-  if (first > 0 && lastAt - first >= 1000) parts.push(`Worked for ${durationText(lastAt - first)}`)
-  if (thoughts > 0) parts.push(thoughts === 1 ? "thought it through" : `thought ${thoughts} times`)
-  if (tools > 0) parts.push(plural(tools, "tool call", "tool calls"))
-  if (calls.length > 0) parts.push(`asked ${[...new Set(calls)].slice(0, 3).join(", ")}${new Set(calls).size > 3 ? " and others" : ""}`)
-  if (parts.length === 0) return plural(rows.length, "step", "steps")
-  const [head, ...rest] = parts
-  return [`${head!.charAt(0).toUpperCase()}${head!.slice(1)}`, ...rest].join(" · ")
+  return keys
 }
 
 export const NO_STEPS_TEXT = "No steps were recorded for this answer."

@@ -89,12 +89,16 @@ account registry, it stops and reports how to recover. Check the mount and selec
 - **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. Choose the DingTalk organization, or name it directly with `/值守 [平头哥半导体] 群名`. DWS can return several organizations for one login.
   Choose a business group within that organization. Each group has its own instructions, triggers, reply policy and pause switch.
   See [how to assign a group and choose its role](docs/design/2026-12-05-dingtalk-group-duties.md).
-- **Steps of an answer.** With a VoxLoom that reports them (Agent API capability `activity`, SDK 1.4.4), each answer has its
-  steps above it: the model's thinking, each tool it used (open a row for the input and the result), what the Agent wrote
-  along the way, and a card for every call to another Agent (who was asked, what, what came back, and that Agent's own
-  steps inside). Open while the run is going, folded to one line (*Worked for 12s · 3 tool calls · asked Researcher*) when
-  it is done; an earlier answer shows *Show steps*. The steps are the owner's own record on that VoxLoom and are read through
-  the main process, bounded and as text. An older VoxLoom, a usage key and an A2A bot show the answer as before.
+- **One shape for a turn.** Your message, then what the Agent writes on the way as normal text, then the answer. While it
+  works there is one activity line. Once the answer is there the process folds to one line above it (for example *Worked
+  for 6m 40s · 5 steps · 2 files changed*), opened on request; a turn that failed, was cancelled or has no answer stays
+  open, and approvals, questions, calls that need you and failures nothing made good are never folded away. It does not
+  fold while you have scrolled up or opened its steps.
+- **Steps of an answer.** With a VoxLoom that reports them (Agent API capability `activity`, SDK 1.4.4), the process also
+  has each tool the Agent used (open a row for the input and the result) and a card for every call to another Agent. They
+  are read only when you open them, so until then the line counts what is known (duration and updates). The steps are the
+  owner's own record on that VoxLoom and are read through the main process, bounded and as text. An older VoxLoom, a usage
+  key and an A2A bot show the prose and the answer.
 - **Quick ask.** A small always-on-top window on a global shortcut (default `CommandOrControl+Shift+Space`). Type, Enter,
   the answer streams in place; Enter again continues the same conversation (one per bot/Agent, remembered across
   restarts); *New* starts a fresh one; Esc hides it (a run in progress keeps running; cancel it with *Cancel*). A selector
@@ -224,7 +228,7 @@ path of a `voxloom` already on the server.
 
 ### Ask another Agent for help
 
-- **Two Agents on one server.** In Local agents, open the first Agent’s chat and ask it to delegate a task to the second Agent by name. Expand **Show steps** to see the child task and its result.
+- **Two Agents on one server.** In Local agents, open the first Agent’s chat and ask it to delegate a task to the second Agent by name. Open the line above the answer (or **Steps** while it works) to see the child task and its result.
 - **Agents on two SSH servers.** Open **Local agents → 连接 → 远程机器 → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
 - **A shared conversation.** Create a group, choose the remote Agents or connected Qoder Bots, then mention a member by its group handle. A group hosted on this computer can have only remote Agents. Members and replies stay visible in the group history.
 

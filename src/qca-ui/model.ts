@@ -103,6 +103,10 @@ export type QcaConversation = {
   /** Live progress lines of the current turn (A2A stage events); cleared when a new turn starts.
    * Stages are what the peer honestly reports — never fabricated tool calls. */
   trace?: { id: string; at: number; text: string }[]
+  /** Stage lines of earlier turns, kept so their progress prose stays readable. */
+  earlierTrace?: { id: string; at: number; text: string }[]
+  /** How each turn ended, by the id of its user message ("" before the first one). Absent: its end was never seen. */
+  turnEnds?: Readonly<Record<string, { outcome: QcaOutcome; at: number }>>
   pendingTool?: QcaTool
   /** The last applied frame's Event ID, for history paging and Last-Event-ID recovery. */
   cursor?: string

@@ -8,7 +8,6 @@ import { Runs } from "../src/main/runs.ts"
 import { ServersService } from "../src/main/servers.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { replicaName, syncSshAgentCards, type SshAgentCard } from "../src/main/ssh-agent-cards.ts"
-import { CONVERSATION_STYLE_MAX } from "../src/shared/conversation-style.ts"
 import { HOUSE_RULES_MAX, HOUSE_RULES_NOTE, MACHINES_LABEL, MACHINES_MAX, machinesNote } from "../src/shared/house-rules.ts"
 import { setup as machinesNoteOfRun } from "./placement-setup.ts"
 import type { AgentBackend, AgentInfo } from "../vendor/voxloom-agent-client/src/types.ts"
@@ -16,7 +15,6 @@ import type { AgentBackend, AgentInfo } from "../vendor/voxloom-agent-client/src
 describe("what a run is told", () => {
   test("the house rules stay small and name the one way in for skills and for secrets", () => {
     expect(HOUSE_RULES_NOTE.length).toBeLessThanOrEqual(HOUSE_RULES_MAX)
-    expect(HOUSE_RULES_MAX).toBeGreaterThan(CONVERSATION_STYLE_MAX)
     for (const phrase of ["host_skills.install", "~/.claude/skills", "绝对路径", "不出现在对话和工具参数里", "安全窗口", "serverId", "能访问就是可以用", "ssh"]) {
       expect(HOUSE_RULES_NOTE).toContain(phrase)
     }

@@ -1,6 +1,8 @@
-import { useState } from "react"
-import { NO_STEPS_TEXT, stepRows, stepsSummary, type NoteInput, type StepRow } from "../state/activity.ts"
+import { Fragment, useState, type ReactNode } from "react"
+import { liveStepText, needsAttention, NO_STEPS_TEXT, outcomeFacts, stepRows, type NoteInput, type StepRow } from "../state/activity.ts"
 import { isTerminalTurn, type Turn } from "../state/chat.ts"
+import { PROCESS_FALLBACK, processSummary, stepCount } from "../../shared/process-summary.ts"
+import { useFold } from "../../shared/use-fold.ts"
 
 const LONG_TEXT = 320
 /** What stands where a call's answer would be quoted when the conversation already shows it as the other Agent's own message. */
@@ -59,50 +61,122 @@ function CallRow({ row }: { row: Extract<StepRow, { kind: "call" }> }) {
   )
 }
 
-function StepList({ rows }: { rows: readonly StepRow[] }) {
+/** Something else that happened at a time of the turn (a message to another Agent): always shown, in its place. */
+export interface ExtraRow { kind: "extra"; key: string; at: number; node: ReactNode }
+type Row = StepRow | ExtraRow
+
+type RenderNote = (text: string) => ReactNode
+const plainNote: RenderNote = (text) => text
+
+function StepList({ rows, renderNote = plainNote }: { rows: readonly Row[]; renderNote?: RenderNote }) {
   return (
     <div className="steps-list">
       {rows.map((row) => {
         switch (row.kind) {
-          case "thinking": return <div className="step step-thinking" key={row.key}><p className="step-meta">Thinking</p><Clamp className="step-text" text={row.text} /></div>
-          case "note": return <p className="step step-note" key={row.key}>{row.text}</p>
+          case "note": return <div className="step step-note" key={row.key}>{renderNote(row.text)}</div>
           case "notice": return <p className="step step-notice" key={row.key}>{row.text}</p>
           case "tool": return <ToolRow row={row} key={row.key} />
           case "call": return <CallRow row={row} key={row.key} />
+          case "extra": return <Fragment key={row.key}>{row.node}</Fragment>
         }
       })}
     </div>
   )
 }
 
+export interface StepsProps {
+  turn: Turn
+  /** What the Agent wrote for the reader on the way: progress prose, read as normal text. */
+  notes: readonly NoteInput[]
+  /** Asks for the steps (they are read from the server only then). Absent: this Agent reports none. */
+  onWant?: ((turn: Turn) => void) | undefined
+  /** The turn ran to an answer: the process folds to one line above it. */
+  foldable?: boolean
+  /** The turn is working: exactly one activity line, saying `idle` when no step is open. */
+  live?: boolean
+  idle?: string
+  /** Appended to the activity line when nothing has arrived for a while. */
+  quiet?: ReactNode
+  extras?: readonly ExtraRow[]
+  renderNote?: RenderNote
+  /** The part of the run these steps belong to (a turn that was steered has several); `last` is the one that has the run's end. */
+  from?: number
+  until?: number
+  last?: boolean
+  /** The answer, drawn between the process and the activity line. */
+  children?: ReactNode
+  /** Draws the Agent's message around all of it; not called when there is nothing to draw. */
+  wrap?: (content: ReactNode) => ReactNode
+}
+
 /**
- * What the Agent did to get to its answer, above the answer: open while the run is going, folded to one line once it is done.
- * `notes`: what the Agent wrote for the reader between its steps (they are part of the same timeline). An earlier turn shows its
- * steps only when the reader asks (`onWant`), because they are read from the server then.
+ * A turn on the way to its answer, one shape everywhere: the progress prose, then (while running) one activity line, then the
+ * answer. Once the answer is there the whole process is one line above it, opened on request. A turn without one stays open.
  */
-export function Steps({ turn, notes, onWant }: { turn: Turn; notes: readonly NoteInput[]; onWant(turn: Turn): void }) {
-  const live = !isTerminalTurn(turn.status)
-  const [choice, setChoice] = useState<boolean | null>(null)
-  if (turn.runId === null) return null
-  if (!turn.activity.wanted) return notes.length > 0 || turn.status === "completed" || turn.status === "failed" ? <p className="steps-ask"><button className="quiet" onClick={() => onWant(turn)}>Show steps</button></p> : null
-  const rows = stepRows(turn.activity, turn.runId, { notes, live, ...(turn.peerReplies === undefined ? {} : { shown: new Set(turn.peerReplies.map((reply) => reply.callId)) }) })
-  // While it runs and nothing is open: the answer being written, else the run's own phase.
-  const idle = turn.answer.pending.some((item) => item.text !== "") ? "Writing the answer…" : turn.status === "waiting_input" ? "Waiting for your answer" : turn.status === "waiting_approval" ? "Waiting for an approval" : turn.phase === null || turn.phase === "Working…" || turn.phase === "Started" || turn.phase === "Received" ? "Thinking…" : turn.phase
-  if (rows.length === 0) {
-    if (turn.activity.error !== null) return live ? null : <p className="steps-ask muted" role="status">The steps could not be read: {turn.activity.error}</p>
-    if (live) return <section className="steps steps-live" aria-label="Steps"><p className="steps-head" aria-live="polite"><span className="steps-summary">{idle}</span></p></section>
-    if (!turn.activity.complete) return turn.activity.opened ? <p className="steps-ask muted" role="status">Reading the steps…</p> : null
-    return turn.activity.opened ? <p className="steps-ask muted" role="status">{NO_STEPS_TEXT}</p> : null
+export function Steps({ turn, notes, onWant, foldable = turn.status === "completed", live = turn.status === "starting" || turn.status === "running", idle = "Thinking…", quiet, extras = [], renderNote, from = 0, until = Infinity, last = true, children, wrap = (content) => content }: StepsProps) {
+  const { choice, held, choose } = useFold(foldable)
+  const { activity, runId } = turn
+  const terminal = isTerminalTurn(turn.status)
+  const steps = stepRows(activity, runId ?? "", { notes, live: !terminal, ...(turn.peerReplies === undefined ? {} : { shown: new Set(turn.peerReplies.map((reply) => reply.callId)) }) })
+    .filter((row) => row.kind === "note" || (row.at >= from && row.at < until))
+  const rows: Row[] = [...steps, ...extras].sort((a, b) => a.at - b.at)
+  const work = steps.filter((row) => row.kind !== "note")
+  const readable = onWant !== undefined && runId !== null && last
+  const canRead = readable && !activity.wanted
+  // Opened because the reader asked for it (an earlier turn), or because a turn without an answer stays open.
+  const open = choice ?? (activity.opened || (!foldable && !live && activity.wanted))
+  const pinned = needsAttention(steps)
+  const shown = open ? rows : rows.filter((row) => row.kind === "extra" || pinned.has(row.key) || ((!foldable || held) && row.kind === "note"))
+  const read = readable && activity.wanted && activity.complete && activity.error === null
+  const reading = readable && activity.wanted && !activity.complete
+  const hasHead = !live && (work.length > 0 || canRead || (activity.opened && readable) || (foldable && (notes.length > 0 || reading)))
+  // Held prose with no tools behind it is all there is to open: the line says it is open.
+  const expanded = open || (held && work.length === 0 && notes.length > 0)
+  const toggle = () => {
+    choose(!expanded)
+    if (!expanded && canRead) onWant(turn)
   }
-  const open = choice ?? (live || turn.activity.opened)
-  return (
-    <section className={`steps ${live ? "steps-live" : ""}`} aria-label="Steps">
-      <button className="steps-head" aria-expanded={open} onClick={() => setChoice(!open)}>
-        <span className={`steps-caret ${open ? "open" : ""}`} aria-hidden="true">›</span>
-        <span className="steps-summary">{stepsSummary(rows, live, idle)}</span>
-      </button>
-      {open && <StepList rows={rows} />}
-      {open && turn.activity.error !== null && <p className="step-meta" role="status">Some steps could not be read: {turn.activity.error}</p>}
+
+  const startedAt = turn.run?.createdAt, endedAt = turn.run?.completedAt
+  const counted = stepCount(steps.flatMap((row) => row.kind === "notice" ? [] : [row.kind === "note" ? "prose" as const : "work" as const]))
+  const summary = !foldable && work.length === 0 ? PROCESS_FALLBACK : processSummary({
+    ...(last && startedAt !== undefined && startedAt > 0 && endedAt !== undefined ? { durationMs: endedAt - startedAt } : {}),
+    ...(read ? { steps: counted } : {}),
+    updates: notes.length,
+    ...(read ? outcomeFacts(steps) : {}),
+  })
+
+  const status = !open ? null
+    : activity.error !== null ? (work.length === 0 ? `The steps could not be read: ${activity.error}` : `Some steps could not be read: ${activity.error}`)
+    : work.length > 0 ? null
+    : reading ? "Reading the steps…"
+    : read && activity.opened && notes.length === 0 ? NO_STEPS_TEXT
+    : null
+
+  const head = !hasHead ? null : (
+    <button key="head" className="steps-head" aria-expanded={expanded} onClick={toggle}>
+      <span className={`steps-caret ${expanded ? "open" : ""}`} aria-hidden="true">›</span>
+      <span className="steps-summary">{summary}</span>
+    </button>
+  )
+  const list = shown.length === 0 ? null : <StepList key="list" rows={shown} {...(renderNote === undefined ? {} : { renderNote })} />
+  const process = !hasHead && shown.length === 0 && status === null ? null : (
+    <section className={`steps${open && work.length > 0 ? " steps-open" : ""}`} aria-label="Steps">
+      {held ? [list, head] : [head, list]}
+      {status !== null && <p className="step-meta" role="status">{status}</p>}
     </section>
   )
+  const line = !live ? null : (
+    <div className="turn-live">
+      {(work.length > 0 || readable) && (
+        <button className="steps-head" aria-expanded={open} onClick={toggle}>
+          <span className={`steps-caret ${open ? "open" : ""}`} aria-hidden="true">›</span>
+          Steps
+        </button>
+      )}
+      <p className="phase" role="status">{liveStepText(steps.filter((row) => row.kind !== "note"), idle)}{quiet}</p>
+    </div>
+  )
+  if (process === null && line === null && !children) return null
+  return <>{wrap(<>{process}{children}{line}</>)}</>
 }

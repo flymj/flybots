@@ -16,14 +16,13 @@ import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, ChangeTrace, type ChangeCardActions } from "./ChangeCard.tsx"
 import { Markdown } from "./Markdown.tsx"
 import { QuestionCard } from "./QuestionCard.tsx"
-import { Steps } from "./Steps.tsx"
+import { Steps, type ExtraRow } from "./Steps.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Author } from "./GroupTimeline.tsx"
 import { UserTime } from "./UserTime.tsx"
 import type { PeerReplyView } from "../../shared/model.ts"
 import { chatReplies, exchangeNotes, timelineBlocks, withoutSilentToken, type ExchangeNote } from "../state/chat-timeline.ts"
-import { foldSummary, groupTimeline, type GroupItem } from "../state/agent-groups.ts"
-import { monologueFromActivityItems } from "../../shared/monologue.ts"
+import { processFoldable, splitReply } from "../state/agent-groups.ts"
 
 export interface TurnActions {
   reply(turn: Turn, message: string): Promise<boolean>
@@ -94,31 +93,6 @@ const artifactToAttachment = (artifact: RunArtifactView): GroupAttachmentView =>
   size: artifact.sizeBytes,
   typeWords: artifact.typeWords,
 })
-
-/** One part of an Agent message: the answer in its bubble, a rolling live monologue box, a quiet note, or folded earlier notes. */
-function GroupPart({ part, artifacts, onViewArtifact }: { part: GroupItem; artifacts?: readonly RunArtifactView[] | undefined; onViewArtifact?: ((artifact: RunArtifactView) => void) | undefined }) {
-  if (part.kind === "answer") return <div className={`bubble agent${part.block.streaming ? " streaming" : ""}`}><Markdown text={part.block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>
-  if (part.kind === "monologue") {
-    return (
-      <div className="monologue-box" role="status" aria-label="Progress">
-        <div className="monologue-lines">
-          {part.notes.map((note, idx) => (
-            <div className={`monologue-line ${idx === part.notes.length - 1 ? "is-current" : "is-earlier"}`} key={note.key}>
-              <Markdown text={note.text} artifacts={artifacts} onViewArtifact={onViewArtifact} />
-            </div>
-          ))}
-        </div>
-      </div>
-    )
-  }
-  if (part.kind === "note") return <div className="agent-note"><Markdown text={part.block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>
-  return (
-    <details className="agent-notes">
-      <summary>{foldSummary(part.notes.length)}</summary>
-      {part.notes.map((note) => <div className="agent-note" key={note.key}><Markdown text={note.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>)}
-    </details>
-  )
-}
 
 /** Markdown owns inline pictures. Keep the artifact list compact. */
 export function TurnArtifacts({ artifacts, fileActions }: { artifacts: readonly RunArtifactView[]; fileActions: FileActions }) {
@@ -210,7 +184,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
           {showUserBubble && <div className="bubble user">{reply.input}</div>}
           {showUserTime && <UserTime at={reply.at} />}
           <TurnBody turn={turn} peers={peers} showPeers={i === 0} agentName={agentName ?? "Agent"} agentIcon={agentIcon} status={status} busy={busyKeys.has(turn.key)} actions={actions} approvals={approvals} asks={asks} steps={steps}
-            blocks={reply.blocks} interrupted={next !== undefined} notices={replyNotices} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} onContinue={index === turns.length - 1 ? onContinue : undefined} />
+            blocks={reply.blocks} interrupted={next !== undefined} from={i === 0 ? 0 : reply.at} until={next?.at ?? Infinity} notices={replyNotices} fileActions={fileActions} onConfigureImagegen={onConfigureImagegen} onContinue={index === turns.length - 1 ? onContinue : undefined} />
           {next === undefined && changes !== undefined && (turn.run?.changes ?? []).map((change) => {
             const entry = entryFor(changes.state, change)
             if (needsAnswer(cardKind(entry.change, now))) {
@@ -269,57 +243,39 @@ interface TurnControlsProps {
   actions: TurnActions
   approvals: ApprovalMode
   asks: AsksPlacement
-  steps: StepsUi | undefined
   onContinue?: ((prompt: string) => void) | undefined
 }
 
-function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConfigureImagegen, peers, showPeers, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined; peers: PeerLookup | undefined; showPeers: boolean }) {
+function TurnBody({ notices, blocks: rawBlocks, interrupted, from, until, steps, fileActions, onConfigureImagegen, peers, showPeers, ...controls }: TurnControlsProps & { notices: readonly ExchangeNote[]; blocks: readonly DisplayBlock[]; interrupted: boolean; from: number; until: number; steps: StepsUi | undefined; fileActions: FileActions; onConfigureImagegen?: (() => void) | undefined; peers: PeerLookup | undefined; showPeers: boolean }) {
   const { turn, agentName, agentIcon } = controls
   const peerReplies = showPeers ? turn.peerReplies ?? [] : []
   const blocks = withoutSilentToken(rawBlocks, (turn.peerReplies?.length ?? 0) > 0)
   const artifacts = !interrupted ? turn.run?.artifacts : undefined
   const onViewArtifact = (artifact: RunArtifactView) => fileActions.view(artifactToAttachment(artifact))
   const showImagegenSetup = !interrupted && onConfigureImagegen !== undefined && isTerminalTurn(turn.status) && needsImagegenConfig(turn, blocks)
-  const timeline = groupTimeline(timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1), !isTerminalTurn(turn.status), interrupted)
-  const showPhase = !interrupted && turn.superseded !== true && (turn.status === "starting" || turn.status === "running") && !blocks.some(block => block.kind === "answer") && (turn.streamError === null || turn.streamReconnecting === true)
-  const lastGroup = timeline.at(-1)
-  const hasLiveMonologue = lastGroup?.kind === "agent" && lastGroup.items.some((part) => part.kind === "monologue")
-  const fallbackMonologue = showPhase && !hasLiveMonologue && turn.runId !== null
-    ? monologueFromActivityItems(turn.activity.runs[turn.runId]?.items ?? [])
-    : []
+  const { notes, answers } = splitReply(blocks, from)
+  // Messages to other Agents from before the answer sit in the process; later ones follow the reply.
+  const timeline = timelineBlocks(blocks, notices, turn.run?.completedAt ?? Number.MAX_SAFE_INTEGER - 1)
+  const lastAnswerAt = timeline.findLastIndex((item) => item.kind === "answer")
+  const extras: ExtraRow[] = timeline.flatMap((item, index) => item.kind === "exchange" && (lastAnswerAt < 0 || index < lastAnswerAt) ? [{ kind: "extra" as const, key: item.key, at: item.at, node: <ExchangeLine note={item} /> }] : [])
+  const trailing = timeline.flatMap((item, index) => item.kind === "exchange" && lastAnswerAt >= 0 && index > lastAnswerAt ? [item] : [])
+  // While the connection is being restored, that line is the one live line.
+  const live = !interrupted && turn.superseded !== true && (turn.status === "starting" || turn.status === "running") && turn.streamError === null && turn.streamReconnecting !== true
   // A working run that sends nothing for a minute says so (presentation only; Stop is the composer's).
-  const quiet = useQuiet(`${turn.lastReadSeq ?? 0}|${turn.phase ?? ""}|${turn.status}|${blocks.length}|${fallbackMonologue.length}`, showPhase)
-  const waitingText = turn.status === "starting" ? "Sending…" : turn.origin === "routine" ? "Running routine…" : `Waiting for ${agentName} to reply…`
-  const phase = !showPhase
-    ? null
-    : hasLiveMonologue
-      ? (quiet ? <p className="phase" role="status"><span className="phase-quiet" data-quiet="true">{QUIET_WORDS}</span></p> : null)
-      : fallbackMonologue.length > 0
-        ? (
-          <div className="monologue-box" role="status" aria-label="Progress">
-            <div className="monologue-lines">
-              {fallbackMonologue.map((line, idx) => (
-                <div key={`${idx}:${line}`} className={`monologue-line ${idx === fallbackMonologue.length - 1 ? "is-current" : "is-earlier"}`}>
-                  <Markdown text={line} artifacts={artifacts} onViewArtifact={onViewArtifact} />
-                </div>
-              ))}
-            </div>
-            {quiet && <p className="phase monologue-quiet"><span className="phase-quiet" data-quiet="true">{QUIET_WORDS}</span></p>}
-          </div>
-        )
-        : <p className="phase" role="status">{turn.phase ?? waitingText}{quiet && <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span>}</p>
-  // The phase line joins the Agent's last message when that message ends the timeline, so a working run stays one message.
-  const phaseJoins = phase !== null && lastGroup?.kind === "agent"
+  const quiet = useQuiet(`${turn.lastReadSeq ?? 0}|${turn.phase ?? ""}|${turn.status}|${blocks.length}`, live)
+  const idle = answers.some((block) => block.streaming) ? "Writing the answer…" : turn.phase
+    ?? (turn.status === "starting" ? "Sending…" : turn.origin === "routine" ? "Running routine…" : blocks.length > 0 ? "Working…" : `Waiting for ${agentName} to reply…`)
+  const answered = answers.length > 0 || (turn.peerReplies?.length ?? 0) > 0 || (turn.run?.artifacts?.length ?? 0) > 0
+    || (interrupted && turn.answer.blocks.some((block) => !block.progress))
+  const note = (text: string) => <Markdown text={text} artifacts={artifacts} onViewArtifact={onViewArtifact} />
   return (
     <div className="reply-body">
       {peerReplies.map((reply) => <PeerMessage key={reply.callId} reply={reply} peers={peers} />)}
-      {timeline.map((item, index) => item.kind === "exchange"
-        ? <ExchangeLine key={item.key} note={item} />
-        : <AgentMessage key={item.key} icon={agentIcon} name={agentName}>
-          {item.items.map((part) => <GroupPart key={part.kind === "fold" || part.kind === "monologue" ? part.key : part.block.key} part={part} artifacts={artifacts} onViewArtifact={onViewArtifact} />)}
-          {phaseJoins && index === timeline.length - 1 && phase}
-        </AgentMessage>)}
-      {phase !== null && !phaseJoins && <AgentMessage icon={agentIcon} name={agentName}>{phase}</AgentMessage>}
+      <Steps turn={turn} notes={notes} onWant={steps?.onWant} foldable={processFoldable(turn, answered)} live={live} idle={idle} extras={extras} renderNote={note} from={from} until={until} last={!interrupted}
+        quiet={quiet ? <span className="phase-quiet" data-quiet="true"> {QUIET_WORDS}</span> : null} wrap={(content) => <AgentMessage icon={agentIcon} name={agentName}>{content}</AgentMessage>}>
+        {answers.length === 0 ? null : answers.map((block) => <div key={block.key} className={`bubble agent${block.streaming ? " streaming" : ""}`}><Markdown text={block.text} artifacts={artifacts} onViewArtifact={onViewArtifact} /></div>)}
+      </Steps>
+      {trailing.map((item) => <ExchangeLine key={item.key} note={item} />)}
       {artifacts !== undefined && artifacts.length > 0 && (
         <AgentMessage icon={agentIcon} name={agentName}>
           <TurnArtifacts artifacts={artifacts} fileActions={fileActions} />
@@ -338,7 +294,7 @@ function TurnBody({ notices, blocks: rawBlocks, interrupted, fileActions, onConf
   )
 }
 
-function TurnControls({ turn, agentName, agentIcon, status, busy, actions, approvals, asks, steps, onContinue }: TurnControlsProps) {
+function TurnControls({ turn, agentName, agentIcon, status, busy, actions, approvals, asks, onContinue }: TurnControlsProps) {
   const hasSavedDraft = turn.failure !== null && turn.failure.reasonCode === undefined && savedDraftPathOfTurn(turn) !== null
   const failure = turn.failure === null
     ? null
@@ -400,12 +356,6 @@ function TurnControls({ turn, agentName, agentIcon, status, busy, actions, appro
         <p className="phase stream-reconnecting" role="status"><span className="dot dot-busy" aria-hidden="true" />Reconnecting to live updates… <button type="button" className="quiet" onClick={actions.reload}>Reload</button></p>
       ) : turn.streamError !== null && (
         <p className="note warn" role="alert">Lost the connection to this run ({turn.streamError.message}). <button className="quiet" onClick={actions.reload}>Reload</button></p>
-      )}
-      {steps !== undefined && turn.runId !== null && isTerminalTurn(turn.status) && (
-        <details className="run-inspection" onToggle={event => { if (event.currentTarget.open) steps.onWant(turn) }}>
-          <summary>Run details</summary>
-          {turn.activity.wanted && <Steps turn={turn} notes={[]} onWant={steps.onWant} />}
-        </details>
       )}
     </>
   )

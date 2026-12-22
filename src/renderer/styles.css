@@ -162,26 +162,6 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .agent-message-content > .phase { margin: 7px 0; }
 .bubble.agent { padding: 1px 0; }
 .agent-message-content > * + * { margin-top: 6px; }
-.agent-note { color: var(--muted); font-size: 12.5px; padding: 0 2px; max-width: 68ch; overflow-wrap: anywhere; }
-.agent-message-content > .agent-note:first-child, .agent-message-content > .agent-notes:first-child, .agent-message-content > .monologue-box:first-child { margin-top: 4px; }
-.agent-notes { color: var(--muted); font-size: 12.5px; }
-.agent-notes > summary { cursor: pointer; width: fit-content; padding: 0 2px; }
-.agent-notes > .agent-note { margin: 4px 0 0 12px; padding-left: 8px; border-left: 2px solid var(--line); }
-.monologue-box {
-  margin: 4px 0;
-  padding: 8px 12px;
-  border-left: 3px solid color-mix(in srgb, var(--busy) 65%, var(--line));
-  border-radius: 0 9px 9px 0;
-  background: color-mix(in srgb, var(--panel) 62%, transparent);
-  max-width: 68ch;
-  overflow-wrap: anywhere;
-}
-.monologue-lines { display: flex; flex-direction: column; gap: 4px; }
-.monologue-line { font-size: 12.5px; line-height: 1.5; }
-.monologue-line.is-earlier { color: var(--muted); opacity: 0.78; }
-.monologue-line.is-current { color: var(--text); }
-.monologue-line .markdown > p { margin: 0; }
-.monologue-quiet { margin: 6px 0 0; }
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }
 .exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }
@@ -482,20 +462,21 @@ main.secure h1 { font-size: 1.1rem; margin: 0 0 8px; }
 .field-hint { font-size: 0.85em; }
 .field textarea { font: inherit; color: inherit; background: var(--agent); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; width: 100%; box-sizing: border-box; }
 
-/* ---- steps of a turn: thinking, tools, notes and calls to other Agents */
-.steps { margin: 6px 0; border-left: 2px solid var(--line); padding-left: 10px; }
-.steps-live { border-left-color: var(--busy); }
+/* ---- a turn's process: progress prose (normal text), tools and calls to other Agents, and the one live line */
+.steps { margin: 6px 0; }
+.steps-open { border-left: 2px solid var(--line); padding-left: 10px; }
 .steps-head { display: flex; align-items: baseline; gap: 6px; border: none; background: none; padding: 2px 0; color: var(--muted); font-size: 12.5px; text-align: left; }
 .steps-head:hover:not(:disabled) { color: var(--text); }
 .steps-caret { display: inline-block; transition: transform 0.12s; }
 .steps-caret.open { transform: rotate(90deg); }
-.steps-live .steps-summary { animation: pulse 1.4s ease-in-out infinite; }
-.steps-ask { margin: 2px 0; font-size: 12.5px; }
+.turn-live { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.turn-live > .phase { margin: 4px 0; }
 .steps-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 6px; }
 .step { font-size: 12.5px; margin: 0; overflow-wrap: anywhere; }
 .step-meta { margin: 4px 0 2px; color: var(--muted); font-size: 11.5px; }
-.step-text { margin: 0; color: var(--muted); white-space: pre-wrap; font-style: italic; }
-.step-note { color: var(--text); white-space: pre-wrap; }
+.step-note { color: var(--text); font-size: 15px; line-height: 1.62; max-width: 68ch; overflow-wrap: anywhere; }
+.step-note .markdown > :first-child { margin-top: 0; }
+.step-note .markdown > :last-child { margin-bottom: 0; }
 .step-notice { color: var(--warn); }
 .step-tool > summary { cursor: pointer; list-style: none; }
 .step-tool > summary::-webkit-details-marker { display: none; }
@@ -515,7 +496,7 @@ main.secure h1 { font-size: 1.1rem; margin: 0 0 8px; }
 .step-call-title { margin: 0; font-weight: 600; }
 .step-quote { margin: 0; padding-left: 8px; border-left: 2px solid var(--line); white-space: pre-wrap; }
 .step-call .steps-list { margin-left: 4px; padding-left: 8px; border-left: 2px solid var(--line); }
-@media (prefers-reduced-motion: reduce) { .steps-live .steps-summary, .step-dot-running { animation: none; } .steps-caret { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .step-dot-running { animation: none; } .steps-caret { transition: none; } }
 .advanced > summary { cursor: pointer; font-weight: 600; }
 .advanced[open] > summary { margin-bottom: 6px; }
 .steps-head { margin: 0; }

@@ -1,5 +1,6 @@
 // What every Flybots Agent is told about the app around it, as `note` context items the main process attaches to each run it
-// starts on VoxLoom (like shared/conversation-style.ts): where skills and tools go, how a credential is taken, and which
+// starts on VoxLoom (how an Agent talks is the Runtime's voice; Flybots adds no
+// narration rules of its own): where skills and tools go, how a credential is taken, and which
 // machines the app runs bots on. These are the app's own fixed sentences plus names the user gave their machines; nothing
 // an Agent wrote is in them. They are not sent to an A2A bot. Free of Node and DOM APIs.
 
