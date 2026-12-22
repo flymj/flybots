@@ -43,7 +43,7 @@ test("an accepted follow-up closes the visible reply and takes over the stream o
   expect(render(chat)).toBe(done)
 })
 
-test("history and replay show each progress update once and fold the work preceding each follow-up", () => {
+test("history and replay show each progress update once, readable while the run is still working", () => {
   const notes = [{ id: "a", text: "First check", at: 2 }, { id: "b", text: "Second check", at: 3 }]
   const chat = [history({ progress: notes, steers: [{ id: "s", text: "Check latest", at: 4 }] }),
     event(1, progress("a", "First check"), 2), event(2, progress("b", "Second check"), 3),
@@ -52,7 +52,8 @@ test("history and replay show each progress update once and fold the work preced
   ].reduce(chatReducer, emptyChat)
   const [first, rest] = render(chat).split("Check latest")
   const [second, third] = rest.split("Also test")
-  expect(first).toContain("<summary>2 updates while working</summary>")
+  // The run is still working: nothing is folded away yet.
+  expect(first).not.toContain("aria-expanded")
   expect(first.split("First check")).toHaveLength(2)
   expect(first.split("Second check")).toHaveLength(2)
   expect(second).toContain("Pulled latest")

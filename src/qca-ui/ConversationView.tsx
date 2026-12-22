@@ -20,7 +20,9 @@ import { canRespond, canSend, latestSessionOf, relativeTime, type QcaLayout, typ
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
 import type { QcaGateway } from "./gateway.ts"
 import { renderMarkdown } from "../renderer/state/markdown.ts"
-import { MONOLOGUE_WINDOW, selectA2aMonologueStages } from "../shared/monologue.ts"
+import { selectA2aMonologueStages } from "../../vendor/voxloom-agent-client/src/narration.ts"
+import { processSummary, stepCount } from "../shared/process-summary.ts"
+import { ReaderAway, useFold } from "../shared/use-fold.ts"
 
 import { MobileMarkdown, MessageImages } from "./MessageImages.tsx"
 
@@ -236,11 +238,40 @@ function A2aFile({ file, botId, runId, show }: {
   </div>
 }
 
-const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, disabled, onDecide, botId, files, show }: {
+const FILE_WRITERS = /^(?:write|edit|write_file|edit_file)$/iu
+
+/** Files a turn's tools certainly changed: successful writes that name their path. */
+function changedFiles(tools: readonly QcaTool[]): number {
+  return new Set(tools.flatMap(tool => {
+    const path = tool.input.file_path ?? tool.input.path
+    return tool.status === "done" && FILE_WRITERS.test(tool.name) && typeof path === "string" && path !== "" ? [path] : []
+  })).size
+}
+
+/** Failures nothing made good later, and tools no one here can run: shown even while the process is folded. */
+function attentionSteps(steps: readonly QcaStep[]): ReadonlySet<string> {
+  const ids = new Set<string>()
+  const succeeded = new Set<string>()
+  for (const { eventId, tool } of [...steps].reverse()) {
+    if (tool.status === "done") succeeded.add(tool.name)
+    else if (tool.status === "blocked" || tool.status === "waiting" || (tool.status === "failed" && !succeeded.has(tool.name))) ids.add(eventId)
+  }
+  return ids
+}
+
+type ProcessItem = { kind: "prose"; key: string; message: QcaMessage } | { kind: "step"; key: string; step: QcaStep }
+
+const TurnTimeline = memo(function TurnTimeline({ turn, live, complete, endAt, pending, confirming, disabled, onDecide, botName, botId, files, show }: {
+  botName: string
   botId: string
   files: NonNullable<ConversationEntry["a2aFiles"]>[string] | undefined
   show: WorkspaceApi["a2aShowFile"]
   turn: TurnActivity
+  /** The turn is working now. */
+  live: boolean
+  /** It is known to have completed, and when (if that was seen). */
+  complete: boolean
+  endAt: number | undefined
   pending: QcaTool | undefined
   confirming: string | undefined
   disabled: boolean
@@ -248,65 +279,67 @@ const TurnTimeline = memo(function TurnTimeline({ turn, pending, confirming, dis
 }) {
   const { activity, prompt } = turn
   const hasTools = activity.some(item => item.kind === "step")
-  const stages = activity.filter(item => item.kind === "stage")
-  const visibleStages = selectA2aMonologueStages(stages, MONOLOGUE_WINDOW)
-  const hasAgentReply = !!files?.received.length || activity.some(item => item.kind === "message" && item.message.role === "agent" && item.message.text.trim() !== "")
   const Markdown = useContext(MobileMarkdown) ?? AnswerMarkdown
+  // Generic stage markers ("Started", "Running tools") are only ever said on the live line, never kept as history.
+  const stages = selectA2aMonologueStages(activity.flatMap(item => item.kind === "stage" && !item.id.includes(":stage:") ? [item] : []), 200)
   const last = activity.at(-1)
   const reply = hasTools && last?.kind === "message" ? last.message : undefined
+  const answers = hasTools ? (reply ? [reply] : []) : activity.flatMap(item => item.kind === "message" ? [item.message] : [])
   const approval = pending && activity.some(item => item.kind === "step" && item.step.tool.toolUseId === pending.toolUseId) ? pending : undefined
-  const details = hasTools ? activity.filter(item => item.kind === "message"
-    ? item.message !== reply
-    : item.kind === "step" ? item.step.tool.toolUseId !== approval?.toolUseId : true) : []
-  const toolCount = details.filter(item => item.kind === "step").length
+  const process: ProcessItem[] = activity.flatMap((item): ProcessItem[] => {
+    if (item.kind === "step") return item.step.tool.toolUseId === approval?.toolUseId ? [] : [{ kind: "step", key: item.step.eventId, step: item.step }]
+    if (item.kind === "message") return answers.includes(item.message) ? [] : [{ kind: "prose", key: item.message.id, message: item.message }]
+    return stages.includes(item) ? [{ kind: "prose", key: item.id, message: { id: item.id, role: "agent", text: item.text, at: item.at, streaming: false } }] : []
+  })
+  const steps = process.flatMap(item => item.kind === "step" ? [item.step] : [])
+  const prose = process.length - steps.length
+  const answered = !!files?.received.length || answers.some(message => message.text.trim() !== "" || !!message.images?.length)
+  const foldable = complete && answered && !approval
+  const { choice, held, choose } = useFold(foldable)
+  // A turn without an answer stays open; a working one shows its prose and keeps the tools behind the activity line.
+  const open = choice ?? (!foldable && !live)
+  const pinned = attentionSteps(steps)
+  const visible = (item: ProcessItem) => open || (item.kind === "step" ? pinned.has(item.key) : !foldable || held)
+  const expanded = open || (held && steps.length === 0 && prose > 0)
+  const failed = steps.filter(step => step.tool.status === "failed").length
+  const filesChanged = changedFiles(steps.map(step => step.tool))
+  const summary = processSummary({
+    ...(prompt && prompt.at > 0 && endAt !== undefined ? { durationMs: endAt - prompt.at } : {}),
+    // A peer that reports no tools may have done work this app never saw, so only its prose is counted.
+    ...(hasTools ? { steps: stepCount(process.map(item => item.kind === "step" ? "work" : "prose")) } : {}),
+    updates: prose, failed, filesChanged,
+  })
+  const caret = <span className={`process-caret${expanded ? " open" : ""}`} aria-hidden="true">▸</span>
+  const running = steps.at(-1)?.tool
+  const stage = last?.kind === "stage" && last.id.includes(":stage:") && !["Started", "Tools returned"].includes(last.text) ? `${last.text}…` : undefined
+  const activityText = running?.status === "running" ? `Running ${running.name || "a tool"}…`
+    : stage ?? (answers.some(message => message.streaming) ? "Writing the reply…" : `${botName} is working…`)
+  const head = !live && (steps.length > 0 || (foldable && prose > 0))
+    ? <button key="head" type="button" className="process-head" aria-expanded={expanded} onClick={() => choose(!expanded)}>{caret}{summary}</button>
+    : null
+  const list = process.length === 0 ? null : (
+    <div key="list" className="turn-process" hidden={!process.some(visible)}>
+      {process.map(item => <div key={item.key} hidden={!visible(item)}>
+        {item.kind === "step" ? <StepDetails step={item.step} /> : <AgentMessage message={item.message} />}
+      </div>)}
+    </div>
+  )
   return <>
     {prompt && <div className="msg user"><div className="bubble-user">{prompt.text}<MessageImages images={prompt.images} label="Attached image" />
       {files?.sent.map(file => <A2aFile key={file.revisionId} file={file} botId={botId} runId={files.runId} show={show} />)}
     </div></div>}
-    {details.length > 0 && <details className="step run-details">
-      <summary>
-        <span className="step-chevron" aria-hidden="true">▸</span>
-        Run details
-        {toolCount > 0 && <span className="step-state">{toolCount} {toolCount === 1 ? "tool call" : "tool calls"}</span>}
-      </summary>
-      <div className="step-body">
-        {details.map(item => item.kind === "step"
-          ? <StepDetails key={item.step.eventId} step={item.step} />
-          : item.kind === "stage"
-            ? <div className="stage-line" key={item.id}><time>{relativeTime(item.at)}</time><span>{item.text}</span></div>
-            : <AgentMessage key={item.message.id} message={item.message} />)}
-      </div>
-    </details>}
-    {/* An A2A turn has no tool calls to show; surface rolling human-intent thoughts directly while running and fold once answered. */}
-    {!hasTools && visibleStages.length > 0 && !hasAgentReply && (
-      <div className="stage-trace monologue-box" role="log" aria-label="Progress">
-        <div className="monologue-lines">
-          {visibleStages.map((item, idx) => (
-            <div className={`monologue-line ${idx === visibleStages.length - 1 ? "is-current" : "is-earlier"}`} key={item.id}>
-              <Markdown text={item.text} />
-            </div>
-          ))}
-        </div>
-      </div>
-    )}
-    {!hasTools && visibleStages.length > 0 && hasAgentReply && (
-      <details className="step run-details">
-        <summary>
-          <span className="step-chevron" aria-hidden="true">▸</span>
-          过程记录
-          <span className="step-state">{visibleStages.length} 条</span>
-        </summary>
-        <div className="step-body">
-          {visibleStages.map(item => <div className="stage-line" key={item.id}><time>{relativeTime(item.at)}</time><span>{item.text}</span></div>)}
-        </div>
-      </details>
-    )}
+    {held ? [list, head] : [head, list]}
     {approval && <ApprovalCard tool={approval} disabled={disabled} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
-    {reply && <AgentMessage message={reply} />}
-    {!hasTools && activity.map(item => item.kind === "message" && <AgentMessage key={item.message.id} message={item.message} />)}
+    {answers.map(message => <AgentMessage key={message.id} message={message} />)}
     {!!files?.received.length && <div className="msg agent"><div className="bubble-agent">
       {files.received.map(file => <A2aFile key={file.revisionId} file={file} botId={botId} runId={files.runId} show={show} />)}
     </div></div>}
+    {live && (
+      <div className="turn-live">
+        {steps.length > 0 && <button type="button" className="process-head" aria-expanded={expanded} onClick={() => choose(!expanded)}>{caret}Steps</button>}
+        <p className="live-line" role="status">{activityText}</p>
+      </div>
+    )}
   </>
 })
 
@@ -350,7 +383,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
     const merged: TimelineItem[] = [
       ...conversation.messages.map(message => ({ kind: "message" as const, at: message.at, message })),
       ...conversation.steps.map(step => ({ kind: "step" as const, at: step.at, step })),
-      ...(conversation.trace ?? []).map(line => ({ kind: "stage" as const, at: line.at, id: line.id, text: line.text })),
+      ...[...(conversation.earlierTrace ?? []), ...(conversation.trace ?? [])].map(line => ({ kind: "stage" as const, at: line.at, id: line.id, text: line.text })),
     ]
     // Preserve Forward event order when a timestamp is shared by a message and a tool call.
     let eventOrder: Map<string, number> | undefined
@@ -546,11 +579,19 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
               <p>What would you like to ask {bot.name}?</p>
             </div>
           )}
-          {turns.map(turn => <TurnTimeline key={turn.id} turn={turn}
-            botId={bot.id} files={entry.a2aFiles?.[turn.id]} show={api.a2aShowFile}
-            pending={pending && (conversation?.outcome === "waiting" || pending.status === "blocked") ? pending : undefined}
-            confirming={entry.confirming} disabled={responseDisabled}
-            onDecide={decide} />)}
+          <ReaderAway.Provider value={scroll.away}>
+            {turns.map((turn, index) => {
+              const latest = index === turns.length - 1
+              const ended = conversation?.turnEnds?.[turn.prompt?.id ?? ""]
+              return <TurnTimeline key={turn.id} turn={turn}
+                botName={bot.name} botId={bot.id} files={entry.a2aFiles?.[turn.id]} show={api.a2aShowFile}
+                live={latest && conversation?.outcome === "running" && !entry.stale && streamFailure === undefined}
+                complete={ended?.outcome === "complete" || (latest && conversation?.outcome === "complete")} endAt={ended?.at}
+                pending={pending && (conversation?.outcome === "waiting" || pending.status === "blocked") ? pending : undefined}
+                confirming={entry.confirming} disabled={responseDisabled}
+                onDecide={decide} />
+            })}
+          </ReaderAway.Provider>
           {a2a && runId !== undefined && question !== undefined && (
             <A2aQuestionCard key={JSON.stringify([sessionId, runId, question])}
               question={question} answer={answerDraft ?? ""} busy={entry.sending !== undefined} disabled={responseDisabled || !api.a2aReply}

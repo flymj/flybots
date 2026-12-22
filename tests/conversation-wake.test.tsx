@@ -109,7 +109,7 @@ test("consecutive empty routine failures fold together without hiding results or
   const html = draw(loaded([failed("r1", 100, "routine"), failed("r2", 200, "routine"), notify, failed("manual", 400)]))
   const [_, folded, rest] = html.match(/<summary>2 routine runs failed<\/summary>(.*?)<\/article><\/details>(.*)/s) ?? []
   expect(folded).toBeDefined()
-  expect(folded?.match(/<summary>Run details<\/summary>/g)).toHaveLength(2)
+  expect(folded?.match(/<span class="steps-summary">Run details<\/span>/g)).toHaveLength(2)
   expect(folded).toContain("The run did not finish: failed.")
   expect(folded).not.toContain("manual request")
   expect(rest).toContain("构建完成，一切正常。")

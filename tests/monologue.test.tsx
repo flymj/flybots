@@ -7,7 +7,7 @@ import {
   rollingMonologue,
   sanitizeWireMonologue,
   selectA2aMonologueStages,
-} from "../src/shared/monologue.ts"
+} from "../vendor/voxloom-agent-client/src/narration.ts"
 import { parseGroupStreamView } from "../src/shared/groups.ts"
 import { toGroupLiveView } from "../src/main/project.ts"
 import { activityOf, emptyTimeline, timelineReducer } from "../src/renderer/state/groups.ts"
@@ -102,19 +102,21 @@ describe("human-intent monologue helpers", () => {
     const html = renderToStaticMarkup(createElement(GroupTimeline, {
       timeline: tl, detail, iconOf: () => "indigo-orbit", actions: { retry: () => undefined, dismiss: () => undefined, loadEarlier: () => undefined },
     }))
-    expect(html).toContain("monologue-box")
-    expect(html).not.toContain("思考与排查中")
+    // Progress is normal text, and one line says the Agent is at work.
+    expect(html).not.toContain("monologue-box")
     expect(html).toContain("先核对最近记录。")
     expect(html).toContain("准备整理最终答复。")
     expect(html).not.toContain("is thinking")
+    expect(html.match(/role="status"/g)).toHaveLength(1)
+    expect(html).toContain("Builder is working…")
 
-    // Streaming delta clears the monologue box and transitions into the answer bubble.
+    // Streaming delta replaces the progress and transitions into the answer bubble.
     tl = timelineReducer(tl, { type: "live", frame: { type: "message.delta", agent: A1, grantSeq: 2, delta: "结论如下" } })
     expect(activityOf(tl)).toEqual([{ agent: A1, grantSeq: 2, text: "结论如下" }])
     expect(sanitizeWireMonologue(["   "])).toBeUndefined()
   })
 
-  test("A2A progress commits become rolling monologue live and fold cleanly once the reply lands", () => {
+  test("A2A progress commits are normal prose while it works and fold to one line once the reply lands", () => {
     const bot: QcaBot = { id: "a2a-bot", name: "Holmes", region: "global", templateId: "t", identityId: "i", description: "", accent: "#3b82f6" }
     const session: QcaSession = { id: "sess_1", botId: bot.id, title: "", status: "running", updatedAt: 1, preview: "", outcome: "running" }
     const progressEvents = [
@@ -132,7 +134,7 @@ describe("human-intent monologue helpers", () => {
         type: "history",
         sessionId: session.id,
         session,
-        events: [{ id: "u1", sessionId: session.id, type: "user.message", at: 0, text: "帮忙看下原因" }, ...events],
+        events: [{ id: "u1", sessionId: session.id, type: "user.message", at: 1, text: "帮忙看下原因" }, ...events],
       })
       const api: WorkspaceApi = {
         state, dispatch: noop, refreshCatalog: noop, reloadSessions: noop, send: noop, confirm: noop, cancel: noop,
@@ -143,8 +145,8 @@ describe("human-intent monologue helpers", () => {
     }
 
     const liveHtml = render(progressEvents)
-    expect(liveHtml).toContain("monologue-box")
-    expect(liveHtml).not.toContain("思考与排查中")
+    expect(liveHtml).not.toContain("monologue-box")
+    expect(liveHtml.match(/class="live-line" role="status"/g)).toHaveLength(1)
     expect(liveHtml).toContain("先查一下最近的报错背景。")
     expect(liveHtml).toContain("已经定位到触发条件，正在整理结论。")
     expect(liveHtml).not.toContain("Running tools")
@@ -152,10 +154,11 @@ describe("human-intent monologue helpers", () => {
     const doneHtml = render([
       ...progressEvents,
       ...a2aEventsOf(session.id, "task-1", { readSeq: 5, at: 5, event: { kind: "body.commit", outputId: "ans", text: "根因已定位并修复。" } }),
+      ...a2aEventsOf(session.id, "task-1", { readSeq: 6, at: 4_000, event: { kind: "terminal", code: "completed" } }),
     ])
-    expect(doneHtml).toContain("过程记录")
-    expect(doneHtml).not.toContain("思考与排查记录")
-    expect(doneHtml).toContain("根因已定位并修复。")
-    expect(doneHtml).not.toContain("monologue-box")
+    // The peer reports no tools, so its prose is counted as updates, not as steps.
+    expect(doneHtml).toMatch(/class="process-head" aria-expanded="false">.*Worked for 4s · 2 updates<\/button><div class="turn-process" hidden="">.*根因已定位并修复。/s)
+    expect(doneHtml).not.toContain("live-line")
+    expect(doneHtml).not.toContain("Running tools")
   })
 })

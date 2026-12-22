@@ -31,5 +31,6 @@ export function useTimeline(sessionId: string | undefined, entry: unknown, extra
     return () => { viewport.disconnect(); messages.disconnect() }
   }, [sessionId, jump, follow, measure])
   useLayoutEffect(follow, [entry, extra, follow])
-  return { timeline, inner, jump, showJump, follow, measure }
+  const away = useCallback(() => !pinned.current, [])
+  return { timeline, inner, jump, showJump, follow, measure, away }
 }

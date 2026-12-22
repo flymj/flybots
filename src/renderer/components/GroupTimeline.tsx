@@ -63,7 +63,7 @@ function PendingBubble({ post, actions, homeName, progress }: { post: PendingPos
 
 /**
  * The messages of a group, from its folded timeline: each with its author (an Agent with its avatar and name, you on the right), a quiet
- * line for a turn that ended without a message and for who joined or left, "X is thinking…" while a turn is granted, and the text of a
+ * line for a turn that ended without a message and for who joined or left, progress prose and one "X is thinking…" line while a turn is granted, and the text of a
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
 export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files, everyone = false }: Props) {
@@ -152,19 +152,10 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
             <div className="agent-message-content">
               <Author name={nameOf(entry.agent)} at={0} qca={isQca(entry.agent)} a2a={isA2a(entry.agent)} />
               {entry.text === ""
-                ? entry.monologue !== undefined && entry.monologue.length > 0
-                  ? (
-                    <div className="monologue-box group-monologue" role="status" aria-label="Progress">
-                      <div className="monologue-lines">
-                        {entry.monologue.map((line, idx) => (
-                          <div key={`${idx}:${line}`} className={`monologue-line ${idx === entry.monologue!.length - 1 ? "is-current" : "is-earlier"}`}>
-                            <Markdown text={line} />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )
-                  : <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is thinking…</p>
+                ? <>
+                  {entry.monologue?.map((line, idx) => <div key={`${idx}:${line}`} className="step-note"><Markdown text={line} /></div>)}
+                  <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is {entry.monologue?.length ? "working" : "thinking"}…</p>
+                </>
                 : <div className="bubble agent streaming"><Markdown text={entry.text} /></div>}
             </div>
           </div>

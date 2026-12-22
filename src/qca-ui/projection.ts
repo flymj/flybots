@@ -422,6 +422,24 @@ function messageImages(images: QcaEvent["images"], held?: QcaMessage): { images?
   return held?.images ? { images: held.images } : {}
 }
 
+/** The turn an event at `at` belongs to: the last user message before it. */
+function turnKey(view: QcaConversation, at: number): string {
+  for (let index = view.messages.length - 1; index >= 0; index--) {
+    const message = view.messages[index]!
+    if (message.role === "user" && message.at <= at) return message.id
+  }
+  return ""
+}
+
+function setTurnEnd(view: QcaConversation, at: number, outcome: QcaOutcome | undefined): void {
+  const key = turnKey(view, at)
+  if (outcome === undefined && view.turnEnds?.[key] === undefined) return
+  const ends = { ...view.turnEnds }
+  if (outcome === undefined) delete ends[key]
+  else ends[key] = { outcome, at }
+  view.turnEnds = ends
+}
+
 /** Applies one event to the mutable draft; returns whether anything changed. */
 function reduce(draft: Draft, event: QcaEvent): boolean {
   const view = draft.conversation
@@ -459,6 +477,7 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       view.outcome = "running"
       draft.interrupted = false
       delete view.error
+      if (view.trace?.length) view.earlierTrace = [...(view.earlierTrace ?? []), ...view.trace].slice(-300)
       delete view.trace
       break
     }
@@ -498,6 +517,12 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       break
     }
     case "session.stage": {
+      // Progress that streamed as a body before it was known to be progress is that stage line now, not a reply.
+      const streamed = /^a2a:(.+):progress:(.+)$/u.exec(event.id)
+      if (streamed) {
+        const index = messages.findIndex(message => message.id === `a2a:${streamed[1]}:body:${streamed[2]}`)
+        if (index >= 0) messages.splice(index, 1)
+      }
       // One honest progress line from the peer (A2A stages); bounded so a long turn cannot grow without limit.
       const text = event.text ?? ""
       if (text !== "") {
@@ -512,6 +537,7 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       view.outcome = "running"
       draft.interrupted = false
       delete view.error
+      setTurnEnd(view, event.at, undefined)
       break
     case "session.status_idle":
       view.status = "idle"
@@ -522,6 +548,7 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       } else if (view.outcome === "complete" || view.outcome === "cancelled") {
         delete view.error
       }
+      setTurnEnd(view, event.at, view.outcome)
       break
     case "session.status_terminated":
     case "session.deleted":
@@ -535,6 +562,7 @@ function reduce(draft: Draft, event: QcaEvent): boolean {
       } else {
         view.outcome = "failed"
         view.error = event.text ?? "The agent reported an error during this turn. Check the session before retrying."
+        setTurnEnd(view, event.at, "failed")
       }
       break
     case "user.interrupt":

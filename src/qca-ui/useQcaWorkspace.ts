@@ -7,7 +7,7 @@
 // through globalThis (no DOM lib needed) so both platform builds and the node
 // typecheck share this file; viewport measurement lives in QcaWorkspace.tsx.
 import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
-import { acceptMonologueLine } from "../shared/monologue.ts"
+import { acceptMonologueLine } from "../../vendor/voxloom-agent-client/src/narration.ts"
 import { useCallback, useEffect, useReducer, useRef } from "react"
 import type { QcaEnvironmentDraft, QcaEnvironmentView } from "../shared/qca-environment.ts"
 import type { AgentBackend, AgentInfo, LoggedRunEvent, RunArtifact, RunView } from "../../vendor/voxloom-agent-client/src/types.ts"

@@ -65,7 +65,7 @@ Renderer (sandboxed, no Node): chat window · quick-ask window
 
 1. **Chat window.** Left: bots and their Agents. Selecting an Agent opens its one long-term conversation (F8); conversations
    from before that stay readable under "Earlier conversations". Right: the conversation — streamed answer with retraction
-   handled, progress notes, questions with choices, approvals with
+   handled, progress prose, questions with choices, approvals with
    approve/reject (VoxLoom only), cancel. A status line reports sidecar,
    executor and model state.
 2. **Quick ask.** A global shortcut opens a small always-on-top input; the
@@ -236,10 +236,20 @@ then the runs of the Agents it called, at most three levels and twelve runs; one
 `BotCapabilities.activity` gates all of it.
 
 Rules the code keeps:
-- **One timeline.** Public progress (`body.commit` with `purpose: "progress"`), confirmed Agent exchanges and the answer appear in time order.
-  The `chatTimeline` capability supplies historical progress and exchange summaries for conversations owned by the connected account.
-- **Run details.** Opening *Run details* on a completed turn loads activity, including call cards and their outcomes. Thinking, tool input
-  and tool output display as plain text. Closing and reopening the same details reuses the loaded activity.
+- **One conversation shape** (desktop chat, group, the Qoder / A2A workspace and the phone; the shared design is Aerie's
+  `agent-voice-and-steps`, 2026-12-22): prompt, progress prose (`body.commit` with `purpose: "progress"`) as normal text,
+  answer. A *step* is one piece of prose and the work after it. While a turn works there is exactly one activity line, the
+  only live region; waiting and thinking are said only there, and reasoning and generic stage markers ("Started",
+  "Running tools") are never rows. A turn that completed with an answer folds its process to one line above the answer:
+  duration, steps (updates while the work was not read) and only the outcome facts that are known
+  (`shared/process-summary.ts`). Failed, cancelled, partial and unanswered turns stay open. Calls that need someone,
+  pending approvals and failures no later success made good are outside the fold. A turn does not fold under a reader who
+  scrolled away from the end or opened its steps: it stays as it was and the line sits under it, above the answer
+  (`shared/use-fold.ts`). The `chatTimeline` capability supplies historical progress and exchange summaries.
+- **Steps are read on request.** Opening the line of a finished turn, or *Steps* while it works, loads activity, including
+  call cards and their outcomes. Tool input and output display as plain text; reopening reuses what was loaded.
+- **The voice is the Runtime's.** Flybots adds no narration, language or update-cadence rule to a run (`house-rules.ts`
+  covers skills, credentials and machines only); progress lines are filtered by the SDK's `narration.ts`.
 - **Create a bot.** A small **+** on the VoxLoom row of the rail (and *Create a bot* on the Bots page) opens the New Agent dialog, which asks
   for a name and an icon and nothing else: no purpose line and no skill list (the dialog is always opened without the library; the state
   machine's skill steps remain for a caller that opens it with one). Everything else is settled in the setup conversation that opens next.
@@ -473,7 +483,7 @@ the account stream). The process model and the credential rule are unchanged: th
   imported A2A Agents and Agents someone else owns are shown disabled with "Only its owner can add this Agent", Qoder cloud Agents with "Not supported
   in groups yet" (**superseded: see "Qoder Cloud Agents in groups" below**); the owner's row reads "You - added because you own <Agent>"; with two or more Agents the routing is "Only when mentioned"
   (default) or "One Agent answers unaddressed messages" with a picker. The group view (`GroupView.tsx`) reuses the bubble and Markdown components:
-  an author on every message (an Agent with its avatar and the icon setting, you on the right), "X is thinking...", streamed text, one quiet line
+  an author on every message (an Agent with its avatar and the icon setting, you on the right), progress prose with one "X is thinking..." line, streamed text, one quiet line
   for a turn that ended `silent | failed | unavailable | cancelled` with the reason in words (`turnOutcomeText`; a turn that needs an approval or a
   question says that groups do not support it yet and to ask in the Agent's own conversation; relay chain caps say they were reached), notices
   for who joined or left, an empty state and error states that say what to do. It has none of an Agent's own controls: no model or effort select,

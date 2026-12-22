@@ -11,7 +11,7 @@ import type { AgentTarget } from "./ipc.ts"
 import type { GroupMemoryHeadView, PinConfirmerView } from "./group-memory.ts"
 import type { ApprovalView } from "./model.ts"
 import type { GroupAttachmentView, GroupFilesView } from "./attachments.ts"
-import { sanitizeWireMonologue } from "./monologue.ts"
+import { sanitizeWireMonologue } from "../../vendor/voxloom-agent-client/src/narration.ts"
 import { GROUP_EVERYONE_TOKENS } from "../../vendor/voxloom-agent-client/src/constants.ts"
 
 /** The words that address every Agent when a person writes `@` before them (`@all`; SDK 1.4.25). The engine reads them from the text; they are never put into a message's `mentions`. */

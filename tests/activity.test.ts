@@ -11,9 +11,10 @@ import { toActivityView } from "../src/main/project.ts"
 import { Runs } from "../src/main/runs.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
-import { activityRunIds, agentCallOperation, applyActivityPage, MAX_RUNS, noActivity, stepRows, stepsSummary, toolLabel, toolSubject, type TurnActivity } from "../src/renderer/state/activity.ts"
+import { activityRunIds, agentCallOperation, applyActivityPage, MAX_RUNS, noActivity, liveStepText, needsAttention, outcomeFacts, stepRows, toolLabel, toolSubject, type TurnActivity } from "../src/renderer/state/activity.ts"
 import { chatReducer, emptyChat, turnsWantingActivity } from "../src/renderer/state/chat.ts"
 import { displayBlocks } from "../src/renderer/state/answer-stream.ts"
+import { processSummary, stepCount } from "../src/shared/process-summary.ts"
 import { CHANNELS, CHANNEL_SURFACES, parsers } from "../src/shared/ipc.ts"
 import type { AgentCallView, Result, RunActivityView, RunViewModel } from "../src/shared/model.ts"
 import { FakeA2aBackend, FakeBackend, FakeBot, logged, runView, secureDeps } from "./fakes.ts"
@@ -157,16 +158,16 @@ describe("the timeline", () => {
 
   test("rows: tools paired with their outcome, the Agent's notes in time order, the call as a card with the other Agent's steps inside", () => {
     const rows = stepRows(filled(), "root", { live: false, notes: [{ key: "n1", at: 125, text: "I found the page; asking the researcher." }] })
-    expect(rows.map((row) => row.kind)).toEqual(["thinking", "tool", "note", "call", "tool", "notice", "tool"])
-    expect(rows[1]).toMatchObject({ kind: "tool", state: "done", label: "Read a web page", subject: "https://example.com/a", output: "page text", summary: "200" })
+    expect(rows.map((row) => row.kind)).toEqual(["tool", "note", "call", "tool", "notice", "tool"])
+    expect(rows[0]).toMatchObject({ kind: "tool", state: "done", label: "Read a web page", subject: "https://example.com/a", output: "page text", summary: "200" })
     // The agent_call tool rows are the card: they are not listed a second time.
     expect(rows.filter((row) => row.kind === "tool" && row.name === "agent_call")).toEqual([])
-    const card = rows[3]!
+    const card = rows[2]!
     expect(card).toMatchObject({ kind: "call", title: "Asked Researcher", stateText: "answered", tone: "ok", stepsNote: null })
-    expect(card.kind === "call" && card.steps.map((row) => [row.kind, row.kind === "tool" ? row.label : ""])).toEqual([["thinking", ""], ["tool", "Read a file"]])
-    expect(rows[4]).toMatchObject({ kind: "tool", state: "failed", label: "Ran a command", subject: "ls -la", errorCode: "tool_policy_denied", summary: "outside scope" })
-    expect(rows[5]).toMatchObject({ kind: "notice", text: expect.stringContaining("backup model") })
-    expect(rows[6]).toMatchObject({ kind: "tool", state: "done", label: "Used custom_tool" })
+    expect(card.kind === "call" && card.steps.map((row) => [row.kind, row.kind === "tool" ? row.label : ""])).toEqual([["tool", "Read a file"]])
+    expect(rows[3]).toMatchObject({ kind: "tool", state: "failed", label: "Ran a command", subject: "ls -la", errorCode: "tool_policy_denied", summary: "outside scope" })
+    expect(rows[4]).toMatchObject({ kind: "notice", text: expect.stringContaining("backup model") })
+    expect(rows[5]).toMatchObject({ kind: "tool", state: "done", label: "Used custom_tool" })
     // While the run is going, a tool without an outcome is running.
     expect(stepRows(filled(), "root", { live: true }).at(-1)).toMatchObject({ kind: "tool", state: "running", label: "Using custom_tool" })
   })
@@ -191,11 +192,33 @@ describe("the timeline", () => {
     expect(toolLabel("web_search", "running")).toBe("Searching the web")
     expect(toolLabel("agent_call.call", "done")).toBe("Asked another Agent")
     const rows = stepRows(filled(), "root", { live: false })
-    expect(stepsSummary(rows, false)).toBe("Thought it through · 3 tool calls · asked Researcher")
-    expect(stepsSummary(stepRows(filled(), "root", { live: true }), true)).toBe("Using custom_tool…")
-    expect(stepsSummary([], true)).toBe("Thinking…")
-    const long = applyActivityPage(noActivity, "r", page({ items: [{ seq: 1, at: 1_000, kind: "thinking", text: "a" }, { seq: 2, at: 75_000, kind: "thinking", text: "b" }] }))
-    expect(stepsSummary(stepRows(long, "r", { live: false }), false)).toBe("Worked for 1m 14s · thought 2 times")
+    expect(outcomeFacts(rows)).toEqual({ asked: ["Researcher"], filesChanged: 0, failed: 1 })
+    expect(processSummary({ durationMs: 74_000, steps: 2, ...outcomeFacts(rows) })).toBe("Worked for 1m 14s · 2 steps · asked Researcher · 1 failed")
+    // Nothing that was not read is counted.
+    expect(processSummary({ durationMs: 74_000, updates: 2 })).toBe("Worked for 1m 14s · 2 updates")
+    expect(processSummary({})).toBe("Run details")
+    expect(liveStepText(stepRows(filled(), "root", { live: true }), "Working…")).toBe("Using custom_tool…")
+    expect(liveStepText([], "Working…")).toBe("Working…")
+  })
+
+  test("a step is a piece of prose with the work after it; work before any prose is a step too", () => {
+    expect(stepCount([])).toBe(0)
+    expect(stepCount(["prose", "work", "work", "prose"])).toBe(2)
+    expect(stepCount(["work", "prose", "work"])).toBe(2)
+  })
+
+  test("a file counts as changed only when a write succeeded, once per path", () => {
+    const write = (seq: number, id: string, phase: "completed" | "failed", path: string) => [
+      { seq, at: seq, kind: "tool" as const, phase: "called" as const, name: "edit_file", callId: id, input: JSON.stringify({ path }) },
+      { seq: seq + 1, at: seq + 1, kind: "tool" as const, phase, name: "edit_file", callId: id },
+    ]
+    const rows = stepRows(applyActivityPage(noActivity, "r", page({ items: [...write(1, "a", "completed", "a.ts"), ...write(3, "b", "completed", "a.ts"), ...write(5, "c", "failed", "b.ts")] })), "r", { live: false })
+    expect(outcomeFacts(rows)).toMatchObject({ filesChanged: 1, failed: 1 })
+    // Nothing later made the last failure good: it is shown even while folded. An earlier one that was made good is not.
+    expect([...needsAttention(rows)]).toEqual(["r:5"])
+    const recovered = stepRows(applyActivityPage(noActivity, "r", page({ items: [...write(1, "a", "failed", "a.ts"), ...write(3, "b", "completed", "a.ts")] })), "r", { live: false })
+    expect([...needsAttention(recovered)]).toEqual([])
+
   })
 })
 
