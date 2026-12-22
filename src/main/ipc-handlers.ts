@@ -11,7 +11,6 @@ import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSched
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
-import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../shared/conversation-style.ts"
 import { HOUSE_RULES_LABEL, HOUSE_RULES_NOTE, MACHINES_LABEL, machinesNote, type MachineNoteInput } from "../shared/house-rules.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView, RunViewModel, SettingsView, StandingApprovalView, StandingListOutcome, StandingScopeView, StandingSetOutcome } from "../shared/model.ts"
 import { standingViewOf } from "../shared/model.ts"
@@ -569,14 +568,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const note: RunContextItem[] = setup ? [{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }] : []
       const features = botKind === "voxloom" ? await registry.features(botId, { fresh: true }) : null
       const attached = setup && features?.management === true
-      // The base conversation style goes with every VoxLoom run, in either window.
-      const style: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }] : []
       // The app's rules for skills, tools and credentials, and the machines it runs bots on (shared/house-rules.ts): its own sentences, to its own engines only.
       const house: RunContextItem[] = botKind === "voxloom" ? [{ kind: "note", label: HOUSE_RULES_LABEL, text: HOUSE_RULES_NOTE }] : []
       // The engine this run is on says whether `propose_create_agent` takes a `placement`; only then is the model told it may name a machine.
       const machines = botKind === "voxloom" ? machinesNote({ ...machinesFor(botId), placement: features?.placement === true }) : null
       if (machines !== null) house.push({ kind: "note", label: MACHINES_LABEL, text: machines })
-      const sent = [...context, ...(attached ? note : []), ...style, ...house]
+      const sent = [...context, ...(attached ? note : []), ...house]
       // Staged pictures (the chat window only): main reads them, takes location and camera data off, and sends them as the run's `images`. The page gets
       // back a preview handle per picture for the bubble; the engine returns none later.
       if (imageHandles !== undefined && surface !== "main") throw new AgentApiError("not_granted", "Only the chat window can attach pictures.", 0)

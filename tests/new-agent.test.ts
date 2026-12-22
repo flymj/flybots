@@ -17,14 +17,11 @@ import { SettingsService } from "../src/main/settings-service.ts"
 import { AGENT_NAME_MAX, PURPOSE_MAX, starterPersona } from "../src/main/starter-persona.ts"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, IpcValidationError, MAX_SKILLS, parsers } from "../src/shared/ipc.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT, ONBOARDING_INSTRUCTIONS_TOOL, ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL, ONBOARDING_NOTE_MAX } from "../src/shared/onboarding.ts"
-import { CONVERSATION_STYLE_LABEL, CONVERSATION_STYLE_NOTE } from "../src/shared/conversation-style.ts"
 import { HOUSE_RULES_LABEL, HOUSE_RULES_NOTE } from "../src/shared/house-rules.ts"
 import type { NewAgentOutcome, RunStartView, SkillsListOutcome } from "../src/shared/model.ts"
 import { secureDeps, changeInfo, FakeA2aBackend, FakeBackend, FakeBot, FakeCreationBackend, runView } from "./fakes.ts"
 
-/** The base conversation style the main process attaches to every VoxLoom run. */
-const STYLE = { kind: "note" as const, label: CONVERSATION_STYLE_LABEL, text: CONVERSATION_STYLE_NOTE }
-/** The app's rules for skills, tools and credentials, attached the same way. */
+/** The app's rules for skills, tools and credentials, attached to every VoxLoom run. */
 const HOUSE = { kind: "note" as const, label: HOUSE_RULES_LABEL, text: HOUSE_RULES_NOTE }
 
 const value = <T>(result: unknown): T => { const r = result as { ok: boolean; value: T; error?: unknown }; if (!r.ok) throw new Error(`not ok: ${JSON.stringify(r.error)}`); return r.value }
@@ -36,6 +33,8 @@ describe("the starter persona", () => {
     expect(text).toContain("You are Scout, a personal Agent working for your owner.")
     expect(text).toContain("What your owner wants you for: Help me plan trips")
     expect(text).toContain("Never ask your owner for passwords")
+    // Narration and language are the Runtime's voice; the persona adds none.
+    expect(text).not.toMatch(/language|narrat|progress/iu)
     expect(text.length).toBeLessThan(1_500)
   })
   test("without a purpose there is no purpose line; a multi-line input becomes one line and is bounded", () => {
@@ -383,7 +382,7 @@ describe("setup mode in the main process (design D8)", () => {
     const started = value<RunStartView>(await start(s, "c1"))
     expect(started.onboarding).toBe(true)
     expect("management" in backend.starts[0]!).toBe(false)
-    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, STYLE, HOUSE])
+    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, HOUSE])
   })
 
   test("every run of the conversation carries it; another conversation, the quick-ask window and an A2A bot never do", async () => {
@@ -391,12 +390,12 @@ describe("setup mode in the main process (design D8)", () => {
     const s = setup(backend)
     await s.call(CHANNELS.onboardingSet, { conversationId: "c1", on: true })
     await start(s, "c1"); await start(s, "c1")
-    expect(backend.starts.map((run) => run.context?.length)).toEqual([3, 3])
+    expect(backend.starts.map((run) => run.context?.length)).toEqual([2, 2])
     await start(s, "c2")
-    expect(backend.starts[2]!.context).toEqual([STYLE, HOUSE])
+    expect(backend.starts[2]!.context).toEqual([HOUSE])
     const quick = value<RunStartView>(await start(s, "c1", {}, "quick"))
     expect(quick.onboarding).toBe(false)
-    expect(backend.starts[3]!.context).toEqual([STYLE, HOUSE])
+    expect(backend.starts[3]!.context).toEqual([HOUSE])
     const peer = setup(new FakeA2aBackend(), "a2a")
     await peer.store.update((raw) => { raw.onboarding = ["c1"] })
     const run = value<RunStartView>(await peer.call(CHANNELS.runsStart, { botId: "peer", agent: { ownerAccountId: "o", agentId: "a" }, input: "hi", conversation: "c1" }))
@@ -418,7 +417,7 @@ describe("setup mode in the main process (design D8)", () => {
     expect(failure(await start(s, "c1", { management: false })).code).toBe("invalid_request")
     const started = value<RunStartView>(await start(s, "c1"))
     expect(started.onboarding).toBe(true)
-    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, STYLE, HOUSE])
+    expect(backend.starts[0]!.context).toEqual([{ kind: "note", label: ONBOARDING_NOTE_LABEL, text: ONBOARDING_NOTE }, HOUSE])
   })
 
   test("approving an instructions Change that a run of the conversation proposed ends setup mode; other Changes and rejections do not", async () => {
