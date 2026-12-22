@@ -22,7 +22,7 @@ const FEATURES: Array<[label: string, has: (c: NonNullable<BotView["capabilities
   ["MCP sign-in in the browser (OAuth)", (c) => c.mcpOAuth === true],
   ["Models and providers", (c) => c.models && c.providers === true],
   ["Routines", (c) => c.schedules === true],
-  ["Run details (thinking, tools, Agent calls)", (c) => c.activity],
+  ["Run details (tools, Agent calls)", (c) => c.activity],
   ["Agent bundles (export / import)", (c) => c.bundles],
   ["Remote A2A Agents", (c) => c.a2aImport === true],
 ]
