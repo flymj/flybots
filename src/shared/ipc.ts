@@ -1214,8 +1214,8 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.secureRequest]: SECURE, [CHANNELS.secureSubmit]: SECURE, [CHANNELS.secureCancel]: SECURE,
   // A credential file is chosen in a native dialog and read by the main process; only this window can ask for it, and the page gets a name and a size back.
   [CHANNELS.secureChooseFile]: SECURE, [CHANNELS.secureClearFile]: SECURE,
-  // The built-in input method is not a management surface: both pages that type get its assets, the secure window does not.
-  [CHANNELS.imeAsset]: BOTH,
+  // The built-in input method is not a management surface: every page that types gets its assets, the secure window does not.
+  [CHANNELS.imeAsset]: ["main", "quick", "qca"],
 
   // Group chat belongs to the chat window: the quick-ask window is one Agent's own conversation and neither reads nor posts to a group.
   [CHANNELS.groupsList]: MAIN, [CHANNELS.groupsGet]: MAIN, [CHANNELS.groupsCreate]: MAIN, [CHANNELS.groupsUpdate]: MAIN, [CHANNELS.groupsDelete]: MAIN,

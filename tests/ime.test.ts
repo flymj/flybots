@@ -8,7 +8,7 @@ import { parseImeIndex, PinyinScheme, WubiScheme } from "../vendor/ime-core/src/
 import { IME_ASSET_DIGESTS, fileImeAssets } from "../src/main/ime-assets.ts"
 import { PINYIN_DICTIONARY_SHA256, PINYIN_INDEX_SHA256, WUBI_INDEX_SHA256 } from "../src/renderer/ime/types.ts"
 import { builtinImePlatformDefault, resolveBuiltinImeEnabled } from "../src/renderer/ime/enabled-storage.ts"
-import { parsers, CHANNELS, IME_ASSET_NAMES } from "../src/shared/ipc.ts"
+import { parsers, CHANNELS, CHANNEL_SURFACES, IME_ASSET_NAMES } from "../src/shared/ipc.ts"
 import { isGitCheckout, siblingFiles, vendoredDifferences } from "../scripts/sync-ime-core.ts"
 
 const root = join(import.meta.dir, "..")
@@ -64,6 +64,17 @@ test("the IPC parser only accepts the asset names this build has", () => {
   expect(() => parsers[CHANNELS.imeAsset]({ name: "pinyin.dict" })).toThrow()
   expect(() => parsers[CHANNELS.imeAsset]({ name: "../credentials" })).toThrow()
   expect(() => parsers[CHANNELS.imeAsset]({})).toThrow()
+})
+
+test("every page that types gets the input method, and the secure window never does", () => {
+  expect([...CHANNEL_SURFACES[CHANNELS.imeAsset]].sort()).toEqual(["main", "qca", "quick"])
+  for (const page of ["src/renderer/app.tsx", "src/renderer/quick/quick-app.tsx", "src/renderer/qca-main.tsx"]) {
+    expect(readFileSync(join(root, page), "utf8")).toContain("<BuiltinIme")
+  }
+  for (const page of ["index.html", "quick/index.html", "qca.html"]) {
+    expect(readFileSync(join(root, "src/renderer", page), "utf8")).toContain('href="ime.css"')
+  }
+  expect(readFileSync(join(root, "src/renderer/secure/main.tsx"), "utf8")).not.toContain("BuiltinIme")
 })
 
 const sibling = join(root, "..", "aerie")
