@@ -69,6 +69,8 @@ export interface ContactRowView {
 export interface ContactsView {
   supported: boolean
   reason: string | null
+  /** The bot whose engine holds these contacts; only a group that lives there can take them in. */
+  homeBotId: string
   /** This computer's own fingerprint (its VoxLoom's engine key), to read to the other person; null when the engine does not say. */
   yourFingerprint: string | null
   contacts: ContactRowView[]
@@ -94,12 +96,16 @@ export interface ContactAgentGrantView {
 export interface ContactGrantsView {
   contactId: string
   allowGroupInvites: boolean
+  /** Their group invitations are accepted at once, without any Agent. Absent: the engine is too old for it. */
+  joinGroups?: boolean
   agents: ContactAgentGrantView[]
   updatedAt: number
 }
 
 export interface ContactGrantsInput {
   allowGroupInvites: boolean
+  /** Their group invitations are accepted at once, without any Agent. Absent: the engine is too old for it. */
+  joinGroups?: boolean
   agents: Array<{ agentId: string; dailyRuns: number | null }>
 }
 

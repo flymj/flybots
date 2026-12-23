@@ -34,6 +34,7 @@ import {
   TEAM_DAILY_RUNS_MAX, TEAM_DESCRIPTION_MAX, TEAM_HANDLE, TEAM_ID, TEAM_NAME_MAX,
   type TeamCodeCopied, type TeamCodeInfo, type TeamReadOutcome, type TeamsView,
 } from "./teams.ts"
+import { FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REQUEST_ID, type FriendAsked, type FriendsView } from "./friends.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "./network-settings.ts"
@@ -340,6 +341,12 @@ export const CHANNELS = {
   teamsBotOpen: "flybots:teams.bot.open",
   teamsBotClose: "flybots:teams.bot.close",
   teamsBotAsk: "flybots:teams.bot.ask",
+  /** Friends by username (src/main/friends.ts). */
+  friendsList: "flybots:friends.list",
+  friendsAsk: "flybots:friends.ask",
+  friendsAccept: "flybots:friends.accept",
+  friendsRemove: "flybots:friends.remove",
+  friendsBlock: "flybots:friends.block",
   groupsInvite: "flybots:groups.invite",
   groupsInviteCopy: "flybots:groups.invite.copy",
   groupsInviteDiscard: "flybots:groups.invite.discard",
@@ -495,7 +502,7 @@ export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "contacts", "teams", "a2a_approval", "a2a_inbound", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "contacts", "teams", "friends", "a2a_approval", "a2a_inbound", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
@@ -864,6 +871,11 @@ export interface Payloads {
   [CHANNELS.teamsBotOpen]: { botId: string; teamId: string; agentId: string; dailyRuns?: number }
   [CHANNELS.teamsBotClose]: { botId: string; teamId: string; agent: AgentTarget }
   [CHANNELS.teamsBotAsk]: { botId: string; teamId: string; agent: AgentTarget; message: string; conversationId?: string }
+  [CHANNELS.friendsList]: undefined
+  [CHANNELS.friendsAsk]: { botId: string; username: string; note?: string }
+  [CHANNELS.friendsAccept]: { botId: string; requestId: string }
+  [CHANNELS.friendsRemove]: { botId: string; requestId: string }
+  [CHANNELS.friendsBlock]: { botId: string; username: string; on: boolean }
   [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number }
   [CHANNELS.groupsInviteCopy]: { handle: string }
   [CHANNELS.groupsInviteDiscard]: { handle: string }
@@ -1166,6 +1178,11 @@ export interface Responses {
   [CHANNELS.teamsBotOpen]: TeamsView
   [CHANNELS.teamsBotClose]: TeamsView
   [CHANNELS.teamsBotAsk]: ContactPeerAskOutcome
+  [CHANNELS.friendsList]: FriendsView
+  [CHANNELS.friendsAsk]: FriendAsked
+  [CHANNELS.friendsAccept]: FriendAsked
+  [CHANNELS.friendsRemove]: FriendsView
+  [CHANNELS.friendsBlock]: FriendsView
   [CHANNELS.groupsInvite]: InviteOutcome
   [CHANNELS.groupsInviteCopy]: null
   [CHANNELS.groupsInviteDiscard]: null
@@ -1324,6 +1341,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.contactsPeerAgents]: MAIN, [CHANNELS.contactsPeerAsk]: MAIN,
   [CHANNELS.contactsGroupInvite]: MAIN, [CHANNELS.contactsGroupInvites]: MAIN, [CHANNELS.contactsGroupInviteAccept]: MAIN, [CHANNELS.contactsGroupInviteDecline]: MAIN,
   [CHANNELS.teamsList]: MAIN, [CHANNELS.teamsCreate]: MAIN, [CHANNELS.teamsLeave]: MAIN, [CHANNELS.teamsCode]: MAIN, [CHANNELS.teamsCodeCopy]: MAIN, [CHANNELS.teamsCodeRevoke]: MAIN, [CHANNELS.teamsRead]: MAIN, [CHANNELS.teamsDiscard]: MAIN, [CHANNELS.teamsJoin]: MAIN, [CHANNELS.teamsSignIn]: MAIN, [CHANNELS.teamsDisconnect]: MAIN, [CHANNELS.teamsMemberRemove]: MAIN, [CHANNELS.teamsRole]: MAIN, [CHANNELS.teamsBotOpen]: MAIN, [CHANNELS.teamsBotClose]: MAIN, [CHANNELS.teamsBotAsk]: MAIN,
+  [CHANNELS.friendsList]: MAIN, [CHANNELS.friendsAsk]: MAIN, [CHANNELS.friendsAccept]: MAIN, [CHANNELS.friendsRemove]: MAIN, [CHANNELS.friendsBlock]: MAIN,
   // Groups with other people: the chat window's. The invitation code never reaches any page; quick ask has none of this.
   [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
   [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
@@ -1411,6 +1429,8 @@ const oneLine = (value: unknown, field: string, max: number): string => {
   return out
 }
 const teamOf = (r: Record<string, unknown>): { botId: string; teamId: string } => ({ botId: opaque(r.botId, "botId"), teamId: pattern(r.teamId, "teamId", TEAM_ID) })
+const friendRequestOf = (r: Record<string, unknown>): { botId: string; requestId: string } => ({ botId: opaque(r.botId, "botId"), requestId: pattern(r.requestId, "requestId", FRIEND_REQUEST_ID) })
+const friendName = (value: unknown): string => { const name = oneLine(value, "username", FRIEND_NAME_MAX); if (name === "") throw new IpcValidationError("请填写用户名。"); return name }
 const teamAgent = (value: unknown): AgentTarget => {
   const r = record(value, "agent", ["ownerAccountId", "agentId"])
   return { ownerAccountId: opaque(r.ownerAccountId, "ownerAccountId"), agentId: opaque(r.agentId, "agentId") }
@@ -2702,7 +2722,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.groupsGet]: (raw) => { const r = record(raw, "groups.get", ["botId", "groupId"]); return { botId: opaque(r.botId, "botId"), groupId: groupId(r.groupId) } },
   [CHANNELS.groupsCreate]: (raw) => {
     const r = record(raw, "groups.create", ["botId", "name", "agents", "routing"])
-    return { botId: opaque(r.botId, "botId"), name: groupName(r.name), agents: agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }) }
+    return { botId: opaque(r.botId, "botId"), name: groupName(r.name), agents: agentRefs(r.agents, "agents", GROUP_LIMITS.agentsPerRequest, 0), ...(r.routing === undefined ? {} : { routing: groupRouting(r.routing) }) }
   },
   [CHANNELS.groupsUpdate]: (raw) => {
     const r = record(raw, "groups.update", ["botId", "groupId", "name", "routing", "waitSeconds", "files"])
@@ -2788,8 +2808,9 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.contactsOpenChat]: (raw) => ({ contactId: pattern(record(raw, "contacts.openChat", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
   [CHANNELS.contactsGrantsGet]: (raw) => ({ contactId: pattern(record(raw, "contacts.grants.get", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
   [CHANNELS.contactsGrantsSet]: (raw) => {
-    const r = record(raw, "contacts.grants.set", ["contactId", "allowGroupInvites", "agents"])
+    const r = record(raw, "contacts.grants.set", ["contactId", "allowGroupInvites", "joinGroups", "agents"])
     if (typeof r.allowGroupInvites !== "boolean") throw new IpcValidationError("allowGroupInvites must be true or false")
+    if (r.joinGroups !== undefined && typeof r.joinGroups !== "boolean") throw new IpcValidationError("joinGroups must be true or false")
     if (!Array.isArray(r.agents) || r.agents.length > CONTACT_MAX_GRANTED_AGENTS) throw new IpcValidationError(`agents must be an array of at most ${CONTACT_MAX_GRANTED_AGENTS} items`)
     const seen = new Set<string>()
     const agents = r.agents.map((item, idx) => {
@@ -2806,7 +2827,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
       }
       return { agentId, dailyRuns }
     })
-    return { contactId: pattern(r.contactId, "contactId", CONTACT_ID), allowGroupInvites: r.allowGroupInvites, agents }
+    return { contactId: pattern(r.contactId, "contactId", CONTACT_ID), allowGroupInvites: r.allowGroupInvites, ...(r.joinGroups === undefined ? {} : { joinGroups: r.joinGroups }), agents }
   },
   [CHANNELS.contactsPeerAgents]: (raw) => ({ contactId: pattern(record(raw, "contacts.peerAgents", ["contactId"]).contactId, "contactId", CONTACT_ID) }),
   [CHANNELS.contactsPeerAsk]: (raw) => {
@@ -2845,6 +2866,19 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { inviteId: pattern(r.inviteId, "inviteId", CONTACT_GROUP_INVITE_ID), agents, asHumanOnly: r.asHumanOnly }
   },
   [CHANNELS.contactsGroupInviteDecline]: (raw) => ({ inviteId: pattern(record(raw, "contacts.groupInvite.decline", ["inviteId"]).inviteId, "inviteId", CONTACT_GROUP_INVITE_ID) }),
+  [CHANNELS.friendsList]: nothing,
+  [CHANNELS.friendsAsk]: (raw) => {
+    const r = record(raw, "friends.ask", ["botId", "username", "note"])
+    const note = r.note === undefined ? "" : oneLine(r.note, "note", FRIEND_NOTE_MAX)
+    return { botId: opaque(r.botId, "botId"), username: friendName(r.username), ...(note === "" ? {} : { note }) }
+  },
+  [CHANNELS.friendsAccept]: (raw) => friendRequestOf(record(raw, "friends.accept", ["botId", "requestId"])),
+  [CHANNELS.friendsRemove]: (raw) => friendRequestOf(record(raw, "friends.remove", ["botId", "requestId"])),
+  [CHANNELS.friendsBlock]: (raw) => {
+    const r = record(raw, "friends.block", ["botId", "username", "on"])
+    if (typeof r.on !== "boolean") throw new IpcValidationError("on must be true or false")
+    return { botId: opaque(r.botId, "botId"), username: friendName(r.username), on: r.on }
+  },
   [CHANNELS.teamsList]: nothing,
   [CHANNELS.teamsCreate]: (raw) => {
     const r = record(raw, "teams.create", ["botId", "name", "description"])
@@ -3466,6 +3500,12 @@ export interface FlybotsApi {
   withdrawGroupPost(botId: string, groupId: string, eventId: string): Promise<Result<GroupDetailView>>
   /** Stop: ends what is running in the group (any member may). `pending`: handed to the group's home through a copy. */
   stopGroup(botId: string, groupId: string): Promise<Result<GroupStopView>>
+  /** Friends by username (chat window only). `botId` is the VoxLoom a request is on, from `FriendsView.places`. */
+  friends(): Promise<Result<FriendsView>>
+  askFriend(botId: string, input: { username: string; note?: string }): Promise<Result<FriendAsked>>
+  acceptFriend(botId: string, requestId: string): Promise<Result<FriendAsked>>
+  removeFriendRequest(botId: string, requestId: string): Promise<Result<FriendsView>>
+  blockFriend(botId: string, username: string, on: boolean): Promise<Result<FriendsView>>
   /** Teams (chat window only). `botId` is the VoxLoom a team lives on, from `TeamsView.places`. A team code never reaches the page. */
   listTeams(): Promise<Result<TeamsView>>
   createTeam(botId: string, input: { name: string; description?: string }): Promise<Result<TeamsView & { created: string }>>

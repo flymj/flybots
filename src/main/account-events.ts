@@ -91,6 +91,7 @@ export function hintKindOf(message: AccountEventMessage): AccountHintKind | null
     case "twin.draft": return "twin_drafts"
     case "contact.changed": return "contacts"
     case "team.changed": return "teams"
+    case "friend.changed": return "friends"
     case "conversation.run_started": return "wake"
     case "a2a.approval": return "a2a_approval"
     case "a2a.inbound": return "a2a_inbound"

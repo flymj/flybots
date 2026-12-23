@@ -7,6 +7,7 @@ import type { QcaPeerAccess } from "./qca-peer-access.ts"
 import type { GroupPeople } from "./group-people.ts"
 import type { Contacts } from "./contacts.ts"
 import type { Teams } from "./teams.ts"
+import type { Friends } from "./friends.ts"
 import { isIPv4, isIPv6 } from "node:net"
 import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsTwinDrafts, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
@@ -134,6 +135,7 @@ export interface HandlerDeps {
   /** Contacts with people on other computers (C1; absent in tests that have none). */
   contacts?: Contacts
   teams?: Teams
+  friends?: Friends
   /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
   attachments?: Attachments
   /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
@@ -1216,6 +1218,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.teamsBotOpen]: handler(CHANNELS.teamsBotOpen, ({ botId, teamId, agentId, dailyRuns }) => need(deps.teams).openBot(botId, teamId, agentId, dailyRuns)),
     [CHANNELS.teamsBotClose]: handler(CHANNELS.teamsBotClose, ({ botId, teamId, agent }) => need(deps.teams).closeBot(botId, teamId, agent)),
     [CHANNELS.teamsBotAsk]: handler(CHANNELS.teamsBotAsk, ({ botId, teamId, agent, ...input }) => need(deps.teams).askBot(botId, teamId, agent, input)),
+    [CHANNELS.friendsList]: handler(CHANNELS.friendsList, () => need(deps.friends).list()),
+    [CHANNELS.friendsAsk]: handler(CHANNELS.friendsAsk, ({ botId, ...input }) => need(deps.friends).ask(botId, input)),
+    [CHANNELS.friendsAccept]: handler(CHANNELS.friendsAccept, ({ botId, requestId }) => need(deps.friends).accept(botId, requestId)),
+    [CHANNELS.friendsRemove]: handler(CHANNELS.friendsRemove, ({ botId, requestId }) => need(deps.friends).remove(botId, requestId)),
+    [CHANNELS.friendsBlock]: handler(CHANNELS.friendsBlock, ({ botId, username, on }) => need(deps.friends).block(botId, username, on)),
     [CHANNELS.contactsList]: handler(CHANNELS.contactsList, () => contacts().list()),
     [CHANNELS.contactsSync]: handler(CHANNELS.contactsSync, () => contacts().sync()),
     [CHANNELS.contactsAccept]: handler(CHANNELS.contactsAccept, ({ contactId }) => contacts().accept(contactId)),
@@ -1230,7 +1237,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.contactsConnect]: handler(CHANNELS.contactsConnect, ({ handle, allowPrivate }) => contacts().connect(handle, { allowPrivate })),
     [CHANNELS.contactsOpenChat]: handler(CHANNELS.contactsOpenChat, ({ contactId }) => contacts().openChat(contactId)),
     [CHANNELS.contactsGrantsGet]: handler(CHANNELS.contactsGrantsGet, ({ contactId }) => contacts().grants(contactId)),
-    [CHANNELS.contactsGrantsSet]: handler(CHANNELS.contactsGrantsSet, ({ contactId, allowGroupInvites, agents }) => contacts().setGrants(contactId, { allowGroupInvites, agents })),
+    [CHANNELS.contactsGrantsSet]: handler(CHANNELS.contactsGrantsSet, ({ contactId, ...input }) => contacts().setGrants(contactId, input)),
     [CHANNELS.contactsPeerAgents]: handler(CHANNELS.contactsPeerAgents, ({ contactId }) => contacts().peerAgents(contactId)),
     [CHANNELS.contactsPeerAsk]: handler(CHANNELS.contactsPeerAsk, ({ contactId, agentId, message, conversationId }) => contacts().askPeerAgent(contactId, agentId, { message, ...(conversationId === undefined ? {} : { conversationId }) })),
     [CHANNELS.contactsGroupInvite]: handler(CHANNELS.contactsGroupInvite, ({ contactId, groupId, note, expiresInDays }) => contacts().inviteToGroup(contactId, { groupId, ...(note === undefined ? {} : { note }), ...(expiresInDays === undefined ? {} : { expiresInDays }) })),

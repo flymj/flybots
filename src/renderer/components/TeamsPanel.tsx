@@ -10,7 +10,7 @@ import {
 } from "../../shared/teams.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
-import { Conversation, dateTime, Notice, Portrait, shareable, useThreads, type ContactThreads, type Feedback } from "./ContactsPanel.tsx"
+import { askedText, Conversation, dateTime, Notice, Portrait, shareable, useThreads, type ContactThreads, type Feedback } from "./ContactsPanel.tsx"
 
 const ROLES = { owner: "创建人", admin: "管理员", member: "成员" }
 const DEFAULT_DAILY_RUNS = 40
@@ -155,14 +155,38 @@ function Bots({ team, agents, opens, visit, run, changed, sessions }: { team: Te
   )
 }
 
+type Known = "friend" | "asked" | "asking"
+/** What this person and the others here are to each other, by username. Null: friends cannot be made on this server. */
+function useKnown(botId: string): { known: ReadonlyMap<string, Known> | null; reread(): void } {
+  const [known, setKnown] = useState<ReadonlyMap<string, Known> | null>(null)
+  const [round, setRound] = useState(0)
+  useEffect(() => {
+    let current = true
+    void Promise.all([window.flybots.friends(), window.flybots.listContacts()]).then(([friends, contacts]) => {
+      if (!current || !friends.ok || !contacts.ok) return
+      if (!friends.value.places.some((place) => place.botId === botId && place.problem === null)) { setKnown(null); return }
+      setKnown(new Map<string, Known>([
+        ...friends.value.requests.filter((request) => request.botId === botId).map((request) => [request.name, request.direction === "out" ? "asked" : "asking"] as const),
+        ...contacts.value.contacts.filter((row) => row.state === "active").map((row) => [row.name, "friend"] as const),
+      ]))
+    })
+    const cancel = window.flybots.onAccountChanged((hint) => { if (hint.kind === "friends" || hint.kind === "contacts") setRound((value) => value + 1) })
+    return () => { current = false; cancel() }
+  }, [botId, round])
+  return { known, reread: () => setRound((value) => value + 1) }
+}
+
 function Members({ team, run, changed }: { team: TeamRow; run: Act; changed: Changed }) {
   const { botId, teamId, role } = team
+  const { known, reread } = useKnown(botId)
   return (
     <div>
       {team.members.map((member) => (
         <div className="ct-actions ct-member" key={member.accountId}>
           <Portrait name={member.name} />
-          <div className="ct-agent-name"><strong>{member.name}{member.you && "（我）"}</strong><small>{ROLES[member.role]}</small></div>
+          <div className="ct-agent-name"><strong>{member.name}{member.you && "（我）"}</strong><small>{ROLES[member.role]}{!member.you && known?.get(member.name) === "friend" && " · 好友"}</small></div>
+          {!member.you && known !== null && known.get(member.name) !== "friend" && (known.get(member.name) === "asked" ? <small className="ct-dim">等待对方接受</small>
+            : <button type="button" disabled={run.busy} aria-label={"加 " + member.name + " 为好友"} onClick={() => void run.act(() => window.flybots.askFriend(botId, { username: member.name }), (next) => { reread(); run.setFeedback({ tone: "ok", text: askedText(next, member.name) }) })}>{known.get(member.name) === "asking" ? "接受好友申请" : "加好友"}</button>)}
           {role === "owner" && member.role !== "owner" && <button type="button" disabled={run.busy} onClick={() => void run.act(() => window.flybots.setTeamRole(botId, teamId, member.accountId, member.role === "admin" ? "member" : "admin"), (next) => changed(next))}>{member.role === "admin" ? "取消管理员" : "设为管理员"}</button>}
           {!member.you && (role === "owner" ? member.role !== "owner" : role === "admin" && member.role === "member") && <button type="button" className="ct-remove" disabled={run.busy} onClick={() => void run.act(() => window.flybots.removeTeamMember(botId, teamId, member.accountId), (next) => changed(next, `已移出 ${member.name}。`))}>移出</button>}
         </div>

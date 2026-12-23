@@ -1,6 +1,6 @@
 // Two copies of the built app on this machine, each with its own real `voxloom up` from the sibling checkout, as two people: Ann opens her
 // computer for sign-in, makes a team and opens a bot to it; Bo joins with nothing but the text Ann copied, chats with the bot, and opens one
-// that runs on his own computer.
+// that runs on his own computer. Then they become friends, and she brings him into a group.
 // Run with NODE after `bun run build` (see scripts/e2e-smoke.mts): node scripts/e2e-teams.mts. FLYBOTS_E2E_SHOTS=<dir> keeps screenshots.
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
@@ -133,6 +133,48 @@ try {
   check(true, "Bo's bot, on his own computer, answers Ann")
   await ann.shot("6c-remote-chat")
 
+  // Friends: Bo asks from the member list, Ann accepts, and she brings him into a group without him doing anything.
+  await bo.page.getByRole("button", { name: "成员 2" }).click()
+  await bo.page.getByRole("button", { name: /^加 .+ 为好友$/ }).click({ timeout: 15_000 })
+  await bo.page.getByText("等待对方接受", { exact: true }).waitFor({ timeout: 15_000 })
+  await bo.shot("9-asked")
+  await ann.page.getByLabel("1 个好友申请").waitFor({ timeout: 15_000 })
+  await ann.page.getByRole("button", { name: "好友", exact: true }).click()
+  await ann.page.getByText("想加你为好友", { exact: false }).first().waitFor()
+  await ann.shot("10-request")
+  await ann.page.getByRole("button", { name: "接受", exact: true }).click()
+  await ann.page.getByText("你和 bobby 已经是好友了。").waitFor({ timeout: 30_000 })
+  await ann.page.getByRole("button", { name: "与 bobby 私聊" }).waitFor()
+  await ann.shot("11-friends")
+  await bo.page.getByText("成员 · 好友", { exact: false }).or(bo.page.getByText("创建人 · 好友")).waitFor({ timeout: 15_000 })
+  check(true, "Ann and Bo are friends on both computers")
+  await ann.page.getByRole("button", { name: "加好友", exact: true }).click()
+  await ann.page.getByLabel("对方的用户名").fill("nobody-here")
+  await ann.page.getByRole("button", { name: "发送申请" }).click()
+  await ann.page.getByText("没有找到这个用户名", { exact: false }).waitFor()
+  await ann.shot("12-add")
+  await ann.page.getByRole("button", { name: "关闭", exact: true }).click()
+
+  await ann.page.getByRole("button", { name: "New group", exact: true }).click()
+  await ann.page.getByText("New group…", { exact: true }).click()
+  await ann.page.getByLabel("Name", { exact: true }).fill("周末爬山")
+  await ann.page.locator(".group-friend", { hasText: "bobby" }).getByRole("checkbox").check()
+  await ann.page.locator(".group-agent").getByRole("checkbox").first().check()
+  await ann.shot("13-new-group")
+  await ann.page.getByRole("button", { name: "Create", exact: true }).click()
+  await bo.page.getByRole("button", { name: /周末爬山/ }).first().click({ timeout: 30_000 })
+  check(true, "Bo is in Ann's group at once")
+  await bo.page.getByRole("textbox").last().fill("我到了")
+  await bo.page.keyboard.press("Enter")
+  await ann.page.locator(".group-msg", { hasText: "我到了" }).waitFor({ timeout: 30_000 })
+  check(true, "what Bo writes in the group reaches Ann")
+  await ann.page.locator(".group-msg", { hasText: REPLY }).waitFor({ timeout: 60_000 })
+  check(true, "Ann's bot answers Bo in the group")
+  await ann.shot("14-group")
+  await bo.shot("15-group")
+
+  await teams(ann.page)
+  await teams(bo.page)
   await ann.page.getByRole("button", { name: "成员 2" }).click({ timeout: 15_000 })
   await ann.shot("7-members")
   await ann.page.getByRole("button", { name: "移出", exact: true }).click()

@@ -34,6 +34,6 @@ export function readsForHint(hint: AccountHint, selectedBotId: string | null): H
     case "watches": return { agents: false, models: false, changes: false, watches: selected }
     case "reset": return { agents: true, models: selected, changes: selected, watches: selected }
     // Group hints are read by the groups hook (state/groups.ts `groupReadsForHint`), `dream` by hooks/use-dream.ts, `twin_drafts` by hooks/use-twin-drafts.ts, `contacts` by ContactsPanel, `teams` by TeamsPanel, `a2a_inbound` by hooks/use-a2a-inbox.ts, and `a2a_approval` is a notice the app shows (nothing to re-read here).
-    case "groups": case "pins": case "dream": case "wake": case "twin_drafts": case "contacts": case "teams": case "a2a_approval": case "a2a_inbound": return { agents: false, models: false, changes: false, watches: false }
+    case "groups": case "pins": case "dream": case "wake": case "twin_drafts": case "contacts": case "teams": case "friends": case "a2a_approval": case "a2a_inbound": return { agents: false, models: false, changes: false, watches: false }
   }
 }
