@@ -85,7 +85,8 @@ account registry, it stops and reports how to recover. Check the mount and selec
   Drafts and replies in this panel follow the contact and Agent across local views for this window only. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
 - **Teams (desktop).** *Local agents → 联系人 → Team*. Make a team, press *复制邀请* and send the text. The other person copies it, presses
   *加入 team*, picks a username and a password, and is in. Every member can press *开放我的 bot*; the others then chat with that bot, up to a number of
-  requests a day. An opened bot only chats: it never reads its owner's files or runs commands. The person who makes the team needs an address the
+  requests a day. An opened bot only chats: it never reads its owner's files or runs commands. Somebody who joined with an invitation opens bots of their own
+  computer; those answer while Flybots is open there, and the messages pass through the team's server. The person who makes the team needs an address the
   others can open (see *Sign in with an account instead of ssh*; with `tailscale serve` only your own devices can). *重置* ends an invitation that went to the wrong people.
 - **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
   *已添加* opens saved peers and imports new ones. *电脑* chooses the main computer and manages the others over SSH. *网络设置* controls LAN sharing, relay and proxy settings.

@@ -25,6 +25,7 @@ import { PersonalMemoryService } from "./personal-memory.ts"
 import { ExtensionsService } from "./extensions.ts"
 import { GroupPeople } from "./group-people.ts"
 import { Contacts } from "./contacts.ts"
+import { TeamRelayClient } from "./team-relay.ts"
 import { Teams } from "./teams.ts"
 import { GroupLinks } from "./group-links.ts"
 import { PresenceService } from "./presence.ts"
@@ -262,7 +263,8 @@ export function createCore(options: CoreOptions): Core {
   const computerDir = options.computerDir ?? join(tmpdir(), `flybots-computer-${process.pid}`)
   const account = new AccountService({ store, registry, runs, keys: keyStore, secure, computerDir, onChange: () => emit(), ...options.account })
   // A server whose teams this person uses beside their own account.
-  const visit = new AccountService({ slot: "visit", store, registry, runs, keys: keyStore, secure, computerDir, onChange: () => { emit(); hint({ botId: LOCAL_VOXLOOM_ID, kind: "teams" }) }, ...options.account })
+  const visit = new AccountService({ slot: "visit", store, registry, runs, keys: keyStore, secure, computerDir, onChange: () => { emit(); hint({ botId: LOCAL_VOXLOOM_ID, kind: "teams" }); void teamRelay.check() }, ...options.account })
+  const teamRelay: TeamRelayClient = new TeamRelayClient({ registry, visit, home: () => account.current?.record.id ?? LOCAL_VOXLOOM_ID })
   const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
   const servers = new ServersService({
     account,
@@ -364,7 +366,7 @@ export function createCore(options: CoreOptions): Core {
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
   const teams = new Teams({
-    registry, clipboard, localBotId: LOCAL_VOXLOOM_ID, account, visit, host: () => accountHost.read(),
+    registry, clipboard, localBotId: LOCAL_VOXLOOM_ID, account, visit, host: () => accountHost.read(), relay: teamRelay,
     ...(desktop.confirmTeam === undefined ? {} : { confirm: (input: { title: string; message: string; detail: string; button: string }) => desktop.confirmTeam!(input) }),
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }),
   })
@@ -471,8 +473,8 @@ export function createCore(options: CoreOptions): Core {
     onA2aApproval(listener) { a2aApprovalListeners.add(listener); return () => { a2aApprovalListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
-    async start() { servers.startAll(); account.start(); visit.start(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { computers.stop(); account.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async start() { servers.startAll(); account.start(); visit.start(); teamRelay.start(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
+    async stop() { computers.stop(); account.stop(); teamRelay.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }

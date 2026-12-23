@@ -104,19 +104,20 @@ function OwnBot({ team, bot, run, changed }: { team: TeamRow; bot: TeamBotRow; r
   )
 }
 
-function Bots({ team, agents, visit, run, changed, sessions }: { team: TeamRow; agents: readonly AgentView[]; visit: boolean; run: Act; changed: Changed; sessions: ReturnType<typeof useThreads>["sessions"] }) {
+function Bots({ team, agents, opens, visit, run, changed, sessions }: { team: TeamRow; agents: readonly AgentView[]; opens: boolean; visit: boolean; run: Act; changed: Changed; sessions: ReturnType<typeof useThreads>["sessions"] }) {
   const [open, setOpen] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  const own = agents.filter(shareable).filter((agent) => !team.bots.some((bot) => bot.ownerAccountId === agent.ownerAccountId && bot.agentId === agent.agentId))
+  const own = agents.filter(shareable).filter((agent) => !team.bots.some((bot) => bot.yours && bot.agentId === agent.agentId))
   const manages = team.role !== "member"
   return (
     <div className="ct-stack">
       <div className="ct-actions">
         <p className="ct-dim ct-spacer">开放的 bot 只能和成员聊天，不会读写主人的文件，也不会运行命令。</p>
-        {!visit && <button type="button" aria-expanded={adding} onClick={() => setAdding(!adding)}><Icon name="plus" size={15} />开放我的 bot</button>}
+        {opens && <button type="button" aria-expanded={adding} onClick={() => setAdding(!adding)}><Icon name="plus" size={15} />开放我的 bot</button>}
       </div>
       {adding && (
         <div className="ct-box ct-stack">
+          {visit && <p className="ct-dim">它仍在你的电脑上运行，所以要开着 Flybots，别人才能和它聊天。聊天内容会经过这个 team 的服务器。</p>}
           {own.length === 0 ? <p className="ct-dim">没有可以开放的 bot 了。</p> : own.map((agent) => (
             <div className="ct-actions" key={agent.ref}>
               <AgentAvatar icon={builtinAgentIcon(null, agent.ref)} />
@@ -127,7 +128,7 @@ function Bots({ team, agents, visit, run, changed, sessions }: { team: TeamRow; 
           ))}
         </div>
       )}
-      {team.bots.length === 0 && <div className="ct-empty"><Icon name="layers" size={26} /><strong>还没有 bot</strong><p>{visit ? "等其他成员开放。" : "把你的 bot 开放出来，成员就能和它聊天。"}</p></div>}
+      {team.bots.length === 0 && <div className="ct-empty"><Icon name="layers" size={26} /><strong>还没有 bot</strong><p>{!opens ? "等其他成员开放。" : "把你的 bot 开放出来，成员就能和它聊天。"}</p></div>}
       {team.bots.map((bot) => {
         const id = bot.ownerAccountId + " " + bot.agentId, session = sessions(team.teamId, id), expanded = open === id, { thread } = session
         const agent: AgentTarget = { ownerAccountId: bot.ownerAccountId, agentId: bot.agentId }
@@ -137,7 +138,7 @@ function Bots({ team, agents, visit, run, changed, sessions }: { team: TeamRow; 
               <AgentAvatar icon={builtinAgentIcon(null, `${bot.ownerAccountId}/${bot.agentId}`)} />
               <div className="ct-agent-name">
                 <strong>{bot.name}</strong>
-                <small>{bot.yours ? "我开放的" : `${bot.ownerName} 开放 · 今天还剩 ${bot.remaining} 次`}</small>
+                <small>{bot.yours ? "我开放的" : `${bot.ownerName} 开放 · 今天还剩 ${bot.remaining} 次`}{bot.offline && " · 离线"}</small>
               </div>
               {(bot.yours || manages) && <button type="button" className="ct-remove" disabled={run.busy} onClick={() => void run.act(() => window.flybots.closeTeamBot(team.botId, team.teamId, agent), (next) => changed(next, `已收回 ${bot.name}。`))}>{bot.yours ? "收回" : "移出"}</button>}
               <button type="button" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : id)}>
@@ -184,7 +185,7 @@ function TeamDetail({ team, place, agents, run, changed, sessions, onOpenNetwork
         <button type="button" aria-pressed={section === "bots"} onClick={() => setSection("bots")}>Bot {team.bots.length}</button>
         <button type="button" aria-pressed={section === "members"} onClick={() => setSection("members")}>成员 {team.members.length}</button>
       </div>
-      {section === "bots" ? <Bots team={team} agents={agents} visit={place?.visit === true} run={run} changed={changed} sessions={sessions} /> : <Members team={team} run={run} changed={changed} />}
+      {section === "bots" ? <Bots team={team} agents={agents} opens={place?.opens != null} visit={place?.visit === true} run={run} changed={changed} sessions={sessions} /> : <Members team={team} run={run} changed={changed} />}
     </div>
   )
 }
@@ -358,7 +359,7 @@ export function TeamsPanel({ threads, tabs, agentsOf, onOpenNetwork }: { threads
               </div>
             </aside>
             <div className="ct-detail">{current
-              ? <TeamDetail key={current.teamId} team={current} place={places.find((place) => place.botId === current.botId)} agents={agentsOf(current.botId)} run={run} changed={changed} sessions={sessions} onOpenNetwork={onOpenNetwork} />
+              ? <TeamDetail key={current.teamId} team={current} place={places.find((place) => place.botId === current.botId)} agents={agentsOf(places.find((place) => place.botId === current.botId)?.opens ?? "")} run={run} changed={changed} sessions={sessions} onOpenNetwork={onOpenNetwork} />
               : <div className="ct-empty"><p>还没有 team。新建一个，或用收到的邀请加入。</p></div>}</div>
           </div>
         )}

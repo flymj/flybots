@@ -13,10 +13,10 @@ export const TEAM_DAILY_RUNS_MAX = 10_000
 export type TeamRoleView = "owner" | "admin" | "member"
 export interface TeamMemberRow { accountId: string; name: string; role: TeamRoleView; you: boolean }
 /** `remaining` is null for the owner, whose requests are not counted. */
-export interface TeamBotRow { ownerAccountId: string; ownerName: string; agentId: string; name: string; description: string; dailyRuns: number; remaining: number | null; yours: boolean }
+export interface TeamBotRow { ownerAccountId: string; ownerName: string; agentId: string; name: string; description: string; dailyRuns: number; remaining: number | null; yours: boolean; /** It runs on its owner's own computer, which is not connected now. */ offline: boolean }
 export interface TeamRow { botId: string; teamId: string; name: string; description: string; role: TeamRoleView; members: TeamMemberRow[]; bots: TeamBotRow[] }
 /** A VoxLoom whose teams are shown. `visit`: signed in to only for its teams. */
-export interface TeamPlace { botId: string; name: string; host: string | null; username: string | null; visit: boolean; problem: string | null }
+export interface TeamPlace { botId: string; name: string; host: string | null; username: string | null; visit: boolean; problem: string | null; /** The bot whose Agents can be opened to teams here; null when none can. */ opens: string | null }
 export interface TeamsView { places: TeamPlace[]; teams: TeamRow[] }
 export interface TeamCodeInfo { codeId: string; expiresAt: number; uses: number; maxUses: number; state: "open" | "expired" | "full" }
 /** `notice`: what stops other people from joining, when something does. */
@@ -44,6 +44,7 @@ export const TEAM_REFUSALS: Readonly<Record<string, string>> = {
   bots_full: "这个 team 的 bot 数量已达上限。",
   agent_not_open: "这个 bot 已不再开放给 team。",
   budget_exceeded: "这个 bot 今天的次数已用完，明天（UTC）再试。",
+  team_bot_offline: "这个 bot 所在的电脑没有连接。等它的主人打开 Flybots 后再试。",
   team_bot_unavailable: "这个 bot 现在联系不上，请稍后再试。",
   invalid_team: "名称需要 1 到 80 个字，简介最多 280 个字。",
   visitor: "访客账号不能这样做。",

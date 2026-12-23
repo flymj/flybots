@@ -18,6 +18,7 @@ import type { BackendRegistry } from "./backends.ts"
 import type { ClipboardLike } from "./desktop.ts"
 import { line, seqOf } from "./project.ts"
 import { systemClock, type Clock } from "./sidecar.ts"
+import type { TeamRelayClient } from "./team-relay.ts"
 
 const HELD_MS = 10 * 60_000
 const MAX_HELD = 8
@@ -32,6 +33,8 @@ export interface TeamsOptions {
   visit: Pick<AccountService, "current" | "signIn" | "signOut">
   /** Whether other computers can sign in to this one, and where. */
   host(): Promise<AccountHostView>
+  /** Carries requests to the person's own bots in teams elsewhere. */
+  relay?: Pick<TeamRelayClient, "check">
   confirm?(input: { title: string; message: string; detail: string; button: string }): Promise<boolean>
   clock?: Clock
 }
@@ -53,7 +56,7 @@ export function teamRow(botId: string, team: SdkTeam): TeamRow {
     members: team.members.slice(0, 500).map((member) => ({ accountId: member.accountId, name: line(member.name, 80, "成员"), role: member.role === "owner" || member.role === "admin" ? member.role : "member", you: member.you === true })),
     bots: team.bots.slice(0, 200).map((bot) => ({
       ownerAccountId: bot.ownerAccountId, ownerName: line(bot.ownerName, 80, "成员"), agentId: bot.agentId, name: line(bot.name, 80, bot.agentId), description: line(bot.description, 400),
-      dailyRuns: seqOf(bot.dailyRuns), remaining: bot.yours ? null : Math.max(0, seqOf(bot.dailyRuns) - seqOf(bot.usedToday)), yours: bot.yours === true,
+      dailyRuns: seqOf(bot.dailyRuns), remaining: bot.yours ? null : Math.max(0, seqOf(bot.dailyRuns) - seqOf(bot.usedToday)), yours: bot.yours === true, offline: bot.remote === "offline",
     })),
   }
 }
@@ -82,7 +85,7 @@ export class Teams {
   }
 
   /** The VoxLooms whose teams are shown. A call names one of them, so no other bot can be reached through here. */
-  #places(): Omit<TeamPlace, "problem">[] {
+  #places(): Omit<TeamPlace, "problem" | "opens">[] {
     const { account, visit, localBotId } = this.#o
     const signedIn = (service: Pick<AccountService, "current">, visiting: boolean) => {
       const record = service.current?.record
@@ -90,6 +93,8 @@ export class Teams {
     }
     return [...signedIn(account, false), { botId: localBotId, name: "这台电脑", host: null, username: null, visit: false }, ...signedIn(visit, true)]
   }
+  /** The engine whose Agents this person opens: their account's, or this computer's. */
+  get #home(): string { return this.#o.account.current?.record.id ?? this.#o.localBotId }
   #place(botId: string): string {
     if (!this.#places().some((place) => place.botId === botId)) throw new AgentApiError("not_found", TEAM_REFUSALS.team_not_found!, 404)
     return botId
@@ -101,10 +106,12 @@ export class Teams {
   async list(): Promise<TeamsView> {
     const read = await Promise.all(this.#places().map(async (place) => {
       try {
-        if ((await this.#o.registry.features(place.botId, { fresh: true })).teams !== true) return { place: { ...place, problem: TOO_OLD }, teams: [] }
+        const features = await this.#o.registry.features(place.botId, { fresh: true })
+        if (features.teams !== true) return { place: { ...place, problem: TOO_OLD, opens: null }, teams: [] }
+        const opens = !place.visit ? place.botId : features.teamRemoteBots === true && (await this.#o.registry.features(this.#home).catch(() => null))?.teamRemoteBots === true ? this.#home : null
         const teams = await this.#call(place.botId, (backend) => backend.listTeams?.())
-        return { place: { ...place, problem: null }, teams: teams.slice(0, 100).map((team) => teamRow(place.botId, team)) }
-      } catch (error) { return { place: { ...place, problem: error instanceof AgentApiError ? error.message : "现在连不上。" }, teams: [] } }
+        return { place: { ...place, problem: null, opens }, teams: teams.slice(0, 100).map((team) => teamRow(place.botId, team)) }
+      } catch (error) { return { place: { ...place, problem: error instanceof AgentApiError ? error.message : "现在连不上。", opens: null }, teams: [] } }
     }))
     return { places: read.map((item) => item.place), teams: read.flatMap((item) => item.teams) }
   }
@@ -128,6 +135,7 @@ export class Teams {
       ? { title: "解散 team", message: `解散「${team.name}」？`, detail: "所有成员都会失去这个 team 和里面的 bot，正在进行的请求会停止。不能恢复。", button: "解散" }
       : { title: "退出 team", message: `退出「${team.name}」？`, detail: "你开放给它的 bot 会一起收回。要再加入，需要有效的 team 号。", button: "退出" }))) return { cancelled: true }
     await this.#call(botId, (backend) => owner ? backend.deleteTeam?.(teamId) : backend.leaveTeam?.(teamId))
+    if (this.#visited(botId) !== null) for (const bot of team.bots) if (bot.yours) await this.#closeAway(botId, teamId, bot.agentId)
     return await this.list()
   }
 
@@ -220,7 +228,7 @@ export class Teams {
   }
   async disconnect(): Promise<TeamsView | { cancelled: true }> {
     const record = this.#o.visit.current?.record
-    if (record !== undefined && !(await this.#ask({ title: "断开服务器", message: `断开 ${record.name}？`, detail: `这台电脑会退出账号 ${record.username}。你仍是那里各个 team 的成员，用同一个账号重新登录就会回来。`, button: "断开" }))) return { cancelled: true }
+    if (record !== undefined && !(await this.#ask({ title: "断开服务器", message: `断开 ${record.name}？`, detail: `这台电脑会退出账号 ${record.username}。你仍是那里各个 team 的成员，你开放的 bot 会显示离线。用同一个账号重新登录就会回来。`, button: "断开" }))) return { cancelled: true }
     await this.#o.visit.signOut()
     return await this.list()
   }
@@ -251,6 +259,7 @@ export class Teams {
 
   /** Opens one of the person's own bots, or changes how many requests a day the team has. */
   async openBot(botId: string, teamId: string, agentId: string, dailyRuns?: number): Promise<TeamsView> {
+    if (this.#visited(this.#place(botId)) !== null) return await this.#openAway(botId, teamId, agentId, dailyRuns)
     await this.#call(this.#place(botId), (backend) => backend.agents().then(async (agents) => {
       const own = agents.find((agent) => agent.agentId === agentId && agent.kind !== "a2a")
       if (own === undefined || backend.openTeamBot === undefined) throw new AgentApiError("not_found", TEAM_REFUSALS.agent_not_found!, 404)
@@ -258,20 +267,47 @@ export class Teams {
     }))
     return await this.list()
   }
+  /** The server that is used only for its teams: the person's bots are not there. */
+  #visited(botId: string): string | null { const record = this.#o.visit.current?.record; return record?.id === botId ? record.serverId : null }
+  async #closeAway(botId: string, teamId: string, agentId: string): Promise<void> {
+    await this.#call(this.#home, (backend) => backend.closeAwayTeamBot?.({ serverId: this.#visited(botId)!, teamId, agentId }))
+    await this.#o.relay?.check()
+  }
+  /** The person's own engine allows it first; then the team's server shows it, and its requests come here. */
+  async #openAway(botId: string, teamId: string, agentId: string, dailyRuns?: number): Promise<TeamsView> {
+    const team = await this.#team(botId, teamId), me = team.members.find((member) => member.you)
+    if (me === undefined) throw new AgentApiError("not_found", TEAM_REFUSALS.team_not_found!, 404)
+    const limit = dailyRuns === undefined ? {} : { dailyRuns }
+    const opened = await this.#call(this.#home, (backend) => backend.openAwayTeamBot?.({ serverId: this.#visited(botId)!, teamId, agentId }, limit))
+    try {
+      await this.#call(botId, (backend) => backend.openTeamBot?.(teamId, { ownerAccountId: me.accountId, agentId }, { ...limit, remote: { name: line(opened.name, 80, "Bot"), description: line(opened.description, 400) } }))
+    } catch (error) {
+      if (!team.bots.some((bot) => bot.yours && bot.agentId === agentId)) await this.#closeAway(botId, teamId, agentId).catch(() => undefined)
+      throw error
+    }
+    await this.#o.relay?.check()
+    return await this.list()
+  }
   async closeBot(botId: string, teamId: string, agent: { ownerAccountId: string; agentId: string }): Promise<TeamsView> {
-    await this.#call(this.#place(botId), (backend) => backend.closeTeamBot?.(teamId, agent))
+    const own = this.#visited(this.#place(botId)) !== null && (await this.#team(botId, teamId)).bots.some((bot) => bot.yours && bot.agentId === agent.agentId && bot.ownerAccountId === agent.ownerAccountId)
+    if (own) await this.#closeAway(botId, teamId, agent.agentId)
+    await this.#call(botId, (backend) => backend.closeTeamBot?.(teamId, agent))
     return await this.list()
   }
 
   /** One message to a team's bot, over A2A 1.0 inside the team route. */
   async askBot(botId: string, teamId: string, agent: { ownerAccountId: string; agentId: string }, input: { message: string; conversationId?: string }): Promise<ContactPeerAskOutcome> {
-    this.#place(botId)
+    const listed = (await this.#call(this.#place(botId), (backend) => backend.listTeams?.())).find((team) => team.teamId === teamId)?.bots.find((bot) => bot.ownerAccountId === agent.ownerAccountId && bot.agentId === agent.agentId)
+    if (listed === undefined) throw new AgentApiError("not_granted", TEAM_REFUSALS.agent_not_open!, 403)
+    // An Agent on its owner's own computer takes single requests only.
+    const here = listed.remote === undefined
+    let refusal: unknown
     const conversationId = input.conversationId ?? `team-${randomBytes(6).toString("hex")}`
     const rpc = (async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, unknown>
-      return await this.#call(botId, (backend) => backend.teamBotRpc?.(teamId, agent, body, init?.signal ? { signal: init.signal } : undefined))
+      return await this.#call(botId, (backend) => backend.teamBotRpc?.(teamId, agent, body, init?.signal ? { signal: init.signal } : undefined)).catch((error) => { refusal = error; throw error })
     }) as typeof fetch
-    const peer = createA2aBackend({ agentUrl: `https://team.invalid/a2a/agents/${encodeURIComponent(agent.agentId)}`, card: { name: "team bot", capabilities: { streaming: true } }, fetch: rpc, pollIntervalMs: 200 })
+    const peer = createA2aBackend({ agentUrl: `https://team.invalid/a2a/agents/${encodeURIComponent(agent.agentId)}`, card: { name: "team bot", capabilities: { streaming: here } }, fetch: rpc, pollIntervalMs: here ? 200 : 1_000 })
     try {
       const started = await peer.startRun({ agent, input: input.message, conversation: conversationId })
       let final = started, committed = started.result?.text ?? "", question = started.question
@@ -283,6 +319,7 @@ export class Teams {
         final = await peer.getRun(started.taskId).catch(() => started)
       }
       return { taskId: final.taskId, conversationId, status: final.status, answer: final.result?.text || committed || "", question: final.question ?? question ?? null }
-    } catch (error) { throw teamError(error) }
+    // The A2A client puts a refusal inside a sentence of its own.
+    } catch (error) { throw refusal instanceof AgentApiError && refusal.toolCode !== undefined ? refusal : teamError(error) }
   }
 }

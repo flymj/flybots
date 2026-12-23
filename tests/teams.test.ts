@@ -55,7 +55,7 @@ function harness(options: { clipboard?: string; host?: Partial<AccountHostView>;
 describe("teams in the main process", () => {
   test("a team is names and numbers, and only other people's requests are counted", async () => {
     const view = await harness().teams.list()
-    expect(view.places).toEqual([{ botId: "voxloom", name: "这台电脑", host: null, username: null, visit: false, problem: null }])
+    expect(view.places).toEqual([{ botId: "voxloom", name: "这台电脑", host: null, username: null, visit: false, problem: null, opens: "voxloom" }])
     expect(view.teams[0]).toMatchObject({ botId: "voxloom", name: "Studio", role: "owner" })
     expect(view.teams[0]!.bots.map((bot) => bot.remaining)).toEqual([null, 0])
   })
@@ -130,7 +130,7 @@ describe("teams in the main process", () => {
     expect(await teams.askBot("voxloom", TEAM, agent, { message: "hi", conversationId: "team-1" })).toMatchObject({ status: "completed", answer: "hello", conversationId: "team-1" })
     expect(sent[0]!.agent).toEqual(agent)
     const spent = harness({ backend: { teamBotRpc: async () => { throw new AgentApiError("rate_limited", "raw", 429, "budget_exceeded") } } as unknown as Partial<AgentBackend> })
-    await expect(spent.teams.askBot("voxloom", TEAM, agent, { message: "hi" })).rejects.toThrow("今天的次数已用完")
+    await expect(spent.teams.askBot("voxloom", TEAM, agent, { message: "hi" })).rejects.toMatchObject({ message: expect.stringMatching(/^这个 bot 今天的次数已用完/u) })
   })
 
   test("the page's side: the chat window only, checked payloads, and a hint of its own", () => {

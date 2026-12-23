@@ -1,5 +1,6 @@
 // Two copies of the built app on this machine, each with its own real `voxloom up` from the sibling checkout, as two people: Ann opens her
-// computer for sign-in, makes a team and opens a bot to it; Bo joins with nothing but the text Ann copied, and chats with the bot.
+// computer for sign-in, makes a team and opens a bot to it; Bo joins with nothing but the text Ann copied, chats with the bot, and opens one
+// that runs on his own computer.
 // Run with NODE after `bun run build` (see scripts/e2e-smoke.mts): node scripts/e2e-teams.mts. FLYBOTS_E2E_SHOTS=<dir> keeps screenshots.
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
@@ -41,11 +42,11 @@ await new Promise<void>((done) => model.listen(0, "127.0.0.1", done))
 
 const apps: ElectronApplication[] = []
 const refs = async (page: Page): Promise<string[]> => await page.evaluate(async () => { const agents = await (globalThis as unknown as { flybots: FlybotsApi }).flybots.agents("voxloom"); return agents.ok ? agents.value.map((agent) => agent.ref) : [] })
-async function person(name: string, provisioned: boolean): Promise<{ app: ElectronApplication; page: Page; shot(what: string): Promise<void> }> {
+async function person(name: string): Promise<{ app: ElectronApplication; page: Page; shot(what: string): Promise<void> }> {
   const dir = join(base, name), data = join(dir, "data")
   mkdirSync(data, { recursive: true })
   mkdirSync(join(dir, "home"))
-  if (provisioned) {
+  {
     const provisions = { schemaVersion: 1, revision: 1, channels: [], defaultModel: { providerId: "fixture", model: "model" }, providers: [{ providerId: "fixture", label: "Fixture", baseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}`, apiKey: "fixture-key-0123456789", apiFormat: "openai", models: ["model"], sharedModels: ["model"] }] }
     const made = spawnSync("bun", ["-e", `(await import(${JSON.stringify(join(engine, "src/config/provisions.ts"))})).writeProvisionsRoot(${JSON.stringify(data)}, ${JSON.stringify(provisions)})`], { encoding: "utf8" })
     if (made.status !== 0) throw new Error(made.stderr)
@@ -66,12 +67,12 @@ async function person(name: string, provisioned: boolean): Promise<{ app: Electr
 }
 
 try {
-  const ann = await person("ann", true)
+  const ann = await person("ann")
   const origin = "http://127.0.0.1:47825"
   const opened = await ann.page.evaluate(async (at) => await (globalThis as unknown as { flybots: FlybotsApi }).flybots.openAccountHost(at), origin)
   check(opened.ok && opened.value.origin === origin && opened.value.noNewAccounts !== true, "Ann's computer takes sign-ins and new accounts")
   // Her engine starts again for that and wants its port back, so his starts after it.
-  const bo = await person("bo", false)
+  const bo = await person("bo")
 
   const teams = async (page: Page) => { await page.getByRole("button", { name: "联系人", exact: true }).click(); await page.getByRole("button", { name: "Team", exact: true }).click() }
   await teams(ann.page)
@@ -117,6 +118,20 @@ try {
   await bo.page.getByText("今天还剩 39 次", { exact: false }).waitFor({ timeout: 15_000 })
   check(true, "the request is counted")
   await bo.shot("6-chat")
+
+  await bo.page.getByRole("button", { name: "开放我的 bot" }).click()
+  await bo.shot("6a-open-own")
+  await bo.page.getByRole("button", { name: /^开放 / }).first().click()
+  await bo.page.getByText("我开放的", { exact: true }).waitFor({ timeout: 15_000 })
+  await bo.shot("6b-own-open")
+  const his = ann.page.locator(".ct-peer", { hasText: "bobby 开放" })
+  await his.getByRole("button", { name: "发消息" }).click({ timeout: 15_000 })
+  await his.getByText("离线").waitFor({ state: "detached", timeout: 20_000 })
+  await his.getByRole("textbox", { name: /发消息$/ }).fill("你在哪台电脑上？")
+  await his.getByRole("button", { name: "发送", exact: true }).click()
+  await his.getByText(REPLY).waitFor({ timeout: 60_000 })
+  check(true, "Bo's bot, on his own computer, answers Ann")
+  await ann.shot("6c-remote-chat")
 
   await ann.page.getByRole("button", { name: "成员 2" }).click({ timeout: 15_000 })
   await ann.shot("7-members")
