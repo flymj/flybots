@@ -257,8 +257,8 @@ replace an older one). Agents of the main computer do not take part in groups or
 One computer keeps the account, the others sign in to it with a username and a password. All of them show the same Agents,
 conversations and memory, and an Agent can work on every computer that allows it.
 
-1. Give the computer that keeps the account an https address that leads to `127.0.0.1:47822` on it: Tailscale (`tailscale serve
-   --bg 47822`, only your own devices reach it), a Cloudflare Tunnel, or Caddy on a server. The engine's `docs/account-server.md` compares them.
+1. Give the computer that keeps the account an https address that leads to `127.0.0.1:47825` on it: Tailscale (`tailscale serve
+   --bg 47825`, only your own devices reach it), a Cloudflare Tunnel, or Caddy on a server. The engine's `docs/account-server.md` compares them.
 2. In its Flybots, open **Local agents → 连接 → 电脑**, enter that address under *让其他电脑登录这台电脑*, confirm, and set a
    password. Its Flybots has to stay open. A server without a screen does the same with `voxloom account-server open`.
 3. On every other computer, sign in under *登录账号* on the same page, then press *允许 Agent 操作…* if the Agent may work there.

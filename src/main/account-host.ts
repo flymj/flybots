@@ -16,6 +16,8 @@ export interface AccountHostDeps {
   secure: SecureInput
   restart(): Promise<void>
   spawn?: Spawn
+  /** Tests: how often to ask the restarted engine, twice a second. */
+  settleTries?: number
 }
 
 export class AccountHost {
@@ -48,7 +50,7 @@ export class AccountHost {
   #view(raw: Record<string, unknown>): AccountHostView {
     const origin = raw.open === true ? parseAccountServer(raw.publicOrigin) : null
     const { username } = raw
-    return { origin, port: typeof raw.port === "number" ? raw.port : 47_822, ...(typeof username === "string" ? { username } : {}) }
+    return { origin, port: typeof raw.port === "number" ? raw.port : 47_825, ...(typeof username === "string" ? { username } : {}), ...(origin !== null && raw.listening === false ? { notListening: true as const } : {}) }
   }
 
   async read(): Promise<AccountHostView> { return this.#view(await this.#run(["status"])) }
@@ -65,6 +67,13 @@ export class AccountHost {
     // An engine that Flybots did not start is not Flybots' to restart.
     if (!this.#deps.sidecar.hasChild) return { ...view, restartNeeded: true }
     await this.#deps.restart()
+    if (view.origin === null) return view
+    // The engine answers `listening` once it is up. An older engine never does; then what it was told stands.
+    for (let left = this.#deps.settleTries ?? 20; left > 0; left -= 1) {
+      const raw = await this.#run(["status"]).catch(() => null)
+      if (typeof raw?.listening === "boolean") return this.#view(raw)
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    }
     return view
   }
 

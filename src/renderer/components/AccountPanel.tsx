@@ -67,6 +67,7 @@ export function AccountHostSection({ busy, act, onProblem, initial = null }: Omi
           <button type="button" disabled={busy} onClick={() => change(() => window.flybots.closeAccountHost())}>停止开放</button>
         </div>
       </>}
+      {host.notListening === true && <p className="note warn" role="alert">登录服务没有启动，其他电脑现在登录不了：本机的 {host.port} 端口被别的程序占用了。关掉那个程序，再重新打开 Flybots。</p>}
       {host.restartNeeded === true && <p className="note warn" role="alert">当前引擎不是由 Flybots 启动的，请重新启动它，设置才会生效。</p>}
     </form>
   )

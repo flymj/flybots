@@ -195,15 +195,15 @@ test("on the main computer itself the others appear once there are any, and a ru
 
 test("opening this computer needs a confirmation, restarts the engine, and hands a password over on standard input", async () => {
   const dir = tempDir(), log = join(dir, "log"), input = join(dir, "input")
-  const binary = script(dir, "voxloom", [`echo "$*" >> ${log}`, `case "$*" in`, `*password*) cat > ${input}; echo '{}';;`, `*close*) echo '{"open":false,"port":47822,"publicOrigin":null,"username":"owner"}';;`, `*open*) echo '{"open":true,"port":47822,"publicOrigin":"https://bots.example.com"}';;`, `*) echo '{"open":false,"username":"owner"}';;`, "esac"].join("\n"))
+  const binary = script(dir, "voxloom", [`echo "$*" >> ${log}`, `case "$*" in`, `*password*) cat > ${input}; echo '{}';;`, `*close*) echo '{"open":false,"port":47825,"publicOrigin":null,"username":"owner"}';;`, `*open*) echo '{"open":true,"port":47825,"publicOrigin":"https://bots.example.com"}'; touch ${log}.open;;`, `*) [ -e ${log}.open ] && echo '{"open":true,"port":47825,"publicOrigin":"https://bots.example.com","username":"owner","listening":false}' || echo '{"open":false,"username":"owner"}';;`, "esac"].join("\n"))
   const secure = new SecureInput({ registry: new BackendRegistry([]), shell: { show: () => undefined, close: () => undefined, ended: () => undefined }, afterModelAdded: async () => ({}) as never })
   const state = { confirm: false, asked: [] as string[], restarts: 0, child: true }
   const host = new AccountHost({ secure, sidecar: { cliCommand: (words) => ({ file: binary, args: [...words] }), childEnv: () => ({ PATH: "/usr/bin:/bin" }), get hasChild() { return state.child } }, desktop: { confirmAccountServer: async ({ origin }) => { state.asked.push(origin); return state.confirm } }, restart: async () => { state.restarts += 1 } })
-  expect(await host.read()).toEqual({ origin: null, port: 47_822, username: "owner" })
+  expect(await host.read()).toEqual({ origin: null, port: 47_825, username: "owner" })
   await expect(host.open("https://bots.example.com")).rejects.toMatchObject({ code: "not_granted" })
   expect(readFileSync(log, "utf8")).not.toContain("open --origin")
   state.confirm = true
-  expect(await host.open("https://bots.example.com")).toMatchObject({ origin: "https://bots.example.com" })
+  expect(await host.open("https://bots.example.com")).toEqual({ origin: "https://bots.example.com", port: 47_825, username: "owner", notListening: true })
   expect(state).toMatchObject({ asked: ["https://bots.example.com", "https://bots.example.com"], restarts: 1 })
   expect(await host.password()).toEqual({ status: "opened" })
   const submit = (password: string, again = password) => secure.submit(secure.view()!.requestId, { password, again })
@@ -213,7 +213,7 @@ test("opening this computer needs a confirmation, restarts the engine, and hands
   expect(readFileSync(input, "utf8")).toBe("long-enough-1\n")
   expect(readFileSync(log, "utf8")).not.toContain("long-enough-1")
   state.child = false
-  expect(await host.close()).toEqual({ origin: null, port: 47_822, username: "owner", restartNeeded: true })
+  expect(await host.close()).toEqual({ origin: null, port: 47_825, username: "owner", restartNeeded: true })
   expect(state.restarts).toBe(1)
   writeFileSync(binary, "#!/bin/sh\necho 'unknown command' >&2; exit 2\n")
   await expect(host.read()).rejects.toThrow("unknown command")

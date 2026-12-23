@@ -110,8 +110,8 @@ test("without an account there is a form for one, with the server this build nam
   expect(html).toContain('value="https://bots.example.com"')
   expect(html).not.toContain('type="password"')
   const act = async () => true, onProblem = () => undefined
-  const closed = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: null, port: 47822 }} />)
+  const closed = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: null, port: 47825 }} />)
   expect(closed).toContain("开放登录…")
-  const open = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "https://bots.example.com", port: 47822, username: "owner", restartNeeded: true }} />)
-  for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它"]) expect(open).toContain(text)
+  const open = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "https://bots.example.com", port: 47825, username: "owner", restartNeeded: true, notListening: true }} />)
+  for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它", "登录服务没有启动"]) expect(open).toContain(text)
 })
