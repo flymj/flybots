@@ -28,11 +28,14 @@ const check = (condition: boolean, what: string): void => { if (!condition) thro
 /** Installed plugins are read-only folders. */
 function writable(path: string): void { if (!lstatSync(path).isDirectory()) return; chmodSync(path, 0o700); for (const name of readdirSync(path)) writable(join(path, name)) }
 
-// A model that answers everything with one sentence.
+// A model that answers everything with one sentence, and keeps what each group turn could use.
+const groupTurns: Array<{ text: string; tools: string[] }> = []
 const model = createServer((request, response) => {
   let text = ""
   request.on("data", (chunk) => { text += chunk }).on("end", () => {
-    const streamed = (JSON.parse(text || "{}") as { stream?: boolean }).stream !== false
+    const asked = JSON.parse(text || "{}") as { stream?: boolean; tools?: Array<{ function?: { name?: string } }> }
+    if (text.includes("a member of the group chat")) groupTurns.push({ text, tools: (asked.tools ?? []).map((tool) => tool.function?.name ?? "") })
+    const streamed = asked.stream !== false
     const choice = (key: string, reason: string | null, message: object) => ({ id: "u", created: 1, model: "m", object: streamed ? "chat.completion.chunk" : "chat.completion", choices: [{ index: 0, [key]: message, finish_reason: reason }] })
     response.writeHead(200, { "content-type": streamed ? "text/event-stream" : "application/json" })
     response.end(streamed ? `data: ${JSON.stringify(choice("delta", null, { role: "assistant", content: REPLY }))}\n\ndata: ${JSON.stringify(choice("delta", "stop", {}))}\n\ndata: [DONE]\n\n` : JSON.stringify(choice("message", "stop", { role: "assistant", content: REPLY })))
@@ -157,6 +160,17 @@ try {
 
   await ann.page.getByRole("button", { name: "New group", exact: true }).click()
   await ann.page.getByText("New group…", { exact: true }).click()
+  await ann.page.getByLabel("Name", { exact: true }).fill("只有我")
+  await ann.page.locator(".group-agent").getByRole("checkbox").first().check()
+  await ann.page.getByRole("button", { name: "Create", exact: true }).click()
+  await ann.page.getByRole("button", { name: /只有我/ }).first().click({ timeout: 30_000 })
+  await ann.page.getByRole("textbox").last().fill("看看我的文件")
+  await ann.page.keyboard.press("Enter")
+  await ann.page.locator(".group-msg", { hasText: REPLY }).waitFor({ timeout: 60_000 })
+  const alone = groupTurns.filter((turn) => turn.text.includes("看看我的文件")).at(-1)
+  check(alone !== undefined && ["bash", "read_file", "write_file"].every((tool) => alone.tools.includes(tool)), "in a group of her own Ann's bot keeps its files and commands")
+  await ann.page.getByRole("button", { name: "New group", exact: true }).click()
+  await ann.page.getByText("New group…", { exact: true }).click()
   await ann.page.getByLabel("Name", { exact: true }).fill("周末爬山")
   await ann.page.locator(".group-friend", { hasText: "bobby" }).getByRole("checkbox").check()
   await ann.page.locator(".group-agent").getByRole("checkbox").first().check()
@@ -170,6 +184,8 @@ try {
   check(true, "what Bo writes in the group reaches Ann")
   await ann.page.locator(".group-msg", { hasText: REPLY }).waitFor({ timeout: 60_000 })
   check(true, "Ann's bot answers Bo in the group")
+  const together = groupTurns.filter((turn) => turn.text.includes("我到了")).at(-1)
+  check(together !== undefined && !together.tools.some((tool) => /^(bash|read_file|write_file|edit_file|grep|glob|machines_|mcp_mcp_)/u.test(tool)), "with Bo in the group it can only chat")
   await ann.shot("14-group")
   await bo.shot("15-group")
 
