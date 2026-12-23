@@ -3,6 +3,7 @@ dist/
 test-results/
 *.log
 .package/
+.release-keys/
 release/
 build/
 ios/App/Pods/

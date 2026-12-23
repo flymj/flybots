@@ -1,8 +1,9 @@
 // Main-process release update checker & verified downloader targeting the Flybots release site
 // (default http://30.21.200.104:27183). The renderer never receives any origin, download URL, or file path:
-// all HTTP fetches, SHA-256 checks, native dialogs, and Linux in-place activation stay inside the main process.
+// The main process owns download, verification, native dialogs and activation.
 import { execFile } from "node:child_process"
-import { createHash, randomBytes } from "node:crypto"
+import { createHash, randomBytes, verify } from "node:crypto"
+import { createReadStream } from "node:fs"
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -177,6 +178,8 @@ export async function installVerifiedLinuxArchive(options: {
 }
 
 export interface ReleaseUpdaterDeps {
+  publicKey?: string
+  installMac?(input: { archivePath: string; version: string }): Promise<void>
   origin?: string | undefined
   currentVersion: string
   currentBuild: BuildInfo | null
@@ -201,6 +204,8 @@ export class ReleaseUpdater {
   readonly #deps: ReleaseUpdaterDeps
   readonly #now: () => number
   #latest: ReleaseManifest | null = null
+  #staged: { dir: string; file: string } | null = null
+  #workDir: string | null = null
   #checking: Promise<ReleaseUpdateView> | null = null
   #downloading: Promise<ReleaseUpdateView> | null = null
   #view: ReleaseUpdateView
@@ -239,7 +244,7 @@ export class ReleaseUpdater {
   }
 
   async check(options: { silent?: boolean } = {}): Promise<ReleaseUpdateView> {
-    if (this.#downloading !== null) return this.status()
+    if (this.#downloading !== null || this.#staged || this.#view.state === "installing") return this.status()
     if (this.#checking !== null) return await this.#checking
     const silent = options.silent === true
     const run = async (): Promise<ReleaseUpdateView> => {
@@ -260,17 +265,21 @@ export class ReleaseUpdater {
         if (Number.isFinite(declared) && declared > MAX_MANIFEST_BYTES) throw new Error("更新清单体积超出限制。")
         const text = await readCappedText(response, MAX_MANIFEST_BYTES)
         const manifest = parseReleaseManifest(text)
+        const { signature, ...payload } = JSON.parse(text)
+        const signed = typeof signature === "string" && !!this.#deps.publicKey && verify(null,
+          Buffer.from(JSON.stringify(payload)), this.#deps.publicKey, Buffer.from(signature, "base64"))
+        if (signature !== undefined && !signed) throw new Error("更新清单签名无效，请联系发布者。")
         this.#latest = manifest
         const artifact = this.#target === null ? null : (manifest.artifacts[this.#target] ?? null)
         const newer = isReleaseNewer(manifest, { version: this.#currentVersion, build: this.#currentBuild })
-        const canInstallInPlace = newer
-          && this.#deps.installLinux !== undefined
-          && this.#deps.restartLinux !== undefined
-          && this.#target !== null
-          && this.#target.startsWith("linux-x64-")
-          && artifact !== null
+        const trusted = signed || this.#origin.startsWith("https://")
+        const mac = this.#target === "darwin-arm64" && !!this.#deps.installMac
+          && artifact?.filename === `Flybots-${manifest.version}-macOS15-arm64.zip`
+        const linux = this.#target?.startsWith("linux-x64-") && !!this.#deps.installLinux && !!this.#deps.restartLinux
+          && artifact?.filename === `Flybots-${manifest.version}-${this.#target}.tar.gz`
+        const canInstallInPlace = newer && trusted && !!(mac || linux)
           && compareSemver(manifest.version, this.#currentVersion) > 0
-        return this.#set({
+        const view = this.#set({
           state: newer ? "available" : "current",
           currentVersion: this.#currentVersion,
           currentCommit: this.#currentBuild?.commit ?? null,
@@ -283,8 +292,13 @@ export class ReleaseUpdater {
           downloadedBytes: 0,
           canInstallInPlace,
           checkedAt: this.#now(),
-          message: newer ? null : `当前已是最新版本（v${this.#currentVersion}）。`,
+          message: newer ? (!trusted ? "发布清单未经签名，仅支持手动下载。" : null) : `当前已是最新版本（v${this.#currentVersion}）。`,
         })
+        if (canInstallInPlace && !this.#downloading) {
+          void this.downloadAndApply(true)
+          return this.status()
+        }
+        return view
       } catch (error) {
         if (silent) return this.status()
         const reason = error instanceof Error ? error.message : "无法连接到更新服务器。"
@@ -300,10 +314,19 @@ export class ReleaseUpdater {
     return await this.#checking
   }
 
-  async downloadAndApply(): Promise<ReleaseUpdateView> {
+  cleanup(): void {
+    if (this.#workDir) {
+      try { rmSync(this.#workDir, { recursive: true, force: true }) } catch { /* Never block shutdown. */ }
+      this.#workDir = null
+    }
+    this.#staged = null
+  }
+
+  async downloadAndApply(background = false): Promise<ReleaseUpdateView> {
     if (this.#downloading !== null) return await this.#downloading
+    if (this.#view.state === "installing") return this.status()
     const run = async (): Promise<ReleaseUpdateView> => {
-      if (this.#latest === null || this.#view.state !== "available") {
+      if (!this.#staged && (this.#latest === null || this.#view.state !== "available")) {
         const checked = await this.check({ silent: false })
         if (checked.state !== "available") return checked
       }
@@ -313,29 +336,41 @@ export class ReleaseUpdater {
         this.openReleasePage()
         return this.#set({ ...this.#view, message: "当前平台没有直链安装包，已为您打开发布页。" })
       }
-      const inPlace = this.#view.canInstallInPlace && this.#deps.installLinux !== undefined && this.#deps.restartLinux !== undefined
+      const inPlace = this.#view.canInstallInPlace
       let saveTarget: string | null = null
       if (!inPlace) {
         saveTarget = await this.#deps.chooseSavePath(artifact.filename)
         if (saveTarget === null) return this.status()
       }
 
-      const workDir = mkdtempSync(join(tmpdir(), "flybots-release-dl-"))
-      const tempFile = join(workDir, `${artifact.filename}.${randomBytes(4).toString("hex")}.part`)
+      const workDir = this.#staged?.dir ?? mkdtempSync(join(tmpdir(), "flybots-release-dl-"))
+      this.#workDir = workDir
+      const tempFile = this.#staged?.file ?? join(workDir, `${artifact.filename}.${randomBytes(4).toString("hex")}.part`)
       try {
-        this.#set({ ...this.#view, state: "downloading", downloadedBytes: 0, sizeBytes: artifact.size, message: null })
-        await this.#downloadVerified(artifact, tempFile)
+        if (!this.#staged) {
+          this.#set({ ...this.#view, state: "downloading", downloadedBytes: 0, sizeBytes: artifact.size, message: null })
+          await this.#downloadVerified(artifact, tempFile)
+        }
 
         if (inPlace) {
-          const approved = this.#deps.confirmInstall
+          this.#staged = { dir: workDir, file: tempFile }
+          const approved = !background && (this.#deps.confirmInstall
             ? await this.#deps.confirmInstall({ version: manifest.version, currentVersion: this.#currentVersion, notes: manifest.notes })
-            : true
+            : false)
           if (!approved) {
-            return this.#set({ ...this.#view, state: "available", downloadedBytes: 0, message: "已取消安装。" })
+            return this.#set({ ...this.#view, state: "downloaded", message: `Flybots v${manifest.version} 已就绪，重启后生效。` })
           }
           this.#set({ ...this.#view, state: "installing", downloadedBytes: artifact.size, message: `正在安装 Flybots v${manifest.version}…` })
-          await this.#deps.installLinux!({ archivePath: tempFile, version: manifest.version })
-          this.#deps.restartLinux!(manifest.version)
+          const hash = createHash("sha256")
+          for await (const chunk of createReadStream(tempFile)) hash.update(chunk)
+          if (hash.digest("hex") !== artifact.sha256) throw new Error("更新包已改变，请重新下载。")
+          const input = { archivePath: tempFile, version: manifest.version }
+          if (this.#target === "darwin-arm64") await this.#deps.installMac!(input)
+          else {
+            await this.#deps.installLinux!(input)
+            this.#deps.restartLinux!(manifest.version)
+          }
+          this.#staged = null
           return this.status()
         }
 
@@ -358,6 +393,7 @@ export class ReleaseUpdater {
           message: hint,
         })
       } catch (error) {
+        this.#staged = null
         const reason = error instanceof Error ? error.message : "下载或校验失败。"
         return this.#set({
           ...this.#view,
@@ -366,10 +402,10 @@ export class ReleaseUpdater {
           message: `更新失败：${reason}`,
         })
       } finally {
-        rmSync(workDir, { recursive: true, force: true })
+        if (!this.#staged) this.cleanup()
       }
     }
-    this.#downloading = run().finally(() => { this.#downloading = null })
+    this.#downloading = run().catch(() => this.#set({ ...this.#view, state: "error", message: "无法准备更新，请检查磁盘空间和写入权限后重试。" })).finally(() => { this.#downloading = null })
     return await this.#downloading
   }
 
@@ -386,7 +422,7 @@ export class ReleaseUpdater {
     }
     if (!response.ok || response.body === null) throw new Error(`下载安装包失败（HTTP ${response.status}）。`)
     const declared = Number(response.headers.get("content-length"))
-    if (Number.isFinite(declared) && declared !== artifact.size) {
+    if (response.headers.has("content-length") && declared !== artifact.size) {
       await response.body.cancel().catch(() => undefined)
       throw new Error("安装包大小与清单不一致，已中止下载。")
     }
