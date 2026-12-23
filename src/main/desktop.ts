@@ -47,6 +47,8 @@ export interface DesktopHooks {
   confirmServer(host: string): Promise<boolean>
   /** Before an engine is left running on another machine for good (`start`), or ended for every computer that uses it (`stop`). */
   confirmMainComputer?(input: { action: "start" | "stop"; host: string }): Promise<boolean>
+  /** Before the Agent on the main computer may run commands and use files on this one. */
+  confirmComputerAccess?(input: { host: string }): Promise<boolean>
   /** The native confirmation before a group is taken over by a machine while its home cannot be reached: it can lose posts the old home had logged and not replicated. */
   confirmTakeover?(input: { group: string; machine: string; cost: string }): Promise<boolean>
   /** The native confirmation before the entries of an Agent's memory that came from a group are removed with "Forget what it learnt here": irreversible, and the page cannot click it. */

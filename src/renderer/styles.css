@@ -556,6 +556,10 @@ span.header-icon { border: 1px solid transparent; }
 .header-model { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-size: 13px; }
 .header-model select { max-width: 220px; }
 .header-model-error { flex-basis: 100%; }
+.header-computer { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 220px; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+.header-computer:focus-within { border-color: var(--accent); }
+.header-computer.is-away { color: var(--warn); }
+.header-computer select { min-width: 0; padding: 3px 4px; border: 0; background: transparent; color: var(--text); font-size: 12.5px; text-overflow: ellipsis; }
 .header-runtime { position: relative; display: inline-flex; align-items: center; }
 .header-runtime-trigger { display: inline-flex; align-items: center; gap: 6px; max-width: min(360px, 46vw); padding: 3px 10px; border-radius: 999px; color: var(--text); }
 .header-runtime-trigger.is-open { border-color: var(--accent); background: var(--panel); }
@@ -1110,6 +1114,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 
 /* the person's computers (连接 → 电脑) */
 .computers h2 { font-size: 15px; margin: 0 0 4px; }
+.computers h3 { font-size: 13px; margin: 16px 0 0; }
 .computers .muted { margin: 0; font-size: 13px; }
 .computer-list { list-style: none; margin: 12px 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--agent); }
 .computer-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; }

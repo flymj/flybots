@@ -470,6 +470,13 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmComputerAccess({ host }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "question" as const, buttons: ["允许", "取消"], defaultId: 1, cancelId: 1, title: "让 Agent 操作这台电脑", message: `允许 ${host} 上的 Agent 操作这台电脑？`,
+      detail: "Agent 会以你的身份在这台电脑上执行命令，可以读写你的文件、查看和更改系统。能登录主电脑的人，也能通过它操作这台电脑。\n\n只在 Flybots 打开时有效，可以随时在“电脑”页面停止。" }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmMainComputer({ action, host }) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = action === "start"
@@ -541,6 +548,7 @@ const desktop: DesktopHooks = {
 }
 
 const core: Core = createCore({
+  computerDir: join(userData, "computer"),
   sidecar: { binSetting: settings.voxloomBin, dwsBinSetting: settings.dwsBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
   sidecarDeps: { engineDataGuard: new EngineDataGuard({
     file: join(userData, LAST_ENGINE_DIRECTORY_FILE),

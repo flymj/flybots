@@ -74,6 +74,10 @@ export interface Settings {
   servers: ServerRecord[]
   /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server. */
   homeBotId?: string
+  /** The main computer (by bot id) that may work on this one; it stops counting when another is chosen or the server is removed. */
+  computerAccess?: string
+  /** The computer the person said they are on: `main` or a computer's id. Absent: the one Flybots runs on. */
+  currentComputer?: string
   sshAgentCards: Record<string, SshAgentCard>
   serverPeerPairs: ServerPeerGrant[]
   serverPeerCards: ServerPeerCard[]
@@ -337,6 +341,8 @@ export function parseSettings(text: string | null): Settings {
   const bots = parseBots(record.bots)
   const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots, acpBots: parseAcpBots(record.acpBots, new Set(bots.map(bot => bot.id))), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
   if (servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
+  if (out.homeBotId !== undefined && record.computerAccess === out.homeBotId) out.computerAccess = out.homeBotId
+  if (typeof record.currentComputer === "string" && /^(?:main|pc-[a-z0-9]{8,40})$/u.test(record.currentComputer)) out.currentComputer = record.currentComputer
   if (Array.isArray(record.qcaPeerGrants)) {
     const grants: QcaPeerGrant[] = []
     for (const row of record.qcaPeerGrants) {

@@ -86,6 +86,7 @@ import { resolveRejectedSteer } from "./state/run-input.ts"
 import { pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
+import { computerChoice } from "./state/computer-choice.ts"
 import { modelOptions, modelValue, showsModel } from "./state/agent-model.ts"
 import { effectiveReasoning, effortNote, effortOptions, effortOptionsWithoutLevels, effortValue, showsEffortControl } from "./state/agent-effort.ts"
 import { ONBOARDING_ASK_AGAIN_INPUT, ONBOARDING_FIRST_INPUT } from "../shared/onboarding.ts"
@@ -197,6 +198,7 @@ export function App() {
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
 
   // ---- status: initial value, then pushes from the main process
+  const [choosingComputer, setChoosingComputer] = useState(false)
   const [statusError, setStatusError] = useState<string | null>(null)
   const statusRevision = useRef(0)
   const refreshStatus = useCallback(async () => {
@@ -375,6 +377,12 @@ export function App() {
     options: modelOptions(agentModel.choices, agent.model), value: modelValue(agent.model),
     busy: agentModel.busy || agentEffort.busy, error: agentModel.error, onPick: (value: string) => { void agentModel.pick(agent.ref, value) },
   } : undefined
+  // The Agents of the main computer can work on the person's other computers: which one is this chat on?
+  const computers = bot?.kind === "voxloom" && agent !== null && agent.kind !== "a2a" && botId === status?.homeBotId ? computerChoice(status?.computers, bot.name) : null
+  const headerComputer = computers === null ? undefined : { choice: computers, busy: choosingComputer, onPick: (choice: string) => {
+    setChoosingComputer(true)
+    void unwrap(window.flybots.chooseComputer(choice)).then(async () => { await refreshStatus(); setChoosingComputer(false) })
+  } }
   const settingsModelNote = headerModel === undefined
     ? agentModel.loading ? "Loading the engine’s model catalog…" : "Model changes are unavailable. Check Settings → Engine and the Models page."
     : headerEffort === undefined ? "This engine did not report the Agent’s thinking effort. Check Settings → Engine."
@@ -1118,6 +1126,7 @@ export function App() {
                 publicProfile={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? undefined : agent?.publicProfile}
                 newGroup={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" ? undefined : headerNewGroup}
                 agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} onIcon={agent === null || botId === null ? undefined : (icon) => { void unwrap(window.flybots.setAgentIcon(botId, agent.ref, icon)).then(async (r) => { if (!r.ok) return; await readAgents(botId, false, true) }) }}
+                computer={headerComputer}
                 model={headerModel}
                 onOpenSettings={bot?.kind === "voxloom" && agent !== null && agent.owned && agent.kind !== "a2a" || ownedSettingsTarget === null ? undefined : () => setSettingsTarget(ownedSettingsTarget)}
                 effort={headerEffort}

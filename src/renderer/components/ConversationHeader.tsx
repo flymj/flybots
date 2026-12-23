@@ -7,6 +7,7 @@ import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import type { A2aInboxApi } from "../hooks/use-a2a-inbox.ts"
 import type { PersonalMemoryApi } from "../hooks/use-personal-memory.ts"
 import type { ModelOption } from "../state/agent-model.ts"
+import type { ComputerChoice } from "../state/computer-choice.ts"
 import { IconPicker } from "./NewAgentDialog.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { A2aInboxDrawer } from "./A2aInboxDrawer.tsx"
@@ -24,6 +25,8 @@ export interface HeaderModelProps { options: ModelOption[]; value: string; busy:
 export interface HeaderEffortProps { options: ModelOption[]; value: string; busy: boolean; error: string | null; /** Why levels or "Off" are missing for this model. */ note?: string; onPick(value: string): void }
 /** "New group…" on top of this chat (state/new-group.ts#startFromAgent): `disabled` is the reason it cannot be used now, never a reason to hide it. */
 export interface HeaderNewGroupProps { agentName: string; disabled: string | null; onOpen(): void }
+/** The computer the person is on, for an Agent of the main computer (state/computer-choice.ts). */
+export interface HeaderComputerProps { choice: ComputerChoice; busy: boolean; onPick(value: string): void }
 /** Agent capabilities and routines with quick-fill actions for the composer. */
 export interface ConversationSidebarProps {
   agentName?: string | null | undefined
@@ -104,7 +107,7 @@ function renderModelOptions(options: readonly ModelOption[]) {
   )
 }
 
-export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, effort, memory, a2aInbox, onQuickFillInbox, remoteA2a, newTopic, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { newGroup?: HeaderNewGroupProps | undefined; newTopic?: HeaderNewTopicProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; a2aInbox?: A2aInboxApi | undefined; onQuickFillInbox?: ((prompt: string) => void) | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
+export function ConversationHeader({ computer, agentName, agentRef, icon, onIcon, model, effort, memory, a2aInbox, onQuickFillInbox, remoteA2a, newTopic, publicProfile, sidebarOpen, onToggleSidebar, onOpenSettings, newGroup }: { computer?: HeaderComputerProps | undefined; newGroup?: HeaderNewGroupProps | undefined; newTopic?: HeaderNewTopicProps | undefined; agentName: string | null; agentRef?: string | undefined; icon?: string | undefined; onIcon?: ((icon: string) => void) | undefined; model?: HeaderModelProps | undefined; effort?: HeaderEffortProps | undefined; memory?: PersonalMemoryApi | undefined; a2aInbox?: A2aInboxApi | undefined; onQuickFillInbox?: ((prompt: string) => void) | undefined; remoteA2a?: HeaderRemoteA2aProps | undefined; publicProfile?: AgentView["publicProfile"]; sidebarOpen?: boolean | undefined; onToggleSidebar?: (() => void) | undefined; onOpenSettings?: (() => void) | undefined }) {
   const [picking, setPicking] = useState(false)
   const [openRuntime, setOpenRuntime] = useState(false)
   const [openMemory, setOpenMemory] = useState(false)
@@ -187,6 +190,14 @@ export function ConversationHeader({ agentName, agentRef, icon, onIcon, model, e
             </section>
           )}
         </div>
+      )}
+      {computer !== undefined && (
+        <label className={`header-computer${computer.choice.note === null ? "" : " is-away"}`} title={computer.choice.note ?? "Agent 在这台电脑上读写文件和执行命令；从下一条消息起生效"}>
+          <Icon name="monitor" size={14} />
+          <select aria-label="当前电脑" aria-description={computer.choice.note ?? undefined} value={computer.choice.value} disabled={computer.busy} onChange={(event) => computer.onPick(event.target.value)}>
+            {computer.choice.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </label>
       )}
       {memory !== undefined && (
         <button type="button" className="header-cap-toggle" aria-expanded={openMemory} onClick={() => {

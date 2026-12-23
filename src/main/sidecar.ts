@@ -565,6 +565,9 @@ export class SidecarManager {
     this.#openTunnel(generation, host, port)
   }
 
+  /** Whether this engine's server is the computer Flybots runs on. */
+  async isThisComputer(): Promise<boolean> { return this.#remote !== null && await this.#isThisComputer(this.#remote) }
+
   /** Whether `host` is the computer Flybots runs on (the main computer's own Flybots signs in to itself). */
   async #isThisComputer(host: string): Promise<boolean> {
     const options = { env: this.#config.env, timeoutMs: 15_000 }
