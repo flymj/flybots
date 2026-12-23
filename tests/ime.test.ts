@@ -4,7 +4,7 @@ import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { parseImeIndex, PinyinScheme, WubiScheme } from "../vendor/ime-core/src/index.ts"
+import { parseImeIndex, PinyinDictionary, PinyinScheme, SmartPinyinScheme, WubiScheme } from "../vendor/ime-core/src/index.ts"
 import { IME_ASSET_DIGESTS, fileImeAssets } from "../src/main/ime-assets.ts"
 import { PINYIN_DICTIONARY_SHA256, PINYIN_INDEX_SHA256, WUBI_INDEX_SHA256 } from "../src/renderer/ime/types.ts"
 import { builtinImePlatformDefault, resolveBuiltinImeEnabled } from "../src/renderer/ime/enabled-storage.ts"
@@ -24,6 +24,16 @@ test("the renderer, the main process and the shipped files agree on every asset 
     expect(asset.bytes.length).toBeGreaterThan(0)
     expect(asset.sha256).toBe(IME_ASSET_DIGESTS[name])
   }
+})
+
+test("the shipped dictionary types a sentence and carries its licence and source", () => {
+  const scheme = new SmartPinyinScheme(PinyinDictionary.decode(fileImeAssets(assets).read("pinyin-dict").bytes))
+  for (const letter of "rengongzhineng") scheme.press(letter)
+  expect(scheme.candidates()[0]).toBe("人工智能")
+  const source = JSON.parse(readFileSync(join(assets, "SOURCE.dict.json"), "utf8")) as { dictionary: { id: string; license: string; license_file: string }; output: { sha256: string } }
+  expect(source.dictionary).toMatchObject({ id: "rime-ice", license: "GPL-3.0-only" })
+  expect(source.output.sha256).toBe(PINYIN_DICTIONARY_SHA256)
+  for (const file of [source.dictionary.license_file, "NOTICE.dict.md", "dict.manifest.json"]) expect(existsSync(join(assets, file))).toBe(true)
 })
 
 test("the v1 pinyin index still types a common word", () => {
