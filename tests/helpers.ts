@@ -45,7 +45,7 @@ export async function waitFor(check: () => boolean, ms = 5_000, what = "conditio
   }
 }
 
-export function waitForState(manager: SidecarManager, state: SidecarView["state"], ms = 5_000): Promise<SidecarView> {
+export function waitForState(manager: Pick<SidecarManager, "view" | "onChange">, state: SidecarView["state"], ms = 5_000): Promise<SidecarView> {
   return new Promise((resolve, reject) => {
     if (manager.view.state === state) { resolve(manager.view); return }
     const timer = setTimeout(() => { off(); reject(new Error(`timed out waiting for sidecar state ${state}; it is ${manager.view.state}`)) }, ms)

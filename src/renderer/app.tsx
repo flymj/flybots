@@ -297,6 +297,7 @@ export function App() {
   }, [botId, readAgents])
   const agentModelRef = useRef<{ reload(): Promise<unknown> } | null>(null)
   const refreshAgentsRef = useRef(refreshAgents)
+  const sharedAccount = (state.status?.computers?.computers.length ?? 0) > 0 && botId === (state.status?.homeBotId ?? "voxloom")
   refreshAgentsRef.current = refreshAgents
   useEffect(() => {
     if (!ready || botId === null) return
@@ -308,10 +309,10 @@ export function App() {
       void readAgents(botId)
       if (hasList) void refreshConversations()
     }
-    const timer = setInterval(refresh, agentPollMs(bot?.capabilities))
+    const timer = setInterval(refresh, agentPollMs(bot?.capabilities, sharedAccount))
     window.addEventListener("focus", refresh)
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
-  }, [ready, botId, bot?.kind, bot?.capabilities?.accountEvents, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
+  }, [ready, botId, bot?.kind, bot?.capabilities?.accountEvents, sharedAccount, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
 
   const navigationIntent = useCallback(() => navigation.current, [])
   const openDiscoveredAgent = async (botId: string, ref: string, intent: number): Promise<void> => {
@@ -378,7 +379,7 @@ export function App() {
     busy: agentModel.busy || agentEffort.busy, error: agentModel.error, onPick: (value: string) => { void agentModel.pick(agent.ref, value) },
   } : undefined
   // The Agents of the main computer can work on the person's other computers: which one is this chat on?
-  const computers = bot?.kind === "voxloom" && agent !== null && agent.kind !== "a2a" && botId === status?.homeBotId ? computerChoice(status?.computers, bot.name) : null
+  const computers = bot?.kind === "voxloom" && agent !== null && agent.kind !== "a2a" && botId === (status?.homeBotId ?? "voxloom") ? computerChoice(status?.computers, bot.name) : null
   const headerComputer = computers === null ? undefined : { choice: computers, busy: choosingComputer, onPick: (choice: string) => {
     setChoosingComputer(true)
     void unwrap(window.flybots.chooseComputer(choice)).then(async () => { await refreshStatus(); setChoosingComputer(false) })
@@ -562,6 +563,7 @@ export function App() {
   reloadAfterModelRef.current = reloadAfterModel
   const onSecureEnded = useCallback((ended: SecureEndedView) => {
     if (ended.botId === "flybots-qca") return
+    if (ended.botId === "flybots-account") { void refreshStatus(); void refreshBots(); return }
     const handled = addModel.secureEnded(ended)
     if (!handled && ended.status === "applied") {
       if (ended.model !== undefined) reloadAfterModelRef.current()

@@ -1,0 +1,228 @@
+// Signing in to an account server: what is asked, what is kept, what is sent where; and this computer as that server.
+import { afterAll, afterEach, describe, expect, test } from "bun:test"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { AccountHost } from "../src/main/account-host.ts"
+import { AccountService, computerIdOf } from "../src/main/account.ts"
+import { BackendRegistry } from "../src/main/backends.ts"
+import { ComputersService } from "../src/main/computers.ts"
+import { BotKeyStore } from "../src/main/key-store.ts"
+import { SecureInput } from "../src/main/secure-input.ts"
+import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
+import { parseAccountServer } from "../src/shared/account-server.ts"
+import { CHANNELS, parsers } from "../src/shared/ipc.ts"
+import type { SecureEndedView } from "../src/shared/model.ts"
+import { cleanup, script, tempDir, waitFor } from "./helpers.ts"
+
+afterAll(cleanup)
+const stops: Array<() => void> = []
+afterEach(() => { for (const stop of stops.splice(0)) stop() })
+const SERVER = "11111111-1111-4111-8111-111111111111", DAY = 24 * 3_600_000
+const tokenOf = (n: number): string => `vlu_${String(n).padStart(43, "a")}`
+
+/** The part of an account server the app talks to. */
+function accountServer() {
+  const state = { serverId: SERVER, registration: "closed", password: "right-password", valid: new Set<string>(), made: 0, days: 14, seen: [] as string[], bodies: [] as Record<string, unknown>[], redirect: null as string | null }
+  const issue = () => { const token = tokenOf(state.made += 1); state.valid.add(token); return { token, expiresAt: Date.now() + state.days * DAY } }
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
+    const path = new URL(request.url).pathname, token = request.headers.get("authorization")?.slice(7) ?? null
+    state.seen.push(`${request.method} ${path}${token === null ? "" : " +token"}`)
+    if (state.redirect !== null) return Response.redirect(state.redirect, 307)
+    if (path === "/api/auth/v1/server") return Response.json({ serverId: state.serverId, name: "Studio", registration: state.registration })
+    if (path === "/api/auth/v1/devices") {
+      const body = await request.json() as Record<string, unknown>
+      state.bodies.push(body)
+      if (body.password !== state.password) return Response.json({ code: "unauthorized", message: "no" }, { status: 401 })
+      return Response.json({ user: { userId: `user-${body.username}`, username: body.username }, computerId: (body.computer as { id: string }).id, ...issue() })
+    }
+    if (token === null || !state.valid.has(token)) return Response.json({ code: "unauthorized", message: "no" }, { status: 401 })
+    if (path === "/api/auth/v1/devices/renew") { state.days = 14; return Response.json(issue()) }
+    if (path === "/api/auth/v1/devices/current") { if (request.method === "PATCH") { state.bodies.push(await request.json() as Record<string, unknown>); return Response.json({}) } state.valid.delete(token); return new Response(null, { status: 204 }) }
+    if (path === "/api/agent/v1/meta") return Response.json({ apiMajor: 1, revision: 4, capabilities: {} })
+    return Response.json({ code: "not_found", message: "no" }, { status: 404 })
+  } })
+  stops.push(() => { void server.stop(true) })
+  return { state, origin: `http://127.0.0.1:${server.port}` }
+}
+
+function world(settings: object = {}, over: { secureStorage?: boolean; defaultServer?: string; dir?: string; io?: ReturnType<typeof memorySettingsIo> } = {}) {
+  const dir = over.dir ?? tempDir(), io = over.io ?? memorySettingsIo(JSON.stringify(settings))
+  const store = new SettingsStore(io), registry = new BackendRegistry([])
+  const keys = new BotKeyStore(join(dir, "bot-keys.json"), { isEncryptionAvailable: () => over.secureStorage !== false, encryptString: (text) => Buffer.from([...text].reverse().join("")), decryptString: (data) => [...data.toString()].reverse().join("") })
+  const ended: SecureEndedView[] = []
+  const secure = new SecureInput({ registry, shell: { show: () => undefined, close: () => undefined, ended: (view) => { ended.push(view) } }, afterModelAdded: async () => ({ restart: "none", message: "" }) as never })
+  const account = new AccountService({ store, registry, runs: { stopBot: () => undefined }, keys, secure, computerDir: join(dir, "computer"), name: "Laptop", onChange: () => undefined, pollMs: 25, retryMs: 25, ...(over.defaultServer === undefined ? {} : { defaultServer: over.defaultServer }) })
+  account.start()
+  stops.push(() => account.stop())
+  const answer = async (values: Record<string, string>) => await secure.submit(secure.view()!.requestId, values)
+  return { dir, io, store, registry, keys, secure, account, ended, answer }
+}
+
+describe("AccountService", () => {
+  test("a sign-in makes the account the main computer; the password and the token stay out of the settings and the page", async () => {
+    const s = accountServer(), w = world({}, { defaultServer: s.origin })
+    expect(await w.account.signIn({ username: "ann" })).toEqual({ status: "opened" })
+    expect(w.secure.view()).toMatchObject({ purpose: "account", fields: [{ name: "password", secret: true }] })
+    expect(w.secure.view()!.summary).toContain(s.origin)
+    await expect(w.answer({ password: "wrong-password" })).rejects.toMatchObject({ message: "用户名或密码不对。" })
+    expect(w.account.view()).toBeUndefined()
+    expect(await w.answer({ password: s.state.password })).toEqual({ status: "done" })
+    expect(w.ended).toMatchObject([{ botId: "flybots-account", status: "applied" }])
+    const id = `home-${SERVER}`
+    expect(w.account.view()).toEqual({ botId: id, origin: s.origin, serverName: "Studio", username: "ann" })
+    expect(w.store.read()).toMatchObject({ homeBotId: id, account: { id, computerId: computerIdOf(join(w.dir, "computer")) } })
+    expect(s.state.bodies.at(-1)).toMatchObject({ username: "ann", computer: { id: computerIdOf(join(w.dir, "computer")), name: "Laptop" } })
+    const files = `${w.io.read()}${readFileSync(join(w.dir, "bot-keys.json"), "utf8")}${JSON.stringify([w.account.view(), w.ended])}`
+    for (const secret of [s.state.password, tokenOf(1)]) expect(files).not.toContain(secret)
+    expect(await (await w.registry.get(id)!.backend()).meta()).toMatchObject({ revision: 4 })
+    // The next start uses what was kept.
+    w.account.stop()
+    const again = world({}, { dir: w.dir, io: w.io })
+    await waitFor(() => again.account.current?.token === tokenOf(1), 2_000, "the kept sign-in")
+    // Signing out ends it there too, and this computer is the main one again.
+    await again.account.signOut()
+    expect(s.state.valid.size).toBe(0)
+    expect(again.store.read()).toMatchObject({ servers: [] })
+    expect([again.store.read().account, again.store.read().homeBotId, again.keys.has(id), again.registry.has(id)]).toEqual([undefined, undefined, false, false])
+  })
+
+  test("the sign-in never goes to another server at the same address, nor along a redirect", async () => {
+    const s = accountServer(), w = world({}, { defaultServer: s.origin })
+    await w.account.signIn({ username: "ann" })
+    await w.answer({ password: s.state.password })
+    s.state.serverId = "22222222-2222-4222-8222-222222222222"
+    await waitFor(() => w.account.current?.sidecar.view.state === "failed", 2_000, "the other server to be noticed")
+    s.state.seen.length = 0
+    await Bun.sleep(80)
+    expect(s.state.seen.length).toBeGreaterThan(0)
+    expect(s.state.seen.filter((line) => line.includes("+token"))).toEqual([])
+    expect(w.account.current!.token).toBeNull()
+    await expect(w.registry.get(`home-${SERVER}`)!.backend()).rejects.toThrow()
+    s.state.serverId = SERVER
+    await waitFor(() => w.account.current?.token === tokenOf(1), 2_000, "the right server")
+    const other = accountServer()
+    s.state.redirect = other.origin
+    await waitFor(() => w.account.current?.sidecar.view.state === "starting", 2_000, "the redirect to be refused")
+    expect(other.state.seen).toEqual([])
+  })
+
+  test("a sign-in is renewed in time, and one that ended says so", async () => {
+    const s = accountServer(), w = world({}, { defaultServer: s.origin })
+    s.state.days = 3
+    await w.account.signIn({ username: "ann" })
+    await w.answer({ password: s.state.password })
+    await waitFor(() => w.account.current?.token === tokenOf(2), 2_000, "the renewed sign-in")
+    s.state.valid.clear()
+    await waitFor(() => w.account.current?.keys.login === "not_logged_in", 2_000, "the end of the sign-in")
+    expect((await w.registry.get(`home-${SERVER}`)!.describe()).problem).toContain("重新登录")
+    // Signing in again keeps the choice of this computer.
+    w.store.update((raw) => { raw.computerAccess = `home-${SERVER}` })
+    await w.account.signIn({ username: "ann" })
+    await w.answer({ password: s.state.password })
+    expect(w.store.read().computerAccess).toBe(`home-${SERVER}`)
+    // Somebody else on the same server is not given it.
+    await w.account.signIn({ username: "bob" })
+    await w.answer({ password: s.state.password })
+    expect(w.store.read()).toMatchObject({ account: { username: "bob" } })
+    expect(w.store.read().computerAccess).toBeUndefined()
+    expect([...s.state.valid]).toEqual([w.account.current!.token!])
+  })
+
+  test("nothing is asked without a server, a keyring or, for a new account, a server that takes them", async () => {
+    const s = accountServer()
+    await expect(world().account.signIn({ username: "ann" })).rejects.toThrow("服务器地址")
+    await expect(world({}, { defaultServer: s.origin, secureStorage: false }).account.signIn({ username: "ann" })).rejects.toMatchObject({ code: "unavailable" })
+    const w = world({}, { defaultServer: s.origin })
+    await expect(w.account.signIn({ username: "ann", register: true })).rejects.toThrow("不开放注册")
+    s.state.registration = "code"
+    await w.account.signIn({ username: "ann", register: true })
+    expect(w.secure.view()!.fields.map(({ name }) => name)).toEqual(["password", "code"])
+    await w.answer({ password: s.state.password, code: " vli_x " })
+    expect(s.state.bodies.at(-1)).toMatchObject({ register: { code: "vli_x" } })
+    await expect(world({}, { defaultServer: "http://127.0.0.1:9" }).account.signIn({ username: "ann" })).rejects.toThrow("连不上")
+  })
+})
+
+test("over an account the agent gets its sign-in on standard input, and a renewed one without a restart", async () => {
+  const dir = tempDir(), log = join(dir, "args"), input = join(dir, "input"), SELF = "pc-aaaaaaaaaaaaaaaa"
+  const binary = script(dir, "voxloom", [`echo "$*" >> ${log}`, `echo '{"event":"starting","id":"${SELF}"}'`, `echo '{"event":"connected"}'`, `cat > ${input}`].join("\n"))
+  const store = new SettingsStore(memorySettingsIo(JSON.stringify({ account: { id: `home-${SERVER}`, serverId: SERVER, origin: "https://bots.example.com", name: "Studio", username: "ann", computerId: SELF }, homeBotId: `home-${SERVER}` })))
+  const state = { token: tokenOf(1) as string | null, ended: 0 }
+  const backend = { meta: async () => ({ capabilities: { computers: true } }), computers: async () => ({ main: { name: "m", platform: "linux" }, computers: [{ id: SELF, name: "Laptop", platform: "linux", connected: false, access: false, signedIn: true, lastSeenAt: 5 }] }) }
+  const service = new ComputersService({
+    store, registry: { call: async (_id: string, fn: (value: never) => unknown) => await fn(backend as never) } as never,
+    home: () => ({ botId: `home-${SERVER}`, name: "Studio", host: "bots.example.com", sidecar: { view: { state: "attached" }, cliCommand: () => null, isThisComputer: async () => false }, account: { origin: "https://bots.example.com", computerId: SELF, token: state.token, endAccess: async () => { state.ended += 1 } } }),
+    binary: () => binary, dataDir: join(dir, "computer"), env: { PATH: "/usr/bin:/bin" }, name: "Laptop", desktop: { confirmComputerAccess: async () => true }, onChange: () => undefined, pollMs: 30, retryMs: 30,
+  })
+  stops.push(() => service.stop())
+  service.start()
+  await waitFor(() => service.view() !== undefined, 2_000, "the list")
+  // Signed in, but the Agent is not let in: a message works on the main computer.
+  expect(service.view()).toMatchObject({ self: { state: "off" }, selfId: SELF, current: null, computers: [{ id: SELF, access: false, signedIn: true, lastSeenAt: 5 }] })
+  await service.setAccess(true)
+  await waitFor(() => existsSync(input) && readFileSync(input, "utf8") === `${tokenOf(1)}\n`, 2_000, "the sign-in")
+  expect(readFileSync(log, "utf8").trim()).toBe(`--data-dir ${join(dir, "computer")} computer-agent --name Laptop --exit-with-parent --server https://bots.example.com --id ${SELF}`)
+  expect(service.view()!.current).toBe(SELF)
+  state.token = tokenOf(2)
+  await waitFor(() => readFileSync(input, "utf8") === `${tokenOf(1)}\n${tokenOf(2)}\n`, 2_000, "the renewed one")
+  expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1)
+  await service.setAccess(false)
+  expect(state.ended).toBe(1)
+  expect(service.view()).toMatchObject({ self: { state: "off" }, selfId: SELF, current: null })
+})
+
+test("on the main computer itself the others appear once there are any, and a run can be sent to one", async () => {
+  const STUDIO = "pc-bbbbbbbbbbbbbbbb", told: unknown[] = []
+  let computers: object[] = []
+  const backend = { meta: async () => ({ capabilities: { computers: true } }), computers: async () => ({ main: { name: "m", platform: "linux" }, computers }), setConversationComputer: async (...args: unknown[]) => { told.push(args) } }
+  const service = new ComputersService({
+    store: new SettingsStore(memorySettingsIo()), registry: { call: async (_id: string, fn: (value: never) => unknown) => await fn(backend as never) } as never,
+    home: () => ({ botId: "voxloom", name: "这台电脑", host: "", local: true, sidecar: { view: { state: "running" }, cliCommand: () => { throw new Error("not used") }, isThisComputer: async () => { throw new Error("not used") } } }),
+    binary: () => "/bin/false", dataDir: tempDir(), env: {}, desktop: {}, onChange: () => undefined, pollMs: 30,
+  })
+  stops.push(() => service.stop())
+  service.start()
+  await service.beforeRun("voxloom", "c1")
+  expect([service.view(), told]).toEqual([undefined, []])
+  computers = [{ id: STUDIO, name: "Studio", platform: "darwin", connected: true, access: true, signedIn: true, lastSeenAt: 1 }]
+  await waitFor(() => service.view() !== undefined, 2_000, "the list")
+  expect(service.view()).toMatchObject({ self: { state: "main" }, current: null, computers: [{ id: STUDIO }] })
+  await service.choose(STUDIO)
+  await service.beforeRun("voxloom", "c1")
+  expect(told).toEqual([["c1", STUDIO]])
+  await expect(service.setAccess(true)).rejects.toMatchObject({ code: "unavailable" })
+})
+
+test("opening this computer needs a confirmation, restarts the engine, and hands a password over on standard input", async () => {
+  const dir = tempDir(), log = join(dir, "log"), input = join(dir, "input")
+  const binary = script(dir, "voxloom", [`echo "$*" >> ${log}`, `case "$*" in`, `*password*) cat > ${input}; echo '{}';;`, `*close*) echo '{"open":false,"port":47822,"publicOrigin":null,"username":"owner"}';;`, `*open*) echo '{"open":true,"port":47822,"publicOrigin":"https://bots.example.com"}';;`, `*) echo '{"open":false,"username":"owner"}';;`, "esac"].join("\n"))
+  const secure = new SecureInput({ registry: new BackendRegistry([]), shell: { show: () => undefined, close: () => undefined, ended: () => undefined }, afterModelAdded: async () => ({}) as never })
+  const state = { confirm: false, asked: [] as string[], restarts: 0, child: true }
+  const host = new AccountHost({ secure, sidecar: { cliCommand: (words) => ({ file: binary, args: [...words] }), childEnv: () => ({ PATH: "/usr/bin:/bin" }), get hasChild() { return state.child } }, desktop: { confirmAccountServer: async ({ origin }) => { state.asked.push(origin); return state.confirm } }, restart: async () => { state.restarts += 1 } })
+  expect(await host.read()).toEqual({ origin: null, port: 47_822, username: "owner" })
+  await expect(host.open("https://bots.example.com")).rejects.toMatchObject({ code: "not_granted" })
+  expect(readFileSync(log, "utf8")).not.toContain("open --origin")
+  state.confirm = true
+  expect(await host.open("https://bots.example.com")).toMatchObject({ origin: "https://bots.example.com" })
+  expect(state).toMatchObject({ asked: ["https://bots.example.com", "https://bots.example.com"], restarts: 1 })
+  expect(await host.password()).toEqual({ status: "opened" })
+  const submit = (password: string, again = password) => secure.submit(secure.view()!.requestId, { password, again })
+  await expect(submit("long-enough-1", "long-enough-2")).rejects.toThrow("不一样")
+  await expect(submit("short")).rejects.toThrow("10")
+  expect(await submit("long-enough-1")).toEqual({ status: "done" })
+  expect(readFileSync(input, "utf8")).toBe("long-enough-1\n")
+  expect(readFileSync(log, "utf8")).not.toContain("long-enough-1")
+  state.child = false
+  expect(await host.close()).toEqual({ origin: null, port: 47_822, username: "owner", restartNeeded: true })
+  expect(state.restarts).toBe(1)
+  writeFileSync(binary, "#!/bin/sh\necho 'unknown command' >&2; exit 2\n")
+  await expect(host.read()).rejects.toThrow("unknown command")
+})
+
+test("addresses and payloads", () => {
+  expect([" bots.example.com ", "https://bots.example.com/", "https://bots.example.com:8443", "http://127.0.0.1:47822"].map(parseAccountServer)).toEqual(["https://bots.example.com", "https://bots.example.com", "https://bots.example.com:8443", "http://127.0.0.1:47822"])
+  for (const bad of ["http://bots.example.com", "https://a:b@bots.example.com", "https://bots.example.com/x", "ftp://bots.example.com", "", 3]) expect(parseAccountServer(bad)).toBeNull()
+  expect(parsers[CHANNELS.accountSignIn]({ origin: "bots.example.com", username: "ann" })).toEqual({ origin: "https://bots.example.com", username: "ann" })
+  for (const bad of [{ username: "" }, { username: "a b" }, { origin: "http://x.example", username: "ann" }, { username: "ann", password: "x" }]) expect(() => parsers[CHANNELS.accountSignIn](bad)).toThrow()
+  expect(() => parsers[CHANNELS.accountHostOpen]({ origin: "http://x.example" })).toThrow()
+})

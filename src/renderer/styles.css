@@ -1134,6 +1134,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .computer-confirm { margin-top: 8px; font-size: 13px; }
 .computer-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .computer-actions button { padding: 3px 10px; font-size: 12.5px; }
+.computer-row.is-offline .computer-icon, .computer-row.is-offline .computer-name { color: var(--muted); }
 .computer-add-line { display: flex; gap: 8px; margin: 10px 0 8px; }
 .computer-add-line input { flex: 1; min-width: 0; }
 .computer-add-main { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }

@@ -75,6 +75,7 @@ interface Open {
 type NativeSecret =
   | { purpose: "qoder_pat"; validate(value: string): Promise<void>; store(value: string): void }
   | { purpose: "qca_connection"; submit(value: string, active: () => boolean): Promise<void> }
+  | { purpose: "account"; done: string; submit(values: Readonly<Record<string, string>>, active: () => boolean): Promise<void> }
 
 const nativeCancelled = "Secure entry closed. Reload the connections in Flybots to check their current state."
 
@@ -169,6 +170,16 @@ export class SecureInput {
     }, "other", {}, { purpose: "qca_connection", submit })
   }
 
+  /** A password of the person's own account (account.ts, account-host.ts). It is used once by `submit` and kept nowhere. */
+  openPassword(input: { id: string; summary: string; done: string; fields: { name: string; label: string }[]; submit(values: Readonly<Record<string, string>>, active: () => boolean): Promise<void> }): SecureOpenOutcome {
+    const now = this.#clock.now()
+    return this.open("flybots-account", {
+      changeId: input.id, origin: "app", tool: "account_password", tier: "confirm", state: "pending", digest: newRequestId(),
+      summary: input.summary, items: [], fields: input.fields.map((field) => ({ ...field, secret: true as const })),
+      createdAt: now, expiresAt: now + 600_000, undoable: false, undoneAt: null, outcome: null,
+    }, "other", {}, { purpose: "account", done: input.done, submit: input.submit })
+  }
+
   /** Resolves when the follow-up of the last applied request is done (tests; the app does not wait on it). */
   whenIdle(): Promise<void> { return this.#idle }
 
@@ -242,6 +253,14 @@ export class SecureInput {
       } catch (error) { throw clean(error, secretsOf(open, values)) }
       finally { open.submitting = false }
     }
+    if (open.native?.purpose === "account") {
+      try {
+        await open.native.submit(values, () => this.#open === open && this.#clock.now() < open.expiresAt)
+        if (this.#open === open) this.#finish(open, "applied", open.native.done, { close: true })
+        return { status: "done" }
+      } catch (error) { throw clean(error, secretsOf(open, values)) }
+      finally { open.submitting = false }
+    }
     let decided: ChangeInfo
     try {
       decided = await this.#deps.registry.call(open.botId, async (backend) => {
@@ -274,7 +293,7 @@ export class SecureInput {
       if (requestId === this.#finishedId) { this.#finishedId = null; this.#deps.shell.close() }
       return
     }
-    this.#finish(open, "cancelled", open.native?.purpose === "qca_connection" ? nativeCancelled : MESSAGES.cancelled, { close: true })
+    this.#finish(open, "cancelled", cancelledText(open), { close: true })
   }
 
   /**
@@ -314,7 +333,7 @@ export class SecureInput {
   /** The window was closed by the user (or the system) without answering. */
   windowClosed(): void {
     const open = this.#open
-    if (open !== null) this.#finish(open, "cancelled", open.native?.purpose === "qca_connection" ? nativeCancelled : MESSAGES.cancelled, { close: false })
+    if (open !== null) this.#finish(open, "cancelled", cancelledText(open), { close: false })
   }
 
   async #failed(open: Open, error: unknown, values: Record<string, string>): Promise<SecureSubmitOutcome> {
@@ -374,6 +393,8 @@ export class SecureInput {
     this.#deps.shell.ended(base)
   }
 }
+
+const cancelledText = (open: Open): string => open.native?.purpose === "qca_connection" ? nativeCancelled : open.native?.purpose === "account" ? "已取消，没有输入密码。" : MESSAGES.cancelled
 
 /** The fields of a Change as the window needs them, or null when any is unreadable or exceeds the bound (never guessed or dropped). */
 function fieldsOf(change: ChangeInfo): ChangeFieldView[] | null {

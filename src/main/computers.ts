@@ -3,7 +3,7 @@
 // The Agent, its conversations and its memory live on the main computer (servers.ts). What differs from one computer to
 // the next is only where the person is. So each Flybots keeps two small things:
 //  - whether the main computer may work on THIS one: after a native confirmation it runs `voxloom computer-agent` here, which
-//    reaches the main computer through the person's own ssh and runs the commands it is asked for as this user. It lives as
+//    reaches the main computer through the person's own ssh, or with this computer's sign-in (account.ts), and runs the commands it is asked for as this user. It lives as
 //    long as Flybots does, and a server that is removed and added again has to be confirmed again;
 //  - which computer the person means by "this one": normally the one they are typing on, or another they picked. It is told to
 //    the main computer before every run, so a conversation continued on another computer moves there by itself.
@@ -21,8 +21,8 @@ import type { SidecarManager } from "./sidecar.ts"
 export interface ComputersDeps {
   store: SettingsStore
   registry: Pick<BackendRegistry, "call">
-  /** The main computer's engine; undefined while this computer is the main one. */
-  home(): { botId: string; name: string; host: string; sidecar: Pick<SidecarManager, "view" | "cliCommand" | "isThisComputer"> } | undefined
+  /** The main computer's engine. `local`: it is this computer's own. `account`: it is reached with a sign-in instead of ssh; `token` is null while that does not work. */
+  home(): { botId: string; name: string; host: string; sidecar: Pick<SidecarManager, "view" | "cliCommand" | "isThisComputer">; local?: true; account?: { origin: string; computerId: string; token: string | null; endAccess(): Promise<void> } } | undefined
   /** The engine binary of this Flybots, once known. */
   binary(): string | null
   /** Where this computer's id is kept. */
@@ -36,9 +36,12 @@ export interface ComputersDeps {
   retryMs?: number
 }
 
-type Agent = { child: ChildProcess; key: string; id: string | null; state: "connecting" | "connected"; detail?: string }
+type Agent = { child: ChildProcess; key: string; token: string | null; id: string | null; state: "connecting" | "connected"; detail?: string }
 
 export const computerName = (host: string): string => host.replace(/\.(?:local|lan|home)$/iu, "").trim().slice(0, 80) || "computer"
+
+/** Whether an engine answers: one that Flybots started here runs, another is attached to. */
+const ready = (home: { sidecar: Pick<SidecarManager, "view">; local?: true } | undefined): boolean => home !== undefined && (home.sidecar.view.state === "attached" || (home.local === true && home.sidecar.view.state === "running"))
 
 /** The computer a run is on, for a choice and what is known right now; null is the main computer. A computer that is gone falls back to it, and the page shows that. */
 export function currentComputer(choice: string | undefined, selfId: string | null, known: readonly { id: string }[]): string | null {
@@ -86,14 +89,15 @@ export class ComputersService {
       this.#supported = null; this.#isMain = false; this.#known = []; this.#selfId = null
       this.#stopAgent()
     }
-    if (this.#running && home?.sidecar.view.state === "attached" && this.#supported === null) void this.#refresh()
+    if (this.#running && ready(home) && this.#supported === null) void this.#refresh()
     this.#reconcile()
   }
 
-  /** Undefined while this computer is the main one: there is nothing to choose. */
+  /** Undefined while this computer is the main one and the only one: there is nothing to choose. */
   view(): ComputersView | undefined {
     const home = this.#deps.home()
     if (home === undefined || home.botId !== this.#botId || this.#supported === null) return undefined
+    if (home.local === true && this.#known.length === 0) return undefined
     const { currentComputer: choice } = this.#deps.store.read()
     const agent = this.#agent
     return {
@@ -102,9 +106,9 @@ export class ComputersService {
         : !this.#allowed(home.botId) ? { state: "off" }
         : { state: agent?.state ?? "connecting", ...((agent?.detail ?? this.#failure) === undefined ? {} : { detail: (agent?.detail ?? this.#failure)! }) },
       ...(this.#selfId === null ? {} : { selfId: this.#selfId }),
-      computers: this.#known.map(({ id, name, platform, connected }) => ({ id, name, platform, connected })),
+      computers: this.#known.map(({ id, name, platform, connected, access, signedIn, lastSeenAt }) => ({ id, name, platform, connected, access: access !== false, signedIn: signedIn === true, lastSeenAt: lastSeenAt ?? 0 })),
       choice: choice ?? THIS_COMPUTER_CHOICE,
-      current: currentComputer(choice, this.#selfId, this.#known),
+      current: currentComputer(choice, this.#allowed(home.botId) ? this.#selfId : null, this.#known),
     }
   }
 
@@ -124,14 +128,16 @@ export class ComputersService {
   /** What cannot be read leaves what is known as it is: the engine's own state says why it does not answer. */
   async #read(): Promise<void> {
     const home = this.#deps.home()
-    if (home === undefined || home.sidecar.view.state !== "attached") return
+    if (home === undefined || !ready(home)) return
     const { botId } = home
     const read = await this.#deps.registry.call(botId, async (backend) => supportsComputers(await backend.meta()) ? await backend.computers!() : null)
-    const isMain = this.#supported === null ? await home.sidecar.isThisComputer() : this.#isMain
+    const isMain = this.#supported !== null ? this.#isMain : home.local === true || await home.sidecar.isThisComputer()
     if (this.#botId !== botId) return
     this.#supported = read !== null
     this.#isMain = isMain
     this.#known = read?.computers ?? []
+    // Signed in, this computer is on the list whether the Agent may work here or not.
+    if (home.account !== undefined) this.#selfId = home.account.computerId
     this.#reconcile()
   }
 
@@ -139,27 +145,32 @@ export class ComputersService {
 
   #reconcile(): void {
     const home = this.#deps.home()
-    const command = home === undefined ? null : home.sidecar.cliCommand(["computer-link"])
+    const account = home?.account
+    const link = home === undefined || home.local === true || account !== undefined ? null : home.sidecar.cliCommand(["computer-link"])
+    const reach = account !== undefined ? account.token === null ? null : ["--server", account.origin, "--id", account.computerId] : link === null ? null : ["--", link.file, ...link.args]
     const binary = this.#deps.binary()
-    const wanted = this.#running && home !== undefined && this.#supported === true && !this.#isMain && this.#allowed(home.botId) && home.sidecar.view.state === "attached" && command !== null && binary !== null
+    const wanted = this.#running && home !== undefined && this.#supported === true && !this.#isMain && this.#allowed(home.botId) && ready(home) && reach !== null && binary !== null
     if (!wanted) this.#stopAgent()
     else {
-      const words = [binary, "--data-dir", this.#deps.dataDir, "computer-agent", "--name", this.#deps.name ?? computerName(hostname()), "--exit-with-parent", "--", command.file, ...command.args]
+      const words = [binary, "--data-dir", this.#deps.dataDir, "computer-agent", "--name", this.#deps.name ?? computerName(hostname()), "--exit-with-parent", ...reach]
       const key = JSON.stringify(words)
       if (this.#agent !== null && this.#agent.key !== key) this.#stopAgent()
-      if (this.#agent === null && this.#retry === undefined) this.#startAgent(key, words)
+      if (this.#agent === null && this.#retry === undefined) this.#startAgent(key, words, account?.token ?? null)
+      else if (this.#agent !== null && account !== undefined && this.#agent.token !== account.token) { this.#agent.token = account.token; this.#agent.child.stdin?.write(`${account.token}\n`) }
     }
     this.#changed()
   }
 
-  #startAgent(key: string, [file, ...args]: string[]): void {
+  /** `token`: the sign-in, given on standard input only. */
+  #startAgent(key: string, [file, ...args]: string[], token: string | null): void {
     let child: ChildProcess
     try { child = (this.#deps.spawn ?? nodeSpawn)(file!, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...this.#deps.env } as NodeJS.ProcessEnv, windowsHide: true, shell: false }) }
     catch { this.#later("The agent for this computer could not be started."); return }
-    const agent: Agent = { child, key, id: null, state: "connecting" }
+    const agent: Agent = { child, key, token, id: null, state: "connecting" }
     this.#agent = agent
     this.#failure = undefined
     child.stdin?.on("error", () => undefined)
+    if (token !== null) child.stdin?.write(`${token}\n`)
     let buffer = "", stderr = ""
     child.stdout?.setEncoding("utf8")
     child.stdout?.on("data", (chunk: string) => {
@@ -217,8 +228,9 @@ export class ComputersService {
     const home = this.#deps.home()
     if (!allowed) {
       store.update((raw) => { delete raw.computerAccess })
-      this.#selfId = null
+      if (home?.account === undefined) this.#selfId = null
       this.#reconcile()
+      await home?.account?.endAccess()
       return
     }
     if (home === undefined || this.#botId !== home.botId || this.#supported !== true || this.#isMain) throw new AgentApiError("unavailable", "The main computer cannot use this one right now.", 0)
@@ -250,7 +262,7 @@ export class ComputersService {
   async beforeRun(botId: string, conversation: string): Promise<void> {
     if (this.#deps.home()?.botId !== botId) return
     if (this.#supported === null || this.#botId !== botId) { this.sync(); await this.#refresh() }
-    if (this.#supported !== true) return
+    if (this.#supported !== true || (this.#deps.home()?.local === true && this.#known.length === 0)) return
     const computer = this.view()?.current ?? null
     await this.#deps.registry.call(botId, async (backend: AgentBackend) => { await backend.setConversationComputer!(conversation, computer) })
   }

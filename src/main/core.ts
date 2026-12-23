@@ -16,7 +16,7 @@ import { migrateLegacyAcpBots } from "./acp-migrate.ts"
 import { A2aShellService } from "./a2a-shell.ts"
 import { BotsService, type A2aBotDeps, type TestOptions } from "./a2a-bots.ts"
 import { AccountEventsService, type AccountEventsOptions, type EngineProbe } from "./account-events.ts"
-import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID } from "./backends.ts"
+import { BackendRegistry, LocalVoxloomBot, LOCAL_VOXLOOM_ID, type EngineKeys, type EngineProcess } from "./backends.ts"
 import { sshReplicasOn } from "./ssh-replicas.ts"
 import { Attachments, type AttachmentFiles, type ImageCodec } from "./attachments.ts"
 import { BlobCache, BlobHandles } from "./blob-handles.ts"
@@ -32,6 +32,8 @@ import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
 import { machinesOf, resolvePlacement } from "./placement.ts"
 import { ServersService } from "./servers.ts"
+import { AccountService, type AccountDeps } from "./account.ts"
+import { AccountHost } from "./account-host.ts"
 import { ComputersService, type ComputersDeps } from "./computers.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
@@ -89,6 +91,8 @@ export interface CoreOptions {
   computerDir?: string
   /** Timings of the computers service (tests). */
   computers?: Pick<ComputersDeps, "pollMs" | "retryMs" | "name">
+  /** The account server this build or the environment names, and its timings (tests). */
+  account?: Pick<AccountDeps, "defaultServer" | "fetch" | "pollMs" | "retryMs" | "name">
   /** Where the built-in input method's assets live (`assets/ime` in the package); absent means this build has none. */
   imeAssetsDir?: string
   /** Default A2A sharing state when unset in settings.json (packaged builds default true). */
@@ -252,7 +256,11 @@ export function createCore(options: CoreOptions): Core {
   // The wiring between one person's engines (person link, group links). Bound to `links` below: a server's removal calls it while the engine still answers.
   // eslint-disable-next-line prefer-const
   let links: GroupLinks
+  const computerDir = options.computerDir ?? join(tmpdir(), `flybots-computer-${process.pid}`)
+  const account = new AccountService({ store, registry, runs, keys: keyStore, secure, computerDir, onChange: () => emit(), ...options.account })
+  const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
   const servers = new ServersService({
+    account,
     store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => { qcaPeers.sync(); emit() },
     onRemovingPeerHost: id => qcaPeerAccess.removingServer(id),
     groupLinks: {
@@ -264,8 +272,13 @@ export function createCore(options: CoreOptions): Core {
     ...(options.sidecarDeps === undefined ? {} : { sidecarDeps: options.sidecarDeps }), ...(options.keys === undefined ? {} : { keys: options.keys }),
   })
   const computers = new ComputersService({
-    store, registry, desktop, home: () => servers.homeEngine(), binary: () => sidecar.binary,
-    dataDir: options.computerDir ?? join(tmpdir(), `flybots-computer-${process.pid}`), env: options.sidecar.env ?? {}, onChange: () => emit(),
+    store, registry, desktop, home: () => {
+      const home = servers.homeEngine()
+      if (home === undefined) return { botId: LOCAL_VOXLOOM_ID, name: "这台电脑", host: "", sidecar, local: true }
+      const signedIn = account.current
+      return signedIn?.record.id === home.botId ? { ...home, account: { origin: signedIn.record.origin, computerId: signedIn.record.computerId, token: signedIn.token, endAccess: () => account.endAccess() } } : home
+    }, binary: () => sidecar.binary,
+    dataDir: computerDir, env: options.sidecar.env ?? {}, onChange: () => emit(),
     ...(options.sidecarDeps?.spawn === undefined ? {} : { spawn: options.sidecarDeps.spawn }), ...options.computers,
   })
   runs.beforeStart = (botId, conversation) => computers.beforeRun(botId, conversation)
@@ -281,7 +294,7 @@ export function createCore(options: CoreOptions): Core {
     worker: cloudOutbound?.groupState() ?? null, now: Date.now(),
   })
   // The engines as the app sees them: shared by the account event streams and the group streams (a new generation is a new key).
-  const engineOf = (botId: string, sidecar: SidecarManager, keys: KeyHolder): EngineProbe => {
+  const engineOf = (botId: string, sidecar: Pick<EngineProcess, "origin">, keys: EngineKeys): EngineProbe => {
     const key = keys.current()
     const origin = sidecar.origin
     return { botId, generation: origin === null || key === null || key.origin !== origin ? null : `${origin}\n${key.token}` }
@@ -369,7 +382,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, computers, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -449,8 +462,8 @@ export function createCore(options: CoreOptions): Core {
     onA2aApproval(listener) { a2aApprovalListeners.add(listener); return () => { a2aApprovalListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
-    async start() { servers.startAll(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { computers.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async start() { servers.startAll(); account.start(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
+    async stop() { computers.stop(); account.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }

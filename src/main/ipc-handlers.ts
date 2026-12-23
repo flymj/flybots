@@ -20,6 +20,8 @@ import { A2aShellService, type A2aFrameSink } from "./a2a-shell.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
+import type { AccountHost } from "./account-host.ts"
+import type { AccountService } from "./account.ts"
 import type { ComputersService } from "./computers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
@@ -33,7 +35,7 @@ import { AgentCreation } from "./agent-creation.ts"
 import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
 import { readConnection } from "./a2a-connection.ts"
 import { A2aTransferService } from "./a2a-transfer.ts"
-import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
+import { LOCAL_VOXLOOM_ID, type BackendRegistry, type EngineProcess } from "./backends.ts"
 import { sshReplicasOn } from "./ssh-replicas.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
@@ -115,6 +117,8 @@ export interface HandlerDeps {
   /** Absent in tests that have no servers. */
   servers?: ServersService
   computers?: ComputersService
+  account?: AccountService
+  accountHost?: AccountHost
   qcaPeerAccess?: QcaPeerAccess
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
@@ -154,13 +158,16 @@ export interface HandlerDeps {
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "account">): AppStatus {
   const computers = deps.computers?.view()
   const servers = deps.servers?.statuses()
+  const account = deps.account?.view()
   return {
     ...(servers === undefined ? {} : { servers }),
     ...(deps.servers?.home === undefined ? {} : { homeBotId: deps.servers.home }),
     ...(computers === undefined ? {} : { computers }),
+    ...(account === undefined ? {} : { account }),
+    ...(deps.account?.defaultServer == null ? {} : { defaultAccountServer: deps.account.defaultServer }),
     // Optional reads: a stand-in sidecar (tests) has neither.
     ...((deps.sidecar.droppedEnv ?? []).length === 0 ? {} : { droppedEnv: deps.sidecar.droppedEnv.slice(0, 40) }),
     ...((deps.sidecar.shim ?? null) === null ? {} : { engineCommand: true }),
@@ -176,6 +183,11 @@ export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVer
 export interface CallContext { sink: RunSink; surface: Surface }
 export type Handler = (payload: unknown, context: CallContext) => Promise<Result<unknown>>
 export type Handlers = { [C in InvokeChannel]: Handler }
+
+const need = <T>(service: T | undefined): T => {
+  if (service === undefined) throw new AgentApiError("unavailable", "Accounts need the desktop app.", 0)
+  return service
+}
 
 export function createHandlers(deps: HandlerDeps): Handlers {
   const { registry, runs, sidecar } = deps
@@ -200,7 +212,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update VoxLoom (voxloom update) to complete this change."
   const ownAccountOf = (botId: string): string | null =>
     registry.get(botId)?.kind === "voxloom" ? (deps.servers?.engine(botId)?.keys ?? deps.keys).current()?.account.accountId ?? null : null
-  const sidecarFor = (botId: string): SidecarManager => deps.servers?.engine(botId)?.sidecar ?? sidecar
+  const sidecarFor = (botId: string): EngineProcess => deps.servers?.engine(botId)?.sidecar ?? sidecar
   const decorateAgent = (botId: string, view: ReturnType<typeof toAgentView>) => {
     const icon = deps.store.read().agentIcons[agentIconKey(botId, view.ref)]
     return icon === undefined ? view : { ...view, icon }
@@ -718,6 +730,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       await deps.computers.choose(choice)
       return buildStatus(deps)
     }),
+    [CHANNELS.accountSignIn]: handler(CHANNELS.accountSignIn, (input) => need(deps.account).signIn(input)),
+    [CHANNELS.accountSignOut]: handler(CHANNELS.accountSignOut, async () => { await need(deps.account).signOut(); return buildStatus(deps) }),
+    [CHANNELS.accountHost]: handler(CHANNELS.accountHost, () => need(deps.accountHost).read()),
+    [CHANNELS.accountHostOpen]: handler(CHANNELS.accountHostOpen, ({ origin }) => need(deps.accountHost).open(origin)),
+    [CHANNELS.accountHostClose]: handler(CHANNELS.accountHostClose, () => need(deps.accountHost).close()),
+    [CHANNELS.accountHostPassword]: handler(CHANNELS.accountHostPassword, () => need(deps.accountHost).password()),
     [CHANNELS.imeAsset]: handler(CHANNELS.imeAsset, async ({ name }) => {
       if (deps.imeAssets === undefined) throw new Error("This build has no built-in input method assets.")
       return deps.imeAssets.read(name)
@@ -725,6 +743,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => "acp" in input ? deps.bots.addAcp({ name: input.name, ...input.acp }) : deps.bots.add(input)),
     [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => {
       if (deps.servers?.has(botId)) await deps.servers.remove(botId)
+      else if (deps.account?.engine(botId) !== undefined) await deps.account.signOut()
       else { deps.bots.remove(botId); deps.qcaPeerAccess?.removedBot(botId) }
       return null
     }),

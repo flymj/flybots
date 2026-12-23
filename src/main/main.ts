@@ -477,6 +477,13 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmAccountServer({ origin }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "question" as const, buttons: ["开放登录", "取消"], defaultId: 1, cancelId: 1, title: "让其他电脑登录这台电脑", message: `允许其他电脑通过 ${origin} 登录？`,
+      detail: "知道你的用户名和密码的人，可以使用这台电脑上的 Agent、对话和记忆，并通过 Agent 操作这台电脑和其他已授权的电脑。请使用足够长的密码。\n\n引擎会重新启动，正在运行的任务会中断。Flybots 不会改动路由器或防火墙，外网访问需要你自己把这个地址转到本机。" }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmMainComputer({ action, host }) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = action === "start"
@@ -586,6 +593,7 @@ const core: Core = createCore({
   a2aFiles,
   a2a: { lookup: lookupA2aLan },
   imeAssetsDir: paths.imeAssets,
+  account: { defaultServer: process.env.FLYBOTS_SERVER?.trim() || readCurrentBuildInfo()?.accountServer },
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
   qcaHistory: fileCacheIo(join(userData, "managed-qca-history.json")),

@@ -40,9 +40,10 @@ import type { AgentBackend, AgentInfo, ConversationHistory, EventsOptions, Logge
 import type { A2aBot, A2aImportResult } from "../qca-ui/a2a-model.ts"
 import { sanitizeA2aBotHistory, type A2aBotHistorySnapshot, type A2aHistoryMap } from "../qca-ui/a2a-history.ts"
 import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, THINKING_EFFORT_LEVELS } from "./model.ts"
+import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "./account-server.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AccountHostView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -151,6 +152,12 @@ export const CHANNELS = {
   computersAccess: "flybots:computers.access",
   computersChoose: "flybots:computers.choose",
   computersForget: "flybots:computers.forget",
+  accountSignIn: "flybots:account.signIn",
+  accountSignOut: "flybots:account.signOut",
+  accountHost: "flybots:account.host",
+  accountHostOpen: "flybots:account.host.open",
+  accountHostClose: "flybots:account.host.close",
+  accountHostPassword: "flybots:account.host.password",
   peersList: "flybots:peers.list",
   peersSetPair: "flybots:peers.setPair",
   peersSetQcaHost: "flybots:peers.setQcaHost",
@@ -617,6 +624,14 @@ export interface Payloads {
   [CHANNELS.computersChoose]: { choice: string }
   /** Takes a computer that is not connected off the main computer's list. */
   [CHANNELS.computersForget]: { id: string }
+  /** The password is asked for in the secure window. Without `origin`, the server this build names. */
+  [CHANNELS.accountSignIn]: { origin?: string; username: string; register?: true }
+  [CHANNELS.accountSignOut]: undefined
+  /** This computer as the one others sign in to. */
+  [CHANNELS.accountHost]: undefined
+  [CHANNELS.accountHostOpen]: { origin: string }
+  [CHANNELS.accountHostClose]: undefined
+  [CHANNELS.accountHostPassword]: undefined
   [CHANNELS.botsAdd]: AddBotPayload
   [CHANNELS.qcaCatalog]: QcaRegionInput | undefined
   [CHANNELS.qcaCredential]: QcaRegionInput
@@ -939,6 +954,12 @@ export interface Responses {
   [CHANNELS.computersAccess]: AppStatus
   [CHANNELS.computersChoose]: AppStatus
   [CHANNELS.computersForget]: AppStatus
+  [CHANNELS.accountSignIn]: SecureOpenOutcome
+  [CHANNELS.accountSignOut]: AppStatus
+  [CHANNELS.accountHost]: AccountHostView
+  [CHANNELS.accountHostOpen]: AccountHostView
+  [CHANNELS.accountHostClose]: AccountHostView
+  [CHANNELS.accountHostPassword]: SecureOpenOutcome
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
   [CHANNELS.a2aShareRefresh]: A2aShareFrame | null
@@ -1202,7 +1223,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -1330,6 +1351,11 @@ const optionalBot = (what: string) => (raw: unknown): { botId?: string } => {
   return r.botId === undefined ? {} : { botId: opaque(r.botId, "botId") }
 }
 
+const accountOrigin = (value: unknown): string => {
+  const origin = parseAccountServer(value)
+  if (origin === null) throw new IpcValidationError(ACCOUNT_SERVER_HINT)
+  return origin
+}
 function nothing(raw: unknown): undefined {
   if (raw !== undefined && raw !== null) throw new IpcValidationError("this call takes no arguments")
   return undefined
@@ -1892,6 +1918,18 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.computersChoose]: (raw) => ({ choice: opaque(record(raw, "computers.choose", ["choice"]).choice, "choice") }),
   [CHANNELS.computersForget]: (raw) => ({ id: opaque(record(raw, "computers.forget", ["id"]).id, "id") }),
+  [CHANNELS.accountSignIn]: (raw) => {
+    const r = record(raw, "account.signIn", ["origin", "username", "register"])
+    const username = text(r.username, "username", 64).trim()
+    if (!ACCOUNT_USERNAME.test(username)) throw new IpcValidationError("用户名只能包含字母、数字、点、下划线和短横线。")
+    if (r.register !== undefined && r.register !== true) throw new IpcValidationError("register must be true when given.")
+    return { ...(r.origin === undefined ? {} : { origin: accountOrigin(r.origin) }), username, ...(r.register === true ? { register: true as const } : {}) }
+  },
+  [CHANNELS.accountSignOut]: nothing,
+  [CHANNELS.accountHost]: nothing,
+  [CHANNELS.accountHostOpen]: (raw) => ({ origin: accountOrigin(record(raw, "account.host.open", ["origin"]).origin) }),
+  [CHANNELS.accountHostClose]: nothing,
+  [CHANNELS.accountHostPassword]: nothing,
   [CHANNELS.botsAdd]: (raw) => {
     if (typeof raw === "object" && raw !== null && "acp" in raw) {
       const r = record(raw, "bots.add", ["name", "acp"])
@@ -3161,6 +3199,12 @@ export interface FlybotsApi {
   setComputerAccess(allowed: boolean): Promise<Result<AppStatus>>
   chooseComputer(choice: string): Promise<Result<AppStatus>>
   forgetComputer(id: string): Promise<Result<AppStatus>>
+  accountSignIn(input: { origin?: string; username: string; register?: true }): Promise<Result<SecureOpenOutcome>>
+  accountSignOut(): Promise<Result<AppStatus>>
+  accountHost(): Promise<Result<AccountHostView>>
+  openAccountHost(origin: string): Promise<Result<AccountHostView>>
+  closeAccountHost(): Promise<Result<AccountHostView>>
+  setAccountHostPassword(): Promise<Result<SecureOpenOutcome>>
   addBot(input: AddBotPayload): Promise<Result<BotView>>
   qcaCatalog(input?: QcaRegionInput): Promise<Result<QcaCatalog & { region: QcaRegion }>>
   qcaCredential(input: QcaRegionInput): Promise<Result<SecureOpenOutcome>>

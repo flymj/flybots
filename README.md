@@ -252,6 +252,25 @@ Agent cannot click through windows. Chats with groups, scheduled tasks of other 
 computers. Both computers need macOS or Linux, and an engine of this version on the main computer (stop it and add it again to
 replace an older one). Agents of the main computer do not take part in groups or Agent collaboration with your other engines.
 
+### Sign in with an account instead of ssh
+
+One computer keeps the account, the others sign in to it with a username and a password. All of them show the same Agents,
+conversations and memory, and an Agent can work on every computer that allows it.
+
+1. Give the computer that keeps the account an https address that leads to `127.0.0.1:47822` on it: Tailscale (`tailscale serve
+   --bg 47822`, only your own devices reach it), a Cloudflare Tunnel, or Caddy on a server. The engine's `docs/account-server.md` compares them.
+2. In its Flybots, open **Local agents → 连接 → 电脑**, enter that address under *让其他电脑登录这台电脑*, confirm, and set a
+   password. Its Flybots has to stay open. A server without a screen does the same with `voxloom account-server open`.
+3. On every other computer, sign in under *登录账号* on the same page, then press *允许 Agent 操作…* if the Agent may work there.
+
+The page lists every computer that signed in and greys the ones that are offline. *移除* signs a computer out from any other one.
+At the top of a chat, choose the computer the Agent works on; you can also ask it to work on another one by name, or to copy a file
+from one to another. The password is typed in a separate window and not kept; each computer keeps its own sign-in in the system's
+secure storage, sends it only to the server it was made at, and loses it when you sign out.
+
+Publishers name their server with `FLYBOTS_DEFAULT_SERVER=https://bots.example.com bun run build`; `FLYBOTS_SERVER` does the same when
+Flybots starts. Either only fills in the form: a person can type another address.
+
 ### Ask another Agent for help
 
 - **Two Agents on one server.** In Local agents, open the first Agent’s chat and ask it to delegate a task to the second Agent by name. Open the line above the answer (or **Steps** while it works) to see the child task and its result.

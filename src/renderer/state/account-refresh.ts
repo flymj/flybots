@@ -7,8 +7,11 @@ export const AGENT_POLL_MS = 15_000
 /** With the account event stream the poll is only a safety net (a hint lost while the window slept, a stream that is down). */
 export const AGENT_POLL_SAFETY_NET_MS = 120_000
 
-export const agentPollMs = (capabilities: Pick<BotCapabilities, "accountEvents"> | null | undefined): number =>
-  capabilities?.accountEvents === true ? AGENT_POLL_SAFETY_NET_MS : AGENT_POLL_MS
+/** The person may be writing on another of their computers, which no hint tells: the open conversation should follow. */
+export const SHARED_POLL_MS = 10_000
+
+export const agentPollMs = (capabilities: Pick<BotCapabilities, "accountEvents"> | null | undefined, shared = false): number =>
+  shared ? SHARED_POLL_MS : capabilities?.accountEvents === true ? AGENT_POLL_SAFETY_NET_MS : AGENT_POLL_MS
 
 export interface HintReads {
   /** Read this bot's Agent list (rail or selected bot). */

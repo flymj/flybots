@@ -158,9 +158,13 @@ const isIdleStreamClose = (error: unknown): boolean =>
   error instanceof AgentApiError && error.code === "unavailable" && error.message.includes("the connection closed before the run finished")
 const isTerminalRunStatus = (status: string): boolean => status === "completed" || status === "failed" || status === "cancelled"
 
+/** What the app needs of an engine and its key, whoever holds them: a sidecar manager, or the account this computer is signed in to (account.ts). */
+export type EngineProcess = Pick<SidecarManager, "view" | "origin" | "hasChild" | "onChange" | "retry" | "restart" | "cliCommand" | "isThisComputer" | "noteModelAdded">
+export type EngineKeys = Pick<KeyHolder, "current" | "login" | "onChange" | "clear" | "refresh">
+
 export interface LocalVoxloomDeps {
-  sidecar: SidecarManager
-  keys: KeyHolder
+  sidecar: Pick<EngineProcess, "view" | "origin" | "onChange">
+  keys: EngineKeys
   /** A VoxLoom on a server the user added (src/main/servers.ts): its own id and name, and it can be removed. Absent: the one on this machine. */
   server?: { id: string; name: string; host: string }
   /** Injectable for tests. */

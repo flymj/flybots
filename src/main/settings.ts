@@ -5,6 +5,8 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { dirname, isAbsolute } from "node:path"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { readProfileFile, writeProfileFile } from "./profile-file.ts"
+import { parseAccountServer } from "../shared/account-server.ts"
+import { HOME_BOT_PREFIX } from "../shared/agent-thread.ts"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
@@ -70,9 +72,13 @@ export function peerPair(firstBotId: string, secondBotId: string): ServerPeerPai
 export const peerPairKey = ({ firstBotId, secondBotId }: ServerPeerPair): string => `${firstBotId}|${secondBotId}`
 export const peerCardKey = (card: ServerPeerCard): string => JSON.stringify([card.sourceHost, card.targetHost, card.sourceOwner, card.targetOwner, card.sourceRef])
 
+/** The account this computer is signed in to (src/main/account.ts). The sign-in itself is in the key store. */
+export interface AccountRecord { id: string; serverId: string; origin: string; name: string; username: string; computerId: string }
+
 export interface Settings {
+  account?: AccountRecord
   servers: ServerRecord[]
-  /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server. */
+  /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server or the account. */
   homeBotId?: string
   /** The main computer (by bot id) that may work on this one; it stops counting when another is chosen or the server is removed. */
   computerAccess?: string
@@ -186,6 +192,15 @@ function parseServers(value: unknown): ServerRecord[] {
     if (out.length >= MAX_SERVERS) break
   }
   return out
+}
+
+function parseAccount(value: unknown): AccountRecord | undefined {
+  if (!isRecord(value)) return undefined
+  const { serverId, name, username, computerId } = value, origin = parseAccountServer(value.origin)
+  if (origin === null || typeof serverId !== "string" || !/^[a-f0-9-]{36}$/u.test(serverId) || value.id !== `${HOME_BOT_PREFIX}${serverId}`
+    || typeof name !== "string" || name.trim() === "" || name.length > 80 || typeof username !== "string" || username === "" || username.length > 64
+    || typeof computerId !== "string" || !/^pc-[a-z0-9]{8,40}$/u.test(computerId)) return undefined
+  return { id: value.id as string, serverId, origin, name, username, computerId }
 }
 
 function parsePeerPairs(value: unknown, servers: readonly ServerRecord[]): ServerPeerGrant[] {
@@ -340,7 +355,9 @@ export function parseSettings(text: string | null): Settings {
   const servers = parseServers(record.servers)
   const bots = parseBots(record.bots)
   const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots, acpBots: parseAcpBots(record.acpBots, new Set(bots.map(bot => bot.id))), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
-  if (servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
+  const account = parseAccount(record.account)
+  if (account !== undefined) out.account = account
+  if ((account !== undefined && account.id === record.homeBotId) || servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
   if (out.homeBotId !== undefined && record.computerAccess === out.homeBotId) out.computerAccess = out.homeBotId
   if (typeof record.currentComputer === "string" && /^(?:main|pc-[a-z0-9]{8,40})$/u.test(record.currentComputer)) out.currentComputer = record.currentComputer
   if (Array.isArray(record.qcaPeerGrants)) {

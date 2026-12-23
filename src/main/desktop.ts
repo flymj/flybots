@@ -47,6 +47,8 @@ export interface DesktopHooks {
   confirmServer(host: string): Promise<boolean>
   /** Before an engine is left running on another machine for good (`start`), or ended for every computer that uses it (`stop`). */
   confirmMainComputer?(input: { action: "start" | "stop"; host: string }): Promise<boolean>
+  /** Before other computers can sign in to this one at a public address. */
+  confirmAccountServer?(input: { origin: string }): Promise<boolean>
   /** Before the Agent on the main computer may run commands and use files on this one. */
   confirmComputerAccess?(input: { host: string }): Promise<boolean>
   /** The native confirmation before a group is taken over by a machine while its home cannot be reached: it can lose posts the old home had logged and not replicated. */
