@@ -1,5 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test"
-import { createHash } from "node:crypto"
+import { createHash, generateKeyPairSync, sign } from "node:crypto"
+import { spawnSync } from "node:child_process"
+import { replaceAfterExit } from "../src/main/mac-update.ts"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { CHANNELS, CHANNEL_SURFACES, EVENT_SURFACES, EVENT_UPDATE_CHANGED, parsers } from "../src/shared/ipc.ts"
@@ -149,6 +152,58 @@ describe("ReleaseUpdater", () => {
     expect(opened).toEqual([`${DEFAULT_RELEASE_ORIGIN}/flybots/#download`])
   })
 
+  test("signed macOS updates download once, wait for confirmation, and reject tampering", async () => {
+    const keys = generateKeyPairSync("ed25519")
+    const payload = Buffer.from("zip")
+    const filename = "Flybots-0.1.7-macOS15-arm64.zip"
+    const manifest = { schema: RELEASE_SCHEMA, product: "flybots", version: "0.1.7", artifacts: {
+      "darwin-arm64": { filename, url: `/downloads/${filename}`, sha256: sha256(payload), size: payload.length },
+    } }
+    const signature = sign(null, Buffer.from(JSON.stringify(manifest)), keys.privateKey).toString("base64")
+    let body = JSON.stringify({ ...manifest, signature })
+    let downloads = 0, confirmations = 0, installs = 0
+    const updater = new ReleaseUpdater({
+      currentVersion: "0.1.6", currentBuild: null, target: "darwin-arm64",
+      publicKey: keys.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      fetch: (async (url: string) => {
+        if (String(url).endsWith(".json")) return new Response(body)
+        downloads++
+        return new Response(payload)
+      }) as unknown as typeof fetch,
+      openExternal() {}, revealFile() {}, chooseSavePath: async () => { throw Error() },
+      confirmInstall: async () => ++confirmations > 1,
+      installMac: async ({ archivePath }) => { expect(readFileSync(archivePath)).toEqual(payload); installs++ },
+    })
+    body = JSON.stringify({ ...manifest, signature, version: "0.1.8" })
+    expect((await updater.check()).state).toBe("error")
+    body = JSON.stringify(manifest)
+    expect((await updater.check()).canInstallInPlace).toBe(false)
+    expect(downloads).toBe(0)
+    body = JSON.stringify({ ...manifest, signature })
+    expect((await updater.check({ silent: true })).state).toBe("downloading")
+    for (let i = 0; i < 50 && updater.status().state === "downloading"; i++) await Bun.sleep(5)
+    expect(updater.status().state).toBe("downloaded")
+    expect(confirmations).toBe(0)
+    expect((await updater.downloadAndApply()).state).toBe("downloaded")
+    expect(installs).toBe(0)
+    expect((await updater.check()).state).toBe("downloaded")
+    await Promise.all([updater.downloadAndApply(), updater.downloadAndApply()])
+    expect([downloads, confirmations, installs]).toEqual([1, 2, 1])
+  })
+
+  for (const success of [true, false]) test(`macOS swap restores original if open fails (success=${success})`, () => {
+    const root = tempDir(), target = join(root, "Flybots.app"), work = join(root, "work dir"), staged = join(work, "Flybots.app")
+    mkdirSync(target)
+    mkdirSync(staged, { recursive: true })
+    writeFileSync(join(target, "version"), "old")
+    writeFileSync(join(staged, "version"), "new")
+    const script = replaceAfterExit.replaceAll("/usr/bin/open", success ? "true" : "false").replace("/usr/bin/osascript", "true")
+    const result = spawnSync("/bin/sh", ["-c", script, "test", "99999999", target, work, staged], { timeout: 3000 })
+    expect(result.status).toBe(success ? 0 : 1)
+    expect(readFileSync(join(target, "version"), "utf8")).toBe(success ? "new" : "old")
+    expect(existsSync(work)).toBe(false)
+  })
+
   test("packaged Linux x64 confirms, verifies, installs in-place, and restarts", async () => {
     const payload = new Uint8Array(Buffer.from("fake-linux-tarball"))
     const hash = sha256(payload)
@@ -180,6 +235,7 @@ describe("ReleaseUpdater", () => {
       currentVersion: "0.1.6",
       currentBuild: null,
       target: "linux-x64-centos7",
+      origin: "https://updates.example.com",
       fetch: fakeFetch,
       openExternal: () => undefined,
       chooseSavePath: async () => { throw new Error("should not prompt Save dialog for in-place Linux install") },
@@ -190,7 +246,9 @@ describe("ReleaseUpdater", () => {
     })
 
     const checked = await updater.check()
-    expect(checked).toMatchObject({ state: "available", canInstallInPlace: true, latestVersion: "0.1.7" })
+    expect(checked).toMatchObject({ state: "downloading", canInstallInPlace: true, latestVersion: "0.1.7" })
+    for (let i = 0; i < 50 && updater.status().state === "downloading"; i++) await Bun.sleep(5)
+    expect(updater.status().state).toBe("downloaded")
     await updater.downloadAndApply()
     expect(installed).toEqual([{ version: "0.1.7", bytes: Buffer.from(payload) }])
     expect(restarted).toEqual(["0.1.7"])

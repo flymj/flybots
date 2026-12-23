@@ -20,9 +20,11 @@ export function UpdateBanner({
   onDismiss: (key: string) => void
 }) {
   if (update === null) return null
-  if (update.state !== "available" && update.state !== "downloading" && update.state !== "installing" && update.state !== "downloaded") return null
+  const failed = update.state === "error" && update.latestVersion !== null
+  if (!failed && update.state !== "available" && update.state !== "downloading" && update.state !== "installing" && update.state !== "downloaded") return null
   const releaseKey = `${update.latestVersion ?? ""}:${update.latestCommit ?? ""}`
-  if (update.state === "available" && dismissedKey === releaseKey) return null
+  if (dismissedKey === releaseKey && update.state !== "installing") return null
+  const ready = update.state === "downloaded" && update.canInstallInPlace
 
   const pct = update.sizeBytes !== null && update.sizeBytes > 0
     ? Math.min(100, Math.round((update.downloadedBytes / update.sizeBytes) * 100))
@@ -32,9 +34,11 @@ export function UpdateBanner({
   return (
     <div role="status" className="update-banner" data-state={update.state}>
       <div className="update-banner-body">
+        {failed && <strong>{update.message}</strong>}
         {update.state === "available" && (
           <>
             <strong>发现新版本 Flybots v{update.latestVersion}</strong>
+            {update.message && <span> · {update.message}</span>}
             {update.sizeBytes !== null && <span className="muted"> ({formatMegabytes(update.sizeBytes)})</span>}
             {update.notes !== null && <span className="update-banner-notes"> · {update.notes}</span>}
           </>
@@ -56,15 +60,15 @@ export function UpdateBanner({
         )}
       </div>
       <div className="update-banner-actions">
-        {update.state === "available" && (
+        {(update.state === "available" || ready || failed) && (
           <button type="button" className="primary" onClick={onDownload}>
-            {update.canInstallInPlace ? "下载并安装" : "下载更新"}
+            {ready ? "重启更新" : failed ? "重试" : "下载更新"}
           </button>
         )}
-        <button type="button" className="quiet" disabled={busy} onClick={onOpenPage}>打开发布页</button>
+        {!busy && !ready && <button type="button" className="quiet" onClick={onOpenPage}>打开发布页</button>}
         {!busy && (
           <button type="button" className="quiet" onClick={() => onDismiss(releaseKey)} aria-label="忽略更新提示">
-            忽略
+            {ready ? "稍后" : "忽略"}
           </button>
         )}
       </div>

@@ -159,9 +159,27 @@ The latter leaves a running app on its current version until the user quits and 
 version directory and switches the launcher, menu entry and any existing Flybots autostart entry. It does not open,
 copy, reinitialize or migrate a desktop profile or VoxLoom database.
 
+## Desktop background updates
+
+Ship the client with `assets/update-public.pem` once before relying on background updates.
+For every release, bump the version and generate `flybots.release.v1` metadata from the final local artifacts.
+Use `Flybots-<version>-macOS15-arm64.zip` for `darwin-arm64` and the matching distro tarballs for Linux.
+The DMG remains available for manual installation. Verify filenames, sizes and SHA-256 against the local build.
+Run `bun scripts/sign-release.ts path/to/releases.json` before publishing `/flybots/releases.json`.
+Publish artifacts first and preserve JSON property order. The Ed25519 signature covers the compact JSON without `signature`.
+Back up the ignored `.release-keys/updates.pem` securely. On a release host set `FLYBOTS_SIGNING_KEY_PATH` to the
+protected signing file. Never package or commit the private key. Changing the public key requires a client rollout.
+
+The default HTTP feed requires a valid signature for in-place updates. An unsigned HTTPS feed also works.
+Invalid signatures are rejected. Unsigned HTTP feeds, same-version rebuilds, and unsupported installations
+retain the manual download option. The macOS app needs a writable parent directory outside mounted images.
+Eligible clients download and verify in the background. Deferring keeps the package until exit.
+Restart requires confirmation because it interrupts local tasks. The macOS helper restores the old bundle if
+replacement or the launch command fails. It cannot detect a later crash after Launch Services accepts the request.
+
 ## Not done
 
-- Unattended background updates.
+- Unattended installation without restart confirmation.
 - Code signing and notarization (Developer ID). macOS users must approve an ad-hoc signed app.
 - Windows.
 - Reproducible builds: the archive contains build times.

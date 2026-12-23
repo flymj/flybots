@@ -8,7 +8,7 @@ const created: string[] = []
 /** A short temp directory (`/tmp/fb-XXXX`: unix socket paths under it must stay short). Removed by `cleanup()`.
  * Canonicalised: on macOS `/tmp` is a symlink, and VoxLoom refuses account paths that contain one. */
 export function tempDir(): string {
-  const dir = realpathSync(mkdtempSync("/tmp/fb-"))
+  const dir = realpathSync(mkdtempSync(join(process.env.FLYBOTS_TEST_TMPDIR || "/tmp", "fb-")))
   created.push(dir)
   return dir
 }
