@@ -15,6 +15,7 @@
 //    its reason, never an error of the app.
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, ServerPeerPairView, ServerStatus } from "../shared/model.ts"
+import { HOME_BOT_PREFIX } from "../shared/agent-thread.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../shared/remote-host.ts"
 import { LOCAL_VOXLOOM_ID, LocalVoxloomBot, type BackendRegistry } from "./backends.ts"
 import type { A2aTransferService } from "./a2a-transfer.ts"
@@ -146,28 +147,32 @@ export class ServersService {
     if (entry.record.resident !== true) {
       if (!(await (desktop.confirmMainComputer?.({ action: "start", host: entry.record.host }) ?? false))) throw new AgentApiError("not_granted", "The main computer was not confirmed, so nothing changed.", 0)
       if (this.#entries.get(botId) !== entry || this.isRemoving(botId)) throw new AgentApiError("invalid_request", "The server list changed. Review it and try again.", 0)
-      await this.#makeResident(entry)
+      botId = await this.#makeResident(entry)
     }
-    store.update((raw) => { raw.homeBotId = botId })
+    const home = botId
+    store.update((raw) => { raw.homeBotId = home })
     onChange()
   }
 
-  /** What tied the engine to this Flybots alone is undone while it still answers; then it is started again as one that stays. */
-  async #makeResident(entry: Entry): Promise<void> {
+  /** What tied the engine to this Flybots alone is undone while it still answers; then it is started again as one that stays. Returns its bot id, which
+   * is a new one: it says that this engine is shared, so that its Agents keep one conversation whichever computer the person is on. */
+  async #makeResident(entry: Entry): Promise<string> {
     const { store, registry, runs } = this.#deps
     const { id, name, host } = entry.record
     this.#removing.add(id)
     try {
       this.#deps.onRemovingPeerHost?.(id)
       await this.#detach(entry)
-      const record: ServerRecord = { id, name, host, resident: true }
+      const record: ServerRecord = { id: `${HOME_BOT_PREFIX}${crypto.randomUUID()}`, name, host, resident: true }
       store.update((raw) => { raw.servers = store.read().servers.map((server) => server.id === id ? record : server) })
       runs.stopBot(id)
       await entry.sidecar.stop()
+      this.#entries.delete(id)
       registry.remove(id)
       entry.keys.clear()
       void this.#create(record).sidecar.start()
       this.#deps.groupLinks?.removed()
+      return record.id
     } finally { this.#removing.delete(id) }
   }
 
@@ -192,7 +197,7 @@ export class ServersService {
     const existing = servers.find((server) => server.host === host)
     if (existing !== undefined && input.home === true) {
       await this.setHome(existing.id)
-      return await this.#entries.get(existing.id)!.bot.describe()
+      return await this.#entries.get(this.home ?? existing.id)!.bot.describe()
     }
     if (existing?.collaborationPort !== undefined || existing?.resident === true) throw new AgentApiError("invalid_request", `This server is already added as "${existing.name}".`, 0)
     if (existing === undefined && servers.length >= MAX_SERVERS) throw new AgentApiError("invalid_request", `At most ${MAX_SERVERS} servers can be added. Remove one first.`, 0)
@@ -204,7 +209,7 @@ export class ServersService {
     }
     const collaborationPort = Array.from({ length: MAX_SERVERS }, (_, index) => SSH_A2A_PORT + index)
       .find(port => !current.some(server => server.collaborationPort === port))!
-    const record: ServerRecord = { id: existing?.id ?? `srv-${crypto.randomUUID()}`, name: existing?.name ?? (input.name?.trim() || host), host, ...(input.home === true ? { resident: true as const } : { collaborationPort }) }
+    const record: ServerRecord = { id: existing?.id ?? `${input.home === true ? HOME_BOT_PREFIX : "srv-"}${crypto.randomUUID()}`, name: existing?.name ?? (input.name?.trim() || host), host, ...(input.home === true ? { resident: true as const } : { collaborationPort }) }
     store.update((raw) => { raw.servers = existing === undefined ? [...current, record] : current.map(server => server.id === record.id ? record : server); if (input.home === true) raw.homeBotId = record.id })
     if (existing !== undefined) {
       const old = this.#entries.get(record.id)

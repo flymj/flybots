@@ -2,7 +2,7 @@
 import type { AgentExchangeView, AgentView, AppStatus, BotView, ChangeView, ConversationView, IpcError, OpenTarget, Result } from "../../shared/model.ts"
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
 import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
-import { agentThreadId, isAgentThread, isInteractiveThread, isTopicThread } from "../../shared/agent-thread.ts"
+import { agentThreadId, isAgentThread, isHomeBot, isInteractiveThread, isTopicThread } from "../../shared/agent-thread.ts"
 import type { GroupDetailView, GroupSummaryView } from "../../shared/groups.ts"
 import { groupKey, groupsReducer, initialGroups, type GroupsAction, type GroupsState, type GroupTimeline } from "./groups.ts"
 
@@ -311,6 +311,13 @@ function changesIn(action: ChatAction, before: ChatState, after: ChatState): Cha
 export interface ConversationRow { id: string; title: string; lastActivityAt: number; busy: boolean; draft: boolean }
 
 /**
+ * An Agent's conversation from before its engine became the main computer's: the id named this Flybots' own record of the server then
+ * (shared/agent-thread.ts). It is offered as an earlier one, or it could not be found again.
+ */
+const formerThread = (state: AppState, agent: AgentView, id: string): boolean =>
+  state.selectedBotId !== null && isHomeBot(state.selectedBotId) && isAgentThread(id) && id !== agentThreadId(agent, state.selectedBotId)
+
+/**
  * The selected Agent's EARLIER conversations, newest activity first: the ones from before the Agent had one long-term conversation
  * (or started elsewhere, e.g. an older quick ask). The long-term conversation itself is not a row: it is the Agent.
  */
@@ -318,7 +325,7 @@ export function conversationRows(state: AppState, now: number): ConversationRow[
   const agent = state.agents.find((candidate) => candidate.ref === state.selectedAgentRef)
   if (agent === undefined) return []
   const rows: ConversationRow[] = state.conversations
-    .filter((conversation) => conversation.agent.ownerAccountId === agent.ownerAccountId && conversation.agent.agentId === agent.agentId && !isAgentThread(conversation.id))
+    .filter((conversation) => conversation.agent.ownerAccountId === agent.ownerAccountId && conversation.agent.agentId === agent.agentId && (!isAgentThread(conversation.id) || formerThread(state, agent, conversation.id)))
     .map((conversation) => {
       const chat = state.chats[conversation.id]
       return { id: conversation.id, title: conversation.title || "Conversation", lastActivityAt: conversation.lastActivityAt, busy: conversation.busy || (chat !== undefined && activeTurn(chat) !== null), draft: false }
@@ -335,7 +342,10 @@ export function conversationRows(state: AppState, now: number): ConversationRow[
 
 export const selectedAgent = (state: AppState): AgentView | null => state.agents.find((agent) => agent.ref === state.selectedAgentRef) ?? null
 /** Whether the selected conversation is a legacy earlier one (read-only; main thread `agent.*` and user topics `topic.*` are interactive). */
-export const viewingEarlier = (state: AppState): boolean => state.selectedConversation !== null && !isInteractiveThread(state.selectedConversation)
+export const viewingEarlier = (state: AppState): boolean => {
+  const agent = selectedAgent(state)
+  return state.selectedConversation !== null && (!isInteractiveThread(state.selectedConversation) || (agent !== null && formerThread(state, agent, state.selectedConversation)))
+}
 /** Whether the selected conversation is a user-started fresh topic (`topic.*`) rather than the Agent's main long-term thread. */
 export const viewingTopic = (state: AppState): boolean => state.selectedConversation !== null && isTopicThread(state.selectedConversation)
 export const selectedBot = (state: AppState): BotView | null => state.bots.find((bot) => bot.id === state.selectedBotId) ?? null

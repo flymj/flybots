@@ -241,11 +241,15 @@ describe("choosing the main computer", () => {
   test("a server that was added before becomes the main one in place, and stopping it ends the engine", async () => {
     const w = world()
     const { store, servers, left, asked } = service(w, { start: true, stop: true })
-    const { id } = await servers.add({ host: "main" })
-    await waitForState(servers.engine(id)!.sidecar, "running")
+    const before = (await servers.add({ host: "main" })).id
+    await waitForState(servers.engine(before)!.sidecar, "running")
     const old = w.pid()!
-    await servers.setHome(id)
-    expect(left).toEqual([id])
+    await servers.setHome(before)
+    expect(left).toEqual([before])
+    // A new bot id says that this engine is shared: its Agents then have one conversation on every computer.
+    const id = servers.home!
+    expect(id).toMatch(/^home-/u)
+    expect(servers.has(before)).toBe(false)
     expect(store.read().servers).toEqual([{ id, name: "main", host: "main", resident: true }])
     await waitForState(servers.engine(id)!.sidecar, "attached")
     const pid = w.pid()!
