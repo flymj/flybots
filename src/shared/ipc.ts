@@ -146,6 +146,8 @@ export const CHANNELS = {
   botsRemove: "flybots:bots.remove",
   botsRevokeCollab: "flybots:bots.revokeCollab",
   serversAdd: "flybots:servers.add",
+  serversSetHome: "flybots:servers.setHome",
+  serversStopResident: "flybots:servers.stopResident",
   peersList: "flybots:peers.list",
   peersSetPair: "flybots:peers.setPair",
   peersSetQcaHost: "flybots:peers.setQcaHost",
@@ -602,7 +604,10 @@ export interface Payloads {
   [CHANNELS.peersList]: undefined
   [CHANNELS.peersSetPair]: { firstBotId: string; secondBotId: string; enabled: boolean }
   [CHANNELS.peersSetQcaHost]: { botId: string; serverId: string | null }
-  [CHANNELS.serversAdd]: { host: string; name?: string }
+  [CHANNELS.serversAdd]: { host: string; name?: string; /** Add it as the main computer (its engine stays). */ home?: true }
+  /** The local VoxLoom's id makes this computer the main one again. */
+  [CHANNELS.serversSetHome]: { botId: string }
+  [CHANNELS.serversStopResident]: { botId: string }
   [CHANNELS.botsAdd]: AddBotPayload
   [CHANNELS.qcaCatalog]: QcaRegionInput | undefined
   [CHANNELS.qcaCredential]: QcaRegionInput
@@ -920,6 +925,8 @@ export interface Responses {
   [CHANNELS.peersSetPair]: null
   [CHANNELS.peersSetQcaHost]: null
   [CHANNELS.serversAdd]: BotView
+  [CHANNELS.serversSetHome]: AppStatus
+  [CHANNELS.serversStopResident]: AppStatus
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
   [CHANNELS.a2aShareRefresh]: A2aShareFrame | null
@@ -1183,7 +1190,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -1858,11 +1865,14 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { botId: opaque(r.botId, "botId"), serverId: r.serverId === null ? null : opaque(r.serverId, "serverId") }
   },
   [CHANNELS.serversAdd]: (raw) => {
-    const r = record(raw, "servers.add", ["host", "name"])
+    const r = record(raw, "servers.add", ["host", "name", "home"])
+    if (r.home !== undefined && r.home !== true) throw new IpcValidationError("home must be true when given.")
     const host = parseRemoteHost(text(r.host, "host", 320))
     if (host === null) throw new IpcValidationError(REMOTE_HOST_HINT)
-    return { host, ...(r.name === undefined ? {} : { name: botName(r.name) }) }
+    return { host, ...(r.name === undefined ? {} : { name: botName(r.name) }), ...(r.home === true ? { home: true as const } : {}) }
   },
+  [CHANNELS.serversSetHome]: (raw) => ({ botId: opaque(record(raw, "servers.setHome", ["botId"]).botId, "botId") }),
+  [CHANNELS.serversStopResident]: (raw) => ({ botId: opaque(record(raw, "servers.stopResident", ["botId"]).botId, "botId") }),
   [CHANNELS.botsAdd]: (raw) => {
     if (typeof raw === "object" && raw !== null && "acp" in raw) {
       const r = record(raw, "bots.add", ["name", "acp"])
@@ -3126,7 +3136,9 @@ export interface FlybotsApi {
   peerConnections(): Promise<Result<PeerConnectionsView>>
   setServerPeerPair(input: { firstBotId: string; secondBotId: string; enabled: boolean }): Promise<Result<null>>
   setQcaPeerHost(input: { botId: string; serverId: string | null }): Promise<Result<null>>
-  addServer(input: { host: string; name?: string }): Promise<Result<BotView>>
+  addServer(input: { host: string; name?: string; home?: true }): Promise<Result<BotView>>
+  setMainComputer(botId: string): Promise<Result<AppStatus>>
+  stopResidentEngine(botId: string): Promise<Result<AppStatus>>
   addBot(input: AddBotPayload): Promise<Result<BotView>>
   qcaCatalog(input?: QcaRegionInput): Promise<Result<QcaCatalog & { region: QcaRegion }>>
   qcaCredential(input: QcaRegionInput): Promise<Result<SecureOpenOutcome>>

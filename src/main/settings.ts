@@ -27,7 +27,14 @@ import type { QcaPeerGrant } from "./qca-peers.ts"
 import type { SshAgentCard } from "./ssh-agent-cards.ts"
 
 export const SSH_A2A_PORT = 47824
-export interface ServerRecord { id: string; name: string; host: string; collaborationPort?: number }
+export interface ServerRecord {
+  id: string
+  name: string
+  host: string
+  collaborationPort?: number
+  /** Its engine stays when Flybots closes and is shared by every computer that adds it (the main computer, or one that was). */
+  resident?: true
+}
 
 /** Native consent for exactly two enrolled server records. */
 export interface ServerPeerPair { firstBotId: string; secondBotId: string }
@@ -65,6 +72,8 @@ export const peerCardKey = (card: ServerPeerCard): string => JSON.stringify([car
 
 export interface Settings {
   servers: ServerRecord[]
+  /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server. */
+  homeBotId?: string
   sshAgentCards: Record<string, SshAgentCard>
   serverPeerPairs: ServerPeerGrant[]
   serverPeerCards: ServerPeerCard[]
@@ -166,9 +175,10 @@ function parseServers(value: unknown): ServerRecord[] {
     const host = parseRemoteHost(item.host)
     if (host === null || out.some((server) => server.id === item.id || server.host === host)) continue // a doctored entry is dropped, not repaired
     const port = item.collaborationPort
-    const collaborationPort = typeof port === "number" && Number.isInteger(port) && port >= SSH_A2A_PORT && port < SSH_A2A_PORT + MAX_SERVERS &&
+    const resident = item.resident === true
+    const collaborationPort = !resident && typeof port === "number" && Number.isInteger(port) && port >= SSH_A2A_PORT && port < SSH_A2A_PORT + MAX_SERVERS &&
       !out.some(server => server.collaborationPort === port) ? port : undefined
-    out.push({ id: item.id, name: item.name.trim(), host, ...(collaborationPort === undefined ? {} : { collaborationPort }) })
+    out.push({ id: item.id, name: item.name.trim(), host, ...(collaborationPort === undefined ? {} : { collaborationPort }), ...(resident ? { resident } : {}) })
     if (out.length >= MAX_SERVERS) break
   }
   return out
@@ -326,6 +336,7 @@ export function parseSettings(text: string | null): Settings {
   const servers = parseServers(record.servers)
   const bots = parseBots(record.bots)
   const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots, acpBots: parseAcpBots(record.acpBots, new Set(bots.map(bot => bot.id))), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
+  if (servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
   if (Array.isArray(record.qcaPeerGrants)) {
     const grants: QcaPeerGrant[] = []
     for (const row of record.qcaPeerGrants) {

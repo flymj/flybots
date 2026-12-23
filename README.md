@@ -84,7 +84,7 @@ account registry, it stops and reports how to recover. Check the mount and selec
   Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
   Drafts and replies in this panel follow the contact and Agent across local views for this window only. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
 - **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
-  *已添加* opens saved peers and imports new ones. *远程机器* manages SSH. *网络设置* controls LAN sharing, relay and proxy settings.
+  *已添加* opens saved peers and imports new ones. *电脑* chooses the main computer and manages the others over SSH. *网络设置* controls LAN sharing, relay and proxy settings.
   Search for *联系人* or *连接与分享* with ⌘K. See [A2A address changes and cross-network pairing](docs/design/2026-12-12-a2a-roaming.md).
 - **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. Choose the DingTalk organization, or name it directly with `/值守 [平头哥半导体] 群名`. DWS can return several organizations for one login.
   Choose a business group within that organization. Each group has its own instructions, triggers, reply policy and pause switch.
@@ -215,21 +215,37 @@ FlyBots encrypts the binding and recovery code with the system keyring. VoxLoom 
 ## Bots on another machine
 
 When the machine you sit at (a login server with a display) is not the machine with your code, add the other one on the
-**Local agents → 连接 → 远程机器** page: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
+**Local agents → 连接 → 电脑** page: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
 an alias from `~/.ssh/config`) and confirm it in the system dialog. It appears in the left panel next to the bots on this
 machine; its **+** creates a bot that works in that machine's files, with your rights there.
 
 The only requirement is that `ssh <server>` works from a terminal without asking for anything (a key or an agent, and a
 known host key), and that the server is the same kind of machine as this one (for example both Linux x64). Flybots copies
-its engine to `~/.flybots/` on the server the first time and starts it there for you only; it stops when Flybots quits.
+its engine to `~/.flybots/` on the server the first time and starts it there for you only; it stops when Flybots quits, unless you make it your main computer (below).
 Each server keeps its own bots and its own models, so a model is added once per server. *Remove* disconnects; the bots
 stay on the server and return when it is added again. Running Flybots from source, set `FLYBOTS_REMOTE_VOXLOOM_BIN` to the
 path of a `voxloom` already on the server.
 
+### One set of Agents on several computers
+
+By default everything lives on the computer Flybots runs on. To reach the same Agents, conversations and memory from several
+computers, choose a **main computer** in **Local agents → 连接 → 电脑**: one that stays on and that each of the others can sign in
+to with `ssh`. Add it there with *设为主电脑* ticked, and do the same in the Flybots of every other computer (on the main
+computer itself too: it then signs in to itself).
+
+The engine of the main computer is started once and stays: quitting Flybots, or removing the computer from one Flybots, only
+disconnects. A Flybots that loses the connection (a laptop that slept) connects again by itself. When the main computer
+restarts, the engine starts again with the next Flybots that connects. *移除 → 停止并移除* ends it for every computer; the data
+stays in `~/.flybots/data` there. A computer of another kind (a Mac using a Linux main computer) can connect once a computer of
+the main one's own kind has set it up.
+
+Agents work on the main computer's files. They do not yet work on the files of the computer you are sitting at, and Agents of
+the main computer do not take part in groups or Agent collaboration with your other engines.
+
 ### Ask another Agent for help
 
 - **Two Agents on one server.** In Local agents, open the first Agent’s chat and ask it to delegate a task to the second Agent by name. Open the line above the answer (or **Steps** while it works) to see the child task and its result.
-- **Agents on two SSH servers.** Open **Local agents → 连接 → 远程机器 → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
+- **Agents on two SSH servers.** Open **Local agents → 连接 → 电脑 → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
 - **A shared conversation.** Create a group, choose the remote Agents or connected Qoder Bots, then mention a member by its group handle. A group hosted on this computer can have only remote Agents. Members and replies stay visible in the group history.
 
 ## Qoder Cloud Agents

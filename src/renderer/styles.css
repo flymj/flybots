@@ -1107,3 +1107,31 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .ext-tool-list summary { cursor: pointer; color: var(--muted); }
 .ext-tool-list ul { margin: 4px 0 0; padding-left: 18px; max-height: 14rem; overflow: auto; }
 .ext-tool-list li { padding: 1px 0; font-family: var(--mono); font-size: 12px; }
+
+/* the person's computers (连接 → 电脑) */
+.computers h2 { font-size: 15px; margin: 0 0 4px; }
+.computers .muted { margin: 0; font-size: 13px; }
+.computer-list { list-style: none; margin: 12px 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--agent); }
+.computer-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; }
+.computer-row + .computer-row { border-top: 1px solid var(--line); }
+.computer-icon { flex: none; display: flex; padding-top: 1px; color: var(--muted); }
+.computer-row.is-main .computer-icon { color: var(--accent); }
+.computer-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.computer-body p { margin: 0; }
+.computer-name { font-weight: 600; }
+.computer-main { margin-left: 8px; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 500; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.computer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+.computer-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.computer-dot.is-ok { background: var(--ok); }
+.computer-dot.is-busy { background: var(--busy); }
+.computer-dot.is-bad { background: var(--bad); }
+.computer-body .computer-detail { margin-top: 4px; color: var(--warn); font-size: 12.5px; }
+.computer-confirm { margin-top: 8px; font-size: 13px; }
+.computer-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.computer-actions button { padding: 3px 10px; font-size: 12.5px; }
+.computer-add-line { display: flex; gap: 8px; margin: 10px 0 8px; }
+.computer-add-line input { flex: 1; min-width: 0; }
+.computer-add-main { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.computer-add-main input { width: auto; margin: 3px 0 0; }
+.computer-add-main small { display: block; color: var(--muted); font-size: 12.5px; }
+@media (max-width: 640px) { .computer-row { flex-wrap: wrap; } .computer-actions { width: 100%; padding-left: 32px; justify-content: flex-start; } }

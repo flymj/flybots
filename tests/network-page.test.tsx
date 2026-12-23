@@ -89,7 +89,7 @@ describe("NetworkPage — agent grouping, invite sorting and navigation", () => 
     expect(html).toContain("本地 Agents")
     expect(html).toContain("SLA大屎")
     expect(html).toContain("代码大屎")
-    for (const label of ["联系人", "我的分享", "已添加", "远程机器", "网络设置", "搜索本地 Agent"]) expect(html).toContain(label)
+    for (const label of ["联系人", "我的分享", "已添加", "电脑", "网络设置", "搜索本地 Agent"]) expect(html).toContain(label)
     expect(html).toMatch(/class="network-global"[^>]+hidden/)
     expect(html).not.toContain("acct-1/sla")
     expect(html).toContain("分享 A2A…")

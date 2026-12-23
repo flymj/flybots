@@ -9,6 +9,7 @@
 //  - the VoxLoom copied to the server is used only after `sha256sum` there printed the checksum of the local binary;
 //    a copy that does not match after an upload is refused.
 import type { ChildProcess, SpawnOptions } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { createReadStream } from "node:fs"
 import { createServer } from "node:net"
 import { lastLine } from "./origin.ts"
@@ -187,7 +188,7 @@ export function parseUname(stdout: string): { platform: string; arch: string } |
 
 const shaOf = (stdout: string): string | null => /^([0-9a-f]{64})\s/mu.exec(stdout)?.[1] ?? null
 
-export type Prepared = { ok: true; remoteBin: string; installed: boolean } | { ok: false; reason: string }
+export type Prepared = { ok: true; remoteBin: string; installed: boolean } | { ok: false; reason: string; /** The machine is of another kind than the engine this Flybots carries: a copy from here could never run there. */ otherKind?: true }
 
 export interface PrepareInput {
   spawn: Spawn
@@ -227,16 +228,97 @@ export async function prepareRemote(input: PrepareInput): Promise<Prepared> {
   const system = parseUname(probe.stdout)
   if (system === null) return { ok: false, reason: `${host} did not say what kind of machine it is, so Flybots cannot set it up. It must be a Linux or macOS machine with a standard shell.` }
   if (system.platform !== input.platform || system.arch !== input.arch) {
-    return { ok: false, reason: `${host} is a ${system.platform} ${system.arch} machine, and this Flybots carries its engine for ${input.platform} ${input.arch} only. Use a server of the same kind, or a Flybots package built for it.` }
+    return { ok: false, otherKind: true, reason: `${host} is a ${system.platform} ${system.arch} machine, and this Flybots carries its engine for ${input.platform} ${input.arch} only. Use a server of the same kind, or a Flybots package built for it.` }
   }
   if (shaOf(probe.stdout) === sha256) return { ok: true, remoteBin: bin, installed: false }
 
   input.onInstall?.()
   const dir = bin.slice(0, bin.lastIndexOf("/"))
-  const temp = `${bin}.${process.pid}.tmp`
+  const temp = `${bin}.${randomBytes(6).toString("hex")}.tmp`
   const upload = await run(spawn, ssh, sshArgs(host, `mkdir -p ${dir} && chmod 700 ${dir} && cat > ${temp} && chmod 700 ${temp} && mv -f ${temp} ${bin} && sha256sum ${bin}`), { env, timeoutMs: input.uploadTimeoutMs ?? 600_000, stdinFile: input.localBinary })
   if (upload.spawnError !== undefined || upload.timedOut || upload.code !== 0) return { ok: false, reason: failed(host, "setting up the server", upload) }
   const found = shaOf(upload.stdout)
   if (found !== sha256) return { ok: false, reason: `The copy made on ${host} does not match its checksum (expected ${sha256.slice(0, 12)}…, found ${found === null ? "nothing" : `${found.slice(0, 12)}…`}), so it was not started. Retry; if it happens again, check the disk space on ${host}.` }
   return { ok: true, remoteBin: bin, installed: true }
 }
+
+// ---------------------------------------------------------------- the main computer (an engine that stays)
+//
+// An engine Flybots starts on a server normally ends with that Flybots (`--exit-with-parent`). The engine of the MAIN computer does not: it is
+// started once, detached, and every Flybots of this person attaches to it, so its account, conversations and memory are the same everywhere.
+// Every command below is fixed words plus a checked path and a port number; the only thing read back into a command is the engine's path, and
+// only when it passes RESIDENT_BIN or is the preinstalled path this Flybots was configured with.
+
+/** Names the engine binary that runs as the main computer's engine (relative to the home directory). */
+export const RESIDENT_FILE = ".flybots/main-engine"
+export const RESIDENT_LOG = ".flybots/main-engine.log"
+/** An engine copy made by `prepareRemote`: the only paths believed when read back from a server. */
+export const RESIDENT_BIN = /^\.flybots\/voxloom\/[0-9a-f]{16}\/voxloom$/u
+/** What the tunnel to the main computer runs there: it says it is up, then waits for stdin to close. The engine is not its child. */
+export const RESIDENT_TUNNEL_COMMAND = "echo flybots-main-ready; exec cat >/dev/null"
+export const RESIDENT_TUNNEL_READY = "flybots-main-ready"
+/** How long the engine gets to answer after it was started, in seconds (one try each). */
+export const RESIDENT_START_TRIES = 45
+
+export const residentReadCommand = (): string => `cat ${RESIDENT_FILE} 2>/dev/null || true`
+
+/** The engine copy named by `RESIDENT_FILE`, or null when there is none or it is not a path Flybots writes. */
+export function parseResidentBin(stdout: string): string | null {
+  const last = stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).at(-1) ?? ""
+  return RESIDENT_BIN.test(last) ? last : null
+}
+
+const checkedBin = (bin: string): string => { if (!REMOTE_PATH.test(bin)) throw new RangeError("not a plain path"); return bin }
+const endpointWords = (bin: string): string => `${checkedBin(bin)} --data-dir ${REMOTE_DATA_DIR} endpoint --json`
+
+/** Asks for the running engine's address (exit 5: none runs). The `touch` keeps the copy in use from being pruned by a Flybots of another version. */
+export const residentEndpointCommand = (bin: string): string => `{ touch ${checkedBin(bin).replace(/\/[^/]*$/u, "")} 2>/dev/null || true; } && ${endpointWords(bin)}`
+
+/**
+ * Starts the engine detached, unless one answers already, and prints its address once it does. Two computers doing this at once end with one
+ * engine: the second `up` is refused by the data directory's lock, and both read the same address.
+ */
+export function residentStartCommand(bin: string, port: number): string {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new RangeError("not a port")
+  const up = `${checkedBin(bin)} --data-dir ${REMOTE_DATA_DIR} up --json --no-web-ui --port ${port}`
+  return [
+    "umask 077", "mkdir -p .flybots",
+    `${endpointWords(bin)} 2>/dev/null && exit 0`,
+    `echo ${bin} > ${RESIDENT_FILE}.$$ && mv -f ${RESIDENT_FILE}.$$ ${RESIDENT_FILE}`,
+    `if command -v setsid >/dev/null 2>&1; then setsid nohup ${up} </dev/null >${RESIDENT_LOG} 2>&1 & else nohup ${up} </dev/null >${RESIDENT_LOG} 2>&1 & fi`,
+    `i=0; while [ $i -lt ${RESIDENT_START_TRIES} ]; do ${endpointWords(bin)} 2>/dev/null && exit 0; sleep 1; i=$((i+1)); done`,
+    `tail -n 20 ${RESIDENT_LOG} >&2; exit 1`,
+  ].join("\n")
+}
+
+/**
+ * Ends the main computer's engine: the process named by the data directory's own lock, and only while that process is an engine on Flybots' data
+ * directory (a reused process number is left alone). SIGTERM lets it finish cleanly. Exit 1: it is still there after 15 seconds.
+ */
+export const residentStopCommand = (): string => [
+  `p=$(sed -n 's/^{"pid":\\([0-9][0-9]*\\),.*/\\1/p' ${REMOTE_DATA_DIR}/up.lock 2>/dev/null)`,
+  `ours() { case "$(ps -ww -p "$p" -o args= 2>/dev/null)" in *"--data-dir ${REMOTE_DATA_DIR} up"*) return 0;; esac; return 1; }`,
+  `if [ -n "$p" ] && ours; then kill "$p"; i=0; while ours; do [ $i -ge 15 ] && exit 1; sleep 1; i=$((i+1)); done; fi`,
+  `rm -f ${RESIDENT_FILE}`,
+].join("\n")
+
+/** Prints what names this boot of a machine (Linux, then macOS): the same answer here and over ssh means both are one computer. */
+export const BOOT_ID_COMMAND = "cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.bootsessionuuid"
+export const parseBootId = (stdout: string): string | null => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/imu.exec(stdout.replace(/\r/gu, ""))?.[0].toLowerCase() ?? null
+
+/** The loopback port of the address the engine reported, or null when the answer is not one. */
+export function parseResidentPort(stdout: string): number | null {
+  for (const line of stdout.split(/\r?\n/u).reverse()) {
+    if (!line.trim().startsWith("{")) continue
+    try {
+      const origin = (JSON.parse(line) as { origin?: unknown }).origin
+      const match = typeof origin === "string" ? /^http:\/\/127\.0\.0\.1:(\d{4,5})$/u.exec(origin) : null
+      const port = match === null ? 0 : Number(match[1])
+      if (port >= 1024 && port <= 65535) return port
+    } catch { /* not the answer */ }
+  }
+  return null
+}
+
+/** A port for the main engine: below the range systems hand out by themselves, because every computer that attaches needs the same number free. */
+export const residentPort = (): number => 20_000 + Math.floor(Math.random() * 10_000)

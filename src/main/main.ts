@@ -470,6 +470,16 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmMainComputer({ action, host }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = action === "start"
+      ? { type: "question" as const, buttons: ["设为主电脑", "取消"], defaultId: 1, cancelId: 1, title: "设为主电脑", message: `把 ${host} 设为主电脑？`,
+          detail: "Flybots 会用你的 SSH 登录在那台电脑上启动 VoxLoom，并让它一直运行，关闭 Flybots 也不会停止。\n\n那里的 Agent 以你的身份运行，可以读写你在那台电脑上的文件并执行命令。能用你的账号 SSH 登录它的电脑，都可以连接同一套 Agent、对话和记忆。\n\n如果这台电脑的 Agent 已加入其他电脑上的群聊，它们会先退出。" }
+      : { type: "warning" as const, buttons: ["停止", "取消"], defaultId: 1, cancelId: 1, title: "停止常驻引擎", message: `停止 ${host} 上的 VoxLoom？`,
+          detail: "所有连接它的电脑都会断开，正在运行的任务会中断，并从这里的列表移除。Agent、对话和记忆保留在那台电脑上，再次设为主电脑后可以继续使用。" }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmTakeover({ group, machine, cost }) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "warning" as const, buttons: ["Take the group over", "Cancel"], defaultId: 1, cancelId: 1, title: "Take a group over", message: `Make ${machine} the home of “${group}”?`,
