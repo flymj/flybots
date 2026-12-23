@@ -6,6 +6,7 @@ import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
 import type { GroupPeople } from "./group-people.ts"
 import type { Contacts } from "./contacts.ts"
+import type { Teams } from "./teams.ts"
 import { isIPv4, isIPv6 } from "node:net"
 import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsTwinDrafts, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
@@ -132,6 +133,7 @@ export interface HandlerDeps {
   groupPeople?: GroupPeople
   /** Contacts with people on other computers (C1; absent in tests that have none). */
   contacts?: Contacts
+  teams?: Teams
   /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
   attachments?: Attachments
   /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
@@ -1198,6 +1200,22 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     // Stop: any member ends what runs in the group; routed like a post (main/groups.ts `stop`).
     [CHANNELS.groupsStop]: handler(CHANNELS.groupsStop, ({ botId, groupId }) => groups().stopConversation(botId, groupId)),
     // Groups with other people (phase G5). The invitation code stays in the people service: the page names a handle, main copies.
+    [CHANNELS.teamsList]: handler(CHANNELS.teamsList, () => need(deps.teams).list()),
+    [CHANNELS.teamsCreate]: handler(CHANNELS.teamsCreate, ({ botId, ...input }) => need(deps.teams).create(botId, input)),
+    [CHANNELS.teamsLeave]: handler(CHANNELS.teamsLeave, ({ botId, teamId }) => need(deps.teams).leave(botId, teamId)),
+    [CHANNELS.teamsCode]: handler(CHANNELS.teamsCode, ({ botId, teamId }) => need(deps.teams).code(botId, teamId)),
+    [CHANNELS.teamsCodeCopy]: handler(CHANNELS.teamsCodeCopy, ({ botId, teamId, reset }) => need(deps.teams).copyCode(botId, teamId, reset)),
+    [CHANNELS.teamsCodeRevoke]: handler(CHANNELS.teamsCodeRevoke, ({ botId, teamId }) => need(deps.teams).revokeCode(botId, teamId)),
+    [CHANNELS.teamsRead]: handler(CHANNELS.teamsRead, () => need(deps.teams).read()),
+    [CHANNELS.teamsDiscard]: handler(CHANNELS.teamsDiscard, async ({ handle }) => need(deps.teams).discard(handle)),
+    [CHANNELS.teamsJoin]: handler(CHANNELS.teamsJoin, ({ handle }) => need(deps.teams).join(handle)),
+    [CHANNELS.teamsSignIn]: handler(CHANNELS.teamsSignIn, ({ handle, ...input }) => need(deps.teams).signIn(handle, input)),
+    [CHANNELS.teamsDisconnect]: handler(CHANNELS.teamsDisconnect, () => need(deps.teams).disconnect()),
+    [CHANNELS.teamsMemberRemove]: handler(CHANNELS.teamsMemberRemove, ({ botId, teamId, accountId }) => need(deps.teams).removeMember(botId, teamId, accountId)),
+    [CHANNELS.teamsRole]: handler(CHANNELS.teamsRole, ({ botId, teamId, accountId, role }) => need(deps.teams).setRole(botId, teamId, accountId, role)),
+    [CHANNELS.teamsBotOpen]: handler(CHANNELS.teamsBotOpen, ({ botId, teamId, agentId, dailyRuns }) => need(deps.teams).openBot(botId, teamId, agentId, dailyRuns)),
+    [CHANNELS.teamsBotClose]: handler(CHANNELS.teamsBotClose, ({ botId, teamId, agent }) => need(deps.teams).closeBot(botId, teamId, agent)),
+    [CHANNELS.teamsBotAsk]: handler(CHANNELS.teamsBotAsk, ({ botId, teamId, agent, ...input }) => need(deps.teams).askBot(botId, teamId, agent, input)),
     [CHANNELS.contactsList]: handler(CHANNELS.contactsList, () => contacts().list()),
     [CHANNELS.contactsSync]: handler(CHANNELS.contactsSync, () => contacts().sync()),
     [CHANNELS.contactsAccept]: handler(CHANNELS.contactsAccept, ({ contactId }) => contacts().accept(contactId)),

@@ -6,7 +6,7 @@ import { dirname, isAbsolute } from "node:path"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { readProfileFile, writeProfileFile } from "./profile-file.ts"
 import { parseAccountServer } from "../shared/account-server.ts"
-import { HOME_BOT_PREFIX } from "../shared/agent-thread.ts"
+import { HOME_BOT_PREFIX, VISIT_BOT_PREFIX } from "../shared/agent-thread.ts"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
@@ -77,6 +77,8 @@ export interface AccountRecord { id: string; serverId: string; origin: string; n
 
 export interface Settings {
   account?: AccountRecord
+  /** The same for a server whose teams this person uses, beside their own account. */
+  visit?: AccountRecord
   servers: ServerRecord[]
   /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server or the account. */
   homeBotId?: string
@@ -194,10 +196,10 @@ function parseServers(value: unknown): ServerRecord[] {
   return out
 }
 
-function parseAccount(value: unknown): AccountRecord | undefined {
+function parseAccount(value: unknown, prefix = HOME_BOT_PREFIX): AccountRecord | undefined {
   if (!isRecord(value)) return undefined
   const { serverId, name, username, computerId } = value, origin = parseAccountServer(value.origin)
-  if (origin === null || typeof serverId !== "string" || !/^[a-f0-9-]{36}$/u.test(serverId) || value.id !== `${HOME_BOT_PREFIX}${serverId}`
+  if (origin === null || typeof serverId !== "string" || !/^[a-f0-9-]{36}$/u.test(serverId) || value.id !== `${prefix}${serverId}`
     || typeof name !== "string" || name.trim() === "" || name.length > 80 || typeof username !== "string" || username === "" || username.length > 64
     || typeof computerId !== "string" || !/^pc-[a-z0-9]{8,40}$/u.test(computerId)) return undefined
   return { id: value.id as string, serverId, origin, name, username, computerId }
@@ -357,6 +359,8 @@ export function parseSettings(text: string | null): Settings {
   const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots, acpBots: parseAcpBots(record.acpBots, new Set(bots.map(bot => bot.id))), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
   const account = parseAccount(record.account)
   if (account !== undefined) out.account = account
+  const visit = parseAccount(record.visit, VISIT_BOT_PREFIX)
+  if (visit !== undefined) out.visit = visit
   if ((account !== undefined && account.id === record.homeBotId) || servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
   if (out.homeBotId !== undefined && record.computerAccess === out.homeBotId) out.computerAccess = out.homeBotId
   if (typeof record.currentComputer === "string" && /^(?:main|pc-[a-z0-9]{8,40})$/u.test(record.currentComputer)) out.currentComputer = record.currentComputer

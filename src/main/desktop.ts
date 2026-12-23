@@ -59,6 +59,8 @@ export interface DesktopHooks {
   confirmRemovePerson?(input: { person: string; group: string; note: string }): Promise<boolean>
   /** The native confirmation before the person ends a contact or withdraws a contact request (C1). */
   confirmRemoveContact?(input: { name: string; state: string }): Promise<boolean>
+  /** The native confirmation before something about a team that cannot be undone from here. */
+  confirmTeam?(input: { title: string; message: string; detail: string; button: string }): Promise<boolean>
   /** The native confirmation before the person leaves a group. */
   confirmLeaveGroup?(input: { group: string }): Promise<boolean>
   confirmCloud?(title: string, detail: string, button: string): Promise<boolean>

@@ -30,6 +30,10 @@ import {
   CONTACT_CODE, CONTACT_DAILY_RUNS_MAX, CONTACT_DAYS, CONTACT_GROUP_INVITE_ID, CONTACT_HANDLE, CONTACT_ID, CONTACT_INVITE_ID, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX,
   type ContactCardOutcome, type ContactCardsView, type ContactChatOutcome, type ContactGrantsInput, type ContactGrantsView, type ContactGroupInviteAcceptOutcome, type ContactGroupInviteRowView, type ContactGroupInvitesView, type ContactPeerAgentView, type ContactPeerAskOutcome, type ContactPreviewOutcome, type ContactsView,
 } from "./contacts.ts"
+import {
+  TEAM_DAILY_RUNS_MAX, TEAM_DESCRIPTION_MAX, TEAM_HANDLE, TEAM_ID, TEAM_NAME_MAX,
+  type TeamCodeCopied, type TeamCodeInfo, type TeamReadOutcome, type TeamsView,
+} from "./teams.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "./network-settings.ts"
@@ -319,6 +323,23 @@ export const CHANNELS = {
   contactsGroupInvites: "flybots:contacts.groupInvites",
   contactsGroupInviteAccept: "flybots:contacts.groupInvite.accept",
   contactsGroupInviteDecline: "flybots:contacts.groupInvite.decline",
+  /** Teams (src/main/teams.ts). A team code never reaches the page: main copies it, and one that was read is a handle. */
+  teamsList: "flybots:teams.list",
+  teamsCreate: "flybots:teams.create",
+  teamsLeave: "flybots:teams.leave",
+  teamsCode: "flybots:teams.code",
+  teamsCodeCopy: "flybots:teams.code.copy",
+  teamsCodeRevoke: "flybots:teams.code.revoke",
+  teamsRead: "flybots:teams.read",
+  teamsDiscard: "flybots:teams.discard",
+  teamsJoin: "flybots:teams.join",
+  teamsSignIn: "flybots:teams.signIn",
+  teamsDisconnect: "flybots:teams.disconnect",
+  teamsMemberRemove: "flybots:teams.member.remove",
+  teamsRole: "flybots:teams.role",
+  teamsBotOpen: "flybots:teams.bot.open",
+  teamsBotClose: "flybots:teams.bot.close",
+  teamsBotAsk: "flybots:teams.bot.ask",
   groupsInvite: "flybots:groups.invite",
   groupsInviteCopy: "flybots:groups.invite.copy",
   groupsInviteDiscard: "flybots:groups.invite.discard",
@@ -474,7 +495,7 @@ export const a2aRunChannel = (runId: string): string => `flybots:a2aRun:${runId}
 // ---------------------------------------------------------------- payloads
 
 /** What the page learns from a bot's account event stream: which list to read again. A hint, never content. `reset`: events may have been missed, read all. */
-export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "contacts", "a2a_approval", "a2a_inbound", "reset"] as const
+export const ACCOUNT_HINT_KINDS = ["agents", "models", "changes", "groups", "pins", "dream", "watches", "wake", "twin_drafts", "contacts", "teams", "a2a_approval", "a2a_inbound", "reset"] as const
 export type AccountHintKind = typeof ACCOUNT_HINT_KINDS[number]
 /** `groups`: a group changed or had activity; `groupId` says which when the engine did (read the group list again, and that group if it is open). It is the only identifier a hint ever carries. */
 export type AccountHint =
@@ -827,6 +848,22 @@ export interface Payloads {
   [CHANNELS.contactsGroupInvites]: undefined
   [CHANNELS.contactsGroupInviteAccept]: { inviteId: string; agents: AgentTarget[]; asHumanOnly: boolean }
   [CHANNELS.contactsGroupInviteDecline]: { inviteId: string }
+  [CHANNELS.teamsList]: undefined
+  [CHANNELS.teamsCreate]: { botId: string; name: string; description?: string }
+  [CHANNELS.teamsLeave]: { botId: string; teamId: string }
+  [CHANNELS.teamsCode]: { botId: string; teamId: string }
+  [CHANNELS.teamsCodeCopy]: { botId: string; teamId: string; reset: boolean }
+  [CHANNELS.teamsCodeRevoke]: { botId: string; teamId: string }
+  [CHANNELS.teamsRead]: undefined
+  [CHANNELS.teamsDiscard]: { handle: string }
+  [CHANNELS.teamsJoin]: { handle: string }
+  [CHANNELS.teamsSignIn]: { handle: string; username: string; register: boolean }
+  [CHANNELS.teamsDisconnect]: undefined
+  [CHANNELS.teamsMemberRemove]: { botId: string; teamId: string; accountId: string }
+  [CHANNELS.teamsRole]: { botId: string; teamId: string; accountId: string; role: "admin" | "member" }
+  [CHANNELS.teamsBotOpen]: { botId: string; teamId: string; agentId: string; dailyRuns?: number }
+  [CHANNELS.teamsBotClose]: { botId: string; teamId: string; agent: AgentTarget }
+  [CHANNELS.teamsBotAsk]: { botId: string; teamId: string; agent: AgentTarget; message: string; conversationId?: string }
   [CHANNELS.groupsInvite]: { botId: string; groupId: string; note?: string; expiresInDays?: number }
   [CHANNELS.groupsInviteCopy]: { handle: string }
   [CHANNELS.groupsInviteDiscard]: { handle: string }
@@ -1113,6 +1150,22 @@ export interface Responses {
   [CHANNELS.contactsGroupInvites]: ContactGroupInvitesView
   [CHANNELS.contactsGroupInviteAccept]: ContactGroupInviteAcceptOutcome
   [CHANNELS.contactsGroupInviteDecline]: ContactGroupInvitesView
+  [CHANNELS.teamsList]: TeamsView
+  [CHANNELS.teamsCreate]: TeamsView & { created: string }
+  [CHANNELS.teamsLeave]: TeamsView | { cancelled: true }
+  [CHANNELS.teamsCode]: TeamCodeInfo | null
+  [CHANNELS.teamsCodeCopy]: TeamCodeCopied | { cancelled: true }
+  [CHANNELS.teamsCodeRevoke]: (TeamsView & { removed: number }) | { cancelled: true }
+  [CHANNELS.teamsRead]: TeamReadOutcome
+  [CHANNELS.teamsDiscard]: null
+  [CHANNELS.teamsJoin]: TeamsView & { joined: string }
+  [CHANNELS.teamsSignIn]: SecureOpenOutcome
+  [CHANNELS.teamsDisconnect]: TeamsView | { cancelled: true }
+  [CHANNELS.teamsMemberRemove]: TeamsView | { cancelled: true }
+  [CHANNELS.teamsRole]: TeamsView
+  [CHANNELS.teamsBotOpen]: TeamsView
+  [CHANNELS.teamsBotClose]: TeamsView
+  [CHANNELS.teamsBotAsk]: ContactPeerAskOutcome
   [CHANNELS.groupsInvite]: InviteOutcome
   [CHANNELS.groupsInviteCopy]: null
   [CHANNELS.groupsInviteDiscard]: null
@@ -1270,6 +1323,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.contactsOpenChat]: MAIN, [CHANNELS.contactsGrantsGet]: MAIN, [CHANNELS.contactsGrantsSet]: MAIN,
   [CHANNELS.contactsPeerAgents]: MAIN, [CHANNELS.contactsPeerAsk]: MAIN,
   [CHANNELS.contactsGroupInvite]: MAIN, [CHANNELS.contactsGroupInvites]: MAIN, [CHANNELS.contactsGroupInviteAccept]: MAIN, [CHANNELS.contactsGroupInviteDecline]: MAIN,
+  [CHANNELS.teamsList]: MAIN, [CHANNELS.teamsCreate]: MAIN, [CHANNELS.teamsLeave]: MAIN, [CHANNELS.teamsCode]: MAIN, [CHANNELS.teamsCodeCopy]: MAIN, [CHANNELS.teamsCodeRevoke]: MAIN, [CHANNELS.teamsRead]: MAIN, [CHANNELS.teamsDiscard]: MAIN, [CHANNELS.teamsJoin]: MAIN, [CHANNELS.teamsSignIn]: MAIN, [CHANNELS.teamsDisconnect]: MAIN, [CHANNELS.teamsMemberRemove]: MAIN, [CHANNELS.teamsRole]: MAIN, [CHANNELS.teamsBotOpen]: MAIN, [CHANNELS.teamsBotClose]: MAIN, [CHANNELS.teamsBotAsk]: MAIN,
   // Groups with other people: the chat window's. The invitation code never reaches any page; quick ask has none of this.
   [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
   [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
@@ -1351,6 +1405,16 @@ const optionalBot = (what: string) => (raw: unknown): { botId?: string } => {
   return r.botId === undefined ? {} : { botId: opaque(r.botId, "botId") }
 }
 
+const oneLine = (value: unknown, field: string, max: number): string => {
+  const out = text(value, field, max, { empty: true }).trim()
+  if (/[\u0000-\u001f\u007f]/u.test(out)) throw new IpcValidationError(`${field} must be one line of text`)
+  return out
+}
+const teamOf = (r: Record<string, unknown>): { botId: string; teamId: string } => ({ botId: opaque(r.botId, "botId"), teamId: pattern(r.teamId, "teamId", TEAM_ID) })
+const teamAgent = (value: unknown): AgentTarget => {
+  const r = record(value, "agent", ["ownerAccountId", "agentId"])
+  return { ownerAccountId: opaque(r.ownerAccountId, "ownerAccountId"), agentId: opaque(r.agentId, "agentId") }
+}
 const accountOrigin = (value: unknown): string => {
   const origin = parseAccountServer(value)
   if (origin === null) throw new IpcValidationError(ACCOUNT_SERVER_HINT)
@@ -2781,6 +2845,56 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { inviteId: pattern(r.inviteId, "inviteId", CONTACT_GROUP_INVITE_ID), agents, asHumanOnly: r.asHumanOnly }
   },
   [CHANNELS.contactsGroupInviteDecline]: (raw) => ({ inviteId: pattern(record(raw, "contacts.groupInvite.decline", ["inviteId"]).inviteId, "inviteId", CONTACT_GROUP_INVITE_ID) }),
+  [CHANNELS.teamsList]: nothing,
+  [CHANNELS.teamsCreate]: (raw) => {
+    const r = record(raw, "teams.create", ["botId", "name", "description"])
+    const name = oneLine(r.name, "name", TEAM_NAME_MAX), description = r.description === undefined ? "" : oneLine(r.description, "description", TEAM_DESCRIPTION_MAX)
+    if (name === "") throw new IpcValidationError("请填写 team 的名称。")
+    return { botId: opaque(r.botId, "botId"), name, ...(description === "" ? {} : { description }) }
+  },
+  [CHANNELS.teamsLeave]: (raw) => teamOf(record(raw, "teams.leave", ["botId", "teamId"])),
+  [CHANNELS.teamsCode]: (raw) => teamOf(record(raw, "teams.code", ["botId", "teamId"])),
+  [CHANNELS.teamsCodeCopy]: (raw) => {
+    const r = record(raw, "teams.code.copy", ["botId", "teamId", "reset"])
+    if (typeof r.reset !== "boolean") throw new IpcValidationError("reset must be true or false")
+    return { ...teamOf(r), reset: r.reset }
+  },
+  [CHANNELS.teamsCodeRevoke]: (raw) => teamOf(record(raw, "teams.code.revoke", ["botId", "teamId"])),
+  [CHANNELS.teamsRead]: nothing,
+  [CHANNELS.teamsDiscard]: (raw) => ({ handle: pattern(record(raw, "teams.discard", ["handle"]).handle, "handle", TEAM_HANDLE) }),
+  [CHANNELS.teamsJoin]: (raw) => ({ handle: pattern(record(raw, "teams.join", ["handle"]).handle, "handle", TEAM_HANDLE) }),
+  [CHANNELS.teamsSignIn]: (raw) => {
+    const r = record(raw, "teams.signIn", ["handle", "username", "register"])
+    const username = text(r.username, "username", 64).trim()
+    if (!ACCOUNT_USERNAME.test(username)) throw new IpcValidationError("用户名只能包含字母、数字、点、下划线和短横线。")
+    if (typeof r.register !== "boolean") throw new IpcValidationError("register must be true or false")
+    return { handle: pattern(r.handle, "handle", TEAM_HANDLE), username, register: r.register }
+  },
+  [CHANNELS.teamsDisconnect]: nothing,
+  [CHANNELS.teamsMemberRemove]: (raw) => {
+    const r = record(raw, "teams.member.remove", ["botId", "teamId", "accountId"])
+    return { ...teamOf(r), accountId: opaque(r.accountId, "accountId") }
+  },
+  [CHANNELS.teamsRole]: (raw) => {
+    const r = record(raw, "teams.role", ["botId", "teamId", "accountId", "role"])
+    if (r.role !== "admin" && r.role !== "member") throw new IpcValidationError("role must be admin or member")
+    return { ...teamOf(r), accountId: opaque(r.accountId, "accountId"), role: r.role }
+  },
+  [CHANNELS.teamsBotOpen]: (raw) => {
+    const r = record(raw, "teams.bot.open", ["botId", "teamId", "agentId", "dailyRuns"])
+    if (r.dailyRuns !== undefined && (typeof r.dailyRuns !== "number" || !Number.isInteger(r.dailyRuns) || r.dailyRuns < 1 || r.dailyRuns > TEAM_DAILY_RUNS_MAX)) throw new IpcValidationError(`每天的次数要在 1 到 ${TEAM_DAILY_RUNS_MAX} 之间。`)
+    return { ...teamOf(r), agentId: opaque(r.agentId, "agentId"), ...(r.dailyRuns === undefined ? {} : { dailyRuns: r.dailyRuns as number }) }
+  },
+  [CHANNELS.teamsBotClose]: (raw) => {
+    const r = record(raw, "teams.bot.close", ["botId", "teamId", "agent"])
+    return { ...teamOf(r), agent: teamAgent(r.agent) }
+  },
+  [CHANNELS.teamsBotAsk]: (raw) => {
+    const r = record(raw, "teams.bot.ask", ["botId", "teamId", "agent", "message", "conversationId"])
+    const message = text(r.message, "message", LIMITS.input).trim()
+    if (message === "") throw new IpcValidationError("message must not be empty")
+    return { ...teamOf(r), agent: teamAgent(r.agent), message, ...(r.conversationId === undefined ? {} : { conversationId: pattern(r.conversationId, "conversationId", CONVERSATION_ID) }) }
+  },
   [CHANNELS.groupsInvite]: (raw) => {
     const r = record(raw, "groups.invite", ["botId", "groupId", "note", "expiresInDays"])
     if (r.expiresInDays !== undefined && (typeof r.expiresInDays !== "number" || !Number.isInteger(r.expiresInDays) || r.expiresInDays < INVITE_DAYS.min || r.expiresInDays > INVITE_DAYS.max)) throw new IpcValidationError(`expiresInDays must be a whole number from ${INVITE_DAYS.min} to ${INVITE_DAYS.max}`)
@@ -3352,6 +3466,24 @@ export interface FlybotsApi {
   withdrawGroupPost(botId: string, groupId: string, eventId: string): Promise<Result<GroupDetailView>>
   /** Stop: ends what is running in the group (any member may). `pending`: handed to the group's home through a copy. */
   stopGroup(botId: string, groupId: string): Promise<Result<GroupStopView>>
+  /** Teams (chat window only). `botId` is the VoxLoom a team lives on, from `TeamsView.places`. A team code never reaches the page. */
+  listTeams(): Promise<Result<TeamsView>>
+  createTeam(botId: string, input: { name: string; description?: string }): Promise<Result<TeamsView & { created: string }>>
+  leaveTeam(botId: string, teamId: string): Promise<Result<TeamsView | { cancelled: true }>>
+  teamCode(botId: string, teamId: string): Promise<Result<TeamCodeInfo | null>>
+  copyTeamCode(botId: string, teamId: string, reset: boolean): Promise<Result<TeamCodeCopied | { cancelled: true }>>
+  revokeTeamCode(botId: string, teamId: string): Promise<Result<(TeamsView & { removed: number }) | { cancelled: true }>>
+  /** Looks for a team code in the clipboard. */
+  readTeamCode(): Promise<Result<TeamReadOutcome>>
+  discardTeamCode(handle: string): Promise<Result<null>>
+  joinTeam(handle: string): Promise<Result<TeamsView & { joined: string }>>
+  signInForTeam(handle: string, input: { username: string; register: boolean }): Promise<Result<SecureOpenOutcome>>
+  disconnectTeamServer(): Promise<Result<TeamsView | { cancelled: true }>>
+  removeTeamMember(botId: string, teamId: string, accountId: string): Promise<Result<TeamsView | { cancelled: true }>>
+  setTeamRole(botId: string, teamId: string, accountId: string, role: "admin" | "member"): Promise<Result<TeamsView>>
+  openTeamBot(botId: string, teamId: string, agentId: string, dailyRuns?: number): Promise<Result<TeamsView>>
+  closeTeamBot(botId: string, teamId: string, agent: AgentTarget): Promise<Result<TeamsView>>
+  askTeamBot(botId: string, teamId: string, agent: AgentTarget, input: { message: string; conversationId?: string }): Promise<Result<ContactPeerAskOutcome>>
   /** Contacts with people on other computers (chat window only; C1). A card never reaches the page: `copyContactCard` copies it in the main process. */
   listContacts(): Promise<Result<ContactsView>>
   syncContacts(): Promise<Result<ContactsView>>

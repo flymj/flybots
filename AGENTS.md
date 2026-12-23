@@ -41,6 +41,9 @@ model, the IPC surface or how credentials are held.
   handle and copied to the clipboard by the main process; it is never returned to the page, logged or stored in settings. A card read for a
   preview is held the same way and dropped when the dialog closes. The page sees names, fingerprints, states and local `ct_…` ids, never an
   engine id, key, origin or pin. Removing a contact needs the native confirmation (`confirmRemoveContact`), which the page cannot give.
+- Teams (`src/main/teams.ts`): a team code (`vxt1_…`) lets anybody who has it join, and makes an account on the server of the person who gave it.
+  Main copies it and reads it from the clipboard; the page sees a handle. A server used only for its teams is the `visit` sign-in: its bot is hidden,
+  is never the main computer and never replaces the person's own account. Ending, leaving, resetting and removing need `confirmTeam`.
 - Files never pass through the page: bundle export/import and every other file read or write happen in the main process
   behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes. One narrow, explicit exception
   (group files and images, `src/main/blob-handles.ts`, `docs/design/2026-11-25-group-chat.md` section 5): the page may DISPLAY an

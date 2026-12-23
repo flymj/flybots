@@ -83,6 +83,10 @@ account registry, it stops and reports how to recover. Check the mount and selec
   The recipient uses *添加联系人 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
   Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
   Drafts and replies in this panel follow the contact and Agent across local views for this window only. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
+- **Teams (desktop).** *Local agents → 联系人 → Team*. Make a team, press *复制邀请* and send the text. The other person copies it, presses
+  *加入 team*, picks a username and a password, and is in. Every member can press *开放我的 bot*; the others then chat with that bot, up to a number of
+  requests a day. An opened bot only chats: it never reads its owner's files or runs commands. The person who makes the team needs an address the
+  others can open (see *Sign in with an account instead of ssh*; with `tailscale serve` only your own devices can). *重置* ends an invitation that went to the wrong people.
 - **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
   *已添加* opens saved peers and imports new ones. *电脑* chooses the main computer and manages the others over SSH. *网络设置* controls LAN sharing, relay and proxy settings.
   Search for *联系人* or *连接与分享* with ⌘K. See [A2A address changes and cross-network pairing](docs/design/2026-12-12-a2a-roaming.md).
@@ -368,6 +372,7 @@ bun run typecheck
 bun run build                   # dist/main.cjs, dist/preload.cjs, dist/renderer/
 bun run start                   # electron .   (in a container add: -- --no-sandbox)
 bun run dev                     # build, start, rebuild on change (reload the window to see renderer changes)
+bun run e2e:teams               # two copies of the app with the sibling voxloom, as two people in a team
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)
 bun run smoke:qca-ui            # loads the built QCA workspace in headless Chromium with a deterministic gateway fixture

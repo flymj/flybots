@@ -524,6 +524,12 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmTeam({ title, message, detail, button }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "warning" as const, buttons: [button, "取消"], defaultId: 1, cancelId: 1, title, message, detail }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmLeaveGroup({ group }) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "warning" as const, buttons: ["Leave", "Cancel"], defaultId: 1, cancelId: 1, title: "Leave a group", message: `Leave “${group}”?`,

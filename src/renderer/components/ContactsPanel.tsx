@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { Icon } from "../../shared/Icon.tsx"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
 import {
   CONTACT_DAILY_RUNS_MAX, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACTS_ENGINE,
   type ContactCardOutcome, type ContactCardRow, type ContactGrantsView, type ContactGroupInviteRowView,
-  type ContactPeerAgentView, type ContactPreviewView, type ContactRowView, type ContactsView,
+  type ContactPeerAgentView, type ContactPeerAskOutcome, type ContactPreviewView, type ContactRowView, type ContactsView,
 } from "../../shared/contacts.ts"
 import { INVITE_EXPIRIES, type InviteExpiry } from "../../shared/group-people.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
@@ -13,7 +13,7 @@ import type { AgentView, Result } from "../../shared/model.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
 
-type Feedback = { tone: "ok" | "warn"; text: string } | null
+export type Feedback = { tone: "ok" | "warn"; text: string } | null
 const CARD_STATES = { open: "可使用", used: "已使用", revoked: "已撤回", expired: "已过期" }
 const CONTACT_STATES = { active: "已添加", pending_in: "申请添加你", pending_out: "等待对方接受", declined: "已拒绝", removed: "已移除" }
 const ERRORS: Record<string, string> = {
@@ -54,15 +54,15 @@ function words(message: string) {
   return (key && ERRORS[key]) || engineWords(message)
 }
 function alertFor(message: string): Feedback { return { tone: "warn", text: words(message) } }
-function Notice({ value }: { value: Feedback }) {
+export function Notice({ value }: { value: Feedback }) {
   return value && <p className="ct-notice" role={value.tone === "warn" ? "alert" : "status"}>{value.text}</p>
 }
 
-function dateTime(ms: number) {
+export function dateTime(ms: number) {
   return new Date(ms).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })
 }
-function shareable(agent: AgentView) { return agent.owned && agent.enabled && agent.kind !== "a2a" }
-function Portrait({ name }: { name: string }) {
+export function shareable(agent: AgentView) { return agent.owned && agent.enabled && agent.kind !== "a2a" }
+export function Portrait({ name }: { name: string }) {
   const first = Array.from(name.trim())[0] ?? "?"
   return <span className="ct-portrait" data-tint={first.codePointAt(0)! % 4} aria-hidden="true">{first.toUpperCase()}</span>
 }
@@ -75,9 +75,11 @@ interface ContactsPanelProps {
   agents?: readonly AgentView[] | undefined
   onOpenGroup?: ((botId: string, groupId: string) => void) | undefined
   onOpenNetwork?: (() => void) | undefined
+  /** The switch between people and teams, in place of the title. */
+  tabs?: ReactNode
 }
 
-interface ListProps extends Pick<ContactsPanelProps, "onOpenNetwork" | "threads"> {
+interface ListProps extends Pick<ContactsPanelProps, "onOpenNetwork" | "threads" | "tabs"> {
   view: ContactsView | null
   busy: boolean
   feedback: Feedback
@@ -165,6 +167,12 @@ export class ContactThreads {
     this.#data = next
     for (const listener of this.#listeners) listener()
   }
+  /** Drops the conversations of those who are gone. */
+  retain(present: ReadonlySet<string>) {
+    const next = new Map(this.#data)
+    for (const key of next.keys()) if (!present.has(key.split("/")[0]!)) next.delete(key)
+    if (this.#data.size !== next.size) this.#publish(next)
+  }
   reconcile(view: ContactsView) {
     const changedDevice = this.#fingerprint && view.yourFingerprint && this.#fingerprint !== view.yourFingerprint
     if (view.yourFingerprint) this.#fingerprint = view.yourFingerprint
@@ -180,10 +188,12 @@ export class ContactThreads {
   }
 }
 
-function useThreads(contacts: ContactsView | null, store?: ContactThreads) {
+type Ask = (peerId: string, agentId: string, input: { message: string; conversationId?: string }) => Promise<Result<ContactPeerAskOutcome>>
+
+/** `peerId` is a contact, or a team in TeamsPanel. */
+export function useThreads(store: ContactThreads | undefined, ask: Ask) {
   const [memory] = useState(() => store ?? new ContactThreads())
   const threads = useSyncExternalStore(memory.subscribe, memory.snapshot, memory.snapshot)
-  useEffect(() => { if (contacts) memory.reconcile(contacts) }, [memory, contacts])
 
   const sessions = (contactId: string, agentId: string) => {
     const key = contactId + "/" + agentId
@@ -195,7 +205,7 @@ function useThreads(contacts: ContactsView | null, store?: ContactThreads) {
       if (thread.sending || !message) return
       const pending = { ...thread, sending: true, error: null }
       if (!write(pending)) return
-      const result = await window.flybots.askContactPeerAgent(contactId, agentId, {
+      const result = await ask(contactId, agentId, {
         message, ...(thread.conversationId ? { conversationId: thread.conversationId } : {}),
       })
       if (!result.ok) {
@@ -223,12 +233,12 @@ function useThreads(contacts: ContactsView | null, store?: ContactThreads) {
     item.failed ||= !!thread.error
     summaries.set(id, item)
   }
-  return { sessions, summaries }
+  return { memory, sessions, summaries }
 }
 
 type Threads = ReturnType<typeof useThreads>["sessions"]
 
-function Conversation({ agent, session }: { agent: ContactPeerAgentView; session: ReturnType<Threads> }) {
+export function Conversation({ agent, session }: { agent: Pick<ContactPeerAgentView, "name" | "remainingToday">; session: ReturnType<Threads> }) {
   const { thread, write, send } = session
   const log = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -524,7 +534,8 @@ export function ContactsListView(props: ListProps) {
   const [query, setQuery] = useState("")
   const [selected, setSelected] = useState<string | null>(null)
   const [inDetail, setInDetail] = useState(false)
-  const { sessions, summaries } = useThreads(view, props.threads)
+  const { memory, sessions, summaries } = useThreads(props.threads, (contactId, agentId, input) => window.flybots.askContactPeerAgent(contactId, agentId, input))
+  useEffect(() => { if (view) memory.reconcile(view) }, [memory, view])
   const rows = view?.contacts ?? []
   const pending = groupInvites.filter((invite) => invite.state === "pending")
   const active = rows.filter((row) => row.state === "active")
@@ -552,7 +563,7 @@ export function ContactsListView(props: ListProps) {
     <section className="contacts-workspace" aria-label="联系人" data-detail={open}>
       <header className="ct-toolbar">
         {open && <button className="ct-back" type="button" onClick={returnToList} aria-label="返回联系人列表"><Icon name="arrow-left" /></button>}
-        <h1>联系人</h1>
+        {props.tabs ?? <h1>联系人</h1>}
         <span className="ct-spacer" />
         <button type="button" disabled={busy} onClick={onSync} aria-label="同步联系人和邀请" title="同步联系人和邀请"><Icon name="refresh" size={16} /></button>
         <button type="button" disabled={busy || !ready} onClick={onShare}>我的名片</button>
@@ -842,7 +853,7 @@ function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view:
     onPaste={() => void read()} onConnect={connect} />
 }
 
-export function ContactsPanel({ agents = [], onOpenGroup, onOpenNetwork, threads }: ContactsPanelProps = {}) {
+export function ContactsPanel({ agents = [], onOpenGroup, onOpenNetwork, threads, tabs }: ContactsPanelProps = {}) {
   const [view, setView] = useState<ContactsView | null>(null)
   const [groupInvites, setInvites] = useState<ContactGroupInviteRowView[]>([])
   const [busy, setBusy] = useState(false)
@@ -891,7 +902,7 @@ export function ContactsPanel({ agents = [], onOpenGroup, onOpenNetwork, threads
   return (
     <>
       <ContactsListView
-        view={view} busy={busy} feedback={feedback} threads={threads} localAgents={agents} groupInvites={groupInvites}
+        view={view} busy={busy} feedback={feedback} threads={threads} tabs={tabs} localAgents={agents} groupInvites={groupInvites}
         onShare={() => setDialog("share")} onAdd={() => setDialog("add")} onOpenNetwork={onOpenNetwork}
         onSync={() => void act(() => window.flybots.syncContacts(), (next) => apply(next, "联系人已同步。"))}
         onAccept={(id) => void act(() => window.flybots.acceptContact(id), (next) => apply(next, "已接受申请。"))}

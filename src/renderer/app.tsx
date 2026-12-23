@@ -43,6 +43,7 @@ import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
 import { ExtensionsPage } from "./components/ExtensionsPage.tsx"
 import { ContactsPanel, ContactThreads } from "./components/ContactsPanel.tsx"
+import { PeopleTabs, TeamsPanel } from "./components/TeamsPanel.tsx"
 import { NetworkPage } from "./components/NetworkPage.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
@@ -104,6 +105,8 @@ const draftKey = (id: string | null, ref: string | undefined, thread: string | n
 
 export function App() {
   const [contactThreads] = useState(() => new ContactThreads())
+  const [teamThreads] = useState(() => new ContactThreads())
+  const [showsTeams, setShowsTeams] = useState(false)
   const [networkSettings, setNetworkSettings] = useState(false)
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
@@ -955,7 +958,7 @@ export function App() {
   }
 
   const openQca = async () => {
-    const unsent = drafts.hasAnyText() || contactThreads.hasUnsent() || staging.staged.length > 0 || groupAttachments
+    const unsent = drafts.hasAnyText() || contactThreads.hasUnsent() || teamThreads.hasUnsent() || staging.staged.length > 0 || groupAttachments
       || Object.values(state.chats).some(chat => chat.queued?.length)
       || Object.values(state.groups.timelines).some(timeline => timeline.pending.some(post => post.status !== "queued"))
     if (unsent && !window.confirm("Switch to the QCA workspace? Unsent drafts, queued messages and attachments in this workspace will be discarded.")) return
@@ -1010,7 +1013,7 @@ export function App() {
   const pages = navigationPages(bot)
   const localHost = state.bots.find(entry => entry.id === "voxloom")
   const localAgents = state.railGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
-  const openContacts = () => show("contacts")
+  const openContacts = () => { setShowsTeams(false); show("contacts") }
   const publishAgent = (target: AgentView) => {
     if (sharingInProgress.current) return
     sharingInProgress.current = true
@@ -1091,7 +1094,10 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "contacts" && <ContactsPanel agents={localAgents} threads={contactThreads}
+        {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onOpenNetwork={() => show("network", true)}
+          tabs={<PeopleTabs teams onSwitch={setShowsTeams} />} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
+        {state.view === "contacts" && !showsTeams && <ContactsPanel agents={localAgents} threads={contactThreads}
+          tabs={<PeopleTabs teams={false} onSwitch={setShowsTeams} />}
           onOpenNetwork={() => show("network", true)}
           onOpenGroup={(targetBotId, groupId) => { void groups.readList(); openGroup(targetBotId, groupId) }} />}
         {state.view === "network" && <NetworkPage initialSection={networkSettings ? "settings" : "mine"}
