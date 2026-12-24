@@ -1,6 +1,7 @@
-import { useMemo, type MouseEvent } from "react"
+import { useMemo, useRef, type MouseEvent } from "react"
 import type { RunArtifactView } from "../../shared/model.ts"
 import { renderMarkdown, type MarkdownArtifactRef } from "../state/markdown.ts"
+import { useMath } from "./math.ts"
 
 export function Markdown({
   text,
@@ -23,6 +24,8 @@ export function Markdown({
     return map.size === 0 ? undefined : map
   }, [artifacts])
   const html = useMemo(() => renderMarkdown(text, visualMap), [text, visualMap])
+  const root = useRef<HTMLDivElement>(null)
+  useMath(root, html)
   // Links never navigate the app window: they go to the system browser through the main process, which accepts only
   // http and https. Inline artifact images open the in-app lightbox.
   const onClick = (event: MouseEvent<HTMLDivElement>): void => {
@@ -42,5 +45,5 @@ export function Markdown({
     const href = anchor.getAttribute("href")
     if (href !== null) void window.flybots.openExternal(href)
   }
-  return <div className="markdown" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
+  return <div ref={root} className="markdown" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />
 }

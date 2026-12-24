@@ -1,10 +1,11 @@
 import MarkdownIt from "markdown-it"
 import { blobUrl } from "../../shared/attachments.ts"
+import { mathPlugin } from "./math.ts"
 
 // Raw HTML in the text is escaped (`html: false`), images are not rendered by default (the CSP blocks external URLs),
 // and markdown-it's default link validation refuses javascript:, vbscript: and data: targets. The HTML it produces is
 // therefore only markup of its own making, which is what makes `dangerouslySetInnerHTML` acceptable in Markdown.tsx.
-const md = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false })
+const md = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false }).use(mathPlugin)
 md.disable("image")
 
 export interface MarkdownArtifactRef {
@@ -15,7 +16,7 @@ export interface MarkdownArtifactRef {
 const escapeHtml = (value: string): string =>
   value.replace(/&/gu, "&amp;").replace(/</gu, "&lt;").replace(/>/gu, "&gt;").replace(/"/gu, "&quot;")
 
-const mdWithArtifacts = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false })
+const mdWithArtifacts = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false }).use(mathPlugin)
 mdWithArtifacts.renderer.rules.image = (tokens, idx, _options, env) => {
   const token = tokens[idx]!
   const rawSrc = String(token.attrGet("src") ?? "").trim()

@@ -1,9 +1,10 @@
 // The built-in fonts: every file fonts.css names exists in vendor/fonts with the pinned digest, every desktop page loads fonts.css and
-// allows only its own fonts, and the mobile page loads none.
+// allows only its own fonts, and the mobile page loads only the ones formulas need.
 import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { mathCss } from "../scripts/math-assets.ts"
 
 const root = join(import.meta.dir, "..")
 const read = (path: string): string => readFileSync(join(root, path), "utf8")
@@ -34,15 +35,25 @@ describe("built-in fonts", () => {
     expect(read("vendor/fonts/LICENSE-JetBrainsMono.txt")).toContain("SIL Open Font License")
   })
 
-  test("every desktop page loads fonts.css under font-src 'self'; the mobile page loads no font", () => {
+  test("every desktop page loads fonts.css under font-src 'self'; the mobile page keeps the system fonts", () => {
     for (const page of ["src/renderer/index.html", "src/renderer/quick/index.html", "src/renderer/secure/index.html", "src/renderer/qca.html"]) {
       const html = read(page)
       expect(html).toContain('<link rel="stylesheet" href="fonts.css">')
       expect(html).toContain("font-src 'self'")
     }
     const mobile = read("src/mobile/index.html")
-    expect(mobile).toContain("font-src 'none'")
+    expect(mobile).toContain("font-src 'self'") // for the formulas alone
     expect(mobile).not.toContain("fonts.css")
+  })
+
+  test("every page that draws replies loads math.css, whose fonts are KaTeX's own files", () => {
+    for (const page of ["src/renderer/index.html", "src/renderer/qca.html", "src/mobile/index.html"]) expect(read(page)).toContain('<link rel="stylesheet" href="math.css">')
+    const urls = [...mathCss().matchAll(/url\(([^)]*)\)/gu)].map((match) => match[1]!)
+    expect(urls.length).toBeGreaterThan(10)
+    for (const url of urls) {
+      expect(url).toMatch(/^fonts\/KaTeX_[\w-]+\.woff2$/u)
+      expect(existsSync(join(root, "node_modules/katex/dist", url))).toBe(true)
+    }
   })
 
   test("the font variables put the built-in families first and keep the system fallbacks", () => {
