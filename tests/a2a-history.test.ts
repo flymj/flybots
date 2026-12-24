@@ -843,7 +843,8 @@ describe("iOS native A2aHistoryStore & Capacitor bridge", () => {
     expect(pbx).toContain(`${build![1]} /* A2aHistory.swift in Sources */,`)
   })
 
-  test("A2aHistory.swift compiles and enforces round-trip persistence, forbidden-key refusal, size caps, and removal", () => {
+  // On a Mac only, like the other tests that run the iOS sources.
+  test.skipIf(process.platform !== "darwin")("A2aHistory.swift compiles and enforces round-trip persistence, forbidden-key refusal, size caps, and removal", () => {
     let hasSwift = false
     try {
       execFileSync("swift", ["--version"], { stdio: "ignore" })
@@ -957,7 +958,7 @@ print("SWIFT_OK")
     writeFileSync(swiftDriver, harness, "utf8")
     const out = execFileSync("swift", [swiftDriver], { encoding: "utf8" })
     expect(out.trim()).toBe("SWIFT_OK")
-  })
+  }, 240_000) // the first Swift run on a machine is slow
 
   test("mobileGateway sanitizes a2aLoadHistory and a2aSaveHistory and drops smuggled keys across the bridge", async () => {
     const recorded: Array<{ method: string; args: unknown[] }> = []
