@@ -143,7 +143,7 @@ export const withHost = (state: NewGroupDialog, botId: string): NewGroupDialog =
 export const nameProblem = (name: string): string | null => {
   const trimmed = name.trim()
   if (trimmed === "") return null
-  return trimmed.length > NAME_MAX ? `A group's name has at most ${NAME_MAX} characters.` : null
+  return trimmed.length > NAME_MAX ? `群名最多 ${NAME_MAX} 个字。` : null
 }
 
 export const canCreate = (state: NewGroupDialog): boolean => state.phase === "form" && state.name.trim() !== "" && nameProblem(state.name) === null && state.picked.length + state.friends.length >= 1
@@ -164,14 +164,6 @@ export function createPayload(state: NewGroupDialog, choices: readonly AgentChoi
   if (state.routing === "mention_only") return { name, agents, routing: { policy: "mention_only" } }
   const facilitator = byKey.get(facilitatorOf(state) ?? "")?.target
   return facilitator === null || facilitator === undefined ? null : { name, agents, routing: { policy: "facilitator", facilitator } }
-}
-
-/** "You — added because you own Builder and Reviewer": the owner's row, as the dialog shows it before Create. */
-export function ownerRowText(state: NewGroupDialog, choices: readonly AgentChoice[]): string {
-  const names = state.picked.flatMap((key) => choices.find((choice) => choice.key === key)?.name ?? [])
-  if (names.length === 0) return "You — you are in every group you create."
-  const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`
-  return `You — added because you own ${list}`
 }
 
 /** What the "+" of the rail offers for an engine: usable, or why not (shown as its title and a note). */

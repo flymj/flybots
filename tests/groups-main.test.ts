@@ -9,7 +9,7 @@ import { GROUP_LIMITS, NO_GROUPS, NOT_VOXLOOM_GROUPS, type GroupStreamView } fro
 import { EVENT_GROUP } from "../src/shared/ipc.ts"
 import { sleep, waitFor } from "./helpers.ts"
 import { FakeA2aBackend, FakeBackend, FakeBot, FakeGroupsBackend, groupIdOf, OWNER } from "./fakes.ts"
-const AT = { botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false } } as const
+const AT = { botId: "voxloom", place: { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false } } as const
 
 function setup(options: { generation?: () => string | null } = {}) {
   const backend = new FakeGroupsBackend()

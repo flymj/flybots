@@ -253,7 +253,7 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .composer-row textarea::placeholder { color: var(--muted); }
 .composer-row .attach-button { width: 37px; height: 37px; border: 0; background: none; color: var(--muted); border-radius: 12px; }
 .composer-row .attach-button:hover:not(:disabled) { color: var(--accent); background: var(--panel); }
-.composer-row button.primary, .quick-input button.primary { min-height: 36px; border-radius: 12px; font-weight: 580; padding: 6px 15px; }
+.composer-row button.primary, .quick-input button.primary { min-height: 36px; white-space: nowrap; border-radius: 12px; font-weight: 580; padding: 6px 15px; }
 .composer-row button.primary:disabled { background: var(--panel); color: var(--muted); border-color: transparent; opacity: 1; }
 .composer-row button.quiet { min-height: 36px; color: var(--bad); text-decoration: none; }
 

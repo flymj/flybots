@@ -143,7 +143,7 @@ suite(`groups with other people across two real engines of different accounts ($
       const removed = await a.core.groupPeople.removePerson("voxloom", gid, bob.handle)
       expect(removed.note.length).toBeGreaterThan(0)
       expect(a.removals).toHaveLength(1) // the native confirmation of A's desktop was asked, with the sentence that history cannot be recalled
-      expect(a.removals[0]).toContain("cannot be recalled")
+      expect(a.removals[0]).toContain("收不回来")
       // B's desktop: the link closed, the copy is read-only with the words, and it is still readable.
       await until(async () => (await b.core.groups.get("voxloom", gid)).people.closed === "removed", 90_000, "B's link to close")
       expect((await b.core.groups.history("voxloom", gid, { limit: 50 })).events.length).toBeGreaterThan(0)

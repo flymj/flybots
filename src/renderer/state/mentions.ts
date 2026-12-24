@@ -44,7 +44,7 @@ export function mentionCandidates(members: readonly AgentMember[], query: string
 /** What the picker lists: the "everyone" row (first), or one Agent. */
 export type MentionOption = { kind: "all"; word: string } | { kind: "agent"; member: AgentMember }
 /** The text of the "everyone" row, shown after the word. */
-export const EVERYONE_ROW = "every Agent in this group"
+export const EVERYONE_ROW = "群里所有 Agent"
 
 /**
  * The words that address every Agent in THIS group: the engine's list minus any a member's handle already is (case-insensitively, as the engine

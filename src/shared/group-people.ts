@@ -14,7 +14,7 @@ export const NO_PEOPLE_ENGINE = "This VoxLoom is too old to hold groups with oth
 /** Why a group cannot invite: its home has no public address. The exact switch: Network, "Share Agents over A2A" (the public listener and its certificate). */
 export const NO_PUBLIC_ORIGIN = "This group cannot invite people yet: its home VoxLoom has no public address other people's computers can reach. In Network, turn on “Share Agents over A2A” (it starts the public listener with its own certificate; Flybots then restarts VoxLoom with it), and set a host name or address other people can reach if you are not on a shared network. Only the VoxLoom on this computer gets that address; a group living on a server you added cannot invite people."
 export const PEOPLE_NEED_HOME = "Only the home of a group can invite people or change who is in it, and an administrator does it. This computer holds only a copy."
-export const REMOVAL_NOTE = "What their computer already received (the messages and files of the group) cannot be recalled."
+export const REMOVAL_NOTE = "对方电脑上已经收到的消息和文件收不回来。"
 
 /** Every refusal of an invitation in words (the engine's `toolCode`s). */
 export const INVITATION_REFUSALS: Readonly<Record<string, string>> = {
@@ -98,11 +98,11 @@ export const DRAFT_TEXT_MAX = 20_000
 
 export type LinkClosedView = "left" | "removed" | "group_deleted"
 export const LINK_CLOSED_WORDS: Readonly<Record<LinkClosedView, string>> = {
-  left: "You left this group. It stays readable here, and no new messages arrive.",
-  removed: "You were removed from this group. It stays readable here, and no new messages arrive.",
-  group_deleted: "This group was deleted by its administrator. What you already received stays readable here.",
+  left: "你已退出这个群。以前的消息还能看，不会再收到新消息。",
+  removed: "你已被移出这个群。以前的消息还能看，不会再收到新消息。",
+  group_deleted: "群管理员已删除这个群。你收到过的消息还能看。",
 }
-export const PRE_JOIN_WORDS = "Earlier messages are not shared with new members."
+export const PRE_JOIN_WORDS = "新成员看不到加入前的消息。"
 
 /** The engine's `pin_self_confirm` rule in words: in a group with other people, the owner of the proposing Agent cannot confirm its proposal unless they are an admin. */
 export const PIN_SELF_CONFIRM_WORDS = "Your own Agent proposed this, and in a group with other people someone else (or an administrator) must confirm it."

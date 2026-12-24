@@ -40,8 +40,7 @@ import { GroupView } from "./components/GroupView.tsx"
 import { JoinGroupDialog } from "./components/JoinGroupDialog.tsx"
 import { InviteDialog } from "./components/InviteDialog.tsx"
 import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
-import { useFriendRequests } from "./hooks/use-friend-requests.ts"
-import { useGroupFriends } from "./hooks/use-group-friends.ts"
+import { useFriends } from "./hooks/use-friends.ts"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
@@ -187,9 +186,8 @@ export function App() {
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [inviteGroup, setInviteGroup] = useState<{ botId: string; groupId: string } | null>(null)
   const [joining, setJoining] = useState(false)
-  const friendRequests = useFriendRequests()
+  const people = useFriends()
   const accountBotId = state.status?.account?.botId
-  const groupFriends = useGroupFriends(newGroup !== null)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
   // The machines a group can live on (and how each is linked), and YOUR Agents on every one of them: the New group dialog picks across machines.
   const groupLinks = useGroupLinks(newGroup !== null)
@@ -201,9 +199,9 @@ export function App() {
     ]
   }
   /** Opens New group on `host` (this computer by default); every connected machine's Agents are read so they can be picked. `picked`: Agent keys chosen beforehand. */
-  const openNewGroup = (host: BotView | undefined, picked: readonly string[] = []) => {
+  const openNewGroup = (host: BotView | undefined, picked: readonly string[] = [], start: Partial<NewGroupDialog> = {}) => {
     if (host === undefined) return
-    setNewGroup(newGroupDialog(host.id, picked))
+    setNewGroup({ ...newGroupDialog(host.id, picked), ...start })
     for (const candidate of state.bots) if (candidate.kind === "voxloom" && candidate.capabilities?.groups === true) void readAgents(candidate.id)
   }
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
@@ -1060,7 +1058,7 @@ export function App() {
           </button>
         </div>
         <QuickSwitch onPick={openDestination} source={{
-          bots: state.bots, agents: state.railGroups, groups: state.groups.list.rows, selectedGroup: visibleGroupId,
+          bots: state.bots, agents: state.railGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
           unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
         }} />
         <nav className="workspace-sections" aria-label="工作区">
@@ -1069,7 +1067,7 @@ export function App() {
               onClick={() => show(view)} title={view === "network" ? "连接与分享" : undefined}>
               <Icon name={view === "chat" ? "message" : view === "contacts" ? "users" : "network"} size={15} />
               {view === "chat" ? "会话" : view === "contacts" ? "联系人" : "连接"}
-              {view === "contacts" && friendRequests > 0 && <span className="badge" aria-label={`${friendRequests} 个好友申请`}>{friendRequests}</span>}
+              {view === "contacts" && people.waiting > 0 && <span className="badge" aria-label={`${people.waiting} 个申请或邀请等你处理`}>{people.waiting}</span>}
             </button>
           ))}
         </nav>
@@ -1081,7 +1079,7 @@ export function App() {
           onNewAgent={createAgent}
           onDelete={(targetBot, targetAgent) => { setDeleteDialog({ bot: targetBot, agent: targetAgent, busy: false, error: null }) }}
           sharing={sharing} onPublish={publishAgent} />
-        <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={visibleGroupId}
+        <GroupRail held={heldDrafts} chats={people.chats} bots={state.bots} list={state.groups.list} selectedGroupId={visibleGroupId}
           onSelect={openGroup} onRetry={groups.readList} hasDraft={groupDraft}
           onJoin={() => setJoining(true)}
           onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
@@ -1119,7 +1117,8 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onOpenNetwork={() => show("network", true)}
+        {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
+          (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => show("network", true)}
           tabs={<PeopleTabs teams onSwitch={setShowsTeams} />} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
         {state.view === "contacts" && !showsTeams && <ContactsPanel agentsOf={(id) => state.railGroups[id]?.agents ?? []} threads={contactThreads}
           tabs={<PeopleTabs teams={false} onSwitch={setShowsTeams} />}
@@ -1135,7 +1134,7 @@ export function App() {
           onCreateAgent={localHost && (() => createAgent(localHost))}
           sharingNotice={sharing} onShareAgent={publishAgent}
         />}
-        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} chatWith={people.chats.get(state.groups.selected ?? "")} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
             {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
             <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
@@ -1294,7 +1293,7 @@ export function App() {
       {inviteGroup && <InviteDialog {...inviteGroup} onClose={() => setInviteGroup(null)} />}
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
         canInvite={state.bots.find(bot => bot.id === newGroup.botId)?.capabilities?.groupInvitations === true}
-        friends={groupFriends === null || groupFriends.friends.length === 0 ? [] : groupFriends.homeBotId === newGroup.botId ? groupFriends.friends : null}
+        friends={people.friends.length === 0 ? [] : people.homeBotId === newGroup.botId ? people.friends : null}
         choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
         hosts={hostMachines} openRouting={state.bots.find((bot) => bot.id === newGroup.botId)?.capabilities?.groupOpenRouting === true}
@@ -1310,8 +1309,9 @@ export function App() {
             setNewGroup(null)
             const { groupId } = result.value
             void Promise.all(newGroup.friends.map(async (contactId) => ({ contactId, invited: await window.flybots.inviteContactToGroup(contactId, { groupId }) }))).then((answers) => {
-              const failed = answers.flatMap(({ contactId, invited }) => invited.ok ? [] : [`${groupFriends?.friends.find((friend) => friend.contactId === contactId)?.name ?? "A friend"}: ${engineWords(invited.error.message)}`])
-              if (failed.length > 0) setWorkspaceError(`The group was created, but not everyone could be invited. ${failed.join(" ")} Invite them again in Members.`)
+              const failed = answers.flatMap(({ contactId, invited }) => invited.ok ? [] : [`${people.friends.find((friend) => friend.contactId === contactId)?.name ?? "好友"}：${engineWords(invited.error.message)}`])
+              const asked = answers.flatMap(({ invited }) => invited.ok && invited.value.state === "pending" ? [invited.value.contactName] : [])
+              if (failed.length + asked.length > 0) setWorkspaceError(`群已建好。${asked.length > 0 ? `${asked.join("、")} 还没进群，要对方在「联系人」里接受邀请。` : ""}${failed.length > 0 ? `有人没拉进来：${failed.join(" ")} 可以在「成员」里再邀请一次。` : ""}`)
             })
             if (invite) setInviteGroup({ botId: newGroup.botId, groupId: result.value.groupId })
           })

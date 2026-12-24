@@ -21,7 +21,7 @@ const G = "G0000000000000000000000001"
 const noop = () => undefined
 const esc = (text: string): string => text.replaceAll("'", "&#x27;")
 const iconOf = () => "indigo-orbit" as const
-const here = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+const here = { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }
 const bot = (id = "voxloom", a2a = true, extra: Partial<BotView> = {}): BotView => ({ id, kind: "voxloom", name: id === "voxloom" ? "VoxLoom" : id, removable: false, hasKey: false, ...(id === "voxloom" ? {} : { server: id }), capabilities: { groups: true, ...(a2a ? { groupA2aMembers: true } : {}) } as BotView["capabilities"], ...extra })
 const agent = (id: string, extra: Partial<AgentView> = {}): AgentView => ({ ref: `${O}/${id}`, ownerAccountId: O, agentId: id, name: id, enabled: true, owned: true, callable: true, kind: "local", ...extra })
 const imported = (extra: Partial<AgentView> = {}): AgentView => agent("imp", { kind: "a2a", name: "Provider Agent", ...extra })
@@ -40,14 +40,14 @@ const detail = (partial: Partial<GroupDetailView> = {}): GroupDetailView => ({
 
 describe("who can be picked", () => {
   test("an Agent you imported is pickable when the machine that holds it and the group's home take A2A members", () => {
-    expect(joinProblem(imported(), { owner: { name: "This computer", supported: true }, home: { name: "This computer", supported: true } })).toBeNull()
+    expect(joinProblem(imported(), { owner: { name: "这台电脑", supported: true }, home: { name: "这台电脑", supported: true } })).toBeNull()
   })
 
   test("otherwise it says which machine's VoxLoom is too old, the holder first", () => {
-    expect(joinProblem(imported(), { owner: { name: "devbox", supported: false }, home: { name: "This computer", supported: true } })).toBe(a2aEngineTooOld("devbox", "owner"))
-    expect(joinProblem(imported(), { owner: { name: "devbox", supported: true }, home: { name: "This computer", supported: false } })).toBe(a2aEngineTooOld("This computer", "home"))
+    expect(joinProblem(imported(), { owner: { name: "devbox", supported: false }, home: { name: "这台电脑", supported: true } })).toBe(a2aEngineTooOld("devbox", "owner"))
+    expect(joinProblem(imported(), { owner: { name: "devbox", supported: true }, home: { name: "这台电脑", supported: false } })).toBe(a2aEngineTooOld("这台电脑", "home"))
     expect(a2aEngineTooOld("devbox", "owner")).toContain("VoxLoom on devbox is too old")
-    expect(a2aEngineTooOld("This computer", "home")).toContain("where this group lives")
+    expect(a2aEngineTooOld("这台电脑", "home")).toContain("where this group lives")
   })
 
   test("someone else's, a disabled and a card-less import keep their own reasons", () => {
@@ -62,19 +62,19 @@ describe("who can be picked", () => {
     const choices = agentChoices([agent("a1"), imported()], [bot()], "voxloom")
     expect(choices.map((c) => [c.name, c.disabled, c.a2a?.line])).toEqual([["a1", null, undefined], ["Provider Agent", null, A2A_LINE]])
     const old = agentChoices([imported()], [bot("voxloom", false)], "voxloom")[0]!
-    expect(old.disabled).toBe(a2aEngineTooOld("This computer", "owner"))
+    expect(old.disabled).toBe(a2aEngineTooOld("这台电脑", "owner"))
     expect(old.a2a).toBeDefined()
   })
 
   test("New group: the Agent of another machine needs that machine and the chosen home to take it", () => {
     const machines: GroupMachineView[] = [
-      { botId: "voxloom", name: "This computer", local: true, state: "ready", link: "linked", canHost: true },
+      { botId: "voxloom", name: "这台电脑", local: true, state: "ready", link: "linked", canHost: true },
       { botId: "srv", name: "devbox", local: false, state: "ready", link: "linked", canHost: true },
     ]
     const of = (id: string) => (id === "srv" ? [imported()] : undefined)
     expect(remoteAgentChoices(of, machines, "voxloom", [bot(), bot("srv")])[0]!.disabled).toBeNull()
     expect(remoteAgentChoices(of, machines, "voxloom", [bot(), bot("srv", false)])[0]!.disabled).toBe(a2aEngineTooOld("devbox", "owner"))
-    expect(remoteAgentChoices(of, machines, "voxloom", [bot("voxloom", false), bot("srv")])[0]!.disabled).toBe(a2aEngineTooOld("This computer", "home"))
+    expect(remoteAgentChoices(of, machines, "voxloom", [bot("voxloom", false), bot("srv")])[0]!.disabled).toBe(a2aEngineTooOld("这台电脑", "home"))
   })
 
   test("a standalone A2A bot that exists only in Flybots says what to do, and names a button that is in the rail", () => {
@@ -86,9 +86,9 @@ describe("who can be picked", () => {
   test("Members: your import is addable on the home's machine; another machine's import needs that machine's capability", () => {
     const g = detail({ members: members.slice(0, 2), memberCount: 2, agentCount: 1 })
     expect(addableRows([imported()], g).map((row) => row.disabled)).toEqual([null])
-    expect(addableRows([imported()], { ...g, a2aMembers: false })[0]!.disabled).toBe(a2aEngineTooOld("This computer", "home"))
+    expect(addableRows([imported()], { ...g, a2aMembers: false })[0]!.disabled).toBe(a2aEngineTooOld("这台电脑", "home"))
     const machines: GroupMachineView[] = [
-      { botId: "voxloom", name: "This computer", local: true, state: "ready", link: "linked", canHost: true },
+      { botId: "voxloom", name: "这台电脑", local: true, state: "ready", link: "linked", canHost: true },
       { botId: "srv", name: "devbox", local: false, state: "ready", link: "linked", canHost: true },
     ]
     const rows = (bots: BotView[]) => addableAcross((id) => (id === "srv" ? [imported()] : []), machines, g, bots)
@@ -98,7 +98,7 @@ describe("who can be picked", () => {
 
   test("New group… from the chat of an imported Agent follows the same rule", () => {
     expect(startFromAgent([bot()], bot(), imported())?.availability).toEqual({ kind: "enabled" })
-    expect(startFromAgent([bot("voxloom", false)], bot("voxloom", false), imported())?.availability).toEqual({ kind: "disabled", reason: a2aEngineTooOld("This computer", "owner") })
+    expect(startFromAgent([bot("voxloom", false)], bot("voxloom", false), imported())?.availability).toEqual({ kind: "disabled", reason: a2aEngineTooOld("这台电脑", "owner") })
   })
 })
 
@@ -116,7 +116,7 @@ describe("what the page draws", () => {
     expect(pickedA2a(picked, choices)).toBe(true)
     const html = view(picked)
     expect(html).toContain("group-a2a-note")
-    expect(html.indexOf("group-a2a-note")).toBeLessThan(html.indexOf(">Create<"))
+    expect(html.indexOf("group-a2a-note")).toBeLessThan(html.indexOf(">建群<"))
     expect(html).not.toMatch(/<button class="primary" disabled="">/u)
     expect(view(dlg({ type: "toggle", key: `${O}/a1`, on: true }))).not.toContain("group-a2a-note")
   })
@@ -129,15 +129,15 @@ describe("what the page draws", () => {
     expect(html).toContain(esc(A2A_LINE))
     expect(html).not.toContain("Provider Agent</span><span class=\"muted\"> — your Agent")
     const add = panel(detail({ members: members.slice(0, 2) }), [imported()])
-    expect(add).toContain('aria-label="Add Provider Agent"')
+    expect(add).toContain('aria-label="加入 Provider Agent"')
     expect(add).toContain(esc(A2A_LINE))
-    expect(add).not.toMatch(/<button[^>]*disabled=""[^>]*aria-label="Add Provider Agent"/u)
+    expect(add).not.toMatch(/<button[^>]*disabled=""[^>]*aria-label="加入 Provider Agent"/u)
   })
 
   test("Members: when the home is too old the row is disabled with the machine to update", () => {
     const html = panel(detail({ members: members.slice(0, 2), a2aMembers: false }), [imported()])
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Add Provider Agent"/u)
-    expect(html).toContain("VoxLoom on This computer, where this group lives, is too old")
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="加入 Provider Agent"/u)
+    expect(html).toContain("VoxLoom on 这台电脑, where this group lives, is too old")
   })
 
   test("Memory: an external member shows a sentence instead of controls, a local one keeps its controls", () => {
@@ -172,7 +172,7 @@ describe("turn outcomes in words", () => {
       const outcome = reason === "a2a_needs_input" || reason === "a2a_rejected" || reason === "a2a_cancelled_by_provider" || reason === "a2a_failed" || reason === "a2a_unknown_outcome" ? "failed" : "unavailable"
       const text = turnOutcomeText("Provider Agent", outcome, reason)
       expect(text).not.toBeNull()
-      expect(text).not.toBe(`Provider Agent ${outcome === "failed" ? "could not answer." : "is unavailable."}`)
+      expect(text).not.toBe(`Provider Agent ${outcome === "failed" ? "没能回答。" : "is unavailable."}`)
       expect(text).not.toMatch(/Qoder/u)
       sentences.set(reason, text!)
     }
@@ -184,6 +184,6 @@ describe("turn outcomes in words", () => {
   })
 
   test("a reason this app does not know still falls back to the generic sentence (the engine's detail is shown beside it)", () => {
-    expect(turnOutcomeText("X", "failed", "a2a_brand_new")).toBe("X could not answer.")
+    expect(turnOutcomeText("X", "failed", "a2a_brand_new")).toBe("X 没能回答。")
   })
 })

@@ -1,4 +1,4 @@
-// Free conversation, "No limits", `@all` and Stop as pure state (SDK 1.4.25, capability `groupOpenRouting`): the mention picker with `@all`, the words,
+// 自由聊天, "No limits", `@all` and Stop as pure state (SDK 1.4.25, capability `groupOpenRouting`): the mention picker with `@all`, the words,
 // the switch's payloads, running or quiet folded from the event stream, the quiet turns of a free conversation, the stop notice, and the projection.
 import { describe, expect, test } from "bun:test"
 import { GROUP_EVERYONE_TOKENS, GROUP_LIMITS, ROUTING_LABELS, noOpenRoutingText, parseGroupStreamView, turnOutcomeText, type GroupDetailView, type GroupEventView, type GroupMemberView } from "../src/shared/groups.ts"
@@ -15,7 +15,7 @@ const A1 = { ownerAccountId: O, agentId: "a1" }
 const A2 = { ownerAccountId: O, agentId: "a2" }
 const A3 = { ownerAccountId: O, agentId: "a3" }
 const G = "G0000000000000000000000001"
-const here = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+const here = { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }
 const agentMember = (agent: typeof A1, name: string, handle = name): GroupMemberView => ({ kind: "agent", agent, name, handle, role: "member" })
 const you: GroupMemberView = { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false }
 const detail = (partial: Partial<GroupDetailView> = {}, members: GroupMemberView[] = [you, agentMember(A1, "Builder"), agentMember(A2, "Reviewer")]): GroupDetailView => ({
@@ -90,15 +90,15 @@ describe("@all in the mention picker", () => {
 
 describe("routing in words", () => {
   test("open and no limits have words; the settings notice says what changed", () => {
-    expect(routingWords({ policy: "open" }, nameOf)).toBe("free conversation: every Agent may answer by itself")
-    expect(routingWords({ policy: "open", unbounded: true }, nameOf)).toBe("free conversation with no limits: every Agent may answer by itself")
-    expect(routingWords({ policy: "mention_only" }, nameOf)).toBe("only @mentioned Agents answer")
+    expect(routingWords({ policy: "open" }, nameOf)).toBe("自由聊天：Agent 自己决定要不要回答")
+    expect(routingWords({ policy: "open", unbounded: true }, nameOf)).toBe("自由聊天（不限次数）：Agent 自己决定要不要回答")
+    expect(routingWords({ policy: "mention_only" }, nameOf)).toBe("只有被 @ 的 Agent 回答")
     const tl = apply(events([{ ...at(2), type: "settings.changed", routing: { policy: "open" } }, { ...at(3), type: "settings.changed", routing: { policy: "open", unbounded: true } }, { ...at(4), type: "settings.changed", routing: { policy: "mention_only" } }]))
     const texts = items(tl).flatMap((item) => (item.kind === "notice" ? [noticeText(item.notice, nameOf)] : []))
-    expect(texts[0]).toBe("Free conversation is on: every Agent hears each message with no @mention and decides by itself whether to speak.")
-    expect(texts[1]).toContain("with no limits")
-    expect(texts[2]).toBe("Unaddressed messages: only @mentioned Agents answer.")
-    expect(ROUTING_LABELS.open.label).toBe("Free conversation")
+    expect(texts[0]).toBe("已开启自由聊天：没有 @ 的消息，每个 Agent 都会看到并自己决定要不要回答。")
+    expect(texts[1]).toContain("（不限次数）")
+    expect(texts[2]).toBe("没有 @ 的消息：只有被 @ 的 Agent 回答。")
+    expect(ROUTING_LABELS.open.label).toBe("自由聊天")
   })
 })
 
@@ -128,27 +128,27 @@ describe("the switch", () => {
 
   test("a member who is not an admin sees it read-only, with the reason", () => {
     const member = detail({ people: { multiPerson: true, myRole: "member", closed: null } }, [{ ...you, role: "member" }, agentMember(A1, "Builder"), agentMember(A2, "Reviewer")])
-    expect(flowSwitch(member, member.routing, false)).toMatchObject({ freeEnabled: false, limitsEnabled: false, reason: "Only an admin of this group can change this." })
+    expect(flowSwitch(member, member.routing, false)).toMatchObject({ freeEnabled: false, limitsEnabled: false, reason: "只有群管理员能改。" })
   })
 
   test("an engine without the capability disables it and says which machine needs an update", () => {
     const old = detail({ openRouting: false })
     const view = flowSwitch(old, old.routing, false)
     expect(view.freeEnabled).toBe(false)
-    expect(view.reason).toBe(noOpenRoutingText("This computer"))
-    expect(view.reason).toContain("VoxLoom on This computer")
+    expect(view.reason).toBe(noOpenRoutingText("这台电脑"))
+    expect(view.reason).toContain("VoxLoom on 这台电脑")
     const remote = detail({ openRouting: false, place: { ...here, homeName: "devbox" } })
     expect(flowSwitch(remote, remote.routing, false).reason).toContain("VoxLoom on devbox")
   })
 
   test("a home that is away, a link that ended, and a group with no Agent each say why", () => {
     const away = detail({ place: { ...here, viaHome: false, away: true } })
-    expect(flowSwitch(away, away.routing, false).reason).toContain("This computer")
+    expect(flowSwitch(away, away.routing, false).reason).toContain("这台电脑")
     expect(flowSwitch(away, away.routing, false).freeEnabled).toBe(false)
     const closed = detail({ people: { multiPerson: true, myRole: null, closed: "removed" } })
     expect(flowSwitch(closed, closed.routing, false).freeEnabled).toBe(false)
     const empty = detail({}, [you])
-    expect(flowSwitch(empty, empty.routing, false).reason).toContain("Add an Agent")
+    expect(flowSwitch(empty, empty.routing, false).reason).toContain("先把一个 Agent 加进群里")
   })
 })
 
@@ -156,7 +156,7 @@ describe("running or quiet, kept in step by the event stream", () => {
   test("a grant makes the room running and names who has the floor; its end makes it quiet; the next grant in the same batch never shows quiet", () => {
     let tl = apply(events([message(1), grant(2, A1)]))
     expect(floorOf(tl)).toEqual({ state: "running", stopping: false, holders: [A1] })
-    expect(floorWords(floorOf(tl), nameOf)).toBe("Conversation running: Builder has the floor.")
+    expect(floorWords(floorOf(tl), nameOf)).toBe("Builder 正在回答。")
     // The end of one turn and the next grant arrive together (one batch): the fold never passes through quiet.
     tl = timelineReducer(tl, events([ended(3, 2, "replied"), grant(4, A2)]))
     expect(floorOf(tl)).toMatchObject({ state: "running", holders: [A2] })
@@ -180,7 +180,7 @@ describe("running or quiet, kept in step by the event stream", () => {
     let tl = apply(events([grant(2, A1), grant(3, A2, "mention")]))
     tl = timelineReducer(tl, events([stopped(4)]))
     expect(floorOf(tl)).toEqual({ state: "running", stopping: true, holders: [A1, A2] })
-    expect(floorWords(floorOf(tl), nameOf)).toBe("Stopping… waiting for Builder and Reviewer to finish.")
+    expect(floorWords(floorOf(tl), nameOf)).toBe("正在停止，等 Builder、Reviewer 结束…")
     tl = timelineReducer(tl, events([ended(5, 2, "cancelled", A1, "stopped")]))
     expect(floorOf(tl)).toMatchObject({ state: "running", stopping: true, holders: [A2] })
     tl = timelineReducer(tl, events([ended(6, 3, "cancelled", A2, "stopped")]))
@@ -214,7 +214,7 @@ describe("running or quiet, kept in step by the event stream", () => {
   })
 
   test("a stop handed to the home through a copy, or to a home that is away, is said in words; a stop on the home needs none", () => {
-    expect(stopWords({ stopped: true, pending: false }, { name: "This computer", away: false })).toBeNull()
+    expect(stopWords({ stopped: true, pending: false }, { name: "这台电脑", away: false })).toBeNull()
     expect(stopWords({ stopped: true, pending: true }, { name: "devbox", away: false })).toBe("Stop was passed on to devbox. It takes effect there as soon as it receives it.")
     expect(stopWords({ stopped: true, pending: true }, { name: "devbox", away: true })).toContain("devbox, which is away")
     expect(stopWords({ stopped: true, pending: true }, { name: null, away: true })).toContain("the machine this group lives on")
@@ -226,7 +226,7 @@ describe("what a free conversation leaves in the timeline", () => {
     const tl = apply(events([message(1), grant(2, A1, "routing.open"), ended(3, 2, "silent"), grant(4, A2, "mention"), ended(5, 4, "silent", A2)]))
     const outcomes = items(tl).filter((item): item is Extract<TimelineItem, { kind: "outcome" }> => item.kind === "outcome")
     expect(outcomes.map((item) => outcomeShown(tl, item))).toEqual([false, true])
-    expect(turnOutcomeText("Reviewer", "silent")).toBe("Reviewer had nothing to add.")
+    expect(turnOutcomeText("Reviewer", "silent")).toBe("Reviewer 没有要补充的。")
   })
 
   test("an older page that brings the grant later is honoured (the decision is made when drawn)", () => {
@@ -237,16 +237,16 @@ describe("what a free conversation leaves in the timeline", () => {
 
   test("a cancelled turn with reason stopped says nothing; other cancellations keep their words", () => {
     expect(turnOutcomeText("Builder", "cancelled", "stopped")).toBeNull()
-    expect(turnOutcomeText("Builder", "cancelled", "draft_rejected")).toContain("did not send the drafted reply")
-    expect(turnOutcomeText("Builder", "cancelled")).toBe("Builder's turn was cancelled.")
+    expect(turnOutcomeText("Builder", "cancelled", "draft_rejected")).toContain("没有发出它写的回复")
+    expect(turnOutcomeText("Builder", "cancelled")).toBe("Builder 的这次回答已取消。")
   })
 
-  test("floor.stopped is one notice: 'You stopped the conversation.'", () => {
+  test("floor.stopped is one notice: who stopped the conversation", () => {
     const tl = apply(events([grant(2), stopped(3), ended(4, 2, "cancelled", A1, "stopped")]))
     const texts = items(tl).flatMap((item) => (item.kind === "notice" ? [noticeText(item.notice, nameOf)] : []))
-    expect(texts).toEqual(["You stopped the conversation."])
+    expect(texts).toEqual(["你 停止了这轮对话。"])
     const other = apply(events([{ ...at(2), type: "floor.stopped", author: { kind: "person" } }]))
-    expect(items(other).map((item) => item.kind === "notice" ? noticeText(item.notice, nameOf) : "")).toEqual(["Someone stopped the conversation."])
+    expect(items(other).map((item) => item.kind === "notice" ? noticeText(item.notice, nameOf) : "")).toEqual(["有人 停止了这轮对话。"])
   })
 })
 

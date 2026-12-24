@@ -8,7 +8,7 @@
 //  - an older page (`history`) adds items only: it can never start or end a turn;
 //  - a post is shown at once, keyed by the `eventId` the page chose; the logged event with that id replaces it, a refusal marks it failed
 //    (and the same id is used again by a retry, which the engine treats as the same message).
-import { agentKey, GROUP_LIMITS, sameAgent, type GroupWaitKind, type GroupWaitView, type GroupAuthorView, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type GroupRoutingView, type GroupStreamState, type GroupSummaryView, type GroupTurnOutcome } from "../../shared/groups.ts"
+import { agentKey, GROUP_LIMITS, sameAgent, type GroupWaitKind, type GroupWaitView, type GroupAuthorView, type GroupClosedReason, type GroupDetailView, type GroupEventView, type GroupGrantReason, type GroupLiveView, type GroupMemberRefView, type OtherPerson, type GroupRoutingView, type GroupStreamState, type GroupSummaryView, type GroupTurnOutcome } from "../../shared/groups.ts"
 import type { PinConfirmerView } from "../../shared/group-memory.ts"
 import type { AccountHint, AgentTarget } from "../../shared/ipc.ts"
 import type { IpcError } from "../../shared/model.ts"
@@ -253,30 +253,30 @@ export const outcomeShown = (tl: GroupTimeline, item: Extract<TimelineItem, { ki
   !(item.outcome === "silent" && item.grantSeq !== null && tl.openGrants[item.grantSeq] === true)
 
 /** A Notice in words. `nameOf` resolves an Agent (the member list; a former member is "An Agent"). */
-export function noticeText(notice: Notice, nameOf: (agent: AgentTarget) => string): string {
-  const who = (member: GroupMemberRefView): string => (member.kind === "agent" ? nameOf(member.agent) : member.kind === "you" ? "You" : "Someone")
+export function noticeText(notice: Notice, nameOf: (agent: AgentTarget) => string, personOf: (person: OtherPerson) => string = () => "有人"): string {
+  const who = (member: GroupMemberRefView): string => (member.kind === "agent" ? nameOf(member.agent) : member.kind === "you" ? "你" : personOf(member))
   switch (notice.type) {
-    case "created": return `Group “${notice.name}” was created.`
-    case "joined": return notice.member.kind === "you" ? "You are in this group." : `${notice.name} joined.`
-    case "left": return notice.reason === "owner_follows_agent" ? "You were removed from the list of members: none of your Agents is in the group any more." : `${who(notice.member)} left.`
-    case "removed": return `${who(notice.member)} was removed.`
-    case "stopped": return `${who(notice.author.kind === "agent" ? { kind: "agent", agent: notice.author.agent } : notice.author.kind === "you" ? { kind: "you" } : { kind: "person" })} stopped the conversation.`
+    case "created": return `群聊「${notice.name}」已创建。`
+    case "joined": return notice.member.kind === "you" ? "你已在群里。" : `${notice.member.kind === "agent" ? nameOf(notice.member.agent) : notice.name} 加入了群聊。`
+    case "left": return notice.reason === "owner_follows_agent" ? "你的 Agent 都不在群里了，所以你也离开了成员列表。" : `${who(notice.member)} 离开了群聊。`
+    case "removed": return `${who(notice.member)} 被移出了群聊。`
+    case "stopped": return `${notice.author.kind === "system" ? "有人" : who(notice.author)} 停止了这轮对话。`
     case "settings": {
-      if (notice.name !== undefined) return `The group was renamed to “${notice.name}”.`
-      if (notice.reason === "facilitator_removed") return "The Agent that answered unaddressed messages was removed: now only @mentions are answered."
-      if (notice.routing?.policy === "open") return `Free conversation is on${notice.routing.unbounded === true ? ", with no limits" : ""}: every Agent hears each message with no @mention and decides by itself whether to speak.`
-      if (notice.reason === "agent_added") return "An Agent was added; unaddressed messages need an @mention now."
-      return notice.routing === undefined ? "Settings changed." : `Unaddressed messages: ${routingWords(notice.routing, nameOf)}.`
+      if (notice.name !== undefined) return `群名改为「${notice.name}」。`
+      if (notice.reason === "facilitator_removed") return "负责回答的 Agent 已离开，现在只有被 @ 的 Agent 会回答。"
+      if (notice.routing?.policy === "open") return `已开启自由聊天${notice.routing.unbounded === true ? "（不限次数）" : ""}：没有 @ 的消息，每个 Agent 都会看到并自己决定要不要回答。`
+      if (notice.reason === "agent_added") return "群里有多个 Agent 了，现在要 @ 它才会回答。"
+      return notice.routing === undefined ? "群设置已更改。" : `没有 @ 的消息：${routingWords(notice.routing, nameOf)}。`
     }
   }
 }
 
 export function routingWords(routing: GroupRoutingView, nameOf: (agent: AgentTarget) => string): string {
   switch (routing.policy) {
-    case "single": return "the one Agent answers every message"
-    case "mention_only": return "only @mentioned Agents answer"
-    case "open": return routing.unbounded === true ? "free conversation with no limits: every Agent may answer by itself" : "free conversation: every Agent may answer by itself"
-    case "facilitator": return routing.facilitator === undefined ? "one Agent answers" : `${nameOf(routing.facilitator)} answers`
+    case "single": return "唯一的 Agent 回答每条消息"
+    case "mention_only": return "只有被 @ 的 Agent 回答"
+    case "open": return routing.unbounded === true ? "自由聊天（不限次数）：Agent 自己决定要不要回答" : "自由聊天：Agent 自己决定要不要回答"
+    case "facilitator": return routing.facilitator === undefined ? "由一个 Agent 回答" : `由 ${nameOf(routing.facilitator)} 回答`
   }
 }
 
@@ -366,11 +366,24 @@ export function groupReadsForHint(hint: AccountHint): { list: boolean; groupId?:
 /** The unread count the rail shows for a row: none for the group being read, and a count only above zero. */
 export const unreadShown = (row: GroupSummaryView, selectedGroupId: string | null): number => (row.groupId === selectedGroupId ? 0 : row.unread)
 
-/** An Agent's display name in a group: the member list's name; a former member (or one the list does not know yet) is "An Agent". */
+/**
+ * An Agent's display name in a group: the member list's name; a former member (or one the list does not know yet) is "某个 Agent".
+ * Another person's Agent carries its owner's name, and so does yours where another here has the same name: most are called "Assistant".
+ */
 export function agentNamer(detail: GroupDetailView | undefined): (agent: AgentTarget) => string {
+  const agents = (detail?.members ?? []).flatMap((member) => (member.kind === "agent" ? [member] : []))
+  const names = new Map(agents.map((member) => [agentKey(member.agent),
+    member.mine === false ? `${member.ownerName} 的 ${member.name}`
+      : member.mine === true && agents.some((other) => other !== member && other.name === member.name) ? `我的 ${member.name}` : member.name] as const))
+  return (agent) => names.get(agentKey(agent)) ?? "某个 Agent"
+}
+
+/** Another person's name in a group: the member list's, else (they have left) the one they joined with. */
+export function personNamer(detail: GroupDetailView | undefined, timeline: GroupTimeline | undefined): (person: OtherPerson) => string {
   const names = new Map<string, string>()
-  for (const member of detail?.members ?? []) if (member.kind === "agent") names.set(agentKey(member.agent), member.name)
-  return (agent) => names.get(agentKey(agent)) ?? "An Agent"
+  for (const item of timeline?.items ?? []) if (item.kind === "notice" && item.notice.type === "joined" && item.notice.member.kind === "person" && item.notice.member.who !== undefined) names.set(item.notice.member.who, item.notice.name)
+  for (const member of detail?.members ?? []) if (member.kind === "person" && member.who !== undefined) names.set(member.who, member.name)
+  return ({ who }) => (who === undefined ? undefined : names.get(who)) ?? "已离开的成员"
 }
 
 /** The newest seq the window has folded for a group: what the read marker is advanced to while it is looked at. */
@@ -379,20 +392,19 @@ export const newestSeq = (tl: GroupTimeline | undefined): number => tl?.applied 
 /** The line above a group's timeline when its live connection is not simply live: said in words, with what to do. */
 export function streamNote(tl: GroupTimeline | undefined): { tone: "info" | "warn"; text: string } | null {
   if (tl === undefined) return null
-  if (tl.stream === "reconnecting") return { tone: "warn", text: `${tl.streamMessage ?? "The connection to this group dropped."} Reconnecting… what you send is kept and shown as not sent if VoxLoom cannot be reached.` }
+  if (tl.stream === "reconnecting") return { tone: "warn", text: `${tl.streamMessage ?? "群聊的连接断了。"}正在重新连接…发不出去的消息会留在这里，可以重试。` }
   if (tl.stream !== "closed") return null
   switch (tl.closed) {
-    case "deleted": return { tone: "warn", text: "This group was deleted. Pick another group, or create a new one." }
-    case "gone": return { tone: "warn", text: "VoxLoom no longer has this group. Pick another group from the list." }
-    case "failed": return { tone: "warn", text: `${tl.streamMessage ?? "The live connection to this group ended."} Select the group again to reconnect.` }
-    default: return { tone: "info", text: "The live connection to this group ended. Select the group again to reconnect." }
+    case "deleted": return { tone: "warn", text: "这个群已被删除。" }
+    case "gone": return { tone: "warn", text: "这个群已不存在。" }
+    case "failed": return { tone: "warn", text: `${tl.streamMessage ?? "群聊的连接断了。"} 重新点一下这个群就会再连。` }
+    default: return { tone: "info", text: "群聊的连接断了，重新点一下这个群就会再连。" }
   }
 }
 
 /** Whether the composer may send: not into a group that is gone. */
-export function composerGate(tl: GroupTimeline | undefined, detail: GroupDetailView | undefined): { enabled: boolean; reason: string | null } {
-  if (tl?.stream === "closed" && (tl.closed === "deleted" || tl.closed === "gone")) return { enabled: false, reason: "This group is gone, so nothing can be posted in it." }
-  if (detail !== undefined && !detail.members.some((member) => member.kind === "agent")) return { enabled: true, reason: "There is no Agent in this group yet, so nobody will answer. Add one in Members." }
+export function composerGate(tl: GroupTimeline | undefined): { enabled: boolean; reason: string | null } {
+  if (tl?.stream === "closed" && (tl.closed === "deleted" || tl.closed === "gone")) return { enabled: false, reason: "这个群已不存在，不能再发消息。" }
   return { enabled: true, reason: null }
 }
 
