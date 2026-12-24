@@ -96,6 +96,7 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
         {update?.state === "available" && (
           <p>
             <strong>发现新版本 v{update.latestVersion}</strong>
+            {update.message && ` · ${update.message}`}
             {update.sizeBytes !== null ? ` (${formatMegabytes(update.sizeBytes)})` : ""}
             {update.notes ? ` · ${update.notes}` : ""}
           </p>
@@ -122,14 +123,14 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
               if (!result.ok) setMessage({ tone: "warn", text: result.error.message })
             } catch { setMessage({ tone: "warn", text: "检查更新失败，请稍后重试。" }) }
           }}>{update?.state === "checking" ? "检查中…" : "检查更新"}</button>
-          {(update?.state === "available" || (update?.state === "error" && update.latestVersion !== null)) && (
+          {(update?.state === "available" || (update?.state === "downloaded" && update.canInstallInPlace) || (update?.state === "error" && update.latestVersion !== null)) && (
             <button type="button" className="primary" disabled={busy || updateBusy} onClick={async () => {
               setMessage(null)
               try {
                 const result = await window.flybots.downloadReleaseUpdate()
                 if (!result.ok) setMessage({ tone: "warn", text: result.error.message })
               } catch { setMessage({ tone: "warn", text: "下载更新失败，请稍后重试。" }) }
-            }}>{update.canInstallInPlace ? "下载并安装" : "下载更新"}</button>
+            }}>{update.state === "downloaded" ? "重启更新" : update.state === "error" ? "重试" : "下载更新"}</button>
           )}
           <button type="button" className="quiet" disabled={busy} onClick={async () => {
             setMessage(null)

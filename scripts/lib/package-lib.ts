@@ -47,8 +47,8 @@ export function readVersion(binary: string, timeoutMs = 10_000): string | null {
  * default build leaves out. The package's default VoxLoom is the build with it: VoxLoom's main line plus `a2a`.
  */
 export const BUNDLE_FEATURES = ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] as const
-/** flyclaw-runtime on github/main, used by the default VoxLoom bundle: VoxLoom needs it for `voxloom migrate` and for tool names that stay the same from turn to turn. */
-export const BUNDLED_RUNTIME_REVISION = "7bf9821ceb8004acd6f07d4b7331a3c6aec9ec5a"
+/** flyclaw-runtime synced across github/main, origin/main and alibaba/master, used by the default VoxLoom bundle. */
+export const BUNDLED_RUNTIME_REVISION = "e28b4264b33e57e0e077a316192eb6be0a039a44"
 /** How to build it, in VoxLoom's checkout. */
 export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join(",")} bun run compile`
 

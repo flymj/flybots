@@ -119,6 +119,7 @@ export function App() {
   const [qoderError, setQoderError] = useState<string | null>(null)
   const [a2aApprovals, setA2aApprovals] = useState<A2aApprovalItem[]>([])
   const [releaseUpdate, setReleaseUpdate] = useState<ReleaseUpdateView | null>(null)
+  const updateAvailable = releaseUpdate?.state === "available" || (releaseUpdate?.state === "downloaded" && releaseUpdate.canInstallInPlace)
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null)
   useEffect(() => {
     void unwrap(window.flybots.getUpdateStatus()).then((r) => { if (r.ok) setReleaseUpdate(r.value) })
@@ -1069,7 +1070,7 @@ export function App() {
           onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
-          <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}{releaseUpdate?.state === "available" && <span className="badge" aria-label="Update available">新</span>}</summary>
+          <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}{updateAvailable && <span className="badge" aria-label="Update available">新</span>}</summary>
           <nav className="views" aria-label="Views">
           {pages.map(({ view, label, icon }) => {
             const waiting = view === "changes" ? totalChangesBadge : 0
@@ -1077,7 +1078,7 @@ export function App() {
               <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} aria-haspopup={view === "settings" ? "dialog" : undefined} onClick={() => show(view)}>
                 <Icon name={icon} size={16} />{label}
                 {waiting > 0 && <span className="badge" aria-label={`${waiting} waiting`}>{waiting}</span>}
-                {view === "settings" && releaseUpdate?.state === "available" && <span className="badge" aria-label="Update available">新</span>}
+                {view === "settings" && updateAvailable && <span className="badge" aria-label="Update available">新</span>}
               </button>
             )
           })}

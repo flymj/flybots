@@ -28,6 +28,7 @@ import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { linuxUpdateAction, runPackageUpdate } from "./linux-update.ts"
 import { installVerifiedLinuxArchive, ReleaseUpdater } from "./release-updates.ts"
+import { installMacUpdate, writableMacBundle } from "./mac-update.ts"
 import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
 import { appPaths, LAST_ENGINE_DIRECTORY_FILE, linuxUserData } from "./paths.ts"
@@ -235,7 +236,15 @@ const canInstallLinuxRelease = app.isPackaged
   && existsSync(join(dirname(process.execPath), "update.py"))
   && existsSync(join(dirname(process.execPath), "install.sh"))
 
+const macBundle = app.isPackaged && process.platform === "darwin" ? writableMacBundle(process.execPath) : null
 const releaseUpdater = new ReleaseUpdater({
+  publicKey: readFileSync(join(app.getAppPath(), "assets", "update-public.pem"), "utf8"),
+  ...(macBundle ? {
+    async installMac({ archivePath, version }: { archivePath: string; version: string }) {
+      await installMacUpdate(macBundle, archivePath, version, process.argv.slice(1).filter(arg => arg !== HIDDEN_FLAG), () => quitting)
+      app.quit()
+    },
+  } : {}),
   origin: process.env.FLYBOTS_RELEASE_ORIGIN,
   currentVersion: app.getVersion(),
   currentBuild: readCurrentBuildInfo(),
@@ -890,7 +899,9 @@ function showAbout(): void {
       const checked = await releaseUpdater.check({ silent: false })
       if (quitting) return
       const p = dialogParent()
-      if (checked.state === "available") {
+      if (checked.state === "downloaded" && checked.canInstallInPlace) {
+        await releaseUpdater.downloadAndApply()
+      } else if (checked.state === "available") {
         const actionLabel = checked.canInstallInPlace ? "下载并安装" : "下载更新"
         const detail = [
           `当前版本：v${checked.currentVersion}，最新版本：v${checked.latestVersion}`,
@@ -901,7 +912,8 @@ function showAbout(): void {
         if (choice.response === 0) await releaseUpdater.downloadAndApply()
         else if (choice.response === 1) releaseUpdater.openReleasePage()
       } else {
-        const prompt = { type: checked.state === "error" ? "warning" as const : "info" as const, title: "Flybots 更新", message: checked.message ?? `当前已是最新版本（v${checked.currentVersion}）。`, buttons: ["好", "打开发布页"], defaultId: 0, cancelId: 0 }
+        const message = checked.state === "downloading" ? `正在后台下载 v${checked.latestVersion}，完成后可在应用内重启更新。` : checked.message
+        const prompt = { type: checked.state === "error" ? "warning" as const : "info" as const, title: "Flybots 更新", message: message ?? `当前已是最新版本（v${checked.currentVersion}）。`, buttons: ["好", "打开发布页"], defaultId: 0, cancelId: 0 }
         const choice = p ? await dialog.showMessageBox(p, prompt) : await dialog.showMessageBox(prompt)
         if (choice.response === 1) releaseUpdater.openReleasePage()
       }
@@ -1112,6 +1124,7 @@ if (singleInstance) {
     if (quitting) return
     event.preventDefault()
     quitting = true
+    releaseUpdater.cleanup()
     clearUnread()
     shortcuts.dispose()
     core.attachments.cleanupTemp()
