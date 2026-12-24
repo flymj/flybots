@@ -20,14 +20,24 @@ function fnv(text: string): string {
 const LOCAL_VOXLOOM = "voxloom"
 
 /**
- * The Agent's long-term conversation id under one bot: `agent.<agentId>` for the local VoxLoom, and a form that also names the bot
+ * How the bot id of a main computer's engine starts (main/servers.ts). Every Flybots of the person gives that engine an id of its own, so the
+ * conversation must not depend on it: they all have to end up in the same one.
+ */
+export const HOME_BOT_PREFIX = "home-"
+/** A server this computer signed in to only for its teams: never the main computer, and not a bot in any list. */
+export const VISIT_BOT_PREFIX = "visit-"
+export const isHomeBot = (botId: string): boolean => botId.startsWith(HOME_BOT_PREFIX)
+
+/**
+ * The Agent's long-term conversation id under one bot: `agent.<agentId>` for the local VoxLoom and for the main computer's, and a form that also names the bot
  * (or the Agent id's characters) otherwise, so two peers that both call an Agent "main" never share a conversation here.
  */
 export function agentThreadId(agent: { ownerAccountId: string; agentId: string }, botId: string = LOCAL_VOXLOOM): string {
   const plain = `${PREFIX}${agent.agentId}`
-  if (botId === LOCAL_VOXLOOM && ID.test(plain)) return plain
+  const scope = isHomeBot(botId) ? LOCAL_VOXLOOM : botId
+  if (scope === LOCAL_VOXLOOM && ID.test(plain)) return plain
   const safe = agent.agentId.replace(/[^A-Za-z0-9._-]/gu, "-").slice(0, 40)
-  return `${PREFIX}${safe}.${fnv(`${botId}\n${agent.ownerAccountId}/${agent.agentId}`)}`
+  return `${PREFIX}${safe}.${fnv(`${scope}\n${agent.ownerAccountId}/${agent.agentId}`)}`
 }
 
 /** Creates a fresh interactive topic conversation id (`topic.<hex>`), giving a clean runtime session and (for A2A) a clean remote contextId. */

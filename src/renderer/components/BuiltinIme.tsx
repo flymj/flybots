@@ -43,7 +43,8 @@ function imeAnchor(target: HTMLElement): HTMLElement {
   return anchor instanceof HTMLElement ? anchor : target
 }
 
-export function BuiltinIme() {
+/** `host` is where the hint and the candidate panel are drawn; a page whose theme is scoped to a class passes an element of it. */
+export function BuiltinIme({ host = document.body }: { host?: HTMLElement }) {
   const [snapshot, setSnapshot] = useState<WebImeSnapshot | null>(null)
   const [placement, setPlacement] = useState<PanelPlacement | null>(null)
   const [hint, setHint] = useState<{ left: number; top: number } | null>(null)
@@ -262,7 +263,7 @@ export function BuiltinIme() {
       </button>
       <span className="ime-hint-keys">{failure === null ? "Ctrl+] 方案 · Shift 中/英" : `输入法不可用：${failure}`}</span>
     </div>,
-    document.body,
+    host,
   ) : null
 
   const panel = snapshot?.active && !snapshot.latin && snapshot.composing ? createPortal(
@@ -292,7 +293,7 @@ export function BuiltinIme() {
         <span className="ime-page">{snapshot.hasPreviousPage ? "↑" : ""}{snapshot.hasNextPage ? "↓" : ""}</span>
       )}
     </div>,
-    document.body,
+    host,
   ) : null
 
   return <>{shortcut}{panel}</>

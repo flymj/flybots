@@ -7,6 +7,7 @@ import type { LocalModelChoice, ModelAddedView, ModelAddOutcome, ModelAddValues,
 import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
 import { discoverModelsAt } from "./local-models.ts"
 import type { SecureInput } from "./secure-input.ts"
+import type { EngineProcess } from "./backends.ts"
 import type { SidecarManager } from "./sidecar.ts"
 
 /** The catalog tool behind Add a model. Named here, in the main process only; it never crosses to the page. */
@@ -40,10 +41,10 @@ export class ModelSetup {
   readonly #secure: SecureInput
   readonly #sidecar: SidecarManager
 
-  readonly #sidecarOf: (botId: string) => SidecarManager | undefined
+  readonly #sidecarOf: (botId: string) => EngineProcess | undefined
 
   /** `sidecarOf`: the engine of a bot that runs on a server; every other bot is the local sidecar's. */
-  constructor(deps: { registry: BackendRegistry; secure: SecureInput; sidecar: SidecarManager; sidecarOf?: (botId: string) => SidecarManager | undefined }) { this.#registry = deps.registry; this.#secure = deps.secure; this.#sidecar = deps.sidecar; this.#sidecarOf = deps.sidecarOf ?? (() => undefined) }
+  constructor(deps: { registry: BackendRegistry; secure: SecureInput; sidecar: SidecarManager; sidecarOf?: (botId: string) => EngineProcess | undefined }) { this.#registry = deps.registry; this.#secure = deps.secure; this.#sidecar = deps.sidecar; this.#sidecarOf = deps.sidecarOf ?? (() => undefined) }
 
   async #checkLocalSetup(): Promise<void> {
     const view = this.#sidecar.view

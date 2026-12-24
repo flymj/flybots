@@ -181,6 +181,7 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
           </label>)}
         </div>
         <p className="muted">Pinyin / Wubi is {resolveBuiltinImeEnabled() ? "on" : "off"}. Automatic uses your system input method on macOS.</p>
+        <p className="muted">Pinyin dictionary: rime-ice (GPL-3.0), source at github.com/iDvel/rime-ice.</p>
         <details><summary>Keyboard controls</summary><p>Ctrl+] switches between Pinyin and Wubi. Shift switches between Chinese and English.</p></details>
       </section>
     </>,

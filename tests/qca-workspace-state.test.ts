@@ -3,8 +3,8 @@
 // The gateway fixture lives only in the UI smoke; these tests exercise the real
 // reducer with real normalized events through the real projection.
 import { describe, expect, mock, test } from "bun:test"
-import * as realReact from "react"
-import * as realCapacitor from "@capacitor/core"
+import * as realReactModule from "react"
+import * as realCapacitorModule from "@capacitor/core"
 import type { QcaBot, QcaCatalogView, QcaEvent, QcaSession } from "../src/qca-ui/model.ts"
 import type { A2aBot } from "../src/qca-ui/a2a-model.ts"
 import type { AgentBackend, LoggedRunEvent, RunEvent, RunView } from "../vendor/voxloom-agent-client/src/types.ts"
@@ -14,6 +14,11 @@ import {
   canSend, filterBotRows, initialWorkspace, isoTime, layoutOf, relativeTime, useQcaWorkspace, visibleBotRows, workspaceInitial, workspaceReducer,
   type WorkspaceAction, type WorkspaceApi, type WorkspaceGateway, type WorkspaceState,
 } from "../src/qca-ui/useQcaWorkspace.ts"
+
+// Copies, because mock.module changes a module's namespace in place: restoring the namespace itself would leave the
+// mock behind for whichever test file runs next.
+const realReact = { ...realReactModule }
+const realCapacitor = { ...realCapacitorModule }
 
 const bot = (id: string, name: string, accent = "#e8590c"): QcaBot => ({
   id, region: "global", templateId: `tpl_${id}`, identityId: `idn_${id}`, name, description: `${name} at work`, accent,

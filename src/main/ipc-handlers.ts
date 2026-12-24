@@ -6,6 +6,8 @@ import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // with `{code, message}` only. No handler returns an SDK object: results are projected (project.ts).
 import type { GroupPeople } from "./group-people.ts"
 import type { Contacts } from "./contacts.ts"
+import type { Teams } from "./teams.ts"
+import type { Friends } from "./friends.ts"
 import { isIPv4, isIPv6 } from "node:net"
 import { AgentApiError, API_MAJOR, API_REVISION, supportsMcpOAuth, supportsSchedules, supportsTwinDrafts, supportsWatches, type AgentBackend, type ChangeInfo, type RunContextItem, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
@@ -20,6 +22,9 @@ import { A2aShellService, type A2aFrameSink } from "./a2a-shell.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
+import type { AccountHost } from "./account-host.ts"
+import type { AccountService } from "./account.ts"
+import type { ComputersService } from "./computers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
 import { PersonalMemoryService } from "./personal-memory.ts"
@@ -32,7 +37,7 @@ import { AgentCreation } from "./agent-creation.ts"
 import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
 import { readConnection } from "./a2a-connection.ts"
 import { A2aTransferService } from "./a2a-transfer.ts"
-import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
+import { LOCAL_VOXLOOM_ID, type BackendRegistry, type EngineProcess } from "./backends.ts"
 import { sshReplicasOn } from "./ssh-replicas.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
@@ -113,6 +118,9 @@ export interface HandlerDeps {
   bots: BotsService
   /** Absent in tests that have no servers. */
   servers?: ServersService
+  computers?: ComputersService
+  account?: AccountService
+  accountHost?: AccountHost
   qcaPeerAccess?: QcaPeerAccess
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
@@ -126,6 +134,8 @@ export interface HandlerDeps {
   groupPeople?: GroupPeople
   /** Contacts with people on other computers (C1; absent in tests that have none). */
   contacts?: Contacts
+  teams?: Teams
+  friends?: Friends
   /** Files and pictures: staging, sending, saving, opening, removing (absent in tests that have none). */
   attachments?: Attachments
   /** The Qoder Cloud Agents this Flybots manages and whether each can join a group (absent in tests that have none). */
@@ -152,10 +162,16 @@ export interface HandlerDeps {
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "account">): AppStatus {
+  const computers = deps.computers?.view()
   const servers = deps.servers?.statuses()
+  const account = deps.account?.view()
   return {
     ...(servers === undefined ? {} : { servers }),
+    ...(deps.servers?.home === undefined ? {} : { homeBotId: deps.servers.home }),
+    ...(computers === undefined ? {} : { computers }),
+    ...(account === undefined ? {} : { account }),
+    ...(deps.account?.defaultServer == null ? {} : { defaultAccountServer: deps.account.defaultServer }),
     // Optional reads: a stand-in sidecar (tests) has neither.
     ...((deps.sidecar.droppedEnv ?? []).length === 0 ? {} : { droppedEnv: deps.sidecar.droppedEnv.slice(0, 40) }),
     ...((deps.sidecar.shim ?? null) === null ? {} : { engineCommand: true }),
@@ -171,6 +187,11 @@ export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVer
 export interface CallContext { sink: RunSink; surface: Surface }
 export type Handler = (payload: unknown, context: CallContext) => Promise<Result<unknown>>
 export type Handlers = { [C in InvokeChannel]: Handler }
+
+const need = <T>(service: T | undefined): T => {
+  if (service === undefined) throw new AgentApiError("unavailable", "Accounts need the desktop app.", 0)
+  return service
+}
 
 export function createHandlers(deps: HandlerDeps): Handlers {
   const { registry, runs, sidecar } = deps
@@ -195,7 +216,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const NEEDS_NEWER_FIELDS = "This VoxLoom cannot take a value in Flybots yet (Agent API 1.4.3). Update VoxLoom (voxloom update) to complete this change."
   const ownAccountOf = (botId: string): string | null =>
     registry.get(botId)?.kind === "voxloom" ? (deps.servers?.engine(botId)?.keys ?? deps.keys).current()?.account.accountId ?? null : null
-  const sidecarFor = (botId: string): SidecarManager => deps.servers?.engine(botId)?.sidecar ?? sidecar
+  const sidecarFor = (botId: string): EngineProcess => deps.servers?.engine(botId)?.sidecar ?? sidecar
   const decorateAgent = (botId: string, view: ReturnType<typeof toAgentView>) => {
     const icon = deps.store.read().agentIcons[agentIconKey(botId, view.ref)]
     return icon === undefined ? view : { ...view, icon }
@@ -216,7 +237,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const bot = registry.get(id)
       if (bot === undefined || bot.kind !== "voxloom") return "missing"
       if (id === LOCAL_VOXLOOM_ID) return sidecar.view.state === "running" || sidecar.view.state === "attached" ? "connected" : "offline"
-      return (deps.servers?.statuses() ?? {})[id]?.sidecar.state === "running" ? "connected" : "offline"
+      const state = (deps.servers?.statuses() ?? {})[id]?.sidecar.state
+      return state === "running" || state === "attached" ? "connected" : "offline"
     },
   })
   const catalog = new ModelCatalog(registry)
@@ -503,7 +525,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.unreadReport]: handler(CHANNELS.unreadReport, async ({ count }) => { desktop.setUnreadCount(count); return undefined }),
     [CHANNELS.fullscreenStatus]: handler(CHANNELS.fullscreenStatus, async () => desktop.fullscreenStatus()),
     [CHANNELS.fullscreenExit]: handler(CHANNELS.fullscreenExit, async () => { desktop.exitFullscreen(); return undefined }),
-    [CHANNELS.botsList]: handler(CHANNELS.botsList, ({ botId }) => registry.describeAll(botId)),
+    [CHANNELS.botsList]: handler(CHANNELS.botsList, async ({ botId }) => {
+      const bots = await registry.describeAll(botId)
+      // The main computer comes first: every page opens on the first VoxLoom it is given.
+      const home = deps.servers?.home
+      return home === undefined ? bots : [...bots.filter((bot) => bot.id === home), ...bots.filter((bot) => bot.id !== home)]
+    }),
     [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, async input => {
       const profile = qcaProfile(deps.hostEnv ?? {}, deps.botKeys, deps.store.read().bots, input?.region)
       return { ...await profile.current().catalog(), region: profile.region }
@@ -682,6 +709,37 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
       return await deps.servers.add(input)
     }),
+    [CHANNELS.serversSetHome]: handler(CHANNELS.serversSetHome, async ({ botId }) => {
+      if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
+      await deps.servers.setHome(botId === LOCAL_VOXLOOM_ID ? null : botId)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.serversStopResident]: handler(CHANNELS.serversStopResident, async ({ botId }) => {
+      if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
+      await deps.servers.stopResident(botId)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.computersAccess]: handler(CHANNELS.computersAccess, async ({ allowed }) => {
+      if (deps.computers === undefined) throw new AgentApiError("unavailable", "Computers need the desktop app.", 0)
+      await deps.computers.setAccess(allowed)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.computersForget]: handler(CHANNELS.computersForget, async ({ id }) => {
+      if (deps.computers === undefined) throw new AgentApiError("unavailable", "Computers need the desktop app.", 0)
+      await deps.computers.forget(id)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.computersChoose]: handler(CHANNELS.computersChoose, async ({ choice }) => {
+      if (deps.computers === undefined) throw new AgentApiError("unavailable", "Computers need the desktop app.", 0)
+      await deps.computers.choose(choice)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.accountSignIn]: handler(CHANNELS.accountSignIn, (input) => need(deps.account).signIn(input)),
+    [CHANNELS.accountSignOut]: handler(CHANNELS.accountSignOut, async () => { await need(deps.account).signOut(); return buildStatus(deps) }),
+    [CHANNELS.accountHost]: handler(CHANNELS.accountHost, () => need(deps.accountHost).read()),
+    [CHANNELS.accountHostOpen]: handler(CHANNELS.accountHostOpen, ({ origin }) => need(deps.accountHost).open(origin)),
+    [CHANNELS.accountHostClose]: handler(CHANNELS.accountHostClose, () => need(deps.accountHost).close()),
+    [CHANNELS.accountHostPassword]: handler(CHANNELS.accountHostPassword, () => need(deps.accountHost).password()),
     [CHANNELS.imeAsset]: handler(CHANNELS.imeAsset, async ({ name }) => {
       if (deps.imeAssets === undefined) throw new Error("This build has no built-in input method assets.")
       return deps.imeAssets.read(name)
@@ -689,6 +747,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.botsAdd]: handler(CHANNELS.botsAdd, async (input) => "acp" in input ? deps.bots.addAcp({ name: input.name, ...input.acp }) : deps.bots.add(input)),
     [CHANNELS.botsRemove]: handler(CHANNELS.botsRemove, async ({ botId }) => {
       if (deps.servers?.has(botId)) await deps.servers.remove(botId)
+      else if (deps.account?.engine(botId) !== undefined) await deps.account.signOut()
       else { deps.bots.remove(botId); deps.qcaPeerAccess?.removedBot(botId) }
       return null
     }),
@@ -1143,6 +1202,27 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     // Stop: any member ends what runs in the group; routed like a post (main/groups.ts `stop`).
     [CHANNELS.groupsStop]: handler(CHANNELS.groupsStop, ({ botId, groupId }) => groups().stopConversation(botId, groupId)),
     // Groups with other people (phase G5). The invitation code stays in the people service: the page names a handle, main copies.
+    [CHANNELS.teamsList]: handler(CHANNELS.teamsList, () => need(deps.teams).list()),
+    [CHANNELS.teamsCreate]: handler(CHANNELS.teamsCreate, ({ botId, ...input }) => need(deps.teams).create(botId, input)),
+    [CHANNELS.teamsLeave]: handler(CHANNELS.teamsLeave, ({ botId, teamId }) => need(deps.teams).leave(botId, teamId)),
+    [CHANNELS.teamsCode]: handler(CHANNELS.teamsCode, ({ botId, teamId }) => need(deps.teams).code(botId, teamId)),
+    [CHANNELS.teamsCodeCopy]: handler(CHANNELS.teamsCodeCopy, ({ botId, teamId, reset }) => need(deps.teams).copyCode(botId, teamId, reset)),
+    [CHANNELS.teamsCodeRevoke]: handler(CHANNELS.teamsCodeRevoke, ({ botId, teamId }) => need(deps.teams).revokeCode(botId, teamId)),
+    [CHANNELS.teamsRead]: handler(CHANNELS.teamsRead, () => need(deps.teams).read()),
+    [CHANNELS.teamsDiscard]: handler(CHANNELS.teamsDiscard, async ({ handle }) => need(deps.teams).discard(handle)),
+    [CHANNELS.teamsJoin]: handler(CHANNELS.teamsJoin, ({ handle }) => need(deps.teams).join(handle)),
+    [CHANNELS.teamsSignIn]: handler(CHANNELS.teamsSignIn, ({ handle, ...input }) => need(deps.teams).signIn(handle, input)),
+    [CHANNELS.teamsDisconnect]: handler(CHANNELS.teamsDisconnect, () => need(deps.teams).disconnect()),
+    [CHANNELS.teamsMemberRemove]: handler(CHANNELS.teamsMemberRemove, ({ botId, teamId, accountId }) => need(deps.teams).removeMember(botId, teamId, accountId)),
+    [CHANNELS.teamsRole]: handler(CHANNELS.teamsRole, ({ botId, teamId, accountId, role }) => need(deps.teams).setRole(botId, teamId, accountId, role)),
+    [CHANNELS.teamsBotOpen]: handler(CHANNELS.teamsBotOpen, ({ botId, teamId, agentId, dailyRuns }) => need(deps.teams).openBot(botId, teamId, agentId, dailyRuns)),
+    [CHANNELS.teamsBotClose]: handler(CHANNELS.teamsBotClose, ({ botId, teamId, agent }) => need(deps.teams).closeBot(botId, teamId, agent)),
+    [CHANNELS.teamsBotAsk]: handler(CHANNELS.teamsBotAsk, ({ botId, teamId, agent, ...input }) => need(deps.teams).askBot(botId, teamId, agent, input)),
+    [CHANNELS.friendsList]: handler(CHANNELS.friendsList, () => need(deps.friends).list()),
+    [CHANNELS.friendsAsk]: handler(CHANNELS.friendsAsk, ({ botId, ...input }) => need(deps.friends).ask(botId, input)),
+    [CHANNELS.friendsAccept]: handler(CHANNELS.friendsAccept, ({ botId, requestId }) => need(deps.friends).accept(botId, requestId)),
+    [CHANNELS.friendsRemove]: handler(CHANNELS.friendsRemove, ({ botId, requestId }) => need(deps.friends).remove(botId, requestId)),
+    [CHANNELS.friendsBlock]: handler(CHANNELS.friendsBlock, ({ botId, username, on }) => need(deps.friends).block(botId, username, on)),
     [CHANNELS.contactsList]: handler(CHANNELS.contactsList, () => contacts().list()),
     [CHANNELS.contactsSync]: handler(CHANNELS.contactsSync, () => contacts().sync()),
     [CHANNELS.contactsAccept]: handler(CHANNELS.contactsAccept, ({ contactId }) => contacts().accept(contactId)),
@@ -1157,7 +1237,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.contactsConnect]: handler(CHANNELS.contactsConnect, ({ handle, allowPrivate }) => contacts().connect(handle, { allowPrivate })),
     [CHANNELS.contactsOpenChat]: handler(CHANNELS.contactsOpenChat, ({ contactId }) => contacts().openChat(contactId)),
     [CHANNELS.contactsGrantsGet]: handler(CHANNELS.contactsGrantsGet, ({ contactId }) => contacts().grants(contactId)),
-    [CHANNELS.contactsGrantsSet]: handler(CHANNELS.contactsGrantsSet, ({ contactId, allowGroupInvites, agents }) => contacts().setGrants(contactId, { allowGroupInvites, agents })),
+    [CHANNELS.contactsGrantsSet]: handler(CHANNELS.contactsGrantsSet, ({ contactId, ...input }) => contacts().setGrants(contactId, input)),
     [CHANNELS.contactsPeerAgents]: handler(CHANNELS.contactsPeerAgents, ({ contactId }) => contacts().peerAgents(contactId)),
     [CHANNELS.contactsPeerAsk]: handler(CHANNELS.contactsPeerAsk, ({ contactId, agentId, message, conversationId }) => contacts().askPeerAgent(contactId, agentId, { message, ...(conversationId === undefined ? {} : { conversationId }) })),
     [CHANNELS.contactsGroupInvite]: handler(CHANNELS.contactsGroupInvite, ({ contactId, groupId, note, expiresInDays }) => contacts().inviteToGroup(contactId, { groupId, ...(note === undefined ? {} : { note }), ...(expiresInDays === undefined ? {} : { expiresInDays }) })),

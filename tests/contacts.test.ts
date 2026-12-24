@@ -46,7 +46,7 @@ function harness(opts: { contacts?: boolean; clipboard?: string; refuse?: string
   }
   let handles = 0
   const contacts = new Contacts({
-    registry: registry as never, localBotId: "voxloom",
+    registry: registry as never, home: () => "voxloom",
     clipboard: { readText: async () => opts.clipboard ?? "", writeText: async (text) => { copied.push(text) } },
     newHandle: () => `handle${String(++handles).padStart(6, "0")}`,
     ...(opts.confirm === undefined ? {} : { confirm: { removeContact: async () => opts.confirm! } }),
@@ -58,7 +58,7 @@ describe("contacts in the main process", () => {
   test("the list is names, fingerprints and states only; text is one bounded line", async () => {
     const { contacts } = harness()
     const view = await contacts.list()
-    expect(view).toEqual({ supported: true, reason: null, yourFingerprint: "aaaa:bbbb:cccc:dddd", contacts: [{ contactId: ID(1), state: "pending_in", name: "Peer 1", fingerprint: "abcd:ef01:2345:6789", note: "IPD pilot", endedBy: null, noticePending: false, updatedAt: 2 }] })
+    expect(view).toEqual({ supported: true, reason: null, homeBotId: "voxloom", yourFingerprint: "aaaa:bbbb:cccc:dddd", contacts: [{ contactId: ID(1), state: "pending_in", name: "Peer 1", fingerprint: "abcd:ef01:2345:6789", note: "IPD pilot", endedBy: null, noticePending: false, updatedAt: 2 }] })
   })
 
   test("this computer's fingerprint follows the engine (a restart on another data directory is another key)", async () => {
@@ -67,7 +67,7 @@ describe("contacts in the main process", () => {
     const backend = { meta: async () => ({ engine: { id: "eng_x", publicKey: "k", fingerprint } }), listContacts: async () => [] }
     const contacts = new Contacts({
       registry: { call: async <T>(_b: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as unknown as AgentBackend), features: async () => ({ contacts: true }) as never } as never,
-      localBotId: "voxloom", clipboard: { readText: async () => "" },
+      home: () => "voxloom", clipboard: { readText: async () => "" },
       clock: { now: () => now, setTimeout: () => null, clearTimeout: () => undefined } as never,
     })
     expect((await contacts.list()).yourFingerprint).toBe("aaaa:bbbb:cccc:dddd")
@@ -79,7 +79,7 @@ describe("contacts in the main process", () => {
 
   test("an engine without contacts says so instead of failing", async () => {
     const { contacts, calls } = harness({ contacts: false })
-    expect(await contacts.list()).toEqual({ supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] })
+    expect(await contacts.list()).toEqual({ supported: false, reason: NO_CONTACTS_ENGINE, homeBotId: "voxloom", yourFingerprint: null, contacts: [] })
     expect(calls).toEqual([])
     await expect(contacts.createCard({})).rejects.toMatchObject({ message: NO_CONTACTS_ENGINE })
   })
@@ -239,7 +239,7 @@ describe("contacts IPC", () => {
     }
     const contacts = new Contacts({
       registry: { call: async <T>(_b: string, fn: (b: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend), features: async () => ({ contacts: true }) as never } as never,
-      localBotId: "voxloom", clipboard: { readText: async () => "" }, ownAccount: () => "acct-me",
+      home: () => "voxloom", clipboard: { readText: async () => "" }, ownAccount: () => "acct-me",
     })
 
     const listed = await contacts.list()
@@ -250,6 +250,8 @@ describe("contacts IPC", () => {
     expect((await contacts.grants(ID(1))).agents).toEqual([{ agentId: "sla", dailyRuns: 5, usedToday: 1 }])
     const saved = await contacts.setGrants(ID(1), { allowGroupInvites: false, agents: [{ agentId: "sla", dailyRuns: 2 }] })
     expect(saved.allowGroupInvites).toBe(false)
+    await contacts.setGrants(ID(1), { allowGroupInvites: true, joinGroups: false, agents: [] })
+    expect(calls.at(-1)).toContain('"joinGroups":false')
 
     const peerAgents = await contacts.peerAgents(ID(1))
     expect(peerAgents).toEqual([{ agentId: "helper", name: "Bob Helper Line2", description: "Helps with tasks", dailyRuns: 3, usedToday: 1, remainingToday: 2 }])

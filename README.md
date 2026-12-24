@@ -26,7 +26,7 @@ Windows build or Developer ID signing and notarization. See [the release guide](
   and a model provider. On a fresh install the chat opens on a welcome that offers *Add a model provider…* (the key is typed in a
   separate secure window and goes to VoxLoom only); the status line offers the same, with the `provisions add-provider` command as
   the terminal way.
-- Bun 1.3.14 (`.bun-version`) for install, test and build; Node 22.6+ only for `bun run e2e`.
+- Bun 1.4.2 (`.bun-version`) for install, test and build; Node 22.6+ only for `bun run e2e`.
 
 The app's own files live in its user-data directory (`${XDG_CONFIG_HOME:-$HOME/.config}/flybots` by default on Linux;
 `FLYBOTS_USER_DATA` sets it explicitly). An existing `Flybots` profile is also recognized. If both directories contain a
@@ -79,12 +79,22 @@ account registry, it stops and reports how to recover. Check the mount and selec
 - **Chat window (local app).** Reached via *Local agents*; **← QCA workspace** returns. Bots on the left (the local VoxLoom
   and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
   The *Navigation* menu changes views. A failed queued message can be retried or removed in its original conversation.
-- **Contacts (desktop).** Choose *Local agents → 联系人*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
-  The recipient uses *添加联系人 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
+- **Friends (desktop).** *Local agents → 联系人 → 好友 → 加好友*, with the other person's username. Usernames are those of one account server: the one you
+  joined a team on, or your own computer once it takes sign-ins (*Sign in with an account instead of ssh*). The member list of a team has *加好友* too. After
+  they accept, you can chat and each of you can pick the other under *Friends* in *New group*; they are in at once and see what is written from then on.
+  *我的授权* has the switch for being asked first. Both computers need Flybots open to connect; messages between them are encrypted end to end and pass
+  through that server. Two accounts that keep their Agents on one shared server cannot be friends yet.
+- **Contact cards (desktop).** For somebody without such a server: *加好友 → 用名片添加*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
+  The recipient uses *加好友 → 用名片添加 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
   Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
   Drafts and replies in this panel follow the contact and Agent across local views for this window only. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
+- **Teams (desktop).** *Local agents → 联系人 → Team*. Make a team, press *复制邀请* and send the text. The other person copies it, presses
+  *加入 team*, picks a username and a password, and is in. Every member can press *开放我的 bot*; the others then chat with that bot, up to a number of
+  requests a day. An opened bot only chats: it never reads its owner's files or runs commands. Somebody who joined with an invitation opens bots of their own
+  computer; those answer while Flybots is open there, and the messages pass through the team's server. The person who makes the team needs an address the
+  others can open (see *Sign in with an account instead of ssh*; with `tailscale serve` only your own devices can). *重置* ends an invitation that went to the wrong people.
 - **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
-  *已添加* opens saved peers and imports new ones. *远程机器* manages SSH. *网络设置* controls LAN sharing, relay and proxy settings.
+  *已添加* opens saved peers and imports new ones. *电脑* chooses the main computer and manages the others over SSH. *网络设置* controls LAN sharing, relay and proxy settings.
   Search for *联系人* or *连接与分享* with ⌘K. See [A2A address changes and cross-network pairing](docs/design/2026-12-12-a2a-roaming.md).
 - **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. Choose the DingTalk organization, or name it directly with `/值守 [平头哥半导体] 群名`. DWS can return several organizations for one login.
   Choose a business group within that organization. Each group has its own instructions, triggers, reply policy and pause switch.
@@ -215,21 +225,66 @@ FlyBots encrypts the binding and recovery code with the system keyring. VoxLoom 
 ## Bots on another machine
 
 When the machine you sit at (a login server with a display) is not the machine with your code, add the other one on the
-**Local agents → 连接 → 远程机器** page: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
+**Local agents → 连接 → 电脑** page: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
 an alias from `~/.ssh/config`) and confirm it in the system dialog. It appears in the left panel next to the bots on this
 machine; its **+** creates a bot that works in that machine's files, with your rights there.
 
 The only requirement is that `ssh <server>` works from a terminal without asking for anything (a key or an agent, and a
 known host key), and that the server is the same kind of machine as this one (for example both Linux x64). Flybots copies
-its engine to `~/.flybots/` on the server the first time and starts it there for you only; it stops when Flybots quits.
+its engine to `~/.flybots/` on the server the first time and starts it there for you only; it stops when Flybots quits, unless you make it your main computer (below).
 Each server keeps its own bots and its own models, so a model is added once per server. *Remove* disconnects; the bots
 stay on the server and return when it is added again. Running Flybots from source, set `FLYBOTS_REMOTE_VOXLOOM_BIN` to the
 path of a `voxloom` already on the server.
 
+### One set of Agents on several computers
+
+By default everything lives on the computer Flybots runs on. To reach the same Agents, conversations and memory from several
+computers, choose a **main computer** in **Local agents → 连接 → 电脑**: one that stays on and that each of the others can sign in
+to with `ssh`. Add it there with *设为主电脑* ticked, and do the same in the Flybots of every other computer (on the main
+computer itself too: it then signs in to itself).
+
+The engine of the main computer is started once and stays: quitting Flybots, or removing the computer from one Flybots, only
+disconnects. A Flybots that loses the connection (a laptop that slept) connects again by itself. When the main computer
+restarts, the engine starts again with the next Flybots that connects. *移除 → 停止并移除* ends it for every computer; the data
+stays in `~/.flybots/data` there. A computer of another kind (a Mac using a Linux main computer) can connect once a computer of
+the main one's own kind has set it up.
+
+Agents run on the main computer and work on its files. To let them work on the computer you are sitting at too, press *允许
+Agent 操作…* on that computer's own row in the same page (a system dialog asks first). From then on a message you send from
+there works on that computer: its files, commands and system, as your user. The conversation goes on when you move to another
+computer that allows it too, and the Agent then works there. The *当前电脑* menu at the top of a chat picks another computer,
+or the main one; a choice applies from your next message and is kept by that Flybots. *停止操作* ends the access at once, and so
+does quitting Flybots.
+
+What to know about it: whoever can sign in to the main computer as you can run commands on every computer that allows it. Flybots
+opens no port for this; it uses the same `ssh` login. Commands run with the permissions of your user and have no screen, so an
+Agent cannot click through windows. Chats with groups, scheduled tasks of other chats and other people never reach your
+computers. Both computers need macOS or Linux, and an engine of this version on the main computer (stop it and add it again to
+replace an older one). Agents of the main computer do not take part in groups or Agent collaboration with your other engines.
+
+### Sign in with an account instead of ssh
+
+One computer keeps the account, the others sign in to it with a username and a password. All of them show the same Agents,
+conversations and memory, and an Agent can work on every computer that allows it.
+
+1. Give the computer that keeps the account an https address that leads to `127.0.0.1:47825` on it: Tailscale (`tailscale serve
+   --bg 47825`, only your own devices reach it), a Cloudflare Tunnel, or Caddy on a server. The engine's `docs/account-server.md` compares them.
+2. In its Flybots, open **Local agents → 连接 → 电脑**, enter that address under *让其他电脑登录这台电脑*, confirm, and set a
+   password. Its Flybots has to stay open. A server without a screen does the same with `voxloom account-server open`.
+3. On every other computer, sign in under *登录账号* on the same page, then press *允许 Agent 操作…* if the Agent may work there.
+
+The page lists every computer that signed in and greys the ones that are offline. *移除* signs a computer out from any other one.
+At the top of a chat, choose the computer the Agent works on; you can also ask it to work on another one by name, or to copy a file
+from one to another. The password is typed in a separate window and not kept; each computer keeps its own sign-in in the system's
+secure storage, sends it only to the server it was made at, and loses it when you sign out.
+
+Publishers name their server with `FLYBOTS_DEFAULT_SERVER=https://bots.example.com bun run build`; `FLYBOTS_SERVER` does the same when
+Flybots starts. Either only fills in the form: a person can type another address.
+
 ### Ask another Agent for help
 
 - **Two Agents on one server.** In Local agents, open the first Agent’s chat and ask it to delegate a task to the second Agent by name. Open the line above the answer (or **Steps** while it works) to see the child task and its result.
-- **Agents on two SSH servers.** Open **Local agents → 连接 → 远程机器 → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
+- **Agents on two SSH servers.** Open **Local agents → 连接 → 电脑 → Agent collaboration**. Choose the two servers, confirm their SSH destinations, and wait for **Ready**. In the first Agent’s chat, ask it to find the second Agent and delegate a task. Each server needs Python 3.8+ and OpenSSH Unix-socket forwarding. Keep Flybots running for the return trip.
 - **A shared conversation.** Create a group, choose the remote Agents or connected Qoder Bots, then mention a member by its group handle. A group hosted on this computer can have only remote Agents. Members and replies stay visible in the group history.
 
 ## Qoder Cloud Agents
@@ -323,6 +378,7 @@ bun run typecheck
 bun run build                   # dist/main.cjs, dist/preload.cjs, dist/renderer/
 bun run start                   # electron .   (in a container add: -- --no-sandbox)
 bun run dev                     # build, start, rebuild on change (reload the window to see renderer changes)
+bun run e2e:teams               # two copies of the app with the sibling voxloom, as two people in a team who become friends
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)
 bun run smoke:qca-ui            # loads the built QCA workspace in headless Chromium with a deterministic gateway fixture

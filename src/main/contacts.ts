@@ -1,7 +1,7 @@
 // Contacts with people on other computers (C1, docs/design/2026-12-10-p2p-contacts.md) in the main process. Electron-free and injectable.
 //
-// Contacts live on this computer's VoxLoom (the local engine): it holds the cards, the requests and the contacts, and talks to the other
-// person's engine itself. What never leaves this process: a contact card (it holds a one-time secret: a capability, kept here under a short-
+// Contacts live on the person's own engine (their account's server, else this computer's): it holds the cards, the requests and the contacts, and
+// talks to the other person's engine itself. What never leaves this process: a contact card (it holds a one-time secret: a capability, kept here under a short-
 // lived handle and copied to the clipboard here, exactly like a group invitation), and anything the engine knows about the other computer
 // beyond its name and fingerprint.
 import { randomBytes } from "node:crypto"
@@ -36,10 +36,10 @@ export interface ContactsOptions {
   confirm?: ContactsConfirm
   clock?: Clock
   newHandle?: () => string
-  /** Signed-in account on the local VoxLoom engine (used when resolving C2 grant ownerAccountId). */
+  /** The person's account on that engine (used when resolving C2 grant ownerAccountId). */
   ownAccount?: () => string | null
-  /** The bot whose engine holds this person's contacts (this computer's VoxLoom). */
-  localBotId: string
+  /** The bot whose engine holds this person's contacts: their account's, or this computer's. */
+  home(): string
 }
 
 interface Held { code: string; kind: "card" | "preview"; allowPrivate: boolean; timer: unknown; expiresAt: number }
@@ -73,6 +73,7 @@ function projectGrants(raw: SdkContactGrantsView): ContactGrantsView {
   return {
     contactId: typeof raw.contactId === "string" ? raw.contactId : "",
     allowGroupInvites: raw.allowGroupInvites === true,
+    ...(typeof raw.joinGroups === "boolean" ? { joinGroups: raw.joinGroups } : {}),
     agents: (Array.isArray(raw.agents) ? raw.agents : []).slice(0, 64).map((entry) => ({
       agentId: line(entry.agent?.agentId, 128),
       dailyRuns: typeof entry.dailyRuns === "number" && Number.isFinite(entry.dailyRuns) ? Math.max(0, Math.floor(entry.dailyRuns)) : null,
@@ -145,7 +146,7 @@ export class Contacts {
     return held
   }
 
-  #yours: { value: string | null; relay: { configured: boolean; connected: boolean } | undefined; at: number } | null = null
+  #yours: { home: string; value: string | null; relay: { configured: boolean; connected: boolean } | undefined; at: number } | null = null
 
   /**
    * This computer's fingerprint (and live relay status when reported), from its VoxLoom's engine identity. Kept for a minute only:
@@ -153,18 +154,19 @@ export class Contacts {
    */
   async #engineSnapshot(): Promise<{ fingerprint: string | null; relay: { configured: boolean; connected: boolean } | undefined }> {
     const now = this.#clock.now()
-    if (this.#yours !== null && now - this.#yours.at < 60_000) return { fingerprint: this.#yours.value, relay: this.#yours.relay }
+    const home = this.#o.home()
+    if (this.#yours !== null && this.#yours.home === home && now - this.#yours.at < 60_000) return { fingerprint: this.#yours.value, relay: this.#yours.relay }
     let value: string | null = null
     let relay: { configured: boolean; connected: boolean } | undefined
     try {
-      const meta = await this.#o.registry.call(this.#o.localBotId, (backend) => backend.meta())
+      const meta = await this.#o.registry.call(this.#o.home(), (backend) => backend.meta())
       const raw = meta.engine?.fingerprint
       value = typeof raw === "string" && raw !== "" ? fingerprintOf(raw) : null
       if (meta.engine?.relay !== undefined) {
         relay = { configured: meta.engine.relay.configured === true, connected: meta.engine.relay.connected === true }
       }
     } catch { value = null; relay = undefined }
-    this.#yours = { value, relay, at: now }
+    this.#yours = { home, value, relay, at: now }
     return { fingerprint: value, relay }
   }
 
@@ -173,12 +175,12 @@ export class Contacts {
   }
 
   async #supported(): Promise<boolean> {
-    try { return (await this.#o.registry.features(this.#o.localBotId)).contacts === true } catch { return false }
+    try { return (await this.#o.registry.features(this.#o.home())).contacts === true } catch { return false }
   }
 
   async #call<T>(fn: (backend: AgentBackend) => Promise<T> | undefined): Promise<T> {
     try {
-      return await this.#o.registry.call(this.#o.localBotId, async (backend) => {
+      return await this.#o.registry.call(this.#o.home(), async (backend) => {
         if (!(await this.#supported())) throw new AgentApiError("unsupported", NO_CONTACTS_ENGINE, 0)
         const pending = fn(backend)
         if (pending === undefined) throw new AgentApiError("unsupported", NO_CONTACTS_ENGINE, 0)
@@ -190,18 +192,18 @@ export class Contacts {
   // ---------------------------------------------------------------- the list
 
   async list(): Promise<ContactsView> {
-    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] }
+    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, homeBotId: this.#o.home(), yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.listContacts?.())
     const snap = await this.#engineSnapshot()
-    return { supported: true, reason: null, yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    return { supported: true, reason: null, homeBotId: this.#o.home(), yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
   }
 
   /** Asks the other computers now (requests sent, contacts that cannot tell this one about a change), then answers the list. */
   async sync(): Promise<ContactsView> {
-    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, yourFingerprint: null, contacts: [] }
+    if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, homeBotId: this.#o.home(), yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.syncContacts?.())
     const snap = await this.#engineSnapshot()
-    return { supported: true, reason: null, yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    return { supported: true, reason: null, homeBotId: this.#o.home(), yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
   }
 
   async accept(contactId: string): Promise<ContactsView> {
@@ -316,7 +318,7 @@ export class Contacts {
   async openChat(contactId: string): Promise<ContactChatOutcome> {
     const result = await this.#call((backend) => backend.openContactChat?.(contactId))
     return {
-      botId: this.#o.localBotId,
+      botId: this.#o.home(),
       groupId: result.groupId,
       created: result.created === true,
       pending: result.pending === true,
@@ -344,6 +346,7 @@ export class Contacts {
       }
       return await backend.setContactGrants(contactId, {
         allowGroupInvites: input.allowGroupInvites,
+        ...(input.joinGroups === undefined ? {} : { joinGroups: input.joinGroups }),
         agents: input.agents.map((entry) => ({
           ownerAccountId: agentOwners.get(entry.agentId) ?? ownerAccountId ?? "",
           agentId: entry.agentId,
@@ -430,7 +433,7 @@ export class Contacts {
   async acceptGroupInvite(inviteId: string, input: { agents: AgentTarget[]; asHumanOnly: boolean }): Promise<ContactGroupInviteAcceptOutcome> {
     const result = await this.#call((backend) => backend.acceptContactGroupInvite?.(inviteId, input))
     return {
-      botId: this.#o.localBotId,
+      botId: this.#o.home(),
       groupId: result.groupId,
       joinSeq: seqOf(result.joinSeq),
       history: result.history === "all" ? "all" : "from_join",

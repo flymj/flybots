@@ -11,6 +11,7 @@ import type { A2aBotHistorySnapshot } from "../qca-ui/a2a-history.ts"
 import { QcaSettingsError, type QcaEventSink, type QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"
 import { QcaWorkspace } from "../qca-ui/QcaWorkspace.tsx"
+import { BuiltinIme } from "./components/BuiltinIme.tsx"
 import { ExitFullscreen } from "./components/DesktopWindow.tsx"
 
 type StreamFailure = { sessionId: string; message: string }
@@ -132,5 +133,9 @@ if (!api || !api.qcaShell) {
   box.append(note)
   root.append(box)
 } else {
-  createRoot(root).render(<DesktopRoot api={api} />)
+  // After the workspace in the page, so it draws above its dialogs; the class gives it the workspace's theme (ime.css).
+  const imeHost = document.createElement("div")
+  imeHost.className = "qca ime-host"
+  document.body.append(imeHost)
+  createRoot(root).render(<><DesktopRoot api={api} /><BuiltinIme host={imeHost} /></>)
 }

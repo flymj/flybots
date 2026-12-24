@@ -62,7 +62,7 @@ function describeServer(status: AppStatus, host: string, options: { canAddModel?
       if (sidecar.step === "installing") return { tone: "busy", text: `Setting up ${host} (the first time takes a moment)…`, retry: false }
       return { tone: "busy", text: sidecar.reason === undefined ? `Connecting to ${host}…` : `Reconnecting to ${host} (${sidecar.reason})…`, retry: false }
     case "failed": return { tone: "bad", text: `${host} could not be used.`, ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true }
-    case "already_running_elsewhere": return { tone: "warn", text: `Your bots on ${host} are already in use by another Flybots.`, detail: "Close the other Flybots (or the terminal that runs them there), then retry.", retry: true }
+    case "already_running_elsewhere": return { tone: "warn", text: `Your bots on ${host} are already in use by another Flybots.`, detail: "Close the other Flybots (or the terminal that runs them there), then retry. To use it from several computers at once, make it your main computer under 连接 → 电脑.", retry: true }
     case "stopped": return { tone: "warn", text: `Not connected to ${host}.`, retry: true }
     case "attached":
     case "running": {

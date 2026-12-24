@@ -16,7 +16,7 @@ export const IME_ASSET_FILES: { readonly [N in ImeAssetName]: string } = {
 
 /** What this build ships; the renderer keeps the same digests and refuses anything else. */
 export const IME_ASSET_DIGESTS: { readonly [N in ImeAssetName]: string } = {
-  "pinyin-dict": "8f123aad877c25087ab824d861fffdaa5790dadf60037c50b595b91eb18e2022",
+  "pinyin-dict": "a7742bf4d7b2033c93f5d052dabf09fd069939b042ba7cabb1b97af30a04aef6",
   "pinyin-index": "ef6dc7badce4c847fc0a6aab3f669c0d345ea281a8c328b7b392f7696fe4589b",
   "wubi86-index": "8e413135247c59c4d2725856cda4837fd5f148f7e5c7611815fac2ec70533885",
 }
@@ -26,7 +26,7 @@ export interface ImeAssetReader {
 }
 
 /**
- * Reads from `dir` (the packaged `assets/ime`) and caches what it read: the dictionary is 1.4 MB and a window may ask
+ * Reads from `dir` (the packaged `assets/ime`) and caches what it read: the dictionary is 28 MB and a window may ask
  * once per scheme. A digest mismatch is reported to the caller rather than hidden.
  */
 export function fileImeAssets(dir: string, options: { verify?: boolean } = {}): ImeAssetReader {

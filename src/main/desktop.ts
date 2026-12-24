@@ -45,6 +45,12 @@ export interface DesktopHooks {
   /** The same kind of confirmation before the app signs in to a server over ssh and runs its engine there. */
   confirmServerPeerPair?(first: string, second: string): Promise<boolean>
   confirmServer(host: string): Promise<boolean>
+  /** Before an engine is left running on another machine for good (`start`), or ended for every computer that uses it (`stop`). */
+  confirmMainComputer?(input: { action: "start" | "stop"; host: string }): Promise<boolean>
+  /** Before other computers can sign in to this one at a public address. */
+  confirmAccountServer?(input: { origin: string }): Promise<boolean>
+  /** Before the Agent on the main computer may run commands and use files on this one. */
+  confirmComputerAccess?(input: { host: string }): Promise<boolean>
   /** The native confirmation before a group is taken over by a machine while its home cannot be reached: it can lose posts the old home had logged and not replicated. */
   confirmTakeover?(input: { group: string; machine: string; cost: string }): Promise<boolean>
   /** The native confirmation before the entries of an Agent's memory that came from a group are removed with "Forget what it learnt here": irreversible, and the page cannot click it. */
@@ -53,6 +59,8 @@ export interface DesktopHooks {
   confirmRemovePerson?(input: { person: string; group: string; note: string }): Promise<boolean>
   /** The native confirmation before the person ends a contact or withdraws a contact request (C1). */
   confirmRemoveContact?(input: { name: string; state: string }): Promise<boolean>
+  /** The native confirmation before something about a team that cannot be undone from here. */
+  confirmTeam?(input: { title: string; message: string; detail: string; button: string }): Promise<boolean>
   /** The native confirmation before the person leaves a group. */
   confirmLeaveGroup?(input: { group: string }): Promise<boolean>
   confirmCloud?(title: string, detail: string, button: string): Promise<boolean>

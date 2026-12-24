@@ -470,6 +470,30 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmComputerAccess({ host }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "question" as const, buttons: ["允许", "取消"], defaultId: 1, cancelId: 1, title: "让 Agent 操作这台电脑", message: `允许 ${host} 上的 Agent 操作这台电脑？`,
+      detail: "Agent 会以你的身份在这台电脑上执行命令，可以读写你的文件、查看和更改系统。能登录主电脑的人，也能通过它操作这台电脑。\n\n只在 Flybots 打开时有效，可以随时在“电脑”页面停止。" }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
+  async confirmAccountServer({ origin }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "question" as const, buttons: ["开放登录", "取消"], defaultId: 1, cancelId: 1, title: "让其他电脑登录这台电脑", message: `允许其他电脑通过 ${origin} 登录？`,
+      detail: "知道你的用户名和密码的人，可以使用这台电脑上的 Agent、对话和记忆，并通过 Agent 操作这台电脑和其他已授权的电脑。请使用足够长的密码。\n\n引擎会重新启动，正在运行的任务会中断。Flybots 不会改动路由器或防火墙，外网访问需要你自己把这个地址转到本机。" }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
+  async confirmMainComputer({ action, host }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = action === "start"
+      ? { type: "question" as const, buttons: ["设为主电脑", "取消"], defaultId: 1, cancelId: 1, title: "设为主电脑", message: `把 ${host} 设为主电脑？`,
+          detail: "Flybots 会用你的 SSH 登录在那台电脑上启动 VoxLoom，并让它一直运行，关闭 Flybots 也不会停止。\n\n那里的 Agent 以你的身份运行，可以读写你在那台电脑上的文件并执行命令。能用你的账号 SSH 登录它的电脑，都可以连接同一套 Agent、对话和记忆。\n\n如果这台电脑的 Agent 已加入其他电脑上的群聊，它们会先退出。" }
+      : { type: "warning" as const, buttons: ["停止", "取消"], defaultId: 1, cancelId: 1, title: "停止常驻引擎", message: `停止 ${host} 上的 VoxLoom？`,
+          detail: "所有连接它的电脑都会断开，正在运行的任务会中断，并从这里的列表移除。Agent、对话和记忆保留在那台电脑上，再次设为主电脑后可以继续使用。" }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmTakeover({ group, machine, cost }) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "warning" as const, buttons: ["Take the group over", "Cancel"], defaultId: 1, cancelId: 1, title: "Take a group over", message: `Make ${machine} the home of “${group}”?`,
@@ -497,6 +521,12 @@ const desktop: DesktopHooks = {
     const options = { type: "warning" as const, buttons: [withdraw ? "Withdraw" : "Remove", "Cancel"], defaultId: 1, cancelId: 1, title: withdraw ? "Withdraw a contact request" : "Remove a contact",
       message: withdraw ? `Withdraw your request to ${name}?` : `Remove ${name} from your contacts?`,
       detail: withdraw ? "Their computer is told the request is withdrawn. To ask again you need a new card from them." : "It ends on both computers. To become contacts again, one of you hands the other a new card." }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
+  async confirmTeam({ title, message, detail, button }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "warning" as const, buttons: [button, "取消"], defaultId: 1, cancelId: 1, title, message, detail }
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
@@ -531,6 +561,7 @@ const desktop: DesktopHooks = {
 }
 
 const core: Core = createCore({
+  computerDir: join(userData, "computer"),
   sidecar: { binSetting: settings.voxloomBin, dwsBinSetting: settings.dwsBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, env: sidecarEnv },
   sidecarDeps: { engineDataGuard: new EngineDataGuard({
     file: join(userData, LAST_ENGINE_DIRECTORY_FILE),
@@ -568,6 +599,7 @@ const core: Core = createCore({
   a2aFiles,
   a2a: { lookup: lookupA2aLan },
   imeAssetsDir: paths.imeAssets,
+  account: { defaultServer: process.env.FLYBOTS_SERVER?.trim() || readCurrentBuildInfo()?.accountServer },
   appVersion: app.getVersion(),
   settingsIo: fileSettingsIo(settingsFile),
   qcaHistory: fileCacheIo(join(userData, "managed-qca-history.json")),

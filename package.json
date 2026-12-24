@@ -5,9 +5,9 @@
   "description": "Desktop app for talking to personal agents (VoxLoom sidecar, Agent API client)",
   "main": "dist/main.cjs",
   "type": "commonjs",
-  "packageManager": "bun@1.3.14",
+  "packageManager": "bun@1.4.2",
   "engines": {
-    "bun": "1.3.14"
+    "bun": "1.4.2"
   },
   "scripts": {
     "postinstall": "node scripts/postinstall.mjs",
@@ -25,6 +25,7 @@
     "hooks:install": "bun scripts/install-hooks.ts",
     "e2e": "node scripts/e2e-smoke.mts",
     "e2e:files": "node scripts/e2e-files.mts",
+    "e2e:teams": "node scripts/e2e-teams.mts",
     "smoke:qca-ui": "node scripts/qca-ui-smoke.mts",
     "smoke:qca-a2a-files": "node scripts/smoke-qca-a2a-files.mts",
     "accept:qca": "bun scripts/qca-real-acceptance.ts",

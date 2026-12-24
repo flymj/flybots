@@ -99,7 +99,8 @@ export class WebImeAdapter {
 			this.chordSeen = true;
 		}
 		event.preventDefault();
-		event.stopPropagation();
+		// A dialog may listen on the document in the capture phase too: Escape that drops a composition must not also close it.
+		event.stopImmediatePropagation();
 		if (result.commit && target) this.inserter(target, result.commit);
 	};
 }

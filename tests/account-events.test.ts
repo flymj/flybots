@@ -309,6 +309,8 @@ describe("hint mapping, wire shape and renderer policy", () => {
     expect(agentPollMs({})).toBe(15_000)
     expect(agentPollMs(null)).toBe(15_000)
     expect(agentPollMs(undefined)).toBe(15_000)
+    // Another computer of the person may be writing in the same conversation.
+    expect(agentPollMs({ accountEvents: true }, true)).toBe(10_000)
   })
 
   test("which reads a hint asks for: models, changes and watches only for the selected bot; reset is all", () => {
