@@ -39,6 +39,9 @@ export class RelayStore {
     this.path = path
     this.key = Buffer.from(encryptionKey)
     this.db = new Database(path, { create: true })
+    // Overwrite deleted rows, so a removed installation's hash, token and secret do not stay readable in the file.
+    // Some SQLite builds (macOS) default to this; the one bun ships on Linux does not.
+    this.db.exec("PRAGMA secure_delete = ON")
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS installations (
         id TEXT PRIMARY KEY,

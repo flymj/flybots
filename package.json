@@ -5,9 +5,9 @@
   "description": "Desktop app for talking to personal agents (VoxLoom sidecar, Agent API client)",
   "main": "dist/main.cjs",
   "type": "commonjs",
-  "packageManager": "bun@1.3.14",
+  "packageManager": "bun@1.4.2",
   "engines": {
-    "bun": "1.3.14"
+    "bun": "1.4.2"
   },
   "scripts": {
     "postinstall": "node scripts/postinstall.mjs",
