@@ -122,7 +122,7 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
 
   test("a friend request by username says who, from where, and offers accept, refuse and block", () => {
     const request: FriendRequestRow = { botId: "voxloom", requestId: "fr_00000001", direction: "in", name: "bobby", state: "pending", note: "Lunch group", createdAt: 1 }
-    const friends = (item: FriendRequestRow): FriendsView => ({ places: [{ botId: "voxloom", name: "Studio", username: "ann", problem: null, blocked: [] }], reason: null, requests: [item] })
+    const friends = (item: FriendRequestRow): FriendsView => ({ places: [{ botId: "voxloom", name: "Studio", username: "ann", address: null, problem: null, blocked: [] }], reason: null, requests: [item] })
     const render = (item: FriendRequestRow) => renderToStaticMarkup(<ContactsListView {...actions} view={view([])} busy={false} feedback={null} friends={friends(item)} />)
     const html = render(request)
     for (const text of ["好友申请", "bobby", "Lunch group", "Studio", "接受", "拒绝并拉黑"]) expect(html).toContain(text)
@@ -133,11 +133,12 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
   })
 
   test("adding a friend starts with the username; without a server it says what to do, and a card still works", () => {
-    const dialog = (friends: FriendsView) => renderToStaticMarkup(<AddFriendDialog friends={friends} onClose={noop} onCard={noop} onAsked={noop} onChanged={noop} />)
-    const html = dialog({ places: [{ botId: "voxloom", name: "Studio", username: "ann", problem: null, blocked: ["mallory"] }], reason: null, requests: [] })
-    for (const text of ["对方的用户名", "<strong>ann</strong>", "已拉黑 1 人", "用名片添加"]) expect(html).toContain(text)
+    const dialog = (friends: FriendsView) => renderToStaticMarkup(<AddFriendDialog friends={friends} onClose={noop} onCard={noop} onAsked={noop} onRequested={noop} onChanged={noop} />)
+    const html = dialog({ places: [{ botId: "voxloom", name: "Studio", username: "ann", address: "ann@192.168.1.20", problem: null, blocked: ["mallory"] }], reason: null, requests: [] })
+    for (const text of ["对方的用户名或好友地址", "<strong>ann@192.168.1.20</strong>", "已拉黑 1 人", "用名片添加"]) expect(html).toContain(text)
     const none = dialog({ places: [], reason: NO_FRIEND_PLACE, requests: [] })
-    expect(none).toContain("team 邀请")
+    expect(none).toContain("对方的好友地址")
+    expect(none).toContain("发送申请")
     expect(none).toContain("用名片添加")
   })
 

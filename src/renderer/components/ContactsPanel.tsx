@@ -3,11 +3,11 @@ import { Icon } from "../../shared/Icon.tsx"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
 import {
-  CONTACT_DAILY_RUNS_MAX, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACTS_ENGINE,
+  BAD_FRIEND_ADDRESS, CONTACT_DAILY_RUNS_MAX, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACTS_ENGINE,
   type ContactCardOutcome, type ContactCardRow, type ContactGrantsView, type ContactGroupInviteRowView,
   type ContactPeerAgentView, type ContactPeerAskOutcome, type ContactPreviewView, type ContactRowView, type ContactsView,
 } from "../../shared/contacts.ts"
-import { FRIEND_NAME_MAX, FRIEND_NOTE_MAX, type FriendAsked, type FriendRequestRow, type FriendsView } from "../../shared/friends.ts"
+import { FRIEND_ADDRESS_MAX, FRIEND_NOTE_MAX, parseFriendAddress, type FriendAsked, type FriendRequestRow, type FriendsView } from "../../shared/friends.ts"
 import { INVITE_EXPIRIES, type InviteExpiry } from "../../shared/group-people.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, Result } from "../../shared/model.ts"
@@ -32,10 +32,14 @@ const ERRORS: Record<string, string> = {
   peer_unreachable: "暂时无法连接对方。请检查网络并确认对方的 Flybots 正在运行，然后重试。",
   peer_unsupported: "对方的 VoxLoom 暂不支持联系人，请对方更新。",
   private_address: "这是内网设备，请确认你认识对方再继续。",
-  invalid_link: "无法连接名片中的地址，请对方检查网络设置并重新生成。",
+  invalid_link: "从你这边连不到对方的电脑。请换个方向，由对方来加你：对方填你的好友地址，或者用你的名片。",
   no_public_origin: "本机还没有可供对方连接的地址。请在网络设置中启用 A2A 局域网共享或配置 P2P 中继，保存后重启 VoxLoom。你也可以使用对方的名片添加联系人。",
   state_conflict: "联系人状态已变化，请刷新后重试。",
   signature_refused: "对方未接受本机签名，请重试或索取新名片。",
+  own_server: "你也在这台服务器上，直接填对方的用户名就行。",
+  server_unreachable: "这个地址没有响应。请核对地址，并确认你和那台服务器在同一个网络里。",
+  user_not_found: "那台服务器上没有这个用户名，请核对拼写。",
+  tries_exceeded: "发得太频繁了，请一小时后再试。",
   not_found: "该联系人已不存在，请刷新联系人列表。",
   not_active: "请先等对方接受联系人申请。",
   agent_not_granted: "对方未共享这个 Agent，请刷新列表或联系对方。",
@@ -579,7 +583,7 @@ export function ContactsListView(props: ListProps) {
     ["收到的邀请", pending.filter((invite) => invite.direction === "in")],
     ["我的好友", active],
     ["已发出", [...requests.filter((request) => request.direction === "out"), ...rows.filter((row) => row.state === "pending_out"), ...pending.filter((invite) => invite.direction === "out")]],
-    ["已结束", rows.filter((row) => row.state === "removed" || row.state === "declined")],
+    ["对方没有接受", rows.filter((row) => row.state === "declined")],
   ]
   const search = query.trim().toLowerCase()
   const filtered = groups.map(([name, entries]) => ({
@@ -615,7 +619,7 @@ export function ContactsListView(props: ListProps) {
         <div className="ct-empty ct-welcome">
           <span className="ct-portrait"><Icon name="users" size={30} /></span>
           <h2>添加第一位好友</h2>
-          <p>填对方的用户名就能发申请。对方接受后，你们可以私聊，也可以直接互相拉进群。</p>
+          <p>填对方的用户名或好友地址就能发申请。对方接受后，你们可以私聊，也可以互相拉进群。</p>
           <div className="ct-actions">
             <button type="button" className="primary" disabled={busy} onClick={onAdd}>加好友</button>
             <button type="button" disabled={busy} onClick={onShare}>生成我的名片</button>
@@ -894,8 +898,8 @@ function AddContactDialog({ onClose, onAdded }: { onClose(): void; onAdded(view:
 export const askedText = (next: FriendAsked, name: string) => next.outcome === "sent" ? "申请已发给 " + name + "。"
   : next.outcome === "connected" ? "你和 " + name + " 已经是好友了。" : "已同意 " + name + "。对方的电脑现在连不上，两边的 Flybots 都开着时会自动完成。"
 
-export function AddFriendDialog({ friends, onClose, onCard, onAsked, onChanged, onOpenNetwork }: {
-  friends: FriendsView | null; onClose(): void; onCard(): void; onAsked(next: FriendAsked, name: string): void; onChanged(next: FriendsView): void; onOpenNetwork?: (() => void) | undefined
+export function AddFriendDialog({ friends, onClose, onCard, onAsked, onRequested, onChanged }: {
+  friends: FriendsView | null; onClose(): void; onCard(): void; onAsked(next: FriendAsked, name: string): void; onRequested(next: ContactsView, name: string): void; onChanged(next: FriendsView): void
 }) {
   const places = friends?.places ?? [], usable = places.filter((place) => place.problem === null)
   const [botId, setBotId] = useState("")
@@ -904,7 +908,16 @@ export function AddFriendDialog({ friends, onClose, onCard, onAsked, onChanged, 
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<Feedback>(null)
   const place = usable.find((item) => item.botId === botId) ?? usable[0]
-  const name = username.trim()
+  // Everybody of one server is found there by name alone, also when the whole address was typed.
+  const typed = username.trim(), address = parseFriendAddress(typed)
+  const known = address === null ? undefined : usable.find((item) => item.address !== null && parseFriendAddress(item.address)?.server === address.server)
+  const name = address?.username ?? typed, at = known ?? (typed.includes("@") ? undefined : place)
+  function ask() {
+    const extra = note.trim() === "" ? {} : { note: note.trim() }
+    if (at !== undefined) void run(window.flybots.askFriend(at.botId, { username: name, ...extra }), (next) => { onAsked(next, name); onClose() })
+    else if (address !== null) void run(window.flybots.requestContact({ address: typed, ...extra }), (next) => { onRequested(next, name); onClose() })
+    else setFeedback(alertFor(BAD_FRIEND_ADDRESS))
+  }
   async function run<T>(operation: Promise<Result<T>>, done: (value: T) => void) {
     setBusy(true)
     setFeedback(null)
@@ -916,22 +929,19 @@ export function AddFriendDialog({ friends, onClose, onCard, onAsked, onChanged, 
   return (
     <Modal title="加好友" busy={busy} onClose={onClose}>
       <div className="ct-dialog ct-stack">
-        {friends === null ? <p role="status">正在读取…</p> : place === undefined ? (
-          <>
-            {places.length === 0 ? <p>{friends.reason}</p> : places.map((item) => <p key={item.botId} role="alert">{item.name}：{words(item.problem ?? "")}</p>)}
-            {onOpenNetwork && places.length === 0 && <div><button type="button" onClick={onOpenNetwork}>打开 Network</button></div>}
-          </>
-        ) : (
-          <form className="ct-stack" onSubmit={(event) => {
-            event.preventDefault()
-            if (name) void run(window.flybots.askFriend(place.botId, { username: name, ...(note.trim() && { note: note.trim() }) }), (next) => { onAsked(next, name); onClose() })
-          }}>
-            {usable.length > 1 && <label className="ct-field">在哪台服务器上找<select value={place.botId} disabled={busy} onChange={(event) => setBotId(event.target.value)}>{usable.map((item) => <option key={item.botId} value={item.botId}>{item.name}</option>)}</select></label>}
-            <label className="ct-field">对方的用户名<input autoFocus required maxLength={FRIEND_NAME_MAX} autoComplete="off" spellCheck={false} value={username} disabled={busy} onChange={(event) => setUsername(event.target.value)} /></label>
+        {friends === null ? <p role="status">正在读取…</p> : (
+          <form className="ct-stack" onSubmit={(event) => { event.preventDefault(); if (typed) ask() }}>
+            {place === undefined && (places.length === 0 ? <p>{friends.reason}</p> : places.map((item) => <p key={item.botId} role="alert">{item.name}：{words(item.problem ?? "")}</p>))}
+            {usable.length > 1 && <label className="ct-field">在哪台服务器上找<select value={place?.botId} disabled={busy} onChange={(event) => setBotId(event.target.value)}>{usable.map((item) => <option key={item.botId} value={item.botId}>{item.name}</option>)}</select></label>}
+            <label className="ct-field">{place === undefined ? "对方的好友地址" : "对方的用户名或好友地址"}<input data-web-wubi="off" autoFocus required maxLength={FRIEND_ADDRESS_MAX} placeholder={place === undefined ? "ann@192.168.1.20" : "ann 或 ann@192.168.1.20"} autoComplete="off" spellCheck={false} value={username} disabled={busy} onChange={(event) => setUsername(event.target.value)} /></label>
             <label className="ct-field">附言（可不填）<input maxLength={FRIEND_NOTE_MAX} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} /></label>
-            {place.username && <p className="ct-dim">你的用户名是 <strong>{place.username}</strong>，对方也可以用它来加你。</p>}
-            <div><button type="submit" className="primary" disabled={busy || !name}>发送申请</button></div>
-            {place.blocked.length > 0 && (
+            <div><button type="submit" className="primary" disabled={busy || !typed}>发送申请</button></div>
+            {place?.address ? (
+              <p className="ct-dim">你的好友地址是 <strong>{place.address}</strong>{" "}
+                <button type="button" className="ct-link" disabled={busy} onClick={() => void run(window.flybots.copyFriendAddress(place.botId), () => setFeedback({ tone: "ok", text: "好友地址已复制。" }))}>复制</button>
+                <br />对方没有登录这台服务器时，要由对方填它来加你，你这边加不到对方。</p>
+            ) : place?.username && <p className="ct-dim">你的用户名是 <strong>{place.username}</strong>，同一台服务器上的人可以用它来加你。</p>}
+            {place !== undefined && place.blocked.length > 0 && (
               <details>
                 <summary>已拉黑 {place.blocked.length} 人</summary>
                 {place.blocked.map((blocked) => (
@@ -1041,7 +1051,7 @@ export function ContactsPanel({ agentsOf, onOpenGroup, onOpenNetwork, threads, t
       {dialog === "share" && <ShareCardDialog onClose={close} fingerprint={view?.yourFingerprint ?? null}
         onOpenNetwork={onOpenNetwork && (() => { close(); onOpenNetwork() })} />}
       {dialog === "add" && <AddFriendDialog friends={friends} onClose={close} onCard={() => setDialog("card")} onChanged={applyFriends}
-        onOpenNetwork={onOpenNetwork && (() => { close(); onOpenNetwork() })}
+        onRequested={(next, name) => apply(next, "申请已发给 " + name + "。")}
         onAsked={(next, name) => { applyFriends(next); void read(); setFeedback({ tone: "ok", text: askedText(next, name) }) }} />}
       {dialog === "card" && <AddContactDialog onClose={close} onAdded={apply} />}
     </>

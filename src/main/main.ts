@@ -544,7 +544,7 @@ const desktop: DesktopHooks = {
     const withdraw = state === "pending_out"
     const options = { type: "warning" as const, buttons: [withdraw ? "Withdraw" : "Remove", "Cancel"], defaultId: 1, cancelId: 1, title: withdraw ? "Withdraw a contact request" : "Remove a contact",
       message: withdraw ? `Withdraw your request to ${name}?` : `Remove ${name} from your contacts?`,
-      detail: withdraw ? "Their computer is told the request is withdrawn. To ask again you need a new card from them." : "It ends on both computers. To become contacts again, one of you hands the other a new card." }
+      detail: withdraw ? "Their computer is told the request is withdrawn. You can ask again at any time." : "It ends on both computers. To become contacts again, one of you asks the other again." }
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },

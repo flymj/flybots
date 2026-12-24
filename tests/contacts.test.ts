@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { AgentApiError, type AgentBackend, type ContactView } from "../vendor/voxloom-agent-client/src/index.ts"
-import { Contacts } from "../src/main/contacts.ts"
+import { Contacts, currentContacts } from "../src/main/contacts.ts"
 import { CHANNELS, CHANNEL_SURFACES, parseAccountHint, parsers } from "../src/shared/ipc.ts"
 import { hintKindOf } from "../src/main/account-events.ts"
-import { CONTACT_REFUSALS, NO_CONTACTS_ENGINE } from "../src/shared/contacts.ts"
+import { CONTACT_REFUSALS, NO_CONTACTS_ENGINE, type ContactRowView } from "../src/shared/contacts.ts"
 import { checkP2pRelayCertPin, checkP2pRelayUrl } from "../src/shared/network-settings.ts"
 import { parseSettings, memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { SettingsService } from "../src/main/settings-service.ts"
@@ -17,7 +17,7 @@ const view = (n: number, state: ContactView["state"], extra: Partial<ContactView
   contactId: ID(n), state, direction: state === "pending_in" ? "in" : "out", peer: { displayName: `Peer ${n}`, engineFingerprint: "abcd-ef01-2345-6789" }, createdAt: 1, updatedAt: 2, ...extra,
 })
 
-function harness(opts: { contacts?: boolean; clipboard?: string; refuse?: string; confirm?: boolean; unreachableOnce?: boolean } = {}) {
+function harness(opts: { contacts?: boolean; requests?: boolean; clipboard?: string; refuse?: string; confirm?: boolean; unreachableOnce?: boolean } = {}) {
   let unreachable = opts.unreachableOnce === true
   const calls: string[] = []
   const copied: string[] = []
@@ -35,6 +35,7 @@ function harness(opts: { contacts?: boolean; clipboard?: string; refuse?: string
     contactInvites: async () => [{ inviteId: "ci_0123456789abcdef", state: "open", expired: true, createdAt: 1, expiresAt: 5 }, { inviteId: "ci_abcdefghijklmnop", state: "used", expired: false, createdAt: 1, expiresAt: 999_999 }],
     revokeContactInvite: async (id) => { calls.push(`revoke ${id}`); return { inviteId: id, state: "revoked", expired: false, createdAt: 1, expiresAt: 5 } },
     previewContactCard: async (code) => { calls.push(`preview ${code.slice(0, 5)}`); return { peer: { displayName: "Ada\nLovelace", engineFingerprint: "1111-2222-3333-4444" }, existing: null, privateAddress: true, note: "hello" } },
+    requestContact: async (input) => { calls.push(`request ${JSON.stringify(input)}`); if (opts.refuse !== undefined) refuse(); rows.push(view(3, "pending_out")); return rows.at(-1)! },
     connectContact: async (code, options) => {
       calls.push(`connect ${code.slice(0, 5)} ${JSON.stringify(options ?? {})}`)
       if (unreachable) { unreachable = false; throw new AgentApiError("unavailable", "raw", 503, "peer_unreachable") }
@@ -42,7 +43,7 @@ function harness(opts: { contacts?: boolean; clipboard?: string; refuse?: string
   }
   const registry = {
     call: async <T>(_botId: string, fn: (backend: AgentBackend) => Promise<T>) => await fn(backend as AgentBackend),
-    features: async () => ({ contacts: opts.contacts ?? true }) as never,
+    features: async () => ({ contacts: opts.contacts ?? true, contactRequests: opts.requests ?? true }) as never,
   }
   let handles = 0
   const contacts = new Contacts({
@@ -55,6 +56,28 @@ function harness(opts: { contacts?: boolean; clipboard?: string; refuse?: string
 }
 
 describe("contacts in the main process", () => {
+  test("somebody on a server is asked by address; what is wrong is said in words", async () => {
+    const ask = harness()
+    expect((await ask.contacts.request("ann@30.1.2.3", "hi")).contacts.map((row) => row.state)).toContain("pending_out")
+    expect(ask.calls[0]).toBe('request {"username":"ann","server":"http://30.1.2.3:47825","note":"hi"}')
+    await expect(ask.contacts.request("ann")).rejects.toThrow("好友地址")
+    await expect(harness({ requests: false }).contacts.request("ann@30.1.2.3")).rejects.toThrow("版本太旧")
+    await expect(harness({ refuse: "peer_unsupported" }).contacts.request("ann@30.1.2.3")).rejects.toThrow("对方服务器")
+    await expect(harness({ refuse: "own_code" }).contacts.request("ann@30.1.2.3")).rejects.toMatchObject({ toolCode: "own_server" })
+    await expect(harness({ refuse: "user_not_found" }).contacts.request("ann@30.1.2.3")).rejects.toThrow(CONTACT_REFUSALS.user_not_found!)
+  })
+
+  test("a friendship that ended leaves no entry; a declined request goes when the person is asked again, or after a week", () => {
+    const row = (contactId: string, state: ContactRowView["state"], updatedAt: number, extra: Partial<ContactRowView> = {}): ContactRowView => ({ contactId, state, name: "Bob", fingerprint: "ab", note: null, endedBy: null, noticePending: false, updatedAt, ...extra })
+    const ids = (rows: ContactRowView[], now = 1_000) => currentContacts(rows, now).map((item) => item.contactId)
+    expect(ids([row("a", "active", 9), row("b", "removed", 8), row("c", "removed", 7, { endedBy: "them" })])).toEqual(["a"])
+    const refused = row("d", "declined", 5, { endedBy: "them" })
+    expect(ids([refused])).toEqual(["d"])
+    expect(ids([row("e", "pending_out", 9), refused])).toEqual(["e"])
+    expect(ids([row("f", "pending_out", 9, { name: "Eve" }), refused, row("g", "declined", 4, { endedBy: "them" }), row("h", "declined", 3, { endedBy: "you", name: "Eve" })])).toEqual(["f", "d"])
+    expect(ids([refused], 8 * 86_400_000)).toEqual([])
+  })
+
   test("the list is names, fingerprints and states only; text is one bounded line", async () => {
     const { contacts } = harness()
     const view = await contacts.list()

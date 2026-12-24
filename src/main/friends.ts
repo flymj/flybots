@@ -2,7 +2,7 @@
 // own engines, which reach each other through that server's relay. So asking and accepting are calls to both: the server, and the engine that
 // holds this person's contacts. Contact cards pass through here and never reach a page. Electron-free and injectable.
 import { AgentApiError, type AgentBackend } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REFUSALS, NO_FRIEND_PLACE, type FriendAsked, type FriendPlace, type FriendRequestRow, type FriendsView } from "../shared/friends.ts"
+import { FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REFUSALS, friendAddress, NO_FRIEND_PLACE, type FriendAsked, type FriendPlace, type FriendRequestRow, type FriendsView } from "../shared/friends.ts"
 import type { AccountService } from "./account.ts"
 import type { BackendRegistry } from "./backends.ts"
 import { contactError } from "./contacts.ts"
@@ -18,6 +18,8 @@ const MAX_ACCEPTED = 100
 const TOO_OLD = "引擎版本较旧，还不能按用户名加好友。请更新 Flybots。"
 
 export interface FriendsOptions {
+  /** Writes to the clipboard. */
+  copy?(text: string): Promise<void> | void
   registry: Pick<BackendRegistry, "call" | "features">
   /** The engine that holds this person's contacts: their account's, or this computer's. */
   home(): string
@@ -120,10 +122,17 @@ export class Friends {
       try {
         const view = await this.#call(place.botId, (backend) => backend.friends?.())
         await this.#link(place.botId)
-        return { place: { ...place, username: view.name || place.username, problem: null, blocked: view.blocked.slice(0, 500).map((name) => line(name, FRIEND_NAME_MAX)).filter(Boolean) }, requests: rowsOf(place.botId, view) }
-      } catch (error) { return { place: { ...place, problem: error instanceof AgentApiError ? error.message : "现在连不上。", blocked: [] }, requests: [] } }
+        return { place: { ...place, username: view.name || place.username, address: place.botId === this.#o.home() ? friendAddress(view.name, view.relayUrl) : null, problem: null, blocked: view.blocked.slice(0, 500).map((name) => line(name, FRIEND_NAME_MAX)).filter(Boolean) }, requests: rowsOf(place.botId, view) }
+      } catch (error) { return { place: { ...place, address: null, problem: error instanceof AgentApiError ? error.message : "现在连不上。", blocked: [] }, requests: [] } }
     }))
     return { places: read.map((item) => item.place), reason: read.length === 0 ? NO_FRIEND_PLACE : null, requests: read.flatMap((item) => item.requests) }
+  }
+
+  async copyAddress(botId: string): Promise<null> {
+    const address = (await this.list()).places.find((place) => place.botId === botId)?.address
+    if (address == null || this.#o.copy === undefined) throw new AgentApiError("unavailable", "没能复制，请手动选中。", 0)
+    await this.#o.copy(address)
+    return null
   }
 
   /** Asks somebody by their exact username. When they had already asked, their request is accepted instead. */

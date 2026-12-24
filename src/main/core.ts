@@ -272,6 +272,7 @@ export function createCore(options: CoreOptions): Core {
   const teamRelay: TeamRelayClient = new TeamRelayClient({ registry, visit, home: homeBot })
   const friends: Friends = new Friends({
     registry, visit, home: homeBot,
+    ...(clipboard.writeText === undefined ? {} : { copy: (text: string) => clipboard.writeText!(text) }),
     homeName: () => { const record = account.current?.record; return record === undefined ? { name: "这台电脑", username: null } : { name: record.name, username: record.username } },
     accepted: { get: () => store.read().friendAccepts ?? [], set: (ids) => { store.update((raw) => { if (ids.length > 0) raw.friendAccepts = [...ids]; else delete raw.friendAccepts }) } },
     onChange: () => { for (const kind of ["friends", "contacts"] as const) hint({ botId: homeBot(), kind }) },
