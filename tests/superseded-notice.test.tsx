@@ -90,7 +90,8 @@ describe("the follower settles a superseded run", () => {
     }
     const effects: Array<() => void> = []
     const cleanups: Array<() => void> = []
-    const realReact = await import("react")
+    // A copy: mock.module changes the namespace in place, so restoring the namespace would keep the mock.
+    const realReact = { ...await import("react") }
     mock.module("react", () => ({
       ...realReact,
       useEffect: (fn: () => (() => void) | void) => { effects.push(fn as () => void) },
