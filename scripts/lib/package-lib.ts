@@ -3,7 +3,8 @@
 import { spawnSync } from "node:child_process"
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { BUNDLED_BINARY, BUNDLED_MANIFEST, hashFile, MANIFEST_SCHEMA, type BundledManifest } from "../../src/main/bundled-voxloom.ts"
+import { gzipSync } from "node:zlib"
+import { BUNDLED_BINARY, BUNDLED_MANIFEST, hashFile, MANIFEST_SCHEMA, SERVER_ENGINES, type BundledManifest } from "../../src/main/bundled-voxloom.ts"
 
 export type TargetPlatform = "linux" | "macos"
 
@@ -53,6 +54,36 @@ export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join("
 
 /** Where VoxLoom's build script writes that binary in a sibling checkout (it names a non-default feature set in the file name). */
 export const defaultVoxloomBinary = (root: string): string => join(root, "..", "voxloom", "dist", `voxloom-${BUNDLE_FEATURES.join("+")}`)
+
+/**
+ * The Linux machines a Mac's Flybots can set up over ssh, and the target VoxLoom is compiled for each with. `baseline` also runs on servers whose
+ * processor (or virtual machine) has no AVX2.
+ */
+export const SERVER_TARGETS = [{ arch: "x64", target: "linux-x64-baseline" }, { arch: "arm64", target: "linux-arm64" }] as const
+export const serverVoxloomBinary = (root: string, target: string): string => join(root, "..", "voxloom", "dist", `voxloom-${target}-${BUNDLE_FEATURES.join("+")}`)
+
+/**
+ * Adds the engines for ssh servers to a staged VoxLoom: a gzip file each, and `servers.json`. They cannot be run here, so each must hold the
+ * source revision that the staged one reports: another one was compiled from other source.
+ */
+export function stageServerEngines(dir: string, engines: readonly { arch: string; path: string }[], sourceRevision: string | null): void {
+  const listed = engines.map(({ arch, path }) => {
+    if (!existsSync(path)) throw new Error(`The engine for Linux ${arch} servers is not at ${path}. Build it with bash scripts/build-app.sh, or pass --no-server-engines.`)
+    checkBinaryForPlatform(path, "linux")
+    const bytes = readFileSync(path)
+    // Bun keeps the program as UTF-16 when it has any character outside Latin-1.
+    if (sourceRevision !== null && !bytes.includes(sourceRevision) && !bytes.includes(Buffer.from(sourceRevision, "utf16le"))) throw new Error(`${path} was not compiled from VoxLoom ${sourceRevision}, as the bundled one was. Compile it again.`)
+    const file = `linux-${arch}.gz`
+    writeFileSync(join(dir, file), gzipSync(bytes))
+    return { platform: "linux", arch, file, sha256: hashFile(path).sha256 }
+  })
+  writeFileSync(join(dir, SERVER_ENGINES), `${JSON.stringify(listed, null, 2)}\n`)
+}
+
+/** The VoxLoom commit a binary says it was compiled from, or null when it does not say. */
+export function readSourceRevision(binary: string): string | null {
+  try { const { sourceRevision } = JSON.parse(readBuildReport(binary) ?? "null") as { sourceRevision?: unknown }; return typeof sourceRevision === "string" && /^[0-9a-f]{40}$/u.test(sourceRevision) ? sourceRevision : null } catch { return null }
+}
 
 /** The features in `voxloom version --json` output, or null when it is not that. */
 export function parseFeaturesOutput(output: string): string[] | null {

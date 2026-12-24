@@ -51,7 +51,7 @@ beforeEach(() => {
   script(tools, "uname", '[ "$1" = -m ] && echo arm64 || echo Darwin\n')
   script(tools, "xcode-select", "true")
   // The build: an app that says which commits it was made of.
-  script(join(work, ".tools/bun-1.0.0/node_modules/.bin"), "bun", 'case "$1" in\n--version) echo 1.0.0 ;;\nscripts/package.ts) [ "$*" = "scripts/package.ts macos --zip-only" ] || exit 1\nrm -rf release/mac-arm64; mkdir -p release/mac-arm64/Flybots.app/Contents\nfor r in flybots voxloom flyclaw-runtime aerie; do git -C ../$r rev-parse HEAD; done > release/mac-arm64/Flybots.app/Contents/build ;;\nesac\n')
+  script(join(work, ".tools/bun-1.0.0/node_modules/.bin"), "bun", 'case "$1" in\n--version) echo 1.0.0 ;;\nrun) echo "compiled ${VOXLOOM_BUILD_TARGET:-here}" ;;\nscripts/package.ts) [ "$*" = "scripts/package.ts macos --zip-only" ] || exit 1\nrm -rf release/mac-arm64; mkdir -p release/mac-arm64/Flybots.app/Contents\nfor r in flybots voxloom flyclaw-runtime aerie; do git -C ../$r rev-parse HEAD; done > release/mac-arm64/Flybots.app/Contents/build ;;\nesac\n')
   script(tools, "codesign", "exit ${CODESIGN:-0}\n")
   script(tools, "defaults", "echo 0.1.15\n")
   script(tools, "open", `echo "opened $1"\n`)
@@ -114,6 +114,13 @@ describe("scripts/build-app.sh", () => {
     for (const repo of ["voxloom", "flyclaw-runtime", "aerie"]) rmSync(join(work, repo), { recursive: true })
     expect(run()).toMatchObject({ code: 0 })
     expect(readFileSync(join(work, "flybots/release/mac-arm64/Flybots.app/Contents/build"), "utf8")).toBe(newest())
+  })
+  test("a Mac's app gets the engines for Linux servers too, and a server its own engine only", () => {
+    const built = (words: string[] = []) => run(words).out.split("\n").filter((line) => line.startsWith("compiled "))
+    expect(built()).toEqual(["compiled here", "compiled bun-linux-x64-baseline", "compiled bun-linux-arm64"])
+    rmSync(join(work, "flybots/release"), { recursive: true })
+    expect(built(["--server-engine", "arm64"])).toEqual(["compiled bun-linux-arm64"])
+    expect(existsSync(join(work, "flybots/release"))).toBe(false)
   })
   test("changes and other branches are left alone", () => {
     writeFileSync(join(work, "voxloom/scripts/deploy-remote.sh"), "mine")

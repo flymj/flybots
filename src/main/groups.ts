@@ -199,6 +199,8 @@ export class GroupsService {
       if (hint !== undefined && this.#links.ready(hint)) return hint
       await this.list().catch(() => undefined)
       placement = this.#places.get(groupId)
+      // Its machine is connecting: that does not mean the group is gone.
+      if (placement === undefined && hint !== undefined && this.#links.machines().some((machine) => machine.botId === hint)) throw new AgentApiError("unavailable", notConnectedText(this.#links.nameOf(hint)), 0)
     }
     const bot = placement === undefined ? undefined : this.#routeOf(placement)
     if (bot === undefined) throw new AgentApiError(placement === undefined ? "not_found" : "unavailable", placement === undefined ? "No such group." : notConnectedText(placement.place.homeName ?? OTHER_COMPUTER), placement === undefined ? 404 : 0)

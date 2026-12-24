@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto"
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync } from "node:fs"
 import { join } from "node:path"
+import type { ServerEngine } from "./remote.ts"
 
 export const BUNDLED_BINARY = "voxloom"
 export const BUNDLED_MANIFEST = "manifest.json"
@@ -95,4 +96,21 @@ export function bundledChecker(dir: string, io: BundledIo = realBundledIo): () =
     if (result?.ok === true) verified = result
     return result
   }
+}
+
+export const SERVER_ENGINES = "servers.json"
+
+/**
+ * The engines for ssh servers of another kind (a Mac's Flybots with a Linux server): `servers.json` lists them, each a gzip file beside it.
+ * None listed, or a list that is not valid: none. The checksum is of the unpacked engine, and the server checks it after the copy.
+ */
+export function readServerEngines(dir: string, io: Pick<BundledIo, "readText"> = realBundledIo): ServerEngine[] {
+  let raw: unknown
+  try { raw = JSON.parse(io.readText(join(dir, SERVER_ENGINES)) ?? "[]") } catch { return [] }
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item: Record<string, unknown> | null) => {
+    const { platform, arch, file, sha256 } = item ?? {}
+    if (typeof platform !== "string" || typeof arch !== "string" || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(sha256)) return []
+    return typeof file === "string" && /^[a-z0-9-]+\.gz$/u.test(file) ? [{ platform, arch, path: join(dir, file), sha256 }] : []
+  })
 }

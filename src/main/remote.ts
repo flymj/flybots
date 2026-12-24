@@ -6,7 +6,7 @@
 //  - ssh never prompts (`BatchMode`): a host that needs a password or an unknown host key is a stated failure;
 //  - every remote command is built from fixed words, a checksum and a port number: nothing the page typed reaches the
 //    remote shell (the destination is checked by `shared/remote-host.ts` and is ssh's own argument, not shell text);
-//  - the VoxLoom copied to the server is used only after `sha256sum` there printed the checksum of the local binary;
+//  - the VoxLoom copied to the server is used only after `sha256sum` there printed the checksum of the binary this app has;
 //    a copy that does not match after an upload is refused.
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { randomBytes } from "node:crypto"
@@ -189,9 +189,13 @@ export function parseUname(stdout: string): { platform: string; arch: string } |
   return arch === undefined ? null : { platform: match[1] === "Linux" ? "linux" : "darwin", arch }
 }
 
-const shaOf = (stdout: string): string | null => /^([0-9a-f]{64})\s/mu.exec(stdout)?.[1] ?? null
+/** What `sha256sum` printed: the checksum of each file. */
+const shasOf = (stdout: string): Map<string, string> => new Map([...stdout.matchAll(/^([0-9a-f]{64}) [ *](\S+)\r?$/gmu)].map((match) => [match[2]!, match[1]!]))
 
-export type Prepared = { ok: true; remoteBin: string; installed: boolean } | { ok: false; reason: string; /** The machine is of another kind than the engine this Flybots carries: a copy from here could never run there. */ otherKind?: true }
+/** An engine for another kind of machine that is packaged with the app (src/main/bundled-voxloom.ts): gzip, with the checksum of what it unpacks to. */
+export interface ServerEngine { platform: string; arch: string; path: string; sha256: string }
+
+export type Prepared = { ok: true; remoteBin: string; installed: boolean; sha256: string } | { ok: false; reason: string; /** This Flybots carries no engine for the machine's kind: a copy from here could never run there. */ otherKind?: true }
 
 export interface PrepareInput {
   spawn: Spawn
@@ -201,9 +205,11 @@ export interface PrepareInput {
   /** The local VoxLoom binary and its checksum. */
   localBinary: string
   sha256: string
-  /** What the local binary was built for: the server must be the same kind of machine to run a copy of it. */
+  /** What the local binary was built for: a server of the same kind gets a copy of it. */
   platform: string
   arch: string
+  /** What a server of another kind gets. */
+  others?: readonly ServerEngine[]
   /** Called once, when a copy has to be made (tens of megabytes: the user is told). */
   onInstall?: () => void
   probeTimeoutMs?: number
@@ -219,30 +225,34 @@ function failed(host: string, what: string, result: RunResult): string {
 }
 
 /**
- * Makes sure the server holds a VoxLoom identical to the local one, copying it there when it does not. One ssh call
+ * Makes sure the server holds the engine this app has for its kind of machine, copying it there when it does not. One ssh call
  * when it is already there; a second one (the upload, verified by the server's own `sha256sum`) when it is not.
  */
 export async function prepareRemote(input: PrepareInput): Promise<Prepared> {
-  const { spawn, ssh, host, env, sha256 } = input
-  const bin = remoteBinaryPath(sha256)
-  // The exit status is sha256sum's (1 when the file is not there yet), so only ssh's own failure counts here.
-  const probe = await run(spawn, ssh, sshArgs(host, `uname -sm; sha256sum ${bin}`), { env, timeoutMs: input.probeTimeoutMs ?? 30_000 })
+  const { spawn, ssh, host, env } = input
+  const engines = [{ platform: input.platform, arch: input.arch, path: input.localBinary, sha256: input.sha256, packed: false }, ...(input.others ?? []).map((engine) => ({ ...engine, packed: true }))]
+  // The exit status is sha256sum's (1 when a file is not there yet), so only ssh's own failure counts here.
+  const probe = await run(spawn, ssh, sshArgs(host, `uname -sm; sha256sum ${engines.map((engine) => remoteBinaryPath(engine.sha256)).join(" ")}`), { env, timeoutMs: input.probeTimeoutMs ?? 30_000 })
   if (probe.spawnError !== undefined || probe.timedOut || probe.code === SSH_FAILED) return { ok: false, reason: failed(host, "checking the server", probe) }
   const system = parseUname(probe.stdout)
   if (system === null) return { ok: false, reason: `${host} did not say what kind of machine it is, so Flybots cannot set it up. It must be a Linux or macOS machine with a standard shell.` }
-  if (system.platform !== input.platform || system.arch !== input.arch) {
-    return { ok: false, otherKind: true, reason: `${host} is a ${system.platform} ${system.arch} machine, and this Flybots carries its engine for ${input.platform} ${input.arch} only. Use a server of the same kind, or a Flybots package built for it.` }
+  const engine = engines.find((candidate) => candidate.platform === system.platform && candidate.arch === system.arch)
+  if (engine === undefined) {
+    const kinds = engines.map((candidate) => `${candidate.platform} ${candidate.arch}`).join(", ")
+    return { ok: false, otherKind: true, reason: `${host} is a ${system.platform} ${system.arch} machine, and this Flybots carries its engine for ${kinds} only. Use a server of such a kind, or a Flybots package built for it.` }
   }
-  if (shaOf(probe.stdout) === sha256) return { ok: true, remoteBin: bin, installed: false }
+  const { sha256 } = engine
+  const bin = remoteBinaryPath(sha256)
+  if (shasOf(probe.stdout).get(bin) === sha256) return { ok: true, remoteBin: bin, installed: false, sha256 }
 
   input.onInstall?.()
   const dir = bin.slice(0, bin.lastIndexOf("/"))
   const temp = `${bin}.${randomBytes(6).toString("hex")}.tmp`
-  const upload = await run(spawn, ssh, sshArgs(host, `mkdir -p ${dir} && chmod 700 ${dir} && cat > ${temp} && chmod 700 ${temp} && mv -f ${temp} ${bin} && sha256sum ${bin}`), { env, timeoutMs: input.uploadTimeoutMs ?? 600_000, stdinFile: input.localBinary })
+  const upload = await run(spawn, ssh, sshArgs(host, `mkdir -p ${dir} && chmod 700 ${dir} && ${engine.packed ? "gzip -dc" : "cat"} > ${temp} && chmod 700 ${temp} && mv -f ${temp} ${bin} && sha256sum ${bin}`), { env, timeoutMs: input.uploadTimeoutMs ?? 600_000, stdinFile: engine.path })
   if (upload.spawnError !== undefined || upload.timedOut || upload.code !== 0) return { ok: false, reason: failed(host, "setting up the server", upload) }
-  const found = shaOf(upload.stdout)
-  if (found !== sha256) return { ok: false, reason: `The copy made on ${host} does not match its checksum (expected ${sha256.slice(0, 12)}…, found ${found === null ? "nothing" : `${found.slice(0, 12)}…`}), so it was not started. Retry; if it happens again, check the disk space on ${host}.` }
-  return { ok: true, remoteBin: bin, installed: true }
+  const found = shasOf(upload.stdout).get(bin)
+  if (found !== sha256) return { ok: false, reason: `The copy made on ${host} does not match its checksum (expected ${sha256.slice(0, 12)}…, found ${found === undefined ? "nothing" : `${found.slice(0, 12)}…`}), so it was not started. Retry; if it happens again, check the disk space on ${host}.` }
+  return { ok: true, remoteBin: bin, installed: true, sha256 }
 }
 
 // ---------------------------------------------------------------- the main computer (an engine that stays)

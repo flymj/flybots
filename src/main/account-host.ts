@@ -4,6 +4,7 @@ import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { parseAccountServer } from "../shared/account-server.ts"
 import type { AccountHostView, SecureOpenOutcome } from "../shared/model.ts"
 import type { DesktopHooks } from "./desktop.ts"
+import { primaryLan } from "./a2a-lan.ts"
 import { engineCommand } from "./engine-command.ts"
 import type { Spawn } from "./remote.ts"
 import type { SecureInput } from "./secure-input.ts"
@@ -15,6 +16,8 @@ export interface AccountHostDeps {
   secure: SecureInput
   restart(): Promise<void>
   spawn?: Spawn
+  /** Tests: the address of this computer. */
+  lan?: typeof primaryLan
   /** Tests: how often to ask the restarted engine, twice a second. */
   settleTries?: number
 }
@@ -31,8 +34,9 @@ export class AccountHost {
 
   #view(raw: Record<string, unknown>): AccountHostView {
     const origin = raw.open === true ? parseAccountServer(raw.publicOrigin) : null
-    const { username } = raw
-    return { origin, port: typeof raw.port === "number" ? raw.port : 47_825, ...(typeof username === "string" ? { username } : {}), ...(origin !== null && raw.listening === false ? { notListening: true as const } : {}), ...(origin !== null && raw.registration === "closed" ? { noNewAccounts: true as const } : {}) }
+    const { username } = raw, port = typeof raw.port === "number" ? raw.port : 47_825
+    const lan = origin === null ? (this.#deps.lan ?? primaryLan)() : null, suggested = lan === null ? null : parseAccountServer(`http://${lan.address}:${port}`)
+    return { origin, port, ...(suggested === null ? {} : { suggested }), ...(typeof username === "string" ? { username } : {}), ...(origin !== null && raw.listening === false ? { notListening: true as const } : {}), ...(origin !== null && raw.registration === "closed" ? { noNewAccounts: true as const } : {}) }
   }
 
   async read(): Promise<AccountHostView> { return this.#view(await this.#run(["status"])) }
