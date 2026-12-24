@@ -1,7 +1,7 @@
 // Registry of agent backends ("bots"). F1 has exactly one, the local VoxLoom; the shape (id, kind, name, describe()
 // with capabilities) is what an A2A bot will implement in F2, so callers (IPC handlers, runs) never learn which kind
 // they talk to. Credentials stay inside a Bot: callers only get an AgentBackend.
-import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInboundPolicy, supportsA2aInbox, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsAgentSkills, supportsModels, supportsPlacement, supportsBundles, supportsChangeFields, supportsChanges, supportsContactChat, supportsContactGrants, supportsContactGroups, supportsContacts, supportsConversations, supportsDingTalkDuties, supportsP2pRelay, supportsTwinDrafts, supportsGroupFiles, supportsGroupInvitations, supportsGroupMemory, supportsGroupA2aMembers, supportsGroupOpenRouting, supportsPersonalMemory, supportsGroups, supportsImagegen, supportsRunImages, supportsRunUploads, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, supportsSkillInspect, supportsSkillSourceHosts, supportsWatches, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, checkCompatible, createAgentClient, supportsA2aImport, supportsA2aInboundPolicy, supportsA2aInbox, supportsA2aInvites, supportsAccountEvents, supportsActivity, supportsAgentSkills, supportsModels, supportsPlacement, supportsBundles, supportsChangeFields, supportsChanges, supportsContactChat, supportsContactGrants, supportsContactGroups, supportsContacts, supportsConversations, supportsDingTalkDuties, supportsP2pRelay, supportsTwinDrafts, supportsGroupFiles, supportsGroupInvitations, supportsGroupMemory, supportsGroupA2aMembers, supportsGroupOpenRouting, supportsPersonalMemory, supportsGroups, supportsImagegen, supportsRunImages, supportsRunUploads, supportsHostApprovals, supportsLibrarySkills, supportsManagement, supportsMcpManagement, supportsMcpOAuth, supportsProviders, supportsSchedules, supportsSkillInspect, supportsSkillSourceHosts, supportsTeamRemoteBots, supportsFriendLink, supportsFriends, supportsTeams, supportsWatches, type AgentBackend, type EventsOptions, type LoggedRunEvent, type Meta } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, HostEnvironmentToolView, HostEnvironmentView, PlacementView } from "../shared/model.ts"
 import type { SidecarManager } from "./sidecar.ts"
 import type { KeyHolder } from "./voxloom-key.ts"
@@ -10,6 +10,8 @@ export interface Bot {
   readonly id: string
   readonly kind: "voxloom" | "a2a" | "acp"
   readonly name: string
+  /** Not shown in any list of bots. */
+  readonly hidden?: boolean
   /** A usable backend, or an AgentApiError that says why not (not installed, not logged in, not running). */
   backend(): Promise<AgentBackend>
   /** After `unauthorized`: fetch a fresh credential. True when one was obtained and the call is worth retrying. */
@@ -39,6 +41,14 @@ export interface Features {
   contactChat?: boolean
   contactGrants?: boolean
   contactGroups?: boolean
+  /** `teams` (SDK 1.5.8): people with an account on this VoxLoom form teams and open their bots to them. */
+  teams?: boolean
+  /** `friends` (SDK 1.5.10): people with an account on this VoxLoom find each other by username. */
+  friends?: boolean
+  /** This VoxLoom, the person's own, can take the relay of a server they are signed in to. */
+  friendLink?: boolean
+  /** Agents on members' own computers can be opened to teams. */
+  teamRemoteBots?: boolean
   p2pRelay?: boolean
   /** `agentPlacement`: a pending new-Agent Change may name a machine, and a decision may say `placement: "here"`. */
   placement: boolean
@@ -46,7 +56,7 @@ export interface Features {
   placementOf?: (raw: unknown) => PlacementView | undefined
 }
 export const NO_FEATURES: Features = { management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, groups: false, groupMemory: false, personalMemory: false, groupFiles: false, groupInvitations: false, groupOpenRouting: false, groupA2aMembers: false, runImages: false, runUploads: false, placement: false }
-export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta), groupMemory: supportsGroupMemory(meta), personalMemory: supportsPersonalMemory(meta), groupFiles: supportsGroupFiles(meta), groupInvitations: supportsGroupInvitations(meta), groupOpenRouting: supportsGroupOpenRouting(meta), groupA2aMembers: supportsGroupA2aMembers(meta), runImages: supportsRunImages(meta), runUploads: supportsRunUploads(meta), placement: supportsPlacement(meta), contacts: supportsContacts(meta), contactChat: supportsContactChat(meta), contactGrants: supportsContactGrants(meta), contactGroups: supportsContactGroups(meta), p2pRelay: supportsP2pRelay(meta) })
+export const featuresOf = (meta: Meta): Features => ({ management: supportsManagement(meta), changes: supportsChanges(meta), hostApprovals: supportsHostApprovals(meta), librarySkills: supportsLibrarySkills(meta), changeFields: supportsChangeFields(meta), activity: supportsActivity(meta), groups: supportsGroups(meta), groupMemory: supportsGroupMemory(meta), personalMemory: supportsPersonalMemory(meta), groupFiles: supportsGroupFiles(meta), groupInvitations: supportsGroupInvitations(meta), groupOpenRouting: supportsGroupOpenRouting(meta), groupA2aMembers: supportsGroupA2aMembers(meta), runImages: supportsRunImages(meta), runUploads: supportsRunUploads(meta), placement: supportsPlacement(meta), contacts: supportsContacts(meta), contactChat: supportsContactChat(meta), contactGrants: supportsContactGrants(meta), contactGroups: supportsContactGroups(meta), teams: supportsTeams(meta), friends: supportsFriends(meta), friendLink: supportsFriendLink(meta), teamRemoteBots: supportsTeamRemoteBots(meta), p2pRelay: supportsP2pRelay(meta) })
 const FEATURE_TTL_MS = 30_000
 
 export class BackendRegistry {
@@ -65,7 +75,7 @@ export class BackendRegistry {
   has(id: string): boolean { return this.#bots.has(id) }
   /** Every bot, described in parallel: a bot that cannot be reached shows a `problem`, it does not hold the others up. */
   describeAll(activeBotId?: string): Promise<BotView[]> {
-    return Promise.all(this.list().map(bot => bot.describe(bot.kind !== "voxloom" && activeBotId !== undefined && bot.id !== activeBotId)))
+    return Promise.all(this.list().filter(bot => bot.hidden !== true).map(bot => bot.describe(bot.kind !== "voxloom" && activeBotId !== undefined && bot.id !== activeBotId)))
   }
 
   /**
@@ -158,11 +168,17 @@ const isIdleStreamClose = (error: unknown): boolean =>
   error instanceof AgentApiError && error.code === "unavailable" && error.message.includes("the connection closed before the run finished")
 const isTerminalRunStatus = (status: string): boolean => status === "completed" || status === "failed" || status === "cancelled"
 
+/** What the app needs of an engine and its key, whoever holds them: a sidecar manager, or the account this computer is signed in to (account.ts). */
+export type EngineProcess = Pick<SidecarManager, "view" | "origin" | "hasChild" | "onChange" | "retry" | "restart" | "cliCommand" | "isThisComputer" | "noteModelAdded">
+export type EngineKeys = Pick<KeyHolder, "current" | "login" | "onChange" | "clear" | "refresh">
+
 export interface LocalVoxloomDeps {
-  sidecar: SidecarManager
-  keys: KeyHolder
+  sidecar: Pick<EngineProcess, "view" | "origin" | "onChange">
+  keys: EngineKeys
   /** A VoxLoom on a server the user added (src/main/servers.ts): its own id and name, and it can be removed. Absent: the one on this machine. */
   server?: { id: string; name: string; host: string }
+  /** Left out of the list of bots: a server used only for its teams. */
+  hidden?: true
   /** Injectable for tests. */
   createClient?: typeof createAgentClient
 }
@@ -177,6 +193,7 @@ export class LocalVoxloomBot implements Bot {
   readonly id: string
   readonly kind = "voxloom" as const
   readonly name: string
+  readonly hidden: boolean
   readonly #deps: LocalVoxloomDeps
   #built: { origin: string; token: string; client: AgentBackend } | null = null
 
@@ -184,6 +201,7 @@ export class LocalVoxloomBot implements Bot {
     this.#deps = deps
     this.id = deps.server?.id ?? LOCAL_VOXLOOM_ID
     this.name = deps.server?.name ?? "VoxLoom"
+    this.hidden = deps.hidden === true
     // `voxloom up` rotates its local key on every start, so whatever was fetched before a (re)start is stale.
     deps.sidecar.onChange((view) => { if (view.state === "running" || view.state === "attached") deps.keys.clear() })
   }

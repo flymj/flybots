@@ -2,6 +2,7 @@
 // for the browser (one classic script, so a `file:` page can load it under the strict CSP). Output: dist/.
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { parseAccountServer } from "../src/shared/account-server.ts"
 
 const root = resolve(import.meta.dir, "..")
 const dist = join(root, "dist")
@@ -27,7 +28,10 @@ export function writeBuildInfo(): void {
   const version = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string }).version
   const commit = git(["rev-parse", "--short=12", "HEAD"])
   const dirty = commit !== null && (git(["status", "--porcelain", "--untracked-files=no"]) ?? "") !== ""
-  writeFileSync(join(dist, "build-info.json"), `${JSON.stringify({ version, commit, dirty, builtAt: new Date().toISOString() }, null, 2)}\n`)
+  // The publisher's account server: where the sign-in form of this build starts. The person can type another one.
+  const given = process.env.FLYBOTS_DEFAULT_SERVER?.trim() ?? "", accountServer = parseAccountServer(given)
+  if (given !== "" && accountServer === null) throw new Error("FLYBOTS_DEFAULT_SERVER must be an https origin, e.g. https://bots.example.com")
+  writeFileSync(join(dist, "build-info.json"), `${JSON.stringify({ version, commit, dirty, builtAt: new Date().toISOString(), ...(accountServer === null ? {} : { accountServer }) }, null, 2)}\n`)
 }
 
 export async function build(): Promise<void> {

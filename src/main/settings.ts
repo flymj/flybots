@@ -5,10 +5,13 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { dirname, isAbsolute } from "node:path"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { readProfileFile, writeProfileFile } from "./profile-file.ts"
+import { parseAccountServer } from "../shared/account-server.ts"
+import { HOME_BOT_PREFIX, VISIT_BOT_PREFIX } from "../shared/agent-thread.ts"
 import { DEFAULT_SHORTCUT } from "../shared/accelerator.ts"
 import { isAgentIcon } from "../shared/agent-icons.ts"
 import { checkAgentUrl, isQcaCard } from "../shared/agent-url.ts"
 import { AGENT_REF, CONVERSATION_ID, OPAQUE_ID } from "../shared/ipc.ts"
+import { FRIEND_REQUEST_ID } from "../shared/friends.ts"
 import { isTheme, type Theme } from "../shared/theme.ts"
 import { parseRemoteHost } from "../shared/remote-host.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "../shared/network-settings.ts"
@@ -70,9 +73,15 @@ export function peerPair(firstBotId: string, secondBotId: string): ServerPeerPai
 export const peerPairKey = ({ firstBotId, secondBotId }: ServerPeerPair): string => `${firstBotId}|${secondBotId}`
 export const peerCardKey = (card: ServerPeerCard): string => JSON.stringify([card.sourceHost, card.targetHost, card.sourceOwner, card.targetOwner, card.sourceRef])
 
+/** The account this computer is signed in to (src/main/account.ts). The sign-in itself is in the key store. */
+export interface AccountRecord { id: string; serverId: string; origin: string; name: string; username: string; computerId: string }
+
 export interface Settings {
+  account?: AccountRecord
+  /** The same for a server whose teams this person uses, beside their own account. */
+  visit?: AccountRecord
   servers: ServerRecord[]
-  /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server. */
+  /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server or the account. */
   homeBotId?: string
   /** The main computer (by bot id) that may work on this one; it stops counting when another is chosen or the server is removed. */
   computerAccess?: string
@@ -109,6 +118,8 @@ export interface Settings {
   p2pRelay?: P2pRelaySettings
   /** The id of the person link that ties this person's accounts on all their engines together (design group-chat G2). Generated once; a name, not a secret. */
   personId?: string
+  /** Friend requests accepted on this computer that are not connected yet (src/main/friends.ts). */
+  friendAccepts?: string[]
   /** Remove location and camera data from JPEG and PNG pictures before they are sent. Absent: on. */
   stripImageMetadata?: boolean
   /** "Appear offline in groups": every engine is told to show this person as offline to the groups they are in. Absent: off. */
@@ -186,6 +197,15 @@ function parseServers(value: unknown): ServerRecord[] {
     if (out.length >= MAX_SERVERS) break
   }
   return out
+}
+
+function parseAccount(value: unknown, prefix = HOME_BOT_PREFIX): AccountRecord | undefined {
+  if (!isRecord(value)) return undefined
+  const { serverId, name, username, computerId } = value, origin = parseAccountServer(value.origin)
+  if (origin === null || typeof serverId !== "string" || !/^[a-f0-9-]{36}$/u.test(serverId) || value.id !== `${prefix}${serverId}`
+    || typeof name !== "string" || name.trim() === "" || name.length > 80 || typeof username !== "string" || username === "" || username.length > 64
+    || typeof computerId !== "string" || !/^pc-[a-z0-9]{8,40}$/u.test(computerId)) return undefined
+  return { id: value.id as string, serverId, origin, name, username, computerId }
 }
 
 function parsePeerPairs(value: unknown, servers: readonly ServerRecord[]): ServerPeerGrant[] {
@@ -340,7 +360,11 @@ export function parseSettings(text: string | null): Settings {
   const servers = parseServers(record.servers)
   const bots = parseBots(record.bots)
   const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots, acpBots: parseAcpBots(record.acpBots, new Set(bots.map(bot => bot.id))), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
-  if (servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
+  const account = parseAccount(record.account)
+  if (account !== undefined) out.account = account
+  const visit = parseAccount(record.visit, VISIT_BOT_PREFIX)
+  if (visit !== undefined) out.visit = visit
+  if ((account !== undefined && account.id === record.homeBotId) || servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
   if (out.homeBotId !== undefined && record.computerAccess === out.homeBotId) out.computerAccess = out.homeBotId
   if (typeof record.currentComputer === "string" && /^(?:main|pc-[a-z0-9]{8,40})$/u.test(record.currentComputer)) out.currentComputer = record.currentComputer
   if (Array.isArray(record.qcaPeerGrants)) {
@@ -376,6 +400,10 @@ export function parseSettings(text: string | null): Settings {
   if (typeof record.appearOffline === "boolean") out.appearOffline = record.appearOffline
   if (isTheme(record.theme)) out.theme = record.theme
   if (typeof record.personId === "string" && PERSON_ID.test(record.personId)) out.personId = record.personId
+  if (Array.isArray(record.friendAccepts)) {
+    const ids = record.friendAccepts.filter((id): id is string => typeof id === "string" && FRIEND_REQUEST_ID.test(id)).slice(-100)
+    if (ids.length > 0) out.friendAccepts = ids
+  }
   return out
 }
 

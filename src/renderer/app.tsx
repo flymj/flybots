@@ -38,11 +38,14 @@ import { GroupView } from "./components/GroupView.tsx"
 import { JoinGroupDialog } from "./components/JoinGroupDialog.tsx"
 import { InviteDialog } from "./components/InviteDialog.tsx"
 import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
+import { useFriendRequests } from "./hooks/use-friend-requests.ts"
+import { useGroupFriends } from "./hooks/use-group-friends.ts"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
 import { ExtensionsPage } from "./components/ExtensionsPage.tsx"
 import { ContactsPanel, ContactThreads } from "./components/ContactsPanel.tsx"
+import { PeopleTabs, TeamsPanel } from "./components/TeamsPanel.tsx"
 import { NetworkPage } from "./components/NetworkPage.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
@@ -104,6 +107,8 @@ const draftKey = (id: string | null, ref: string | undefined, thread: string | n
 
 export function App() {
   const [contactThreads] = useState(() => new ContactThreads())
+  const [teamThreads] = useState(() => new ContactThreads())
+  const [showsTeams, setShowsTeams] = useState(false)
   const [networkSettings, setNetworkSettings] = useState(false)
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
@@ -179,6 +184,9 @@ export function App() {
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [inviteGroup, setInviteGroup] = useState<{ botId: string; groupId: string } | null>(null)
   const [joining, setJoining] = useState(false)
+  const friendRequests = useFriendRequests()
+  const accountBotId = state.status?.account?.botId
+  const groupFriends = useGroupFriends(newGroup !== null)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
   // The machines a group can live on (and how each is linked), and YOUR Agents on every one of them: the New group dialog picks across machines.
   const groupLinks = useGroupLinks(newGroup !== null)
@@ -297,6 +305,7 @@ export function App() {
   }, [botId, readAgents])
   const agentModelRef = useRef<{ reload(): Promise<unknown> } | null>(null)
   const refreshAgentsRef = useRef(refreshAgents)
+  const sharedAccount = (state.status?.computers?.computers.length ?? 0) > 0 && botId === (state.status?.homeBotId ?? "voxloom")
   refreshAgentsRef.current = refreshAgents
   useEffect(() => {
     if (!ready || botId === null) return
@@ -308,10 +317,10 @@ export function App() {
       void readAgents(botId)
       if (hasList) void refreshConversations()
     }
-    const timer = setInterval(refresh, agentPollMs(bot?.capabilities))
+    const timer = setInterval(refresh, agentPollMs(bot?.capabilities, sharedAccount))
     window.addEventListener("focus", refresh)
     return () => { clearInterval(timer); window.removeEventListener("focus", refresh) }
-  }, [ready, botId, bot?.kind, bot?.capabilities?.accountEvents, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
+  }, [ready, botId, bot?.kind, bot?.capabilities?.accountEvents, sharedAccount, hasList, refreshAgents, readAgents, refreshConversations, status?.sidecar.state, engines])
 
   const navigationIntent = useCallback(() => navigation.current, [])
   const openDiscoveredAgent = async (botId: string, ref: string, intent: number): Promise<void> => {
@@ -378,7 +387,7 @@ export function App() {
     busy: agentModel.busy || agentEffort.busy, error: agentModel.error, onPick: (value: string) => { void agentModel.pick(agent.ref, value) },
   } : undefined
   // The Agents of the main computer can work on the person's other computers: which one is this chat on?
-  const computers = bot?.kind === "voxloom" && agent !== null && agent.kind !== "a2a" && botId === status?.homeBotId ? computerChoice(status?.computers, bot.name) : null
+  const computers = bot?.kind === "voxloom" && agent !== null && agent.kind !== "a2a" && botId === (status?.homeBotId ?? "voxloom") ? computerChoice(status?.computers, bot.name) : null
   const headerComputer = computers === null ? undefined : { choice: computers, busy: choosingComputer, onPick: (choice: string) => {
     setChoosingComputer(true)
     void unwrap(window.flybots.chooseComputer(choice)).then(async () => { await refreshStatus(); setChoosingComputer(false) })
@@ -562,6 +571,7 @@ export function App() {
   reloadAfterModelRef.current = reloadAfterModel
   const onSecureEnded = useCallback((ended: SecureEndedView) => {
     if (ended.botId === "flybots-qca") return
+    if (ended.botId === "flybots-account") { void refreshStatus(); void refreshBots(); return }
     const handled = addModel.secureEnded(ended)
     if (!handled && ended.status === "applied") {
       if (ended.model !== undefined) reloadAfterModelRef.current()
@@ -953,7 +963,7 @@ export function App() {
   }
 
   const openQca = async () => {
-    const unsent = drafts.hasAnyText() || contactThreads.hasUnsent() || staging.staged.length > 0 || groupAttachments
+    const unsent = drafts.hasAnyText() || contactThreads.hasUnsent() || teamThreads.hasUnsent() || staging.staged.length > 0 || groupAttachments
       || Object.values(state.chats).some(chat => chat.queued?.length)
       || Object.values(state.groups.timelines).some(timeline => timeline.pending.some(post => post.status !== "queued"))
     if (unsent && !window.confirm("Switch to the QCA workspace? Unsent drafts, queued messages and attachments in this workspace will be discarded.")) return
@@ -1008,7 +1018,7 @@ export function App() {
   const pages = navigationPages(bot)
   const localHost = state.bots.find(entry => entry.id === "voxloom")
   const localAgents = state.railGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
-  const openContacts = () => show("contacts")
+  const openContacts = () => { setShowsTeams(false); show("contacts") }
   const publishAgent = (target: AgentView) => {
     if (sharingInProgress.current) return
     sharingInProgress.current = true
@@ -1041,6 +1051,7 @@ export function App() {
               onClick={() => show(view)} title={view === "network" ? "连接与分享" : undefined}>
               <Icon name={view === "chat" ? "message" : view === "contacts" ? "users" : "network"} size={15} />
               {view === "chat" ? "会话" : view === "contacts" ? "联系人" : "连接"}
+              {view === "contacts" && friendRequests > 0 && <span className="badge" aria-label={`${friendRequests} 个好友申请`}>{friendRequests}</span>}
             </button>
           ))}
         </nav>
@@ -1055,7 +1066,7 @@ export function App() {
         <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={visibleGroupId}
           onSelect={openGroup} onRetry={groups.readList} hasDraft={groupDraft}
           onJoin={() => setJoining(true)}
-          onNew={() => openNewGroup(defaultGroupHost(state.bots))} />
+          onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}{releaseUpdate?.state === "available" && <span className="badge" aria-label="Update available">新</span>}</summary>
@@ -1089,7 +1100,10 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "contacts" && <ContactsPanel agents={localAgents} threads={contactThreads}
+        {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onOpenNetwork={() => show("network", true)}
+          tabs={<PeopleTabs teams onSwitch={setShowsTeams} />} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
+        {state.view === "contacts" && !showsTeams && <ContactsPanel agentsOf={(id) => state.railGroups[id]?.agents ?? []} threads={contactThreads}
+          tabs={<PeopleTabs teams={false} onSwitch={setShowsTeams} />}
           onOpenNetwork={() => show("network", true)}
           onOpenGroup={(targetBotId, groupId) => { void groups.readList(); openGroup(targetBotId, groupId) }} />}
         {state.view === "network" && <NetworkPage initialSection={networkSettings ? "settings" : "mine"}
@@ -1260,6 +1274,7 @@ export function App() {
       {inviteGroup && <InviteDialog {...inviteGroup} onClose={() => setInviteGroup(null)} />}
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
         canInvite={state.bots.find(bot => bot.id === newGroup.botId)?.capabilities?.groupInvitations === true}
+        friends={groupFriends === null || groupFriends.friends.length === 0 ? [] : groupFriends.homeBotId === newGroup.botId ? groupFriends.friends : null}
         choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
         hosts={hostMachines} openRouting={state.bots.find((bot) => bot.id === newGroup.botId)?.capabilities?.groupOpenRouting === true}
@@ -1273,6 +1288,11 @@ export function App() {
           void groups.create(newGroup.botId, payload).then(result => {
             if (!result.ok) return dispatchNewGroup({ type: "failed", message: result.error.message })
             setNewGroup(null)
+            const { groupId } = result.value
+            void Promise.all(newGroup.friends.map(async (contactId) => ({ contactId, invited: await window.flybots.inviteContactToGroup(contactId, { groupId }) }))).then((answers) => {
+              const failed = answers.flatMap(({ contactId, invited }) => invited.ok ? [] : [`${groupFriends?.friends.find((friend) => friend.contactId === contactId)?.name ?? "A friend"}: ${engineWords(invited.error.message)}`])
+              if (failed.length > 0) setWorkspaceError(`The group was created, but not everyone could be invited. ${failed.join(" ")} Invite them again in Members.`)
+            })
             if (invite) setInviteGroup({ botId: newGroup.botId, groupId: result.value.groupId })
           })
         }} />}

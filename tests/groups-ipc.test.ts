@@ -55,7 +55,8 @@ describe("group validators", () => {
     reject(CHANNELS.groupsCreate, { ...base, name: "   " })
     reject(CHANNELS.groupsCreate, { ...base, name: "a\nb" })
     reject(CHANNELS.groupsCreate, { ...base, name: "x".repeat(GROUP_LIMITS.name + 1) })
-    reject(CHANNELS.groupsCreate, { ...base, agents: [] })
+    // A group with friends only starts without any Agent.
+    expect(parsers[CHANNELS.groupsCreate]({ ...base, agents: [] })).toMatchObject({ agents: [] })
     reject(CHANNELS.groupsCreate, { ...base, agents: [A1, A1] })
     reject(CHANNELS.groupsCreate, { ...base, agents: Array.from({ length: 17 }, (_, i) => ({ ownerAccountId: OWNER, agentId: `a${i}` })) })
     reject(CHANNELS.groupsCreate, { ...base, agents: [{ ownerAccountId: OWNER }] })

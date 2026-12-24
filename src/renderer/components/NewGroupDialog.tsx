@@ -8,6 +8,7 @@ import { canCreate, createPayload, facilitatorOf, nameProblem, NAME_MAX, ownerRo
 import { A2aChip } from "./A2aChip.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
+import { Portrait } from "./ContactsPanel.tsx"
 
 interface Props {
   dialog: NewGroupDialog
@@ -21,12 +22,14 @@ interface Props {
   /** The machine the group will live on offers free conversation (SDK 1.4.25). Absent: it does not, and the option says so. */
   openRouting?: boolean
   canInvite?: boolean
+  /** People who can be brought along; null: they are on another machine than the one the group will live on. */
+  friends?: readonly { contactId: string; name: string }[] | null
   onCreate(invite?: boolean): void
   onClose(): void
 }
 
-/** New group: a name, at least one of YOUR Agents on that engine, and who answers an unaddressed message. Agents that cannot be added are shown with the reason. */
-export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hosts, onHost, openRouting = false, canInvite, onCreate, onClose }: Props) {
+/** New group: a name, YOUR Agents on that engine or friends (at least one of either), and who answers an unaddressed message. Agents that cannot be added are shown with the reason. */
+export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hosts, onHost, openRouting = false, canInvite, friends = [], onCreate, onClose }: Props) {
   const [search, setSearch] = useState("")
   const query = search.trim().toLowerCase()
   const visible = (choices ?? []).filter(choice => choice.name.toLowerCase().includes(query))
@@ -58,6 +61,21 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
           </select>
           <span className="muted group-lives-on">{LIVES_ON_LINE}</span>
         </label>
+      )}
+      {friends === null ? <p className="muted">Friends can only join a group that lives where your account is.</p> : friends.length > 0 && (
+        <fieldset className="choice-group" disabled={working}>
+          <legend className="card-title">Friends</legend>
+          <div className="group-picker-list">
+            {friends.map((friend) => (
+              <label key={friend.contactId} className="choice group-friend">
+                <input type="checkbox" checked={dialog.friends.includes(friend.contactId)} onChange={(event) => dispatch({ type: "toggle_friend", contactId: friend.contactId, on: event.target.checked })} />
+                <Portrait name={friend.name} />
+                <strong>{friend.name}</strong>
+              </label>
+            ))}
+          </div>
+          <p className="muted">They join right away, unless they chose to be asked first. They see what is written from then on.</p>
+        </fieldset>
       )}
       <fieldset className="choice-group" disabled={working}>
         <legend className="card-title">Agents</legend>

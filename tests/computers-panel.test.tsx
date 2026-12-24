@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
-import { ComputersPanel, computerState } from "../src/renderer/components/ComputersPanel.tsx"
+import { AccountHostSection } from "../src/renderer/components/AccountPanel.tsx"
+import { attachedState, ComputersPanel, computerState } from "../src/renderer/components/ComputersPanel.tsx"
 import { ConversationHeader } from "../src/renderer/components/ConversationHeader.tsx"
 import { computerChoice } from "../src/renderer/state/computer-choice.ts"
 import type { AppStatus, BotView, ComputersView, ServerStatus } from "../src/shared/model.ts"
@@ -38,6 +39,8 @@ test("a problem shows its reason and a way on", () => {
   expect(render(null, [])).toContain("正在读取")
 })
 
+type Listed = ComputersView["computers"][number]
+const listed = (over: Pick<Listed, "id" | "name" | "platform" | "connected"> & Partial<Listed>): Listed => ({ access: true, signedIn: false, lastSeenAt: 0, ...over })
 const view = (over: Partial<ComputersView> = {}): ComputersView => ({ supported: true, self: { state: "off" }, computers: [], choice: "self", current: null, ...over })
 const withMain = (computers: ComputersView): string => render(status({ homeBotId: "s1", computers, servers: { s1: server({ resident: true, sidecar: { state: "attached", remote: "devbox" } }) } }), [bot("s1", "devbox")])
 
@@ -45,14 +48,14 @@ test("this computer is offered to the main one's Agents, and the others that are
   const off = withMain(view())
   expect(row(off, "voxloom")).toContain("Agent 不能操作这台电脑")
   expect(row(off, "voxloom")).toContain("允许 Agent 操作…")
-  expect(off).not.toContain("Agent 还能操作的电脑")
-  const on = withMain(view({ self: { state: "connected" }, selfId: "pc-a", computers: [{ id: "pc-a", name: "Laptop", platform: "linux", connected: true }, { id: "pc-b", name: "Studio", platform: "darwin", connected: false }] }))
+  expect(off).not.toContain("其他登录过的电脑")
+  const on = withMain(view({ self: { state: "connected" }, selfId: "pc-a", computers: [listed({ id: "pc-a", name: "Laptop", platform: "linux", connected: true }), listed({ id: "pc-b", name: "Studio", platform: "darwin", connected: false })] }))
   expect(row(on, "voxloom")).toContain("Agent 可以操作这台电脑")
   expect(row(on, "voxloom")).toContain("停止操作")
   expect(on).toContain('data-attached="pc-b"')
   expect(on).toContain("macOS")
   expect(on).toContain('aria-label="移除 Studio"')
-  expect(withMain(view({ computers: [{ id: "pc-b", name: "Studio", platform: "darwin", connected: true }] }))).not.toContain("移除 Studio")
+  expect(withMain(view({ computers: [listed({ id: "pc-b", name: "Studio", platform: "darwin", connected: true })] }))).not.toContain("移除 Studio")
   expect(on).not.toContain('data-attached="pc-a"')
   expect(row(withMain(view({ self: { state: "main" } })), "voxloom")).not.toContain("Agent")
   expect(withMain(view({ supported: false }))).toContain("引擎版本较旧")
@@ -61,7 +64,7 @@ test("this computer is offered to the main one's Agents, and the others that are
 })
 
 test("the chat offers the computers there are, and says when the one in use is away", () => {
-  const studio = { id: "pc-b", name: "Studio", platform: "darwin", connected: false }, self = { id: "pc-a", name: "Laptop", platform: "linux", connected: true }
+  const studio = listed({ id: "pc-b", name: "Studio", platform: "darwin", connected: false }), self = listed({ id: "pc-a", name: "Laptop", platform: "linux", connected: true })
   expect(computerChoice(undefined, "devbox")).toBeNull()
   expect(computerChoice(view(), "devbox")).toBeNull()
   expect(computerChoice(view({ supported: false, computers: [studio] }), "devbox")).toBeNull()
@@ -75,4 +78,40 @@ test("the chat offers the computers there are, and says when the one in use is a
   const html = renderToStaticMarkup(<ConversationHeader agentName="Ann" computer={{ choice, busy: false, onPick: () => undefined }} />)
   expect(html).toContain('aria-label="当前电脑"')
   expect(html).toContain("is-away")
+})
+
+test("signed in, every computer of the account is listed, greyed when it is offline", () => {
+  const id = "home-x"
+  const html = render(status({ homeBotId: id, account: { botId: id, origin: "https://bots.example.com", serverName: "Studio", username: "ann" }, servers: { [id]: server({ resident: true, collaboration: false, sidecar: { state: "attached", remote: "bots.example.com" } }) },
+    computers: view({ selfId: "pc-a", computers: [listed({ id: "pc-a", name: "Laptop", platform: "linux", connected: false, access: false, signedIn: true }), listed({ id: "pc-b", name: "Office", platform: "darwin", connected: false, signedIn: true }), listed({ id: "pc-c", name: "Home", platform: "darwin", connected: true, signedIn: true })] }) }), [bot(id, "bots.example.com")])
+  expect(row(html, id)).toContain("ann · bots.example.com")
+  expect(row(html, id)).toContain("退出登录")
+  expect(row(html, "voxloom")).toContain("允许 Agent 操作…")
+  const listedRow = (pc: string) => html.split("<li").find((part) => part.includes(`data-attached="${pc}"`))!
+  expect(listedRow("pc-b")).toContain("is-offline")
+  expect(listedRow("pc-c")).not.toContain("is-offline")
+  // One that signed in can be signed out from here, also while it is online.
+  expect(listedRow("pc-c")).toContain('aria-label="移除 Home"')
+  expect(html).not.toContain('data-attached="pc-a"')
+  expect(html).not.toContain("登录账号")
+  expect(html).not.toContain("让其他电脑登录这台电脑")
+  // The main computer lists them too.
+  expect(render(status({ computers: view({ self: { state: "main" }, computers: [listed({ id: "pc-b", name: "Office", platform: "darwin", connected: true })] }) }), [])).toContain('data-attached="pc-b"')
+  const pc = listed({ id: "pc-b", name: "Office", platform: "darwin", connected: false, lastSeenAt: 1_000 })
+  expect(attachedState(pc, 1_000 + 5 * 60_000).text).toBe("不在线，5 分钟前在线")
+  expect(attachedState(pc, 1_000 + 50 * 3_600_000).text).toBe("不在线，2 天前在线")
+  expect(attachedState({ ...pc, access: false }).text).toContain("没有允许")
+  expect(attachedState({ ...pc, connected: true }).tone).toBe("ok")
+})
+
+test("without an account there is a form for one, with the server this build names", () => {
+  const html = render(status({ defaultAccountServer: "https://bots.example.com" }), [])
+  expect(html).toContain('aria-label="登录账号"')
+  expect(html).toContain('value="https://bots.example.com"')
+  expect(html).not.toContain('type="password"')
+  const act = async () => true, onProblem = () => undefined
+  const closed = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: null, port: 47825 }} />)
+  expect(closed).toContain("开放登录…")
+  const open = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "https://bots.example.com", port: 47825, username: "owner", restartNeeded: true, notListening: true }} />)
+  for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它", "登录服务没有启动"]) expect(open).toContain(text)
 })

@@ -17,7 +17,7 @@ import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, ServerPeerPairView, ServerStatus } from "../shared/model.ts"
 import { HOME_BOT_PREFIX } from "../shared/agent-thread.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../shared/remote-host.ts"
-import { LOCAL_VOXLOOM_ID, LocalVoxloomBot, type BackendRegistry } from "./backends.ts"
+import { LOCAL_VOXLOOM_ID, LocalVoxloomBot, type BackendRegistry, type EngineKeys, type EngineProcess } from "./backends.ts"
 import type { A2aTransferService } from "./a2a-transfer.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import type { Runs } from "./runs.ts"
@@ -38,6 +38,8 @@ export interface ServersDeps {
   sidecarDeps?: SidecarDeps
   collaboration?: { local: SidecarManager; keys: KeyHolder; transfer: A2aTransferService; onError?(server: string): void }
   keys?: Pick<KeyHolderOptions, "timeoutMs" | "execFile">
+  /** The account this computer is signed in to (account.ts): an engine that no ssh server record stands for, and that can be the main computer. */
+  account?: { engine(botId: string): { record: { id: string; name: string; origin: string }; sidecar: EngineProcess; keys: EngineKeys } | undefined; readonly current: { record: { id: string }; sidecar: EngineProcess; keys: EngineKeys } | undefined }
   /** A server's engine or login state changed. */
   onChange(): void
   /** In-memory consumers invalidate grants/session routes before a removed engine is stopped. */
@@ -116,27 +118,30 @@ export class ServersService {
   has(botId: string): boolean { return this.#entries.has(botId) }
   isRemoving(botId: string): boolean { return this.#removing.has(botId) }
   /** The engine behind a bot on a server (its sidecar manager and key holder), or undefined for every other bot. */
-  engine(botId: string): { sidecar: SidecarManager; keys: KeyHolder } | undefined { return this.#entries.get(botId) }
+  engine(botId: string): { sidecar: EngineProcess; keys: EngineKeys } | undefined { return this.#entries.get(botId) ?? this.#deps.account?.engine(botId) }
 
   /** By bot id; undefined when no server was added. */
   statuses(): Record<string, ServerStatus> | undefined {
-    if (this.#entries.size === 0) return undefined
-    return Object.fromEntries([...this.#entries].map(([id, { record, sidecar, keys, cardsRevision, collaborationProblem }]) => [id, {
+    const account = this.#deps.account?.current
+    if (this.#entries.size === 0 && account === undefined) return undefined
+    return Object.fromEntries([...(account === undefined ? [] : [[account.record.id, { sidecar: account.sidecar.view, login: account.keys.login, collaboration: false, resident: true as const }] as const]), ...[...this.#entries].map(([id, { record, sidecar, keys, cardsRevision, collaborationProblem }]) => [id, {
       sidecar: sidecar.view, login: keys.login, collaboration: record.collaborationPort !== undefined, cardsRevision, ...(record.resident ? { resident: true as const } : {}),
       // The port problem of the connection comes first: while the forwards are down the cards cannot sync, and saying why is the useful part.
       ...((sidecar.collaborationProblem ?? collaborationProblem) === undefined ? {} : { collaborationProblem: sidecar.collaborationProblem ?? collaborationProblem }),
-    }]))
+    }] as const)])
   }
 
   /** Whether this server's engine is shared with the person's other computers. */
-  isResident(botId: string): boolean { return this.#entries.get(botId)?.record.resident === true }
+  isResident(botId: string): boolean { return this.#entries.get(botId)?.record.resident === true || this.#deps.account?.engine(botId) !== undefined }
 
   /** The main computer, by bot id; undefined when it is this computer. */
   get home(): string | undefined { return this.#deps.store.read().homeBotId }
 
   /** The main computer's engine; undefined when it is this computer. */
-  homeEngine(): { botId: string; name: string; host: string; sidecar: SidecarManager } | undefined {
+  homeEngine(): { botId: string; name: string; host: string; sidecar: EngineProcess } | undefined {
     const id = this.home
+    const account = id === undefined ? undefined : this.#deps.account?.engine(id)
+    if (account !== undefined) return { botId: account.record.id, name: account.record.name, host: new URL(account.record.origin).host, sidecar: account.sidecar }
     const entry = id === undefined || this.isRemoving(id) ? undefined : this.#entries.get(id)
     return entry === undefined ? undefined : { botId: entry.record.id, name: entry.record.name, host: entry.record.host, sidecar: entry.sidecar }
   }
@@ -150,8 +155,8 @@ export class ServersService {
       return
     }
     const entry = this.#entries.get(botId)
-    if (entry === undefined || this.isRemoving(botId)) throw new AgentApiError("not_found", "No such server.", 404)
-    if (entry.record.resident !== true) {
+    if ((entry === undefined && this.#deps.account?.engine(botId) === undefined) || this.isRemoving(botId)) throw new AgentApiError("not_found", "No such server.", 404)
+    if (entry !== undefined && entry.record.resident !== true) {
       if (!(await (desktop.confirmMainComputer?.({ action: "start", host: entry.record.host }) ?? false))) throw new AgentApiError("not_granted", "The main computer was not confirmed, so nothing changed.", 0)
       if (this.#entries.get(botId) !== entry || this.isRemoving(botId)) throw new AgentApiError("invalid_request", "The server list changed. Review it and try again.", 0)
       botId = await this.#makeResident(entry)

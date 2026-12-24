@@ -2,6 +2,7 @@ import { useState } from "react"
 import { statusFor, type AppStatus, type BotView, type ComputersView, type Result, type SidecarView } from "../../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { Icon } from "../../shared/Icon.tsx"
+import { AccountHostSection, SignInForm } from "./AccountPanel.tsx"
 import { PeerConnections } from "./PeerConnections.tsx"
 
 /** The id of the VoxLoom of the computer Flybots runs on. */
@@ -39,6 +40,16 @@ export function accessState(view: ComputersView): { tone: Tone; text: string; de
   }
 }
 
+type Attached = ComputersView["computers"][number]
+/** One of the account's computers in a few words. Only `connected` can be worked on now. */
+export function attachedState(computer: Attached, now = Date.now()): { tone: Tone; text: string } {
+  if (computer.connected) return { tone: "ok", text: "在线，Agent 可以操作" }
+  if (!computer.access) return { tone: "off", text: "已登录，没有允许 Agent 操作" }
+  const minutes = Math.floor((now - computer.lastSeenAt) / 60_000)
+  const seen = computer.lastSeenAt === 0 ? "" : minutes < 2 ? "，刚刚离线" : minutes < 60 ? `，${minutes} 分钟前在线` : minutes < 1_440 ? `，${Math.floor(minutes / 60)} 小时前在线` : `，${Math.floor(minutes / 1_440)} 天前在线`
+  return { tone: "off", text: `不在线${seen}` }
+}
+
 interface Props { status: AppStatus | null; bots: readonly BotView[]; onChanged(): Promise<void> }
 
 /** The computers of this person: which one is the main one (account, conversations and memory live there), and the others Flybots can use. */
@@ -69,20 +80,23 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
     if (await act(() => window.flybots.addServer({ host: parsed, ...(home ? { home: true as const } : {}) }))) { setHost(""); setAsHome(false) }
   }
 
-  const computers = home === undefined ? undefined : status?.computers
-  const access = computers === undefined ? null : accessState(computers)
+  const computers = status?.computers
+  // On the main computer itself there is nothing to allow.
+  const access = computers === undefined || home === undefined ? null : accessState(computers)
+  const account = status?.account
   const others = computers?.computers.filter((computer) => computer.id !== computers.selfId) ?? []
 
   const row = (id: string, name: string, address: string, extra?: BotView) => {
     const server = status?.servers?.[id]
     const state = computerState((extra === undefined ? status : statusFor(status, id))?.sidecar)
     const main = id === homeId
-    const problem = server?.collaborationProblem ?? (state.tone === "ok" && server?.login === "not_logged_in" ? "已连上，但没有拿到登录凭据。请重新连接；如果一直这样，移除后再添加一次。" : undefined)
+    const signedIn = account?.botId === id
+    const problem = server?.collaborationProblem ?? (state.tone === "ok" && server?.login === "not_logged_in" ? signedIn ? "这台电脑的登录已失效。请退出后重新登录。" : "已连上，但没有拿到登录凭据。请重新连接；如果一直这样，移除后再添加一次。" : undefined)
     return (
       <li className={`computer-row${main ? " is-main" : ""}`} key={id} data-computer={id}>
         <span className="computer-icon"><Icon name="monitor" size={20} /></span>
         <div className="computer-body">
-          <p className="computer-name">{name}{main && <span className="computer-main">主电脑</span>}{server?.resident === true && <span className="chip">常驻</span>}</p>
+          <p className="computer-name">{name}{main && <span className="computer-main">主电脑</span>}{signedIn ? <span className="chip">已登录</span> : server?.resident === true && <span className="chip">常驻</span>}</p>
           <p className="computer-meta"><span className={`computer-dot is-${state.tone}`} aria-hidden="true" /><span role="status">{state.text}</span><span aria-hidden="true">·</span><span>{address}</span></p>
           {state.detail !== undefined && <p className="computer-detail">{state.detail}</p>}
           {extra === undefined && access !== null && <>
@@ -91,26 +105,26 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
           </>}
           {problem !== undefined && <p className="computer-detail">{problem}</p>}
           {confirming === id && extra !== undefined && (
-            <div className="computer-confirm" role="group" aria-label={`移除 ${name}`}>
-              <span>{server?.resident === true
+            <div className="computer-confirm" role="group" aria-label={`${signedIn ? "退出" : "移除"} ${name}`}>
+              <span>{signedIn ? "退出后，这台电脑看不到账号里的 Agent 和对话，Agent 也不能再操作这台电脑。内容都保留在账号里。" : server?.resident === true
                 ? `移除后，${name} 上的引擎会继续运行，其他电脑不受影响。也可以让它彻底停止。`
                 : `断开与 ${name} 的连接？那里的 Agent 和对话会保留，重新添加后恢复。`}</span>
               <div className="choices">
                 <button type="button" onClick={() => setConfirming(null)}>取消</button>
-                <button type="button" className={server?.resident === true ? "" : "danger"} disabled={busy} onClick={() => void act(() => window.flybots.removeBot(id))}>仅从列表移除</button>
-                {server?.resident === true && <button type="button" className="danger" disabled={busy} onClick={() => void act(() => window.flybots.stopResidentEngine(id))}>停止并移除…</button>}
+                <button type="button" className={server?.resident === true && !signedIn ? "" : "danger"} disabled={busy} onClick={() => void act(() => window.flybots.removeBot(id))}>{signedIn ? "退出登录" : "仅从列表移除"}</button>
+                {server?.resident === true && !signedIn && <button type="button" className="danger" disabled={busy} onClick={() => void act(() => window.flybots.stopResidentEngine(id))}>停止并移除…</button>}
               </div>
             </div>
           )}
         </div>
         <div className="computer-actions">
-          {extra === undefined && computers?.supported === true && computers.self.state === "off" && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setComputerAccess(true))}>允许 Agent 操作…</button>}
-          {extra === undefined && (computers?.self.state === "connected" || computers?.self.state === "connecting") && <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setComputerAccess(false))}>停止操作</button>}
+          {extra === undefined && home !== undefined && computers?.supported === true && computers.self.state === "off" && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setComputerAccess(true))}>允许 Agent 操作…</button>}
+          {extra === undefined && home !== undefined && (computers?.self.state === "connected" || computers?.self.state === "connecting") && <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setComputerAccess(false))}>停止操作</button>}
           {!main && <button type="button" disabled={busy} aria-label={`把 ${name} 设为主电脑`} onClick={() => void act(() => window.flybots.setMainComputer(id))}>设为主电脑{extra !== undefined && server?.resident !== true ? "…" : ""}</button>}
           {extra !== undefined && <>
             {server?.collaboration === false && server.resident !== true && <button type="button" disabled={busy} onClick={() => void add(address, false)}>开启 Agent 协作</button>}
             {(state.tone === "bad" || state.tone === "off" || problem !== undefined) && <button type="button" onClick={() => { void window.flybots.retrySidecar(id) }}>重新连接</button>}
-            {extra.removable && confirming !== id && <button type="button" aria-label={`移除 ${name}`} onClick={() => setConfirming(id)}>移除</button>}
+            {extra.removable && confirming !== id && <button type="button" aria-label={`${signedIn ? "退出" : "移除"} ${name}`} onClick={() => setConfirming(id)}>{signedIn ? "退出登录" : "移除"}</button>}
           </>}
         </div>
       </li>
@@ -124,31 +138,39 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
         <p className="muted">你的 Agent、对话和记忆保存在主电脑上。每台电脑都选同一台主电脑，看到的就是同一套内容。</p>
         <ul className="computer-list">
           {row(THIS_COMPUTER, "这台电脑", "Flybots 正在这里运行")}
-          {servers.map((bot) => row(bot.id, bot.name, bot.server!, bot))}
+          {servers.map((bot) => row(bot.id, bot.name, account?.botId === bot.id ? `${account.username} · ${bot.server!}` : bot.server!, bot))}
         </ul>
         {others.length > 0 && <>
-          <h3 id="attached-title">Agent 还能操作的电脑</h3>
+          <h3 id="attached-title">其他登录过的电脑</h3>
           <ul className="computer-list" aria-labelledby="attached-title">
-            {others.map((computer) => (
-              <li className="computer-row" key={computer.id} data-attached={computer.id}>
+            {others.map((computer) => {
+              const state = attachedState(computer)
+              return <li className={`computer-row${computer.connected ? "" : " is-offline"}`} key={computer.id} data-attached={computer.id}>
                 <span className="computer-icon"><Icon name="monitor" size={20} /></span>
                 <div className="computer-body">
                   <p className="computer-name">{computer.name}</p>
-                  <p className="computer-meta"><span className={`computer-dot is-${computer.connected ? "ok" : "off"}`} aria-hidden="true" /><span>{computer.connected ? "已连接" : "未连接，那台电脑打开 Flybots 后会自动连上"}</span><span aria-hidden="true">·</span><span>{PLATFORMS[computer.platform] ?? computer.platform}</span></p>
+                  <p className="computer-meta"><span className={`computer-dot is-${state.tone}`} aria-hidden="true" /><span>{state.text}</span><span aria-hidden="true">·</span><span>{PLATFORMS[computer.platform] ?? computer.platform}</span></p>
+                  {confirming === computer.id && <div className="computer-confirm" role="group" aria-label={`移除 ${computer.name}`}>
+                    <span>{computer.signedIn ? `${computer.name} 会退出登录，Agent 不能再操作它。它上面的文件不受影响。` : `从列表里移除 ${computer.name}？`}</span>
+                    <div className="choices"><button type="button" onClick={() => setConfirming(null)}>取消</button><button type="button" className="danger" disabled={busy} onClick={() => void act(() => window.flybots.forgetComputer(computer.id))}>移除</button></div>
+                  </div>}
                 </div>
-                {!computer.connected && <div className="computer-actions"><button type="button" disabled={busy} aria-label={`移除 ${computer.name}`} title="不再使用这台电脑时，从列表里移除" onClick={() => void act(() => window.flybots.forgetComputer(computer.id))}>移除</button></div>}
+                {(!computer.connected || computer.signedIn) && confirming !== computer.id && <div className="computer-actions"><button type="button" disabled={busy} aria-label={`移除 ${computer.name}`} title="不再使用这台电脑时，从列表里移除" onClick={() => setConfirming(computer.id)}>移除</button></div>}
               </li>
-            ))}
+            })}
           </ul>
           <p className="muted">在对话顶部可以选择现在用哪台电脑，Agent 会在那台电脑上读写文件和执行命令。</p>
         </>}
-        {home !== undefined && <p className="muted">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，添加 <code>{home.server}</code> 并勾选“设为主电脑”。在 {home.name} 本机上也一样，需要能 SSH 登录自己。</p>}
+        {home !== undefined && account?.botId !== home.id && <p className="muted">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，添加 <code>{home.server}</code> 并勾选“设为主电脑”。在 {home.name} 本机上也一样，需要能 SSH 登录自己。</p>}
       </section>
 
       {message !== null && <p className="note warn" role="alert">{message}</p>}
 
+      {account === undefined && <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />}
+      {home === undefined && (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && <AccountHostSection busy={busy} act={act} onProblem={setMessage} />}
+
       <form className="computer-add" data-ime-anchor="" aria-label="添加电脑" onSubmit={(event) => { event.preventDefault(); void add(host, asHome) }}>
-        <h2>添加电脑</h2>
+        <h2>通过 SSH 添加电脑</h2>
         <p className="muted">填写你平时 <code>ssh</code> 登录它用的地址，需要免密登录，系统类型要与这台电脑一致。</p>
         <div className="computer-add-line">
           <input type="text" aria-label="SSH 地址" value={host} placeholder="devbox 或 me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setHost(event.target.value)} />
