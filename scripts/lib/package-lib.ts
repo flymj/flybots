@@ -46,8 +46,8 @@ export function readVersion(binary: string, timeoutMs = 10_000): string | null {
  * default build leaves out. The package's default VoxLoom is the build with it: VoxLoom's main line plus `a2a`.
  */
 export const BUNDLE_FEATURES = ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] as const
-/** flyclaw-runtime on alibaba/master, used by the default VoxLoom bundle. */
-export const BUNDLED_RUNTIME_REVISION = "94574c7777550cf5ac030b1ccf8ffeca9fb58ab9"
+/** flyclaw-runtime on github/main, used by the default VoxLoom bundle: `voxloom migrate` needs it. */
+export const BUNDLED_RUNTIME_REVISION = "dae06479e67a6f299979c76d6d30248a6a5b138d"
 /** How to build it, in VoxLoom's checkout. */
 export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join(",")} bun run compile`
 
@@ -129,11 +129,17 @@ export function stageVoxloom(dir: string, binary: string | null, options: StageO
 /**
  * The files that sit next to the Electron binary in the Linux archive: launcher, install and uninstall scripts, the
  * desktop entry template, the icon, the version the scripts read (FLYBOTS_VERSION; Electron has its own `version` file) and a README.
+ * Preview runs from its own folder: nothing that installs or updates Flybots goes with it.
  */
-export function stageLinuxFiles(dir: string, root: string, version: string): void {
+export function stageLinuxFiles(dir: string, root: string, version: string, preview = false): void {
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   const from = join(root, "packaging", "linux")
+  if (preview) {
+    writeFileSync(join(dir, "flybots"), readFileSync(join(from, "flybots"), "utf8").replace("/Flybots\"", "/Flybots Preview\""), { mode: 0o755 })
+    copyFileSync(join(from, "README-preview.txt"), join(dir, "README.txt"))
+    return
+  }
   for (const name of ["flybots", "install.sh", "uninstall.sh"]) { copyFileSync(join(from, name), join(dir, name)); chmodSync(join(dir, name), 0o755) }
   for (const name of ["update.py", "install.py"]) copyFileSync(join(from, name), join(dir, name))
   copyFileSync(join(from, "flybots.desktop"), join(dir, "flybots.desktop"))

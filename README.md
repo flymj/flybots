@@ -190,6 +190,15 @@ bun run package:macos      # on macOS only; see below
 # another binary: -- --voxloom /path/to/voxloom (or FLYBOTS_VOXLOOM_BINARY); none: -- --no-voxloom
 ```
 
+**Flybots Preview** tries a new version while the installed Flybots keeps running. It is another app (name and id) with its
+own profile (`Flybots Preview` instead of `Flybots`), engine data, login entry, sharing ports and folder on ssh servers, so neither
+app reads or writes the other's. `--preview` on either command above packages it. From nothing, in an empty folder on an Apple
+silicon Mac or Linux x64 (git signed in to GitHub, Node 22.6+):
+
+```bash
+git clone https://github.com/flymj/flybots.git && bash flybots/scripts/build-preview.sh
+```
+
 `scripts/package.ts` builds `dist/` (with `dist/build-info.json`: version from `package.json`, git commit, build time), stages
 `.package/` and runs electron-builder (`electron-builder.linux.yml` / `electron-builder.yml`). The VoxLoom binary is an
 input: build it with VoxLoom's own compile script (an ad-hoc compile is not equivalent). The default bundle is the

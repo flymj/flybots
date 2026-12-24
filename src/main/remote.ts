@@ -8,6 +8,7 @@
 //    remote shell (the destination is checked by `shared/remote-host.ts` and is ssh's own argument, not shell text);
 //  - the VoxLoom copied to the server is used only after `sha256sum` there printed the checksum of the local binary;
 //    a copy that does not match after an upload is refused.
+import { PREVIEW, REMOTE_DIR } from "./edition.ts"
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { createReadStream } from "node:fs"
@@ -28,10 +29,10 @@ export const REMOTE_PATH = /^[A-Za-z0-9_~./][A-Za-z0-9_./-]{0,511}$/u
 const SAFE_WORD = /^[A-Za-z0-9_./=:-]{1,512}$/u
 
 /** Where a VoxLoom with this checksum lives on the server, relative to the home directory (where ssh starts a command). */
-export const remoteBinaryPath = (sha256: string): string => `.flybots/voxloom/${sha256.slice(0, 16)}/voxloom`
+export const remoteBinaryPath = (sha256: string): string => `${REMOTE_DIR}/voxloom/${sha256.slice(0, 16)}/voxloom`
 
 /** Where the engine keeps its data on the server (relative to the home directory): Flybots' own, apart from a VoxLoom that machine may already run. */
-export const REMOTE_DATA_DIR = ".flybots/data"
+export const REMOTE_DATA_DIR = `${REMOTE_DIR}/data`
 
 /** How long an engine copy on the server may go unused before the next start removes it. */
 export const REMOTE_KEEP_DAYS = 7
@@ -43,7 +44,7 @@ export const REMOTE_KEEP_DAYS = 7
  */
 export function pruneCommand(sha256: string): string {
   if (!/^[0-9a-f]{64}$/u.test(sha256)) throw new RangeError("A checksum is 64 lowercase hex digits.")
-  const dir = ".flybots/voxloom"
+  const dir = `${REMOTE_DIR}/voxloom`
   const current = sha256.slice(0, 16)
   return `touch ${dir}/${current} && find ${dir} -mindepth 1 -maxdepth 1 ! -name ${current} -mtime +${REMOTE_KEEP_DAYS} -exec rm -rf {} +`
 }
@@ -250,10 +251,10 @@ export async function prepareRemote(input: PrepareInput): Promise<Prepared> {
 // only when it passes RESIDENT_BIN or is the preinstalled path this Flybots was configured with.
 
 /** Names the engine binary that runs as the main computer's engine (relative to the home directory). */
-export const RESIDENT_FILE = ".flybots/main-engine"
-export const RESIDENT_LOG = ".flybots/main-engine.log"
+export const RESIDENT_FILE = `${REMOTE_DIR}/main-engine`
+export const RESIDENT_LOG = `${REMOTE_DIR}/main-engine.log`
 /** An engine copy made by `prepareRemote`: the only paths believed when read back from a server. */
-export const RESIDENT_BIN = /^\.flybots\/voxloom\/[0-9a-f]{16}\/voxloom$/u
+export const RESIDENT_BIN = PREVIEW ? /^\.flybots-preview\/voxloom\/[0-9a-f]{16}\/voxloom$/u : /^\.flybots\/voxloom\/[0-9a-f]{16}\/voxloom$/u
 /** What the tunnel to the main computer runs there: it says it is up, then waits for stdin to close. The engine is not its child. */
 export const RESIDENT_TUNNEL_COMMAND = "echo flybots-main-ready; exec cat >/dev/null"
 export const RESIDENT_TUNNEL_READY = "flybots-main-ready"
@@ -282,7 +283,7 @@ export function residentStartCommand(bin: string, port: number): string {
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new RangeError("not a port")
   const up = `${checkedBin(bin)} --data-dir ${REMOTE_DATA_DIR} up --json --no-web-ui --port ${port}`
   return [
-    "umask 077", "mkdir -p .flybots",
+    "umask 077", `mkdir -p ${REMOTE_DIR}`,
     `${endpointWords(bin)} 2>/dev/null && exit 0`,
     `echo ${bin} > ${RESIDENT_FILE}.$$ && mv -f ${RESIDENT_FILE}.$$ ${RESIDENT_FILE}`,
     `if command -v setsid >/dev/null 2>&1; then setsid nohup ${up} </dev/null >${RESIDENT_LOG} 2>&1 & else nohup ${up} </dev/null >${RESIDENT_LOG} 2>&1 & fi`,

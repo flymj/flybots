@@ -35,10 +35,11 @@ export function writeBuildInfo(): void {
   writeFileSync(join(dist, "build-info.json"), `${JSON.stringify({ version, commit, dirty, builtAt: new Date().toISOString(), ...(accountServer === null ? {} : { accountServer }) }, null, 2)}\n`)
 }
 
-export async function build(): Promise<void> {
+export async function build(options: { preview?: boolean } = {}): Promise<void> {
   rmSync(dist, { recursive: true, force: true })
   mkdirSync(join(dist, "renderer"), { recursive: true })
-  await bundle("main", { entrypoints: [join(root, "src/main/main.ts")], outdir: dist, naming: "main.cjs", target: "node", format: "cjs", external: ["electron"] })
+  await bundle("main", { entrypoints: [join(root, "src/main/main.ts")], outdir: dist, naming: "main.cjs", target: "node", format: "cjs", external: ["electron"],
+    define: { "process.env.FLYBOTS_EDITION": JSON.stringify(options.preview === true ? "preview" : "") } })
   await bundle("preload", { entrypoints: [join(root, "src/preload/preload.ts")], outdir: dist, naming: "preload.cjs", target: "node", format: "cjs", external: ["electron"] })
   await bundle("renderer", {
     entrypoints: [join(root, "src/renderer/main.tsx")], outdir: join(dist, "renderer"), naming: "app.js", target: "browser", format: "iife",

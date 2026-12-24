@@ -30,6 +30,7 @@ import { linuxUpdateAction, runPackageUpdate } from "./linux-update.ts"
 import { installVerifiedLinuxArchive, ReleaseUpdater } from "./release-updates.ts"
 import { applyEnvInPlace, buildFallbackHostEnv, mergeProxyEnv, resolveHostEnv } from "./host-env.ts"
 import { BotKeyStore, type SafeStorageLike } from "./key-store.ts"
+import { APP_NAME, PORT_OFFSET, PREVIEW } from "./edition.ts"
 import { appPaths, LAST_ENGINE_DIRECTORY_FILE, linuxUserData } from "./paths.ts"
 import { EngineDataGuard } from "./engine-data.ts"
 import { clampQuickHeight, QUICK_MIN_HEIGHT, QUICK_WIDTH, quickBounds } from "./quick-window.ts"
@@ -45,10 +46,18 @@ import { closeDecision, trayMenuModel, trayTooltip, unreadHint, type TrayAction 
 import { withUnreadDot } from "./unread-dot.ts"
 import { exitWindowFullscreen, FullscreenGuard, isWindowFullscreen, revealWindow } from "./window-state.ts"
 
+// Also names the keychain entry that protects the saved keys.
+if (PREVIEW) app.setName(APP_NAME)
 // Resolve the profile before Electron takes its single-instance lock or loads any application state.
 const profileOverride = process.env.FLYBOTS_USER_DATA
 if (profileOverride !== undefined && profileOverride !== "") app.setPath("userData", profileOverride)
-else if (process.platform === "linux" && !app.commandLine.hasSwitch("user-data-dir")) {
+else if (PREVIEW) {
+  const profile = join(app.getPath("appData"), APP_NAME)
+  mkdirSync(profile, { recursive: true, mode: 0o700 })
+  app.setPath("userData", profile)
+  // It names the installed app's engine data.
+  delete process.env.FLYBOTS_VOXLOOM_DATA_DIR
+} else if (process.platform === "linux" && !app.commandLine.hasSwitch("user-data-dir")) {
   const profile = linuxUserData(app.getPath("appData"), app.getPath("userData"))
   mkdirSync(profile.path, { recursive: true, mode: 0o700 })
   app.setPath("userData", profile.path)
@@ -161,7 +170,7 @@ async function prepareRuntimeEnv(): Promise<void> {
   const a2aEnabled = currentSettings.a2aSharing?.enabled ?? app.isPackaged
   if (a2aEnabled) {
     try {
-      const port = await resolveA2aPort(currentSettings.a2aSharing?.port ?? A2A_PORT)
+      const port = await resolveA2aPort(currentSettings.a2aSharing?.port ?? A2A_PORT + PORT_OFFSET)
       if (quitting) return
       // The bound port is persisted so an exported connection string survives restarts even when the
       // preferred port is held by another engine and the OS assigned a fallback.
@@ -179,7 +188,7 @@ async function prepareRuntimeEnv(): Promise<void> {
   }
   try {
     if (sshA2aIdentity === null) {
-      const port = await resolveA2aPort(47823)
+      const port = await resolveA2aPort(47823 + PORT_OFFSET)
       if (!quitting) sshA2aIdentity = prepareA2aIdentity(join(userData, "ssh-a2a"), undefined, port, true)
     }
   } catch {
@@ -595,7 +604,7 @@ const core: Core = createCore({
     }
   },
   imageCodec,
-  attachmentsTempDir: join(app.getPath("temp"), `flybots-open-${process.getuid?.() ?? "user"}`),
+  attachmentsTempDir: join(app.getPath("temp"), `flybots-${PREVIEW ? "preview-" : ""}open-${process.getuid?.() ?? "user"}`),
   a2aFiles,
   a2a: { lookup: lookupA2aLan },
   imeAssetsDir: paths.imeAssets,
@@ -717,7 +726,7 @@ function switchMainPage(win: BrowserWindow, page: AppPage): void {
 function createMainWindow(options: { show: boolean; page?: AppPage }): BrowserWindow {
   const page = options.page ?? "qca"
   mainPage = page
-  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: "Flybots", ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, pageFile(page), page === "qca" ? "qca" : "app")
+  const win = createWindow({ width: 1100, height: 760, minWidth: 720, minHeight: 480, title: APP_NAME, ...(process.platform === "linux" ? { icon: paths.appIcon } : {}) }, pageFile(page), page === "qca" ? "qca" : "app")
   const syncFullscreen = (): void => sendFullscreen(win)
   const syncLeaveFullscreen = (): void => { if (!fullscreenGuard.guarding) sendFullscreen(win) }
   win.on("enter-full-screen", syncFullscreen)
@@ -1083,7 +1092,8 @@ if (singleInstance) {
     await prepareRuntimeEnv()
     if (quitting) return
     void core.start().catch((error) => console.error("[flybots] sidecar start failed", error instanceof Error ? error.name : "error"))
-    if (process.env.FLYBOTS_E2E !== "1") {
+    // Preview does not offer the released Flybots as its own update.
+    if (process.env.FLYBOTS_E2E !== "1" && !PREVIEW) {
       setTimeout(() => { if (!quitting) void releaseUpdater.check({ silent: true }) }, 4_000).unref?.()
       setInterval(() => { if (!quitting) void releaseUpdater.check({ silent: true }) }, 6 * 60 * 60_000).unref?.()
     }

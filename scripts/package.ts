@@ -1,4 +1,4 @@
-// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a]` (or `bun run package:linux|macos`).
+// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--preview]` (or `bun run package:linux|macos`).
 //
 //   linux  release/Flybots-<version>-linux-x64.tar.gz (+ .sha256): the app, a launcher, install.sh and uninstall.sh.
 //   macos  release/Flybots-<version>-macOS15-arm64.{zip,dmg} (+ .sha256), ad-hoc signed. Runs to completion on macOS only:
@@ -26,7 +26,7 @@ function fail(message: string): never { console.error(`package: ${message}`); pr
 
 const args = process.argv.slice(2)
 const platform = args[0] as TargetPlatform | undefined
-if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--validate-only] [--zip-only]")
+if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--preview] [--validate-only] [--zip-only]")
 const valueOf = (flag: string): string | undefined => { const at = args.indexOf(flag); return at >= 0 ? args[at + 1] : undefined }
 const voxloomArg = valueOf("--voxloom") ?? (process.env.FLYBOTS_VOXLOOM_BINARY?.trim() || undefined)
 if (args.includes("--voxloom") && voxloomArg === undefined) fail("--voxloom needs a path")
@@ -36,6 +36,10 @@ const buildVoxloom = args.includes("--build-voxloom")
 if (buildVoxloom && (noVoxloom || voxloomArg !== undefined)) fail("--build-voxloom requires the default VoxLoom input")
 const allowNoA2a = args.includes("--allow-no-a2a")
 const validateOnly = args.includes("--validate-only")
+// Flybots Preview, which runs beside an installed Flybots (src/main/edition.ts).
+const preview = args.includes("--preview")
+const appName = preview ? "Flybots Preview" : "Flybots", fileName = preview ? "Flybots-Preview" : "Flybots"
+const editionArgs = preview ? ["-c.appId=family.fly.flybots.preview", `-c.productName=${appName}`] : []
 const zipOnly = args.includes("--zip-only")
 if (zipOnly && platform !== "macos") fail("--zip-only requires macos")
 const onMac = process.platform === "darwin"
@@ -78,7 +82,7 @@ if (voxloom !== null && voxloomArg === undefined && (buildVoxloom || !existsSync
 
 // 1. The app itself.
 console.log("package: building dist/")
-await build()
+await build({ preview })
 if (!existsSync(join(root, "assets", "icons", "512x512.png")) || !existsSync(join(root, "assets", "icon.icns"))) fail("the app icons are missing; run `bun scripts/make-tray-icons.ts`")
 
 // 2. The VoxLoom sidecar, as an input.
@@ -103,22 +107,22 @@ if (!existsSync(builder)) fail("electron-builder is not installed; run `bun inst
 const electronDist = join(root, "node_modules", "electron", "dist")
 const builderEnv = { ...process.env }
 if (platform === "linux") {
-  stageLinuxFiles(join(stage, "linux"), root, version)
-  rmSync(join(release, `Flybots-${version}-linux-x64.tar.gz`), { force: true })
+  stageLinuxFiles(join(stage, "linux"), root, version, preview)
+  rmSync(join(release, `${fileName}-${version}-linux-x64.tar.gz`), { force: true })
   // The Electron binary installed for `bun run start` is the right one for a Linux x64 build: no second download.
   const local = process.platform === "linux" && process.arch === "x64" && existsSync(join(electronDist, "electron"))
-  run(builder, ["--config", "electron-builder.linux.yml", "--linux", "tar.gz", "--x64", "--publish", "never", ...(local ? [`-c.electronDist=${electronDist}`] : [])], { env: builderEnv })
-  const artifact = join(release, `Flybots-${version}-linux-x64.tar.gz`)
+  run(builder, ["--config", "electron-builder.linux.yml", "--linux", "tar.gz", "--x64", "--publish", "never", ...editionArgs, ...(preview ? ["-c.linux.artifactName=Flybots-Preview-${version}-linux-x64.${ext}"] : []), ...(local ? [`-c.electronDist=${electronDist}`] : [])], { env: builderEnv })
+  const artifact = join(release, `${fileName}-${version}-linux-x64.tar.gz`)
   if (!existsSync(artifact)) fail(`electron-builder did not produce ${artifact}`)
   const hash = sha256(artifact)
-  writeFileSync(`${artifact}.sha256`, `${hash}  Flybots-${version}-linux-x64.tar.gz\n`)
+  writeFileSync(`${artifact}.sha256`, `${hash}  ${fileName}-${version}-linux-x64.tar.gz\n`)
   console.log(`package: ${artifact}\npackage: sha256 ${hash}\npackage: ${manifest === null ? "WITHOUT a bundled VoxLoom" : `with the bundled VoxLoom ${manifest.version ?? "(version unknown)"}`}`)
 } else {
   rmSync(join(release, "mac-arm64"), { recursive: true, force: true })
   // The Electron binary installed for `bun run start` is the right one for a macOS arm64 build: no second download.
   const local = onMac && process.arch === "arm64" && existsSync(join(electronDist, "Electron.app"))
-  run(builder, ["--config", "electron-builder.yml", "--mac", "dir", "--arm64", "--publish", "never", ...(local ? [`-c.electronDist=${electronDist}`] : [])], { env: builderEnv })
-  const app = join(release, "mac-arm64", "Flybots.app")
+  run(builder, ["--config", "electron-builder.yml", "--mac", "dir", "--arm64", "--publish", "never", ...editionArgs, ...(local ? [`-c.electronDist=${electronDist}`] : [])], { env: builderEnv })
+  const app = join(release, "mac-arm64", `${appName}.app`)
   if (!existsSync(app)) fail(`electron-builder did not produce ${app}`)
   if (!onMac) {
     console.log(`package: built the unsigned ${app} on a non-macOS system (the configuration loaded and electron-builder accepted it).`)
@@ -128,12 +132,12 @@ if (platform === "linux") {
   }
   run("/usr/bin/codesign", ["--force", "--deep", "--sign", identity, app])
   run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app])
-  const name = `Flybots-${version}-macOS15-arm64`
+  const name = `${fileName}-${version}-macOS15-arm64`
   const folder = join(release, name)
   rmSync(folder, { recursive: true, force: true })
   mkdirSync(folder, { recursive: true })
-  run("/usr/bin/ditto", [app, join(folder, "Flybots.app")])
-  writeFileSync(join(folder, "Read me.txt"), `Flybots ${version}\nmacOS 15+ - Apple silicon\n\nInstall: drag Flybots.app into Applications. The app is signed ad hoc (not notarized): the first time, open it with right-click, Open.\nSettings, bot keys and logs: ~/Library/Application Support/Flybots.\n`)
+  run("/usr/bin/ditto", [app, join(folder, `${appName}.app`)])
+  writeFileSync(join(folder, "Read me.txt"), `${appName} ${version}\nmacOS 15+ - Apple silicon\n\nInstall: drag ${appName}.app into Applications. The app is signed ad hoc (not notarized): the first time, open it with right-click, Open.\nSettings, bot keys and logs: ~/Library/Application Support/${appName}.\n`)
   const zip = join(release, `${name}.zip`)
   const dmg = join(release, `${name}.dmg`)
   rmSync(zip, { force: true })
@@ -141,7 +145,7 @@ if (platform === "linux") {
   if (!zipOnly) {
     rmSync(dmg, { force: true })
     run("/bin/ln", ["-s", "/Applications", join(folder, "Applications")])
-    run("/usr/bin/hdiutil", ["create", "-volname", "Flybots", "-srcfolder", folder, "-format", "UDZO", "-ov", dmg])
+    run("/usr/bin/hdiutil", ["create", "-volname", appName, "-srcfolder", folder, "-format", "UDZO", "-ov", dmg])
   }
   for (const file of zipOnly ? [zip] : [zip, dmg]) { const hash = sha256(file); writeFileSync(`${file}.sha256`, `${hash}  ${file.split("/").pop()}\n`); console.log(`package: ${file}\npackage: sha256 ${hash}`) }
   console.log(`package: ${manifest === null ? "WITHOUT a bundled VoxLoom" : `with the bundled VoxLoom ${manifest.version ?? "(version unknown)"}`}; signed ad hoc, not notarized`)
