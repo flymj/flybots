@@ -236,7 +236,7 @@ export const entryFor = (state: ChangesState, change: ChangeView): ChangeEntry =
 // ---------------------------------------------------------------- what waits for the reader
 
 /** One thing a conversation waits on the reader for: a run paused on approvals, or a Change that asks to be confirmed or given a value. */
-export type PendingAsk = { kind: "approval"; turn: Turn } | { kind: "change"; entry: ChangeEntry }
+export type PendingAsk = { kind: "approval"; turn: Turn; /** Approvals of the run that are Changes with a card of their own. */ asChanges: ReadonlySet<string> } | { kind: "change"; entry: ChangeEntry }
 
 /**
  * Whether a turn's pending Changes should be shown to the reader yet.
@@ -260,14 +260,18 @@ export function pendingAsks(chat: ChatState, changes: ChangesState | null, now: 
   const asks: PendingAsk[] = []
   const seen = new Set<string>()
   for (const turn of chat.turns) {
-    if (turn.status === "waiting_approval") asks.push({ kind: "approval", turn })
+    const asChanges = new Set<string>()
+    if (turn.status === "waiting_approval") asks.push({ kind: "approval", turn, asChanges })
     if (changes === null || !turnReadyForPendingChanges(turn)) continue
     for (const change of turn.run?.changes ?? []) {
       if (seen.has(change.changeId)) continue
       seen.add(change.changeId)
       const entry = entryFor(changes, change)
-      if (needsAnswer(cardKind(entry.change, now))) asks.push({ kind: "change", entry })
+      if (needsAnswer(cardKind(entry.change, now))) { asks.push({ kind: "change", entry }); asChanges.add(change.changeId) }
     }
   }
   return asks
 }
+
+/** A run that waits only for its Changes asks nothing beyond them: their cards are the question. */
+export const onlyChanges = (approvals: readonly { approvalId: string }[], asChanges: ReadonlySet<string>): boolean => approvals.length > 0 && approvals.every((item) => asChanges.has(item.approvalId))

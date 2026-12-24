@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 import type { ApprovalDecision, ApprovalDetail, ApprovalView, RunViewModel } from "../../shared/model.ts"
 import type { PlaceChoice } from "../../shared/ipc.ts"
 import { isShareApproval, shareApprovalText } from "../../shared/attachments.ts"
-import { approvalStandingOffer, placementChoice } from "../state/changes.ts"
+import { approvalStandingOffer, onlyChanges, placementChoice } from "../state/changes.ts"
 import { PlacementButtons, PlacementLine, StandingScopeLine } from "./ChangeCard.tsx"
 
 interface Props {
@@ -19,6 +19,8 @@ interface Props {
   agentName?: string | undefined
   /** In the dock above the composer: one line and the buttons per approval, the rest behind "Details". */
   compact?: boolean
+  /** Approvals shown by a Change's own card beside this one. The card stays in place without them, and so still reads what comes later. */
+  asChanges?: ReadonlySet<string>
   /** Never offer "Always allow": standing approvals do not apply to a group turn. */
   noStanding?: boolean
 }
@@ -87,7 +89,9 @@ function headline(item: ApprovalView): string {
   return item.effect ?? "An approval"
 }
 
-export function ApprovalCard({ run, busy, onNeedView, onDecide, refreshKey, compact = false, agentName, noStanding = false }: Props) {
+const NONE: ReadonlySet<string> = new Set()
+
+export function ApprovalCard({ run: whole, busy, onNeedView, onDecide, refreshKey, compact = false, agentName, asChanges = NONE, noStanding = false }: Props) {
   // Approvals an older server refused to take here (`confirmation_required`) need a newer VoxLoom (`voxloom update`).
   const [refused, setRefused] = useState<ReadonlySet<string>>(new Set())
   const [loading, setLoading] = useState(false)
@@ -96,7 +100,9 @@ export function ApprovalCard({ run, busy, onNeedView, onDecide, refreshKey, comp
     setLoading(true)
     void Promise.resolve(onNeedView()).finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [refreshKey, run?.revision])
+  }, [refreshKey, whole?.revision])
+  if (whole !== null && onlyChanges(whole.approvals, asChanges)) return null
+  const run = whole === null || asChanges.size === 0 ? whole : { ...whole, approvals: whole.approvals.filter((item) => !asChanges.has(item.approvalId)) }
   const stale = run !== null && run.approvals.length === 0 && (loading || (run.status !== undefined && run.status !== "waiting_for_approval"))
   if (run === null || stale) return <div className={compact ? "ask approval" : "card approval"}><p className="card-text">Loading the approval details…</p></div>
   const decidable = run.approvals.filter((item) => !item.consoleOnly && !refused.has(item.approvalId))

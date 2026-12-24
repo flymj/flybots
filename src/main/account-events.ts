@@ -61,6 +61,8 @@ export interface AccountEventsOptions {
   onWakeStarted?(notice: WakeStartedNotice): void
   /** Optional main-process hook when an inbound A2A task parks for the owner's approval (for unfocused OS notifications). */
   onA2aApproval?(notice: A2aApprovalNotice): void
+  /** Optional main-process hook when an Agent wants something done with the person's friends (`friend.asked`). The page is told nothing. */
+  onFriendAsked?(botId: string, askId: string): void
   /** Minimum gap between two hints of one kind for one bot. */
   coalesceMs?: number
   /** Wait after the n-th failure in a row (n from 1). */
@@ -202,6 +204,11 @@ export class AccountEventsService {
       // The first `ready` of a bot is where the page's lists already are; a later one comes after a gap (the SDK hides it while resuming).
       if (this.#seen.has(botId)) this.#hint(botId, "reset")
       this.#seen.add(botId)
+      return
+    }
+    if (message.type === "friend.asked") {
+      const { askId } = message as { askId?: unknown }
+      if (typeof askId === "string" && ID_PART.test(askId)) try { this.#o.onFriendAsked?.(botId, askId) } catch { /* a listener never breaks the event stream */ }
       return
     }
     const kind = hintKindOf(message)

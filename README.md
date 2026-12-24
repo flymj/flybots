@@ -122,6 +122,9 @@ Schedules, groups, model keys and files stay in Preview's folder. Once nothing t
 - **A friend who signs in nowhere (desktop).** Whoever has an account on a server gives the other person their address, shown under *加好友* with *复制*: `ann@192.168.1.20`.
   The other person enters it under *加好友*; you accept or decline as usual, and they need no account. It works in this direction only, because nothing can reach a computer
   that never contacted the server. The server's VoxLoom and both Flybots must be new enough. A friendship that one side ends disappears from both lists.
+- **Friends by asking an Agent (desktop).** Say it in any conversation: *加 ann 为好友*, *加 ann@192.168.1.20*, *谁想加我？都接受*. The Agent does the rest and you confirm once, on the
+  card above the message box. It works for the Agents of this computer and for those of the server you are signed in to; the friend always lands in the same list. An Agent on
+  another server of yours cannot do it. Flybots has to be open, and both it and the VoxLoom of that Agent new enough.
 - **Contact cards (desktop).** For two people who both have no such server: *加好友 → 用名片添加*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
   The recipient uses *加好友 → 用名片添加 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
   Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
