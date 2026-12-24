@@ -8,7 +8,6 @@
 //    remote shell (the destination is checked by `shared/remote-host.ts` and is ssh's own argument, not shell text);
 //  - the VoxLoom copied to the server is used only after `sha256sum` there printed the checksum of the local binary;
 //    a copy that does not match after an upload is refused.
-import { PREVIEW, REMOTE_DIR } from "./edition.ts"
 import type { ChildProcess, SpawnOptions } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { createReadStream } from "node:fs"
@@ -27,6 +26,9 @@ export const SSH_FAILED = 255
 export const REMOTE_PATH = /^[A-Za-z0-9_~./][A-Za-z0-9_./-]{0,511}$/u
 /** A word of a `voxloom` command line that needs no quoting. */
 const SAFE_WORD = /^[A-Za-z0-9_./=:-]{1,512}$/u
+
+/** Flybots' folder in the home directory of an ssh server. */
+const REMOTE_DIR = ".flybots"
 
 /** Where a VoxLoom with this checksum lives on the server, relative to the home directory (where ssh starts a command). */
 export const remoteBinaryPath = (sha256: string): string => `${REMOTE_DIR}/voxloom/${sha256.slice(0, 16)}/voxloom`
@@ -254,7 +256,7 @@ export async function prepareRemote(input: PrepareInput): Promise<Prepared> {
 export const RESIDENT_FILE = `${REMOTE_DIR}/main-engine`
 export const RESIDENT_LOG = `${REMOTE_DIR}/main-engine.log`
 /** An engine copy made by `prepareRemote`: the only paths believed when read back from a server. */
-export const RESIDENT_BIN = PREVIEW ? /^\.flybots-preview\/voxloom\/[0-9a-f]{16}\/voxloom$/u : /^\.flybots\/voxloom\/[0-9a-f]{16}\/voxloom$/u
+export const RESIDENT_BIN = /^\.flybots\/voxloom\/[0-9a-f]{16}\/voxloom$/u
 /** What the tunnel to the main computer runs there: it says it is up, then waits for stdin to close. The engine is not its child. */
 export const RESIDENT_TUNNEL_COMMAND = "echo flybots-main-ready; exec cat >/dev/null"
 export const RESIDENT_TUNNEL_READY = "flybots-main-ready"

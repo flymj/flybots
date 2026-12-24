@@ -110,6 +110,7 @@ latency, whether a scratch bot surfaces confirmable tools, real 409/SSE timing) 
    VoxLoom's installed Runtime dependency before compiling. An explicit `--voxloom PATH` or `FLYBOTS_VOXLOOM_BINARY` selects
    a custom binary and overrides the Runtime pin.
    - Linux: `bun run package:linux` (takes the binary of step 4 from `../voxloom/dist/` by default; `--voxloom PATH` names another)
+   - Steps 4 and 5 in one, from the newest main lines: `bash scripts/build-app.sh` (`--install` on a Mac also replaces the installed app)
    - macOS (on an Apple-silicon Mac, macOS 15): `bun run package:macos` (or `--voxloom <darwin-arm64 voxloom>`)
      Use `bun run package:macos --zip-only` for the signed app and ZIP with SHA-256 when disk image creation is unavailable.
    The script checks `version --json` for `a2a`, `group-memory-basic`, `outcome-memory`, and `personal-memory`.

@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { cleanup, script, tempDir } from "./helpers.ts"
 
@@ -36,14 +36,9 @@ beforeEach(() => {
   const root = tempDir()
   home = join(root, "home"); origin = join(root, "origin"); work = join(root, "work folder"); tools = join(root, "tools"); apps = join(root, "Applications")
   for (const dir of [home, work, tools, apps]) mkdirSync(dir, { recursive: true })
-  const runtime = commit("flyclaw-runtime", { a: "1" }), aerie = commit("aerie", { a: "1" })
-  commit("voxloom", { "scripts/deploy-remote.sh": `PIN_AERIE="\${PIN_AERIE:-${aerie}}"\n` })
-  const own = Object.fromEntries(["build-app.sh"].map((name) => [`scripts/${name}`, readFileSync(join(scripts, name), "utf8")]))
-  commit("flybots", {
-    ...own, ".gitignore": "release/\n", "scripts/lib/package-lib.ts": `${PIN}"${runtime}"\n`,
-    // The build: an app that says which commits it was made of.
-    "scripts/build-preview.sh": 'set -e\n[ "$1" = --release ]\nrm -rf release/mac-arm64; mkdir -p release/mac-arm64/Flybots.app/Contents\nfor r in flybots voxloom flyclaw-runtime aerie; do git -C ../$r rev-parse HEAD; done > release/mac-arm64/Flybots.app/Contents/build\n',
-  })
+  const runtime = commit("flyclaw-runtime", { a: "1", "agent-core/a": "" }), aerie = commit("aerie", { a: "1" })
+  commit("voxloom", { "scripts/deploy-remote.sh": `PIN_AERIE="\${PIN_AERIE:-${aerie}}"\n`, "package.json": '{"packageManager": "bun@1.0.0"}\n', "node_modules/@aerie/a": "" })
+  commit("flybots", { "scripts/build-app.sh": readFileSync(join(scripts, "build-app.sh"), "utf8"), ".gitignore": "release/\n", ".bun-version": "1.0.0\n", "scripts/lib/package-lib.ts": `${PIN}"${runtime}"\n` })
   for (const repo of ["flybots", "voxloom", "flyclaw-runtime", "aerie"]) git(work, "clone", "-q", join(origin, repo), repo)
   // A newer main line of each, with new pins.
   const newRuntime = commit("flyclaw-runtime", { a: "2" }), newAerie = commit("aerie", { a: "2" })
@@ -52,7 +47,10 @@ beforeEach(() => {
   const flybots = commit("flybots", { "scripts/lib/package-lib.ts": `${PIN}"${newRuntime}"\n` })
   revisions = { flybots, voxloom, "flyclaw-runtime": newRuntime, aerie: newAerie }
 
-  script(tools, "uname", "echo Darwin\n")
+  script(tools, "uname", '[ "$1" = -m ] && echo arm64 || echo Darwin\n')
+  script(tools, "xcode-select", "true")
+  // The build: an app that says which commits it was made of.
+  script(join(work, ".tools/bun-1.0.0/node_modules/.bin"), "bun", 'case "$1" in\n--version) echo 1.0.0 ;;\nscripts/package.ts) [ "$*" = "scripts/package.ts macos --zip-only" ] || exit 1\nrm -rf release/mac-arm64; mkdir -p release/mac-arm64/Flybots.app/Contents\nfor r in flybots voxloom flyclaw-runtime aerie; do git -C ../$r rev-parse HEAD; done > release/mac-arm64/Flybots.app/Contents/build ;;\nesac\n')
   script(tools, "codesign", "exit ${CODESIGN:-0}\n")
   script(tools, "defaults", "echo 0.1.15\n")
   script(tools, "open", `echo "opened $1"\n`)
@@ -103,6 +101,11 @@ describe("scripts/build-app.sh", () => {
     expect(kept()).toHaveLength(1)
     expect(readdirSync(apps)).toEqual(["Flybots.app"])
   })
+  test("in an empty folder it clones the repositories beside this one", () => {
+    for (const repo of ["voxloom", "flyclaw-runtime", "aerie"]) rmSync(join(work, repo), { recursive: true })
+    expect(run()).toMatchObject({ code: 0 })
+    expect(readFileSync(join(work, "flybots/release/mac-arm64/Flybots.app/Contents/build"), "utf8")).toBe(newest())
+  })
   test("changes and other branches are left alone", () => {
     writeFileSync(join(work, "voxloom/scripts/deploy-remote.sh"), "mine")
     expect(run()).toMatchObject({ code: 1, out: expect.stringContaining("has changes") })
@@ -110,7 +113,7 @@ describe("scripts/build-app.sh", () => {
     git(join(work, "voxloom"), "checkout", "-q", "."); git(join(work, "voxloom"), "checkout", "-qb", "mine")
     expect(run()).toMatchObject({ code: 1, out: expect.stringContaining("not on its main branch") })
   })
-  test("a Flybots Preview built in the same folder is kept", () => {
+  test("a Flybots Preview of an earlier build in the same folder is kept", () => {
     app(join(work, "flybots/release/mac-arm64/Flybots Preview.app"), "preview")
     expect(run().code).toBe(0)
     expect(readFileSync(join(work, "flybots/release/Flybots Preview.app/Contents/build"), "utf8")).toBe("preview")
