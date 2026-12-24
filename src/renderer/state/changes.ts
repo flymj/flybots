@@ -102,6 +102,17 @@ export function placementSentence(choice: PlacementChoice, agentName?: string): 
 export const placedText = (machine: string, rejected: boolean, message?: string): string =>
   rejected ? `Created on ${machine}. It is in that machine's Agent list; its setup conversation is open.` : (message ?? `Created on ${machine}, but the request here is still waiting; reject it.`)
 
+// ---------------------------------------------------------------- opening the secure window without a click
+
+/**
+ * The Change whose secure window should open now, or null: one of a run in this conversation that is still waiting for the answer.
+ * `opened` holds those it was opened for already, so closing the window is respected and the card is the way back.
+ */
+export function changeToOpen(turns: readonly Turn[], opened: ReadonlySet<string>, now: number): ChangeView | null {
+  return turns.filter((turn) => !isTerminalTurn(turn.status)).flatMap((turn) => turn.run?.changes ?? [])
+    .find((change) => change.opensInput === true && !opened.has(change.changeId) && cardKind(change, now) === "needs_input") ?? null
+}
+
 // ---------------------------------------------------------------- state
 
 export type ChangeBusy = "approve" | "reject" | "approve_always" | "undo"

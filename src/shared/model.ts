@@ -552,6 +552,11 @@ export interface ChangeView {
   failureCode?: string
   /** Set in main process when this Change created or references an OAuth MCP server that can be authorized in browser. */
   oauthServerId?: string
+  /**
+   * The secure window opens by itself when this Change arrives in the conversation on screen (decided in the main process from the tool):
+   * the user asked for the connection in this very message, and the values are the next step. The card stays as the way back to it.
+   */
+  opensInput?: true
   /** The server marked this kind standing-eligible (design D5); the scope says exactly what "always" would cover. Absent: no standing offer. */
   standingEligible?: true
   standingScope?: StandingScopeView
