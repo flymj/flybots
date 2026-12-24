@@ -132,7 +132,7 @@ function oauthServerIdOf(raw: Record<string, unknown>): string | undefined {
 }
 
 /** Connections a user asks for in the conversation, whose only next step is to type the values: their secure window opens by itself. */
-const OPENS_INPUT_TOOLS: ReadonlySet<string> = new Set(["add_dingtalk_webhook_robot"])
+const OPENS_INPUT_TOOLS: ReadonlySet<string> = new Set(["add_dingtalk_webhook_robot", "add_dingtalk_chat_robot"])
 
 /** A Change as the card shows it: only host-written fields; the tool name and arguments never cross. */
 export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): ChangeView {

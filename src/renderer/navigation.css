@@ -244,3 +244,15 @@
   box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
 }
 @container (width < 216px) { .workspace-sections svg { display: none; } }
+
+/* DingTalk robots: the chats an Agent answers, and what stands above one of them */
+.dingtalk-chats { padding: 8px 15px 0; font-size: 13px; }
+.dingtalk-chats ul, .dingtalk-chat-items { list-style: none; margin: 0; padding: 0; }
+.dingtalk-chat-panel { padding: 10px 22px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.dingtalk-chat-panel p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.dingtalk-chat-panel details { margin-top: 6px; }
+.dingtalk-chat-panel summary { cursor: pointer; }
+.dingtalk-chat-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.dingtalk-chat-head button { margin-left: auto; }
+.dingtalk-chat-items { max-height: 180px; overflow-y: auto; padding-top: 6px; }
+.dingtalk-chat-items li + li { border-top: 1px solid var(--line); padding-top: 6px; }
