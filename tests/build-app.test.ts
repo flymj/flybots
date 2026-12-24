@@ -6,6 +6,7 @@ import { cleanup, script, tempDir } from "./helpers.ts"
 
 afterAll(cleanup)
 const scripts = join(import.meta.dir, "..", "scripts")
+const deploy = (runtime: string, aerie: string): string => `REQUIRED_RUNTIME="\${R:-${runtime}}"\nPIN_AERIE="\${A:-${aerie}}"\n`
 const PIN = "export const BUNDLED_RUNTIME_REVISION = "
 
 // scripts/build-app.sh against repositories of its own, with stand-ins for the build and for the tools that only macOS has.
@@ -37,13 +38,13 @@ beforeEach(() => {
   home = join(root, "home"); origin = join(root, "origin"); work = join(root, "work folder"); tools = join(root, "tools"); apps = join(root, "Applications")
   for (const dir of [home, work, tools, apps]) mkdirSync(dir, { recursive: true })
   const runtime = commit("flyclaw-runtime", { a: "1", "agent-core/a": "" }), aerie = commit("aerie", { a: "1" })
-  commit("voxloom", { "scripts/deploy-remote.sh": `PIN_AERIE="\${PIN_AERIE:-${aerie}}"\n`, "package.json": '{"packageManager": "bun@1.0.0"}\n', "node_modules/@aerie/a": "" })
+  commit("voxloom", { "scripts/deploy-remote.sh": deploy(runtime, aerie), "package.json": '{"packageManager": "bun@1.0.0"}\n', "node_modules/@aerie/a": "" })
   commit("flybots", { "scripts/build-app.sh": readFileSync(join(scripts, "build-app.sh"), "utf8"), ".gitignore": "release/\n", ".bun-version": "1.0.0\n", "scripts/lib/package-lib.ts": `${PIN}"${runtime}"\n` })
   for (const repo of ["flybots", "voxloom", "flyclaw-runtime", "aerie"]) git(work, "clone", "-q", join(origin, repo), repo)
   // A newer main line of each, with new pins.
   const newRuntime = commit("flyclaw-runtime", { a: "2" }), newAerie = commit("aerie", { a: "2" })
   commit("flyclaw-runtime", { a: "3" })
-  const voxloom = commit("voxloom", { "scripts/deploy-remote.sh": `PIN_AERIE="\${PIN_AERIE:-${newAerie}}"\n` })
+  const voxloom = commit("voxloom", { "scripts/deploy-remote.sh": deploy(newRuntime, newAerie) })
   const flybots = commit("flybots", { "scripts/lib/package-lib.ts": `${PIN}"${newRuntime}"\n` })
   revisions = { flybots, voxloom, "flyclaw-runtime": newRuntime, aerie: newAerie }
 
@@ -100,6 +101,12 @@ describe("scripts/build-app.sh", () => {
     expect(installed()).toBe(newest())
     expect(kept()).toHaveLength(1)
     expect(readdirSync(apps)).toEqual(["Flybots.app"])
+  })
+  test("a VoxLoom that needs another Runtime is not built", () => {
+    app(join(apps, "Flybots.app"), "old")
+    commit("voxloom", { "scripts/deploy-remote.sh": deploy("f".repeat(40), revisions.aerie!) })
+    expect(run(["--install"])).toMatchObject({ code: 1, out: expect.stringContaining("cannot be built together yet") })
+    expect(installed()).toBe("old")
   })
   test("in an empty folder it clones the repositories beside this one", () => {
     for (const repo of ["voxloom", "flyclaw-runtime", "aerie"]) rmSync(join(work, repo), { recursive: true })
