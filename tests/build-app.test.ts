@@ -56,7 +56,8 @@ beforeEach(() => {
   script(tools, "defaults", "echo 0.1.15\n")
   script(tools, "open", `echo "opened $1"\n`)
   // Runs for as many questions as the file has lines.
-  script(tools, "pgrep", `[ -s "${root}/running" ] || exit 1\nsed -i 1d "${root}/running"\n`)
+  script(tools, "pgrep", `[ -s "${root}/running" ] || exit 1\nsed -i.bak 1d "${root}/running"\n`)
+  script(tools, "sleep", "exit 0\n")
   // ditto copies a folder, packs one (-c -k … SOURCE ZIP) and unpacks (-x -k ZIP FOLDER).
   script(tools, "ditto", 'case "$1" in\n-c) tar cf "$6" -C "$(dirname "$5")" "$(basename "$5")" ;;\n-x) tar xf "$3" -C "$4" ;;\n*) cp -R "$1" "$2" ;;\nesac\n')
 })
