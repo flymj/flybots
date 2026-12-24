@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import { ComputersPanel, computerState } from "../src/renderer/components/ComputersPanel.tsx"
-import type { AppStatus, BotView, ServerStatus } from "../src/shared/model.ts"
+import { ConversationHeader } from "../src/renderer/components/ConversationHeader.tsx"
+import { computerChoice } from "../src/renderer/state/computer-choice.ts"
+import type { AppStatus, BotView, ComputersView, ServerStatus } from "../src/shared/model.ts"
 
 const status = (over: Partial<AppStatus> = {}): AppStatus => ({ sidecar: { state: "running" }, login: "ok", dataDir: null, shortcut: { accelerator: "", state: "off" }, versions: { app: "0", sdk: "0", apiMajor: 1, apiRevision: 4 }, ...over })
 const bot = (id: string, server: string): BotView => ({ id, kind: "voxloom", name: server, server, capabilities: null, removable: true })
@@ -34,4 +36,43 @@ test("a problem shows its reason and a way on", () => {
   expect(row(html, "s1")).toContain("重新连接")
   expect(computerState({ state: "starting", remote: "devbox", reason: "restarting after: The connection dropped" })).toEqual({ tone: "busy", text: "正在重新连接…", detail: "The connection dropped" })
   expect(render(null, [])).toContain("正在读取")
+})
+
+const view = (over: Partial<ComputersView> = {}): ComputersView => ({ supported: true, self: { state: "off" }, computers: [], choice: "self", current: null, ...over })
+const withMain = (computers: ComputersView): string => render(status({ homeBotId: "s1", computers, servers: { s1: server({ resident: true, sidecar: { state: "attached", remote: "devbox" } }) } }), [bot("s1", "devbox")])
+
+test("this computer is offered to the main one's Agents, and the others that are connected are listed", () => {
+  const off = withMain(view())
+  expect(row(off, "voxloom")).toContain("Agent 不能操作这台电脑")
+  expect(row(off, "voxloom")).toContain("允许 Agent 操作…")
+  expect(off).not.toContain("Agent 还能操作的电脑")
+  const on = withMain(view({ self: { state: "connected" }, selfId: "pc-a", computers: [{ id: "pc-a", name: "Laptop", platform: "linux", connected: true }, { id: "pc-b", name: "Studio", platform: "darwin", connected: false }] }))
+  expect(row(on, "voxloom")).toContain("Agent 可以操作这台电脑")
+  expect(row(on, "voxloom")).toContain("停止操作")
+  expect(on).toContain('data-attached="pc-b"')
+  expect(on).toContain("macOS")
+  expect(on).toContain('aria-label="移除 Studio"')
+  expect(withMain(view({ computers: [{ id: "pc-b", name: "Studio", platform: "darwin", connected: true }] }))).not.toContain("移除 Studio")
+  expect(on).not.toContain('data-attached="pc-a"')
+  expect(row(withMain(view({ self: { state: "main" } })), "voxloom")).not.toContain("Agent")
+  expect(withMain(view({ supported: false }))).toContain("引擎版本较旧")
+  // Without a main computer elsewhere there is nothing to allow.
+  expect(render(status({ computers: view() }), [])).not.toContain("允许 Agent 操作")
+})
+
+test("the chat offers the computers there are, and says when the one in use is away", () => {
+  const studio = { id: "pc-b", name: "Studio", platform: "darwin", connected: false }, self = { id: "pc-a", name: "Laptop", platform: "linux", connected: true }
+  expect(computerChoice(undefined, "devbox")).toBeNull()
+  expect(computerChoice(view(), "devbox")).toBeNull()
+  expect(computerChoice(view({ supported: false, computers: [studio] }), "devbox")).toBeNull()
+  // This computer is not shared: being on it means the main one does the work, and it says so.
+  expect(computerChoice(view({ computers: [studio] }), "devbox")).toEqual({ value: "main", options: [{ value: "main", label: "主电脑（devbox）" }, { value: "pc-b", label: "Studio（未连接）" }], note: null })
+  const shared = view({ self: { state: "connected" }, selfId: "pc-a", computers: [self, studio] })
+  expect(computerChoice(shared, "devbox")).toMatchObject({ value: "self", options: [{ value: "self", label: "这台电脑" }, { value: "main" }, { value: "pc-b" }], note: null })
+  expect(computerChoice({ ...shared, choice: "pc-b" }, "devbox")!.note).toContain("没有连上")
+  expect(computerChoice({ ...shared, choice: "pc-gone" }, "devbox")!.value).toBe("main")
+  const choice = computerChoice({ ...shared, choice: "pc-b" }, "devbox")!
+  const html = renderToStaticMarkup(<ConversationHeader agentName="Ann" computer={{ choice, busy: false, onPick: () => undefined }} />)
+  expect(html).toContain('aria-label="当前电脑"')
+  expect(html).toContain("is-away")
 })

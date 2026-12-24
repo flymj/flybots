@@ -239,8 +239,18 @@ restarts, the engine starts again with the next Flybots that connects. *移除 �
 stays in `~/.flybots/data` there. A computer of another kind (a Mac using a Linux main computer) can connect once a computer of
 the main one's own kind has set it up.
 
-Agents work on the main computer's files. They do not yet work on the files of the computer you are sitting at, and Agents of
-the main computer do not take part in groups or Agent collaboration with your other engines.
+Agents run on the main computer and work on its files. To let them work on the computer you are sitting at too, press *允许
+Agent 操作…* on that computer's own row in the same page (a system dialog asks first). From then on a message you send from
+there works on that computer: its files, commands and system, as your user. The conversation goes on when you move to another
+computer that allows it too, and the Agent then works there. The *当前电脑* menu at the top of a chat picks another computer,
+or the main one; a choice applies from your next message and is kept by that Flybots. *停止操作* ends the access at once, and so
+does quitting Flybots.
+
+What to know about it: whoever can sign in to the main computer as you can run commands on every computer that allows it. Flybots
+opens no port for this; it uses the same `ssh` login. Commands run with the permissions of your user and have no screen, so an
+Agent cannot click through windows. Chats with groups, scheduled tasks of other chats and other people never reach your
+computers. Both computers need macOS or Linux, and an engine of this version on the main computer (stop it and add it again to
+replace an older one). Agents of the main computer do not take part in groups or Agent collaboration with your other engines.
 
 ### Ask another Agent for help
 

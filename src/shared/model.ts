@@ -48,6 +48,8 @@ export interface AppStatus {
   servers?: Record<string, ServerStatus>
   /** The server chosen as the main computer, by bot id (absent: this computer). */
   homeBotId?: string
+  /** With a main computer elsewhere, once it answered. */
+  computers?: ComputersView
   /**
    * `VOXLOOM_*` variables of the user's environment the packaged engine was started without, because they wire another VoxLoom
    * install (names only, never values). Absent: none, or the engine is not the packaged one.
@@ -55,6 +57,23 @@ export interface AppStatus {
   droppedEnv?: string[]
   /** The engine in use has its own `voxloom` command for Agents' shells (first on their PATH). */
   engineCommand?: boolean
+}
+
+/** Choices of {@link ComputersView} that are not a computer's id. */
+export const THIS_COMPUTER_CHOICE = "self"
+export const MAIN_COMPUTER = "main"
+/** The computers the Agent on the main computer can work on, and which one the person is on. */
+export interface ComputersView {
+  /** False: the engine on the main computer is too old for this. */
+  supported: boolean
+  /** This computer: the main one itself, not shared, or its agent's state. */
+  self: { state: "main" | "off" | "connecting" | "connected"; detail?: string }
+  selfId?: string
+  computers: { id: string; name: string; platform: string; connected: boolean }[]
+  /** What was picked here: `self`, `main` or an id. */
+  choice: string
+  /** Where the next message works: an id, or null for the main computer. */
+  current: string | null
 }
 
 export interface ServerPeerPairView {

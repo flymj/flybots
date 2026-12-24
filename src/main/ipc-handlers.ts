@@ -20,6 +20,7 @@ import { A2aShellService, type A2aFrameSink } from "./a2a-shell.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
+import type { ComputersService } from "./computers.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
 import { PersonalMemoryService } from "./personal-memory.ts"
@@ -113,6 +114,7 @@ export interface HandlerDeps {
   bots: BotsService
   /** Absent in tests that have no servers. */
   servers?: ServersService
+  computers?: ComputersService
   qcaPeerAccess?: QcaPeerAccess
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
@@ -152,11 +154,13 @@ export interface HandlerDeps {
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers">): AppStatus {
+  const computers = deps.computers?.view()
   const servers = deps.servers?.statuses()
   return {
     ...(servers === undefined ? {} : { servers }),
     ...(deps.servers?.home === undefined ? {} : { homeBotId: deps.servers.home }),
+    ...(computers === undefined ? {} : { computers }),
     // Optional reads: a stand-in sidecar (tests) has neither.
     ...((deps.sidecar.droppedEnv ?? []).length === 0 ? {} : { droppedEnv: deps.sidecar.droppedEnv.slice(0, 40) }),
     ...((deps.sidecar.shim ?? null) === null ? {} : { engineCommand: true }),
@@ -697,6 +701,21 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.serversStopResident]: handler(CHANNELS.serversStopResident, async ({ botId }) => {
       if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
       await deps.servers.stopResident(botId)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.computersAccess]: handler(CHANNELS.computersAccess, async ({ allowed }) => {
+      if (deps.computers === undefined) throw new AgentApiError("unavailable", "Computers need the desktop app.", 0)
+      await deps.computers.setAccess(allowed)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.computersForget]: handler(CHANNELS.computersForget, async ({ id }) => {
+      if (deps.computers === undefined) throw new AgentApiError("unavailable", "Computers need the desktop app.", 0)
+      await deps.computers.forget(id)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.computersChoose]: handler(CHANNELS.computersChoose, async ({ choice }) => {
+      if (deps.computers === undefined) throw new AgentApiError("unavailable", "Computers need the desktop app.", 0)
+      await deps.computers.choose(choice)
       return buildStatus(deps)
     }),
     [CHANNELS.imeAsset]: handler(CHANNELS.imeAsset, async ({ name }) => {

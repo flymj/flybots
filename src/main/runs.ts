@@ -68,6 +68,9 @@ export class Runs {
   /** Optional per-window enrichment (e.g. minting window-scoped artifact handles on final run views). */
   enrichForSink?: (sink: RunSink, botId: string, view: RunViewModel, raw: RunView) => RunViewModel
 
+  /** Runs before each start, with the conversation it belongs to; a refusal stops the start. */
+  beforeStart?: (botId: string, conversation: string) => Promise<void>
+
   constructor(registry: BackendRegistry, options: RunsOptions = {}) {
     this.#registry = registry
     this.#maxRetained = options.maxRetainedEvents ?? 20_000
@@ -80,6 +83,7 @@ export class Runs {
 
   /** Starts a run and begins streaming it. Nothing is sent until a subscriber attaches. */
   async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[]; images?: RunImage[]; files?: RunFile[]; fileRefs?: RunFileRef[] }): Promise<RunViewModel> {
+    await this.beforeStart?.(botId, input.conversation)
     const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
     const stream = this.#open(botId, run.taskId, true)
     stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)

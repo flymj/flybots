@@ -45,7 +45,7 @@ describe("the QCA workspace page", () => {
     for (const channel of [
       CHANNELS.botsAdd, CHANNELS.botsRemove, CHANNELS.settingsUpdate, CHANNELS.changesDecide,
       CHANNELS.modelsAdd, CHANNELS.secureOpen, CHANNELS.secureSubmit, CHANNELS.runsStart,
-      CHANNELS.quickLoad, CHANNELS.bundlesExport, CHANNELS.serversAdd, CHANNELS.serversSetHome, CHANNELS.serversStopResident, CHANNELS.agentsCreate,
+      CHANNELS.quickLoad, CHANNELS.bundlesExport, CHANNELS.serversAdd, CHANNELS.serversSetHome, CHANNELS.serversStopResident, CHANNELS.computersAccess, CHANNELS.computersChoose, CHANNELS.computersForget, CHANNELS.agentsCreate,
     ]) {
       expect(CHANNEL_SURFACES[channel]).not.toContain("qca")
     }

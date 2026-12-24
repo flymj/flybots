@@ -134,11 +134,18 @@ export class ServersService {
   /** The main computer, by bot id; undefined when it is this computer. */
   get home(): string | undefined { return this.#deps.store.read().homeBotId }
 
+  /** The main computer's engine; undefined when it is this computer. */
+  homeEngine(): { botId: string; name: string; host: string; sidecar: SidecarManager } | undefined {
+    const id = this.home
+    const entry = id === undefined || this.isRemoving(id) ? undefined : this.#entries.get(id)
+    return entry === undefined ? undefined : { botId: entry.record.id, name: entry.record.name, host: entry.record.host, sidecar: entry.sidecar }
+  }
+
   /** Chooses the main computer; null is this one. A server that was not one yet becomes resident first, after a native confirmation. */
   async setHome(botId: string | null): Promise<void> {
     const { store, desktop, onChange } = this.#deps
     if (botId === null) {
-      store.update((raw) => { delete raw.homeBotId })
+      store.update((raw) => { delete raw.homeBotId; delete raw.computerAccess; delete raw.currentComputer })
       onChange()
       return
     }
@@ -150,7 +157,7 @@ export class ServersService {
       botId = await this.#makeResident(entry)
     }
     const home = botId
-    store.update((raw) => { raw.homeBotId = home })
+    store.update((raw) => { if (raw.homeBotId !== home) { delete raw.computerAccess; delete raw.currentComputer } raw.homeBotId = home })
     onChange()
   }
 
@@ -210,7 +217,7 @@ export class ServersService {
     const collaborationPort = Array.from({ length: MAX_SERVERS }, (_, index) => SSH_A2A_PORT + index)
       .find(port => !current.some(server => server.collaborationPort === port))!
     const record: ServerRecord = { id: existing?.id ?? `${input.home === true ? HOME_BOT_PREFIX : "srv-"}${crypto.randomUUID()}`, name: existing?.name ?? (input.name?.trim() || host), host, ...(input.home === true ? { resident: true as const } : { collaborationPort }) }
-    store.update((raw) => { raw.servers = existing === undefined ? [...current, record] : current.map(server => server.id === record.id ? record : server); if (input.home === true) raw.homeBotId = record.id })
+    store.update((raw) => { raw.servers = existing === undefined ? [...current, record] : current.map(server => server.id === record.id ? record : server); if (input.home === true) { raw.homeBotId = record.id; delete raw.computerAccess; delete raw.currentComputer } })
     if (existing !== undefined) {
       const old = this.#entries.get(record.id)
       this.#deps.runs.stopBot(record.id)
@@ -248,7 +255,7 @@ export class ServersService {
       store.update(raw => {
         const current = store.read()
         if (Array.isArray(raw.servers)) raw.servers = raw.servers.filter(record => record?.id !== botId)
-        if (current.homeBotId === botId) delete raw.homeBotId
+        if (current.homeBotId === botId) { delete raw.homeBotId; delete raw.computerAccess; delete raw.currentComputer }
         forgetQcaPeerHost(raw, botId)
         const quick = current.quickAsk
         const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))

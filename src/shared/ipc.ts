@@ -148,6 +148,9 @@ export const CHANNELS = {
   serversAdd: "flybots:servers.add",
   serversSetHome: "flybots:servers.setHome",
   serversStopResident: "flybots:servers.stopResident",
+  computersAccess: "flybots:computers.access",
+  computersChoose: "flybots:computers.choose",
+  computersForget: "flybots:computers.forget",
   peersList: "flybots:peers.list",
   peersSetPair: "flybots:peers.setPair",
   peersSetQcaHost: "flybots:peers.setQcaHost",
@@ -608,6 +611,12 @@ export interface Payloads {
   /** The local VoxLoom's id makes this computer the main one again. */
   [CHANNELS.serversSetHome]: { botId: string }
   [CHANNELS.serversStopResident]: { botId: string }
+  /** Whether the main computer may work on this one (confirmed natively). */
+  [CHANNELS.computersAccess]: { allowed: boolean }
+  /** The computer the person is on: `self`, `main` or a computer's id. */
+  [CHANNELS.computersChoose]: { choice: string }
+  /** Takes a computer that is not connected off the main computer's list. */
+  [CHANNELS.computersForget]: { id: string }
   [CHANNELS.botsAdd]: AddBotPayload
   [CHANNELS.qcaCatalog]: QcaRegionInput | undefined
   [CHANNELS.qcaCredential]: QcaRegionInput
@@ -927,6 +936,9 @@ export interface Responses {
   [CHANNELS.serversAdd]: BotView
   [CHANNELS.serversSetHome]: AppStatus
   [CHANNELS.serversStopResident]: AppStatus
+  [CHANNELS.computersAccess]: AppStatus
+  [CHANNELS.computersChoose]: AppStatus
+  [CHANNELS.computersForget]: AppStatus
   [CHANNELS.botsTest]: BotTestResult
   [CHANNELS.a2aPublish]: A2aPublishOutcome
   [CHANNELS.a2aShareRefresh]: A2aShareFrame | null
@@ -1190,7 +1202,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -1873,6 +1885,13 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.serversSetHome]: (raw) => ({ botId: opaque(record(raw, "servers.setHome", ["botId"]).botId, "botId") }),
   [CHANNELS.serversStopResident]: (raw) => ({ botId: opaque(record(raw, "servers.stopResident", ["botId"]).botId, "botId") }),
+  [CHANNELS.computersAccess]: (raw) => {
+    const { allowed } = record(raw, "computers.access", ["allowed"])
+    if (typeof allowed !== "boolean") throw new IpcValidationError("allowed must be true or false.")
+    return { allowed }
+  },
+  [CHANNELS.computersChoose]: (raw) => ({ choice: opaque(record(raw, "computers.choose", ["choice"]).choice, "choice") }),
+  [CHANNELS.computersForget]: (raw) => ({ id: opaque(record(raw, "computers.forget", ["id"]).id, "id") }),
   [CHANNELS.botsAdd]: (raw) => {
     if (typeof raw === "object" && raw !== null && "acp" in raw) {
       const r = record(raw, "bots.add", ["name", "acp"])
@@ -3139,6 +3158,9 @@ export interface FlybotsApi {
   addServer(input: { host: string; name?: string; home?: true }): Promise<Result<BotView>>
   setMainComputer(botId: string): Promise<Result<AppStatus>>
   stopResidentEngine(botId: string): Promise<Result<AppStatus>>
+  setComputerAccess(allowed: boolean): Promise<Result<AppStatus>>
+  chooseComputer(choice: string): Promise<Result<AppStatus>>
+  forgetComputer(id: string): Promise<Result<AppStatus>>
   addBot(input: AddBotPayload): Promise<Result<BotView>>
   qcaCatalog(input?: QcaRegionInput): Promise<Result<QcaCatalog & { region: QcaRegion }>>
   qcaCredential(input: QcaRegionInput): Promise<Result<SecureOpenOutcome>>
