@@ -74,7 +74,7 @@ describe("what the page says", () => {
     expect(describeFailure({ code: "failed", reasonCode: MODEL_PENDING_CODE }, null, "bundled").title).toBe(MODEL_PENDING_TEXT)
     expect(describeFailure({ code: "failed", reasonCode: "something_else" }, null).title).toContain("did not finish")
     expect(turnOutcomeText("Builder", "failed", "executor_model_pending")).toBe("Builder could not start: VoxLoom's executor has not read the new model yet; it switches once its running work has finished. Nothing was sent. Ask again in a moment.")
-    expect(turnOutcomeText("Builder", "failed", "executor_run_failed")).toContain("executor stopped the run")
+    expect(turnOutcomeText("Builder", "failed", "executor_run_failed")).toContain("引擎中断了这次运行")
   })
   test("a refused run names the provider's safety review and says what to do", () => {
     const d = describeFailure({ code: "failed", reasonCode: "model_refusal" }, null)

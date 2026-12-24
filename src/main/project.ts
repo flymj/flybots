@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto"
 import { publicAgentProfile } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 // Projections from SDK objects to the view types in src/shared/model.ts, and error normalisation. Whitelisting fields
 // here is what keeps keys, origins and unknown server fields away from the renderer.
@@ -557,9 +558,12 @@ export type Own = string | readonly string[] | null
 /** A human member is "you" when it is one of your accounts (or when that is not known yet: the group has one person). */
 export const isYou = (accountId: unknown, own: Own): boolean => own === null || (typeof own === "string" ? accountId === own : own.length === 0 || own.includes(accountId as string))
 
+const PERSON_SALT = randomBytes(16)
+const whoOf = (accountId: unknown): string => createHash("sha256").update(PERSON_SALT).update(String(accountId)).digest("base64url").slice(0, 14)
+
 function memberRef(raw: unknown, own: Own): GroupMemberRefView | null {
   const r = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>
-  if (r.kind === "human") return isYou(r.accountId, own) ? { kind: "you" } : { kind: "person" }
+  if (r.kind === "human") return isYou(r.accountId, own) ? { kind: "you" } : { kind: "person", who: whoOf(r.accountId) }
   if (r.kind === "agent") { const agent = agentTarget(r); return agent === null ? null : { kind: "agent", agent } }
   return null
 }
@@ -604,7 +608,7 @@ function memberView(raw: unknown, own: Own): GroupMemberView | null {
   const handle = line(r.handle, GROUP_LIMITS.handle, name)
   const agentKind = (GROUP_MEMBER_AGENT_KINDS as readonly unknown[]).includes(r.agentKind) ? (r.agentKind as "qca" | "a2a") : undefined
   if (ref.kind === "agent") return { kind: "agent", agent: ref.agent, name, handle, role, ...(agentKind === undefined ? {} : { agentKind }) }
-  if (ref.kind === "person") return { kind: "person", name, handle, role }
+  if (ref.kind === "person") return { ...ref, name, handle, role }
   const via = (Array.isArray(r.via) ? r.via : []).slice(0, GROUP_LIMITS.agentsPerRequest).flatMap((item) => { const agent = agentTarget(item); return agent === null ? [] : [agent] })
   return { kind: "you", name, handle, role, via, own: r.own === true }
 }

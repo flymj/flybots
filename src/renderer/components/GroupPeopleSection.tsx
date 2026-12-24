@@ -6,7 +6,7 @@ import { A2A_LINE, type GroupDetailView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import { A2aChip } from "./A2aChip.tsx"
 
-export const PERSON_PRESENCE_WORDS: Record<PersonPresenceState, string> = { online: "online", away: "away", offline: "offline", unknown: "not reported" }
+export const PERSON_PRESENCE_WORDS: Record<PersonPresenceState, string> = { online: "在线", away: "离开", offline: "离线", unknown: "状态未知" }
 export function OwnerDot({ state }: { state: PersonPresenceState }) {
   return <span className={`presence presence-${state}`} role="img" aria-label={PERSON_PRESENCE_WORDS[state]} title={PERSON_PRESENCE_WORDS[state]}>●</span>
 }
@@ -24,44 +24,44 @@ interface ControlsProps {
 
 /** The owner's controls for ONE of their Agents in this group: reply, mute, daily budgets, files from others, with the multi-person defaults named. */
 export function AgentControlsSection({ agentName, state, busy, error, onChange }: ControlsProps) {
-  if (state === null) return <p className="muted" role="status">Reading {agentName}'s settings for this group…</p>
+  if (state === null) return <p className="muted" role="status">正在读取 {agentName} 的设置…</p>
   const c = state.controls
   const d = state.defaults
   const set = (patch: Partial<AgentControlsView>): void => onChange({ ...c, ...patch })
   const budget = (field: "dailyRuns" | "dailyRunsFromOthers", label: string, used: number) => (
     <label className="field">
       <span>{label}</span>
-      <input type="number" min={0} max={10000} inputMode="numeric" aria-label={label} placeholder="no limit" value={dailyText(c[field])} disabled={busy}
+      <input type="number" min={0} max={10000} inputMode="numeric" aria-label={label} placeholder="不限" value={dailyText(c[field])} disabled={busy}
         onChange={(event) => { const raw = event.target.value.trim(); set({ [field]: raw === "" ? null : Math.max(0, Math.min(10_000, Math.floor(Number(raw)))) } as Partial<AgentControlsView>) }} />
-      <span className="muted">Used today: {used}. Starts again each day (UTC).</span>
+      <span className="muted">今天已用 {used} 次，UTC 0 点重新计算。</span>
     </label>
   )
   return (
-    <fieldset className="agent-controls" aria-label={`${agentName} in this group`} disabled={busy}>
-      <legend className="card-title">{agentName} in this group</legend>
+    <details className="agent-controls-fold"><summary className="muted">回复方式和每日次数</summary>
+    <fieldset className="agent-controls" aria-label={`${agentName} 在这个群里的设置`} disabled={busy}>
       <label className="field">
-        <span>Reply</span>
-        <select aria-label="Reply" value={c.reply} onChange={(event) => set({ reply: event.target.value as AgentControlsView["reply"] })}>
-          <option value="automatic">Automatically</option>
-          <option value="ask_me">Ask me first</option>
+        <span>回复方式</span>
+        <select aria-label="回复方式" value={c.reply} onChange={(event) => set({ reply: event.target.value as AgentControlsView["reply"] })}>
+          <option value="automatic">自动回复</option>
+          <option value="ask_me">先让我确认</option>
         </select>
-        <span className="muted">{c.reply === "ask_me" ? "Its reply is held for you: you approve or reject it above the message box. Nobody else sees it before." : "It answers when someone mentions it."}</span>
+        <span className="muted">{c.reply === "ask_me" ? "它写好的回复会先给你看，你同意后别人才看得到。" : "有人 @ 它时直接回答。"}</span>
       </label>
-      <label className="toggle"><input type="checkbox" checked={c.muted} onChange={(event) => set({ muted: event.target.checked })} /><span>Mute here</span></label>
-      {c.muted && <p className="muted">While muted, a mention ends at once with “muted” and nothing runs on your model.</p>}
-      {budget("dailyRuns", "Runs a day", state.usedToday.runs)}
-      {budget("dailyRunsFromOthers", "Runs a day from other people's messages", state.usedToday.runsFromOthers)}
+      <label className="toggle"><input type="checkbox" checked={c.muted} onChange={(event) => set({ muted: event.target.checked })} /><span>在这个群里静音</span></label>
+      {c.muted && <p className="muted">静音时别人 @ 它也不会回答，不会用你的模型。</p>}
+      {budget("dailyRuns", "每天最多次数", state.usedToday.runs)}
+      {budget("dailyRunsFromOthers", "其中由别人触发的最多次数", state.usedToday.runsFromOthers)}
       <label className="field">
-        <span>Files from others</span>
-        <select aria-label="Files from others" value={c.files} onChange={(event) => set({ files: event.target.value as AgentControlsView["files"] })}>
-          <option value="all">All files</option>
-          <option value="images_only">Images only</option>
-          <option value="none">None</option>
+        <span>别人发的文件</span>
+        <select aria-label="别人发的文件" value={c.files} onChange={(event) => set({ files: event.target.value as AgentControlsView["files"] })}>
+          <option value="all">都可以读</option>
+          <option value="images_only">只读图片</option>
+          <option value="none">都不读</option>
         </select>
       </label>
-      <p className="muted">In a group with other people the starting values are: up to {d.dailyRuns ?? "unlimited"} runs a day, {d.dailyRunsFromOthers ?? "unlimited"} of them from other people, {d.files === "images_only" ? "images only" : d.files === "none" ? "no files" : "all files"}. They bound what strangers can make your Agent spend on your model; loosen them if you trust the group.</p>
+      <p className="muted">它用的是你的模型，所以默认每天最多 {d.dailyRuns ?? "不限"} 次，其中别人触发的最多 {d.dailyRunsFromOthers ?? "不限"} 次。</p>
       {error !== null && <p className="note warn" role="alert">{error}</p>}
-    </fieldset>
+    </fieldset></details>
   )
 }
 
@@ -87,22 +87,22 @@ export function PeopleList({ people, myRole, busy, blocked, onRole, onRemovePers
         <li key={person.handle} className="person" data-person={person.you ? "you" : "other"}>
           <div className="member-row person-head">
             <OwnerDot state={person.presence} />
-            <span className="member-name"><strong>{person.name}</strong>{person.you && <span className="muted"> (you)</span>} <span className={`chip role-chip role-${person.role}`}>{person.role === "admin" ? "admin" : "member"}</span><span className="muted"> · {PERSON_PRESENCE_WORDS[person.presence]}</span></span>
+            <span className="member-name"><strong>{person.name}</strong>{person.you && <span className="muted">（我）</span>} <span className={`chip role-chip role-${person.role}`}>{person.role === "admin" ? "管理员" : "成员"}</span><span className="muted"> · {PERSON_PRESENCE_WORDS[person.presence]}</span></span>
             {admin && !person.you && (
               <>
-                <button type="button" className="quiet" disabled={busy || blocked !== null} title={blocked ?? undefined} aria-label={person.role === "admin" ? `Make ${person.name} a member` : `Make ${person.name} an admin`} onClick={() => onRole(person, person.role === "admin" ? "member" : "admin")}>{person.role === "admin" ? "Make member" : "Make admin"}</button>
-                <button type="button" className="quiet" disabled={busy || blocked !== null} title={blocked ?? undefined} aria-label={`Remove ${person.name}`} onClick={() => onRemovePerson(person)}>Remove…</button>
+                <button type="button" className="quiet" disabled={busy || blocked !== null} title={blocked ?? undefined} aria-label={person.role === "admin" ? `取消 ${person.name} 的管理员` : `把 ${person.name} 设为管理员`} onClick={() => onRole(person, person.role === "admin" ? "member" : "admin")}>{person.role === "admin" ? "取消管理员" : "设为管理员"}</button>
+                <button type="button" className="quiet" disabled={busy || blocked !== null} title={blocked ?? undefined} aria-label={`移出 ${person.name}`} onClick={() => onRemovePerson(person)}>移出…</button>
               </>
             )}
           </div>
           {blocked !== null && admin && !person.you && <p className="muted person-blocked">{blocked}</p>}
           <ul className="member-list person-agents">
-            {person.agents.length === 0 && <li className="muted">No Agents here.</li>}
+            {person.agents.length === 0 && <li className="muted">没有带 Agent</li>}
             {person.agents.map((agent) => (
               <li key={agent.agent.agentId} className="agent-of-person">
                 <div className="member-row">
-                  <span className="member-name">{agent.name}{agent.qca && <> <span className="chip qoder-chip">Qoder</span></>}{agent.a2a === true && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}{agent.qca && agent.presence !== undefined && <span className="muted"> — {PERSON_PRESENCE_WORDS[agent.presence]}{agent.ownerReachable === false ? `; ${person.name}'s computer is not connected` : ""}</span>}</span>
-                  {person.you && <button type="button" className="quiet" disabled={busy} aria-label={`Take ${agent.name} out of the group`} onClick={() => onRemoveMine(agent.agent)}>Remove</button>}
+                  <span className="member-name">{agent.name}{agent.qca && <> <span className="chip qoder-chip">Qoder</span></>}{agent.a2a === true && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}{agent.qca && agent.presence !== undefined && <span className="muted"> — {PERSON_PRESENCE_WORDS[agent.presence]}{agent.ownerReachable === false ? `，${person.name} 的电脑没有连上` : ""}</span>}</span>
+                  {person.you && <button type="button" className="quiet" disabled={busy} aria-label={`把 ${agent.name} 移出群聊`} onClick={() => onRemoveMine(agent.agent)}>移出</button>}
                 </div>
                 {person.you && controlsOf?.(agent.agent, agent.name)}
               </li>
@@ -160,17 +160,17 @@ export function GroupPeopleSection({ detail, supported, onInvite, onLeft }: Sect
     if (outcome.note !== undefined) setNote(outcome.note)
   }
   const admin = detail.people.myRole === "admin"
-  const blocked = closed !== null ? LINK_CLOSED_WORDS[closed] : detail.place.viaHome ? null : "This computer holds only a copy of the group. Changes to people are made on the group's home."
+  const blocked = closed !== null ? LINK_CLOSED_WORDS[closed] : detail.place.viaHome ? null : "只能在建群的那台电脑上改成员。"
   return (
-    <section className="group-people" aria-label="People">
-      <h3 className="card-title">People</h3>
+    <section className="group-people" aria-label="群里的人">
+      <h3 className="card-title">群里的人</h3>
       {closed !== null && <p className="note warn" role="status">{LINK_CLOSED_WORDS[closed]}</p>}
-      {people === null && error === null && <p className="muted" role="status">Reading the people…</p>}
+      {people === null && error === null && <p className="muted" role="status">正在读取…</p>}
       {people !== null && (
         <PeopleList people={people} myRole={detail.people.myRole} busy={busy} blocked={blocked}
           onRole={(person, role) => { void run(async () => { const r = await window.flybots.setGroupPersonRole(botId, groupId, person.handle, role); return r.ok ? { ok: true, people: r.value } : { ok: false, message: r.error.message } }) }}
-          onRemovePerson={(person) => { void run(async () => { const r = await window.flybots.removeGroupPerson(botId, groupId, person.handle); return r.ok ? { ok: true, people: r.value.people, note: `${person.name} was removed. ${r.value.note}` } : { ok: false, message: r.error.message } }) }}
-          onRemoveMine={(agent) => { void run(async () => { const r = await window.flybots.removeMyGroupAgent(botId, groupId, agent); return r.ok ? { ok: true, people: r.value.people, ...(r.value.state === "pending" ? { note: "Taking your Agent out is waiting for the group's home." } : {}) } : { ok: false, message: r.error.message } }) }}
+          onRemovePerson={(person) => { void run(async () => { const r = await window.flybots.removeGroupPerson(botId, groupId, person.handle); return r.ok ? { ok: true, people: r.value.people, note: `已移出 ${person.name}。${r.value.note}` } : { ok: false, message: r.error.message } }) }}
+          onRemoveMine={(agent) => { void run(async () => { const r = await window.flybots.removeMyGroupAgent(botId, groupId, agent); return r.ok ? { ok: true, people: r.value.people, ...(r.value.state === "pending" ? { note: "建群的电脑连上后，你的 Agent 就会移出。" } : {}) } : { ok: false, message: r.error.message } }) }}
           controlsOf={(agent, name) => (
             <AgentControlsSection agentName={name} state={controls[agent.agentId] ?? null} busy={busy} error={controlErrors[agent.agentId] ?? null}
               onChange={(next) => { void (async () => { setControlErrors((all) => ({ ...all, [agent.agentId]: "" })); const r = await window.flybots.setGroupAgentControls(botId, groupId, agent, next); if (r.ok) setControls((all) => ({ ...all, [agent.agentId]: r.value })); else setControlErrors((all) => ({ ...all, [agent.agentId]: engineWords(r.error.message) })) })() }} />
@@ -180,8 +180,8 @@ export function GroupPeopleSection({ detail, supported, onInvite, onLeft }: Sect
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       {closed === null && (
         <div className="choices">
-          {admin && <button type="button" disabled={busy || !detail.place.viaHome} title={detail.place.viaHome ? undefined : "Only the group's home can invite people."} onClick={onInvite}>Invite someone…</button>}
-          <button type="button" className="danger-quiet" disabled={busy} onClick={() => { void run(async () => { const r = await window.flybots.leaveGroup(botId, groupId); if (r.ok) onLeft(); return r.ok ? { ok: true, note: r.value.state === "pending" ? "Leaving is waiting for the group's home to log it." : "You left the group." } : { ok: false, message: r.error.message } }) }}>Leave group…</button>
+          {admin && <button type="button" disabled={busy || !detail.place.viaHome} title={detail.place.viaHome ? undefined : "只能在建群的那台电脑上邀请人。"} onClick={onInvite}>邀请人…</button>}
+          <button type="button" className="danger-quiet" disabled={busy} onClick={() => { void run(async () => { const r = await window.flybots.leaveGroup(botId, groupId); if (r.ok) onLeft(); return r.ok ? { ok: true, note: r.value.state === "pending" ? "建群的电脑连上后，你就会退出。" : "你已退出群聊。" } : { ok: false, message: r.error.message } }) }}>退出群聊…</button>
         </div>
       )}
     </section>

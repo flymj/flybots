@@ -40,7 +40,7 @@ export function MentionList({ candidates, index, onPick, iconOf }: { candidates:
     list.current?.children[index]?.scrollIntoView({ block: "nearest" })
   }, [index])
   return (
-    <ul ref={list} id="mention-list" className="mention-list" role="listbox" aria-label="Agents to mention">
+    <ul ref={list} id="mention-list" className="mention-list" role="listbox" aria-label="可以 @ 的 Agent">
       {options.map((option, i) => option.kind === "all" ? (
         <li key="everyone" id={`mention-option-${i}`} role="option" aria-selected={i === index} className={`mention-everyone${i === index ? " active" : ""}`} data-everyone={option.word}
           onMouseDown={(event) => { event.preventDefault(); onPick(option) }}>
@@ -49,7 +49,7 @@ export function MentionList({ candidates, index, onPick, iconOf }: { candidates:
       ) : (
         <li key={`${option.member.agent.ownerAccountId}/${option.member.agent.agentId}`} id={`mention-option-${i}`} role="option" aria-selected={i === index} className={i === index ? "active" : ""}
           onMouseDown={(event) => { event.preventDefault(); onPick(option) }}>
-          <AgentAvatar icon={iconOf(option.member.agent)} /><span>{option.member.handle}</span>
+          <AgentAvatar icon={iconOf(option.member.agent)} /><span>{option.member.handle}{option.member.mine === false && !option.member.handle.includes(option.member.ownerName ?? "") && <span className="muted"> · {option.member.ownerName}</span>}</span>
         </li>
       ))}
     </ul>
@@ -108,7 +108,7 @@ export function GroupComposer({ draft, members, iconSeedOf, iconOf, enabled, rea
         </button>}
         <textarea ref={area} rows={2} value={text} disabled={!enabled} aria-label="Message" aria-description="Enter to send, Shift+Enter for a new line" maxLength={GROUP_LIMITS.message}
           aria-autocomplete="list" aria-activedescendant={open ? `mention-option-${active}` : undefined} aria-expanded={open} aria-controls={open ? "mention-list" : undefined}
-          placeholder={members.length === 0 ? `Message ${groupName}` : `Message ${groupName} — @ to mention an Agent${everyone.length > 0 ? ", @all for everyone" : ""}${freeConversation ? ". Agents may answer by themselves" : ""}`}
+          placeholder={members.length === 0 ? `发消息给 ${groupName}` : `发消息给 ${groupName}，@ 可以点名 Agent${everyone.length > 0 ? "，@all 点名所有 Agent" : ""}${freeConversation ? "。Agent 也可能自己回答" : ""}`}
           onChange={(event) => { setText(event.target.value); setDismissedAt(null); follow(event.target) }}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           onPaste={(event) => {
@@ -131,7 +131,7 @@ export function GroupComposer({ draft, members, iconSeedOf, iconOf, enabled, rea
             if (shouldSend(key, text, enabled, hasFiles)) { event.preventDefault(); if (!event.repeat) void send() }
           }} />
         <button type="button" className="primary" disabled={!canSend} aria-keyshortcuts="Enter" title="Enter to send, Shift+Enter for a new line"
-          onMouseDown={(event) => event.preventDefault()} onClick={() => void send()}>Send</button>
+          onMouseDown={(event) => event.preventDefault()} onClick={() => void send()}>发送</button>
       </div>
     </div>
   )

@@ -4,7 +4,7 @@ import { engineWords } from "../../shared/engine-words.ts"
 import { A2A_LINE, FREE_CONVERSATION, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, NO_OPEN_ROUTING, ROUTING_LABELS, type GroupMachineView } from "../../shared/groups.ts"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import type { IpcError } from "../../shared/model.ts"
-import { canCreate, createPayload, facilitatorOf, nameProblem, NAME_MAX, ownerRowText, pickedA2a, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
+import { canCreate, createPayload, facilitatorOf, nameProblem, NAME_MAX, pickedA2a, type AgentChoice, type NewGroupAction, type NewGroupDialog } from "../state/new-group.ts"
 import { A2aChip } from "./A2aChip.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
@@ -45,9 +45,9 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
   const unavailable = choices === null ? [] : dialog.picked.filter(key => !usable.some(choice => choice.key === key))
   const ready = canCreate(dialog) && createPayload(dialog, choices ?? []) !== null && !(dialog.routing === "open" && !openRouting)
   return (
-    <Modal title="New group" busy={working} onClose={onClose}>
+    <Modal title="新建群聊" busy={working} onClose={onClose}>
       <label className="field">
-        <span>Name</span>
+        <span>群名</span>
         <input autoFocus value={dialog.name} maxLength={NAME_MAX + 20} disabled={working} aria-invalid={problem !== null}
           onChange={(event) => dispatch({ type: "name", value: event.target.value })}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229 && ready) onCreate() }} />
@@ -55,16 +55,16 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
       {problem !== null && <p className="note warn" role="alert">{problem}</p>}
       {hosts.length > 1 && (
         <label className="field">
-          <span>Lives on</span>
-          <select aria-label="Lives on" value={dialog.botId} disabled={working} onChange={(event) => onHost(event.target.value)}>
+          <span>放在哪台电脑</span>
+          <select aria-label="放在哪台电脑" value={dialog.botId} disabled={working} onChange={(event) => onHost(event.target.value)}>
             {hosts.map((candidate) => <option key={candidate.botId} value={candidate.botId}>{candidate.name}</option>)}
           </select>
           <span className="muted group-lives-on">{LIVES_ON_LINE}</span>
         </label>
       )}
-      {friends === null ? <p className="muted">Friends can only join a group that lives where your account is.</p> : friends.length > 0 && (
+      {friends === null ? <p className="muted">要拉好友，群聊得放在你账号所在的电脑上。</p> : friends.length > 0 && (
         <fieldset className="choice-group" disabled={working}>
-          <legend className="card-title">Friends</legend>
+          <legend className="card-title">好友</legend>
           <div className="group-picker-list">
             {friends.map((friend) => (
               <label key={friend.contactId} className="choice group-friend">
@@ -74,22 +74,22 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
               </label>
             ))}
           </div>
-          <p className="muted">They join right away, unless they chose to be asked first. They see what is written from then on.</p>
+          <p className="muted">选中的好友会直接进群，进群后可以自己加 Agent。</p>
         </fieldset>
       )}
       <fieldset className="choice-group" disabled={working}>
-        <legend className="card-title">Agents</legend>
-        {choices === null && agentsError === null && <p className="muted" role="status">Reading your Agents…</p>}
+        <legend className="card-title">我的 Agent</legend>
+        {choices === null && agentsError === null && <p className="muted" role="status">正在读取你的 Agent…</p>}
         {agentsError !== null && <p className="note warn" role="alert">{agentsError.message}</p>}
-        {choices !== null && usable.length === 0 && <p className="note warn" role="status">You have no Agent here that can join a group yet. Create one with + next to Agents, then come back.</p>}
+        {choices !== null && usable.length === 0 && <p className="note warn" role="status">你还没有能进群的 Agent。可以先只拉好友，以后再加。</p>}
         {choices !== null && choices.length > 1 && <div className="group-picker-tools">
-          <input type="search" aria-label="Search Agents" placeholder="Search Agents" value={search} onChange={event => setSearch(event.target.value)} />
+          <input type="search" aria-label="搜索 Agent" placeholder="搜索 Agent" value={search} onChange={event => setSearch(event.target.value)} />
           <span className="muted" role="status">{dialog.picked.length}/{GROUP_LIMITS.agentsPerRequest}</span>
           <button type="button" className="quiet" disabled={clear && selectable.length === unpicked.length} onClick={() => {
             for (const choice of clear ? selectable : unpicked.slice(0, remaining)) dispatch({ type: "toggle", key: choice.key, on: !clear })
-          }}>{clear ? "Clear selection" : unpicked.length > remaining ? `Select ${remaining}` : "Select all"}</button>
+          }}>{clear ? "清除" : unpicked.length > remaining ? `选 ${remaining} 个` : "全选"}</button>
         </div>}
-        {query && !visible.length && <p role="status">No matching Agents</p>}
+        {query && !visible.length && <p role="status">没有匹配的 Agent</p>}
         <div className="group-picker-list">
         {visible.map((choice) => (
           <label key={choice.key} className={`choice group-agent ${choice.disabled === null ? "" : "disabled"}`}>
@@ -105,10 +105,9 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
         ))}
         </div>
       </fieldset>
-      <p className="group-owner-row" role="status"><span className="group-glyph" aria-hidden="true">You</span>{ownerRowText(dialog, choices ?? [])}</p>
       {picked.length >= 2 && (
         <fieldset className="choice-group" disabled={working}>
-          <legend className="card-title">Who answers a message with no @mention</legend>
+          <legend className="card-title">没有 @ 的消息谁来回答</legend>
           {(["mention_only", "facilitator", "open"] as const).map((policy) => (
             <label key={policy} className="choice">
               <input type="radio" name="routing" checked={dialog.routing === policy} disabled={policy === "open" && !openRouting} onChange={() => dispatch({ type: "routing", value: policy })} />
@@ -118,15 +117,15 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
           {dialog.routing === "open" && <NoLimitsChoice dialog={dialog} dispatch={dispatch} />}
           {dialog.routing === "facilitator" && (
             <label className="field">
-              <span>Answers unaddressed messages</span>
-              <select aria-label="Agent that answers" value={facilitatorOf(dialog) ?? ""} onChange={(event) => dispatch({ type: "facilitator", key: event.target.value })}>
+              <span>由谁回答</span>
+              <select aria-label="由谁回答" value={facilitatorOf(dialog) ?? ""} onChange={(event) => dispatch({ type: "facilitator", key: event.target.value })}>
                 {picked.map((choice) => <option key={choice.key} value={choice.key}>{choice.name}</option>)}
               </select>
             </label>
           )}
         </fieldset>
       )}
-      {unavailable.length > 0 && <p className="note warn" role="alert">A selected Agent is no longer available. <button type="button" className="quiet" disabled={working} onClick={() => { for (const key of unavailable) dispatch({ type: "toggle", key, on: false }) }}>Remove unavailable selections</button></p>}
+      {unavailable.length > 0 && <p className="note warn" role="alert">选中的 Agent 已不可用。 <button type="button" className="quiet" disabled={working} onClick={() => { for (const key of unavailable) dispatch({ type: "toggle", key, on: false }) }}>取消选择</button></p>}
       {picked.length === 1 && (
         <fieldset className="choice-group group-one-agent" disabled={working}>
           <label className="choice">
@@ -136,15 +135,14 @@ export function NewGroupDialogView({ dialog, dispatch, choices, agentsError, hos
           {dialog.routing === "open" && <NoLimitsChoice dialog={dialog} dispatch={dispatch} />}
         </fieldset>
       )}
-      {picked.length === 1 && <p className="muted">{dialog.routing === "open" ? "With one Agent in free conversation, it decides by itself whether to answer a message with no @mention. Add more Agents later in Members." : "With one Agent, every message goes to it. Add more Agents later in Members."}</p>}
-      <p className="muted">If an Agent needs your approval or has a question, it waits for you in the group.</p>
+      {picked.length === 1 && <p className="muted">{dialog.routing === "open" ? "它会自己决定要不要回答。以后可以在「成员」里加更多 Agent。" : "只有一个 Agent 时，它会回答每条消息。以后可以在「成员」里加更多。"}</p>}
       {pickedA2a(dialog, choices ?? []) && <p className="note group-a2a-note" role="status"><A2aChip /> {A2A_LINE}</p>}
       {dialog.problem !== null && <p className="note warn" role="alert">{dialog.problem}</p>}
-      {working && <p role="status">Creating the group…</p>}
+      {working && <p role="status">正在建群…</p>}
       <div className="choices">
-        <button className="primary" disabled={!ready} onClick={() => onCreate()}>{working ? "Creating…" : "Create"}</button>
-        {canInvite && <button type="button" disabled={!ready} onClick={() => onCreate(true)}>Create and invite</button>}
-        <button disabled={working} onClick={onClose}>Cancel</button>
+        <button className="primary" disabled={!ready} onClick={() => onCreate()}>{working ? "正在建群…" : "建群"}</button>
+        {canInvite && <button type="button" disabled={!ready} onClick={() => onCreate(true)}>建群并用邀请码邀请</button>}
+        <button disabled={working} onClick={onClose}>取消</button>
       </div>
     </Modal>
   )

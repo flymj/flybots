@@ -7,10 +7,10 @@ import type { GroupDetailView, GroupEventView, GroupMemberView, GroupSummaryView
 import { A2A_BOT_HINT, turnOutcomeText } from "../src/shared/groups.ts"
 import type { AgentView, BotView } from "../src/shared/model.ts"
 import { appReducer, initialState, selectedGroup, selectedGroupDetail, showsGroup, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
-import { activityOf, agentNamer, emptyTimeline, groupKey, groupReadsForHint, groupsReducer, initialGroups, noticeText, timelineHasEarlier, timelineReducer, unreadShown, type GroupTimeline, type TimelineAction } from "../src/renderer/state/groups.ts"
+import { activityOf, agentNamer, emptyTimeline, groupKey, groupReadsForHint, groupsReducer, initialGroups, noticeText, personNamer, timelineHasEarlier, timelineReducer, unreadShown, type GroupTimeline, type TimelineAction } from "../src/renderer/state/groups.ts"
 import { addableRows, youExplanation } from "../src/renderer/state/group-members.ts"
 import { agentMembers, applyMention, mentionCandidates, mentionQuery, mentionsIn, pickerStep } from "../src/renderer/state/mentions.ts"
-import { agentChoices, canCreate, createPayload, groupsAvailability, newGroupDialog, newGroupReducer, ownerRowText } from "../src/renderer/state/new-group.ts"
+import { agentChoices, canCreate, createPayload, groupsAvailability, newGroupDialog, newGroupReducer } from "../src/renderer/state/new-group.ts"
 
 const O = "acct-owner"
 const A1 = { ownerAccountId: O, agentId: "a1" }
@@ -136,28 +136,28 @@ describe("words", () => {
     expect(turnOutcomeText("Builder", "failed", "waiting_for_approval")).toBe("Builder needed your approval, and this VoxLoom cannot ask for it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation.")
     expect(turnOutcomeText("Builder", "failed", "waiting_for_input")).toContain("had a question for you, and this VoxLoom cannot ask it inside a group")
     expect(turnOutcomeText("Builder", "failed", "waiting_for_approval")).not.toContain("do not support")
-    expect(turnOutcomeText("Builder", "silent")).toBe("Builder had nothing to add.")
-    expect(turnOutcomeText("Builder", "cancelled")).toBe("Builder's turn was cancelled.")
-    expect(turnOutcomeText("Builder", "unavailable", "executor_unavailable")).toContain("model is not ready")
+    expect(turnOutcomeText("Builder", "silent")).toBe("Builder 没有要补充的。")
+    expect(turnOutcomeText("Builder", "cancelled")).toBe("Builder 的这次回答已取消。")
+    expect(turnOutcomeText("Builder", "unavailable", "executor_unavailable")).toContain("模型还没准备好")
     expect(turnOutcomeText("Builder", "unavailable", "chain_runs")).toContain("limit of runs")
-    expect(turnOutcomeText("Builder", "failed")).toBe("Builder could not answer.")
-    expect(turnOutcomeText("Builder", "failed", "executor_run_failed")).toContain("executor stopped the run")
-    expect(turnOutcomeText("Builder", "failed", "something_new")).toBe("Builder could not answer.")
+    expect(turnOutcomeText("Builder", "failed")).toBe("Builder 没能回答。")
+    expect(turnOutcomeText("Builder", "failed", "executor_run_failed")).toContain("引擎中断了这次运行")
+    expect(turnOutcomeText("Builder", "failed", "something_new")).toBe("Builder 没能回答。")
     expect(turnOutcomeText("Builder", "replied")).toBeNull()
     for (const reason of ["chain_agent_runs", "conversation_busy", "agent_unavailable", "not_member", "removed", "account_not_connected", "timeout", "poll_failed", "start_failed", "run_failed"]) expect(turnOutcomeText("Builder", "failed", reason)).toMatch(/^Builder /u)
   })
   test("notices", () => {
-    expect(noticeText({ type: "joined", member: { kind: "agent", agent: A2 }, name: "Reviewer" }, nameOf)).toBe("Reviewer joined.")
-    expect(noticeText({ type: "removed", member: { kind: "agent", agent: A1 } }, nameOf)).toBe("Builder was removed.")
-    expect(noticeText({ type: "settings", name: "Crew" }, nameOf)).toBe("The group was renamed to “Crew”.")
-    expect(noticeText({ type: "settings", routing: { policy: "facilitator", facilitator: A1 } }, nameOf)).toBe("Unaddressed messages: Builder answers.")
-    expect(noticeText({ type: "settings", reason: "facilitator_removed" }, nameOf)).toContain("only @mentions")
+    expect(noticeText({ type: "joined", member: { kind: "agent", agent: A2 }, name: "Reviewer" }, nameOf)).toBe("Reviewer 加入了群聊。")
+    expect(noticeText({ type: "removed", member: { kind: "agent", agent: A1 } }, nameOf)).toBe("Builder 被移出了群聊。")
+    expect(noticeText({ type: "settings", name: "Crew" }, nameOf)).toBe("群名改为「Crew」。")
+    expect(noticeText({ type: "settings", routing: { policy: "facilitator", facilitator: A1 } }, nameOf)).toBe("没有 @ 的消息：由 Builder 回答。")
+    expect(noticeText({ type: "settings", reason: "facilitator_removed" }, nameOf)).toContain("只有被 @ 的 Agent 会回答")
   })
 })
 
 // ---------------------------------------------------------------- the slice and the selection model
 
-const summary = (groupId: string, partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId, botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }, name: "Crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 3, ...partial })
+const summary = (groupId: string, partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId, botId: "voxloom", place: { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }, name: "Crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 3, ...partial })
 const members: GroupMemberView[] = [
   { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false },
   { kind: "agent", agent: A1, name: "Builder", handle: "Builder", role: "member" },
@@ -234,19 +234,35 @@ describe("the groups slice and the one selection", () => {
     expect(groupReadsForHint({ botId: "voxloom", kind: "agents" })).toEqual({ list: false })
   })
 
+  test("other people are called by their names, and an Agent by its owner's too", () => {
+    const theirs = { ownerAccountId: "acct-bo", agentId: "a1" }
+    const shared: GroupDetailView = { ...detail(), members: [
+      { kind: "you", name: "Ann", handle: "ann", role: "admin", via: [], own: true },
+      { kind: "person", who: "p1", name: "bobby", handle: "bobby", role: "member" },
+      { kind: "agent", agent: A1, name: "Assistant", handle: "Assistant", role: "member", mine: true },
+      { kind: "agent", agent: theirs, name: "Assistant", handle: "Assistant-2", role: "member", mine: false, ownerName: "bobby" },
+    ] }
+    const nameOf = agentNamer(shared)
+    expect([nameOf(A1), nameOf(theirs)]).toEqual(["我的 Assistant", "bobby 的 Assistant"])
+    const tl = apply(emptyTimeline, { type: "events", events: [{ ...at(2), type: "member.joined", member: { kind: "person", who: "p2" }, name: "cyrus", handle: "cyrus", role: "member" }] })
+    const personOf = personNamer(shared, tl)
+    // p2 has left the list since; their messages keep the name they joined with.
+    expect(["p1", "p2", "p3"].map((who) => personOf({ kind: "person", who }))).toEqual(["bobby", "cyrus", "已离开的成员"])
+    expect(noticeText({ type: "removed", member: { kind: "person", who: "p1" } }, nameOf, personOf)).toBe("bobby 被移出了群聊。")
+  })
   test("agentNamer resolves members and calls a former member by no name", () => {
     const nameOf = agentNamer(detail())
     expect(nameOf(A2)).toBe("Code Reviewer")
-    expect(nameOf({ ownerAccountId: O, agentId: "gone" })).toBe("An Agent")
+    expect(nameOf({ ownerAccountId: O, agentId: "gone" })).toBe("某个 Agent")
     expect(initialGroups.selected).toBeNull()
   })
 })
 
 describe("members panel words", () => {
   test("the owner row says why you are there", () => {
-    expect(youExplanation(detail())).toBe("You — added because you own Builder and Code Reviewer")
-    expect(youExplanation({ ...detail(), members: [{ ...(members[0] as Extract<GroupMemberView, { kind: "you" }>), via: [A1], own: true }, members[1]!] })).toBe("You — group owner, and you own Builder")
-    expect(youExplanation({ ...detail(), members: [{ ...(members[0] as Extract<GroupMemberView, { kind: "you" }>), via: [], own: true }] })).toBe("You — group owner")
+    expect(youExplanation(detail())).toBe("我（带着 Builder、Code Reviewer）")
+    expect(youExplanation({ ...detail(), members: [{ ...(members[0] as Extract<GroupMemberView, { kind: "you" }>), via: [A1], own: true }, members[1]!] })).toBe("我（群主，带着 Builder）")
+    expect(youExplanation({ ...detail(), members: [{ ...(members[0] as Extract<GroupMemberView, { kind: "you" }>), via: [], own: true }] })).toBe("我（群主）")
   })
   test("addable rows list your other Agents first and the ones that cannot be added last, with the engine's reason", () => {
     const agent = (id: string, extra: Partial<AgentView> = {}): AgentView => ({ ref: `${O}/${id}`, ownerAccountId: O, agentId: id, name: id, enabled: true, owned: true, callable: true, kind: "local", ...extra })
@@ -346,7 +362,6 @@ describe("New group dialog state", () => {
       const d = newGroupReducer(newGroupReducer(newGroupDialog("voxloom"), { type: "name", value: "Crew" }), { type: "toggle", key: "qca:qoder", on: true })
       expect(canCreate(d)).toBe(true)
       expect(createPayload(d, all)).toEqual({ name: "Crew", agents: [REF] })
-      expect(ownerRowText(d, all)).toBe("You — added because you own Qoder helper")
     })
     test("every missing piece has its own reason, and a disabled row can never be created with", () => {
       const reasons = Object.fromEntries((["not_managed", "engine_too_old", "worker_not_running", "engine_not_ready", "not_registered"] as const).map((state) => [state, row([target(state)]).disabled]))
@@ -359,7 +374,7 @@ describe("New group dialog state", () => {
       for (const state of ["not_managed", "engine_too_old", "not_registered"] as const) expect(row([target(state)]).target).toBeNull()
     })
     test("adding a registered target on a remote home waits for a connected group link", () => {
-      expect(row([target("ready")], "srv-1")).toMatchObject({ target: null, disabled: expect.stringContaining("not connected") })
+      expect(row([target("ready")], "srv-1")).toMatchObject({ target: null, disabled: expect.stringContaining("没有连上") })
     })
     test("a standalone A2A bot stays disabled and says to import it into VoxLoom, whatever the Qoder list says", () => {
       expect(agentChoices(agents, bots, "voxloom", [target("ready")]).find((c) => c.name === "Peer")).toMatchObject({ target: null, disabled: A2A_BOT_HINT })
@@ -380,20 +395,17 @@ describe("New group dialog state", () => {
     expect(many.picked).toHaveLength(16)
   })
 
-  test("one Agent sends no routing; two send mention_only by default or the chosen facilitator; the owner row names the Agents you own", () => {
+  test("one Agent sends no routing; two send mention_only by default or the chosen facilitator", () => {
     let d = newGroupReducer(newGroupReducer(newGroupDialog("voxloom"), { type: "name", value: "Crew" }), { type: "toggle", key: `${O}/a1`, on: true })
     expect(createPayload(d, choices)).toEqual({ name: "Crew", agents: [A1] })
-    expect(ownerRowText(d, choices)).toBe("You — added because you own Builder")
     d = newGroupReducer(d, { type: "toggle", key: `${O}/a2`, on: true })
     expect(createPayload(d, choices)).toEqual({ name: "Crew", agents: [A1, A2], routing: { policy: "mention_only" } })
-    expect(ownerRowText(d, choices)).toBe("You — added because you own Builder and Reviewer")
     d = newGroupReducer(newGroupReducer(d, { type: "routing", value: "facilitator" }), { type: "facilitator", key: `${O}/a2` })
     expect(createPayload(d, choices)).toEqual({ name: "Crew", agents: [A1, A2], routing: { policy: "facilitator", facilitator: A2 } })
     // Un-picking the facilitator falls back to the first picked Agent; picking nothing sends nothing.
     d = newGroupReducer(d, { type: "toggle", key: `${O}/a2`, on: false })
     expect(createPayload(d, choices)).toEqual({ name: "Crew", agents: [A1] })
     expect(createPayload(newGroupDialog("voxloom"), choices)).toBeNull()
-    expect(ownerRowText(newGroupDialog("voxloom"), choices)).toContain("You")
   })
 
   test("a failure brings the form back with the reason", () => {

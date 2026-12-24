@@ -52,6 +52,9 @@ export async function person(name: string, old?: string): Promise<Person> {
   const dir = join(base, name), data = join(dir, "data")
   mkdirSync(data, { recursive: true })
   mkdirSync(join(dir, "home"))
+  // As in the installed app: the engine takes calls from the network, at a .local name that other computers need not find.
+  mkdirSync(join(dir, "ud"))
+  writeFileSync(join(dir, "ud", "settings.json"), JSON.stringify({ a2aSharing: { enabled: true } }))
   const port = (model.address() as AddressInfo).port
   const provisions = { schemaVersion: 1, revision: 1, channels: [], defaultModel: { providerId: "fixture", model: "model" }, providers: [{ providerId: "fixture", label: "Fixture", baseUrl: `http://127.0.0.1:${port}`, apiKey: "fixture-key-0123456789", apiFormat: "openai", models: ["model"], sharedModels: ["model"] }] }
   const made = spawnSync("bun", ["-e", old === undefined

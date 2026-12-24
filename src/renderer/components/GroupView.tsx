@@ -26,9 +26,10 @@ import { useGroupWaiting } from "../hooks/use-group-waiting.ts"
 import { useGroupMemory } from "../hooks/use-group-memory.ts"
 import { GroupMembersPanel } from "./GroupMembersPanel.tsx"
 import { GroupTimeline } from "./GroupTimeline.tsx"
+import { Portrait } from "./ContactsPanel.tsx"
 import { GroupPinsPanel, PinDock, type PinActions } from "./GroupPins.tsx"
 import { engineWords } from "../../shared/engine-words.ts"
-import { managementProblem } from "../state/group-members.ts"
+import { managementProblem, plainMember } from "../state/group-members.ts"
 import { pinStatusOf } from "../state/groups.ts"
 
 interface Props {
@@ -45,11 +46,13 @@ interface Props {
   bots?: readonly BotView[]
   /** The bot the group was last read through (a hint: the main process routes by group id; waiting turns are decided through the engine that runs the Agent). */
   botId?: string | null
+  /** The friend this private chat is with; absent for a group. */
+  chatWith?: string | undefined
   api: Pick<GroupsApi, "post" | "retry" | "dismiss" | "loadEarlier" | "rename" | "setRouting" | "setWaitSeconds" | "addAgent" | "removeAgent" | "deleteGroup"> & Partial<Pick<GroupsApi, "stop" | "deletion" | "withdraw" | "moveGroup" | "takeOverGroup" | "decidePin" | "removePin" | "setFiles">>
 }
 
 /** The group conversation: header, the timeline, the composer and the members panel. It has no model or effort control, no approval dock and no run details: they belong to one Agent's own conversation. */
-export function GroupView({ draft, onAttachments, summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null, bots }: Props) {
+export function GroupView({ draft, onAttachments, summary, detail, detailError, timeline, agents, agentsByBot, api, botId = null, bots, chatWith }: Props) {
   const [showMembers, setShowMembers] = useState(false)
   const [showPins, setShowPins] = useState(false)
   const [pinBusy, setPinBusy] = useState<ReadonlySet<string>>(new Set())
@@ -66,13 +69,16 @@ export function GroupView({ draft, onAttachments, summary, detail, detailError, 
     }
   }, [agents])
   const view = detail ?? summary
-  const name = view?.name ?? "Group"
+  const name = chatWith ?? view?.name ?? "群聊"
   const members = agentMembers(detail)
   const note = streamNote(timeline)
-  const gate = composerGate(timeline, detail)
+  const gate = composerGate(timeline)
   const nameOf = agentNamer(detail)
   // `@all` is offered only where the engine has it (and in the words no member's handle took).
   const everyone = everyoneWords(detail)
+  // A private chat has nothing to manage until somebody brings an Agent into it.
+  const justTwo = chatWith !== undefined && members.length === 0
+  const broughtNone = detail !== undefined && plainMember(detail) && detail.people.closed === null && !detail.members.some((member) => member.kind === "agent" && member.mine === true)
   const freeConversation = detail?.routing.policy === "open"
   const qca = useQcaGroupTargets(showMembers)
   const links = useGroupLinks(showMembers)
@@ -83,6 +89,7 @@ export function GroupView({ draft, onAttachments, summary, detail, detailError, 
   const mineWaits = tl.waits.filter((wait) => isMineAgent(wait.agent))
   const waiting = useGroupWaiting(botId, summary?.groupId ?? detail?.groupId ?? null, mineWaits.filter((wait) => wait.kind !== "draft"))
   const drafts = useGroupDrafts(detail?.botId ?? botId, summary?.groupId ?? detail?.groupId ?? null, mineWaits.filter((wait) => wait.kind === "draft"), nameOf)
+  const machines = (bots ?? []).filter((bot) => bot.kind === "voxloom").length
   const [showInvite, setShowInvite] = useState(false)
   const peopleSupported = (bots ?? []).find((bot) => bot.id === detail?.botId)?.capabilities?.groupInvitations === true
   const closed = detail?.people?.closed ?? null
@@ -129,18 +136,19 @@ export function GroupView({ draft, onAttachments, summary, detail, detailError, 
   if (view === null && detailError !== null) return <p className="empty" role="alert">{detailError.message}</p>
   return (
     <div className={`group-view${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
-      {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{filesSupported ? "Drop to attach to your message" : "This group cannot take files"}</span></div>}
+      {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{filesSupported ? "松开即可添加到消息里" : "这个群不能收文件"}</span></div>}
       <header className="conversation-header group-header">
-        <span className="group-glyph header-glyph" aria-hidden="true">#</span>
+        {chatWith === undefined ? <span className="group-glyph header-glyph" aria-hidden="true">#</span> : <Portrait name={chatWith} />}
         <span className="title">{name}</span>
-        <span className="group-avatars" aria-label={`${members.length} Agents`}>
+        {justTwo && <span className="muted">私聊</span>}
+        {members.length > 0 && <span className="group-avatars" aria-label={`${members.length} 个 Agent`}>
           {members.slice(0, 5).map((member) => <AgentAvatar key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} icon={iconOf(member.agent)} />)}
-        </span>
-        {place !== undefined && place.homeName !== null && <span className="chip group-machine group-lives-on" title={livesOnText(place.homeName)}>{livesOnText(place.homeName).toLowerCase()}</span>}
-        {place !== undefined && place.away && <span className="chip group-away" role="status">home is away</span>}
-        <span className="muted group-routing">{detail === undefined ? "" : routingWords(detail.routing, nameOf)}</span>
-        {memory?.supported === true && <button type="button" className="header-cap-toggle group-pins-toggle" aria-expanded={showPins} onClick={() => { setShowPins(!showPins); setShowMembers(false) }}>Pinned {memory.pins.length}</button>}
-        <button type="button" className="header-cap-toggle group-members-toggle" aria-expanded={showMembers} disabled={detail === undefined} onClick={() => { setShowMembers(!showMembers); setShowPins(false) }}>Members{detail === undefined ? "" : ` ${detail.memberCount}`}</button>
+        </span>}
+        {!justTwo && machines > 1 && place !== undefined && place.homeName !== null && <span className="chip group-machine group-lives-on" title={livesOnText(place.homeName)}>{livesOnText(place.homeName)}</span>}
+        {place !== undefined && place.away && <span className="chip group-away" role="status">不在线</span>}
+        <span className="muted group-routing">{detail === undefined || members.length === 0 ? "" : routingWords(detail.routing, nameOf)}</span>
+        {!justTwo && memory?.supported === true && <button type="button" className="header-cap-toggle group-pins-toggle" aria-expanded={showPins} onClick={() => { setShowPins(!showPins); setShowMembers(false) }}>置顶 {memory.pins.length}</button>}
+        {!justTwo && <button type="button" className="header-cap-toggle group-members-toggle" aria-expanded={showMembers} disabled={detail === undefined} onClick={() => { setShowMembers(!showMembers); setShowPins(false) }}>成员{detail === undefined ? "" : ` ${detail.memberCount}`}</button>}
       </header>
       {showPins && detail !== undefined && memory?.supported === true && (
         <GroupPinsPanel pins={memory.pins} addedAt={(pinId) => tl.pinFates[pinId]?.state === "added" ? tl.pinFates[pinId]!.at : null} removable={api.removePin !== undefined} blocked={managementProblem(detail)} busy={pinBusy} error={pinPanelError}
@@ -165,15 +173,16 @@ export function GroupView({ draft, onAttachments, summary, detail, detailError, 
       )}
       {place !== undefined && place.away && (
         <p className="note warn group-home-banner" role="status">
-          {place.homeName ?? "The machine this group lives on"} is away{place.since !== null && place.since > 0 ? ` since ${new Date(place.since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}. {place.reason ?? ""} You can read the group here; what you post waits for {place.homeName ?? "it"} and is sent when it returns.
+          {place.homeName ?? (chatWith === undefined ? "建群的人的电脑" : `${chatWith} 的电脑`)}{place.since !== null && place.since > 0 ? `从 ${new Date(place.since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 起` : ""}不在线。{place.homeName === null ? "请对方打开 Flybots，并确认你们在同一个网络里。" : place.reason ?? ""}你发的消息会在它上线后自动送达。
         </p>
       )}
       {detailError !== null && detail === undefined && <p className="note warn" role="alert">{detailError.message}</p>}
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
-      <GroupTimeline timeline={tl} detail={detail} everyone={everyone.length > 0} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: api.loadEarlier, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
+      <GroupTimeline justTwo={justTwo} timeline={tl} detail={detail} everyone={everyone.length > 0} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: api.loadEarlier, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
       {fileNote !== null && <p className={`note ${fileNote.tone === "warn" ? "warn" : ""} group-note file-note`} role={fileNote.tone === "warn" ? "alert" : "status"}>{fileNote.text} <button type="button" className="quiet" onClick={() => setFileNote(null)}>Dismiss</button></p>}
-      {closed !== null && <p className="note warn group-closed-banner" role="status" data-closed={closed}>{LINK_CLOSED_WORDS[closed]} Earlier messages stay readable; nothing new arrives and you cannot post.</p>}
-      {detail !== undefined && closed === null && <GroupFlowControl detail={detail} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} />}
+      {closed !== null && <p className="note warn group-closed-banner" role="status" data-closed={closed}>{LINK_CLOSED_WORDS[closed]} </p>}
+      {broughtNone && !justTwo && !showMembers && <p className="note group-note">你的 Agent 还不在这个群里。<button type="button" className="quiet" onClick={() => setShowMembers(true)}>把我的 Agent 加进来</button></p>}
+      {detail !== undefined && closed === null && members.length > 0 && !plainMember(detail) && <GroupFlowControl detail={detail} onRouting={async (routing) => (await api.setRouting(routing))?.message ?? null} />}
       <GroupFloorBar floor={floorOf(timeline)} nameOf={nameOf} canStop={api.stop !== undefined && canStop(detail, timeline)} everyone={everyone.length > 0}
         onStop={async () => {
           const result = await api.stop?.()

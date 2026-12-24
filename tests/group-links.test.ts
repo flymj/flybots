@@ -28,7 +28,7 @@ describe("the person link", () => {
     expect(writes()).toBe(before) // nothing signed, nothing stored again
     expect(s.personId.value).toBe(id)
     const view = await s.links.view()
-    expect(view.machines.map((m) => [m.name, m.link, m.canHost])).toEqual([["This computer", "linked", true], ["devbox-1", "linked", true], ["devbox-2", "linked", true]])
+    expect(view.machines.map((m) => [m.name, m.link, m.canHost])).toEqual([["这台电脑", "linked", true], ["devbox-1", "linked", true], ["devbox-2", "linked", true]])
     // Names and booleans only: no engine id, key, address or pin.
     expect(JSON.stringify(view)).not.toMatch(/eng-|pk-|127\.0\.0\.1|certPin|aaaa/u)
   })
@@ -202,7 +202,7 @@ describe("adding an Agent that lives on another engine", () => {
     const { s, a1, b1 } = await ready()
     const view = await s.groups.create("voxloom", { name: "Both", agents: [a1, b1] })
     expect(view.members.filter((m) => m.kind === "agent")).toHaveLength(2)
-    expect(view.place).toMatchObject({ homeName: "This computer", viaHome: true })
+    expect(view.place).toMatchObject({ homeName: "这台电脑", viaHome: true })
     const onServer = await s.groups.create("srv-1", { name: "There", agents: [b1, a1] })
     expect(onServer.place).toMatchObject({ homeName: "devbox-1" })
   })
@@ -236,7 +236,7 @@ describe("adding an Agent that lives on another engine", () => {
     expect(s.servers[0]!.calls).not.toContain("addRemoteGroupAgents")
     registered = true
     const joined = await s.groups.addAgents("srv-1", group.groupId, [agent])
-    expect(joined.members.find(m => m.kind === "agent" && m.agent.agentId === "cloud")).toMatchObject({ agentKind: "qca", machine: "This computer" })
+    expect(joined.members.find(m => m.kind === "agent" && m.agent.agentId === "cloud")).toMatchObject({ agentKind: "qca", machine: "这台电脑" })
     expect(s.local.holds.has(group.groupId)).toBe(true)
     expect(s.local.log).toContain("attest:cloud")
     const onlyCloud = await s.groups.create("srv-1", { name: "Only cloud", agents: [agent] })
@@ -253,7 +253,7 @@ describe("adding an Agent that lives on another engine", () => {
     const ordinary = server.addAgent("a", "Dev")
     const existing = await s.groups.create(server.botId, { name: "Dev room", agents: [ordinary] })
     const people = new GroupPeople({ registry: s.registry, groups: s.groups, links: s.links, localBotId: "voxloom", clipboard: { readText: async () => "" } })
-    const refused = { code: "not_granted", message: expect.stringContaining("This computer") }
+    const refused = { code: "not_granted", message: expect.stringContaining("这台电脑") }
     await expect(s.groups.create(server.botId, { name: "Wrong source", agents: [target] })).rejects.toMatchObject(refused)
     await expect(s.groups.addAgents(server.botId, existing.groupId, [target])).rejects.toMatchObject(refused)
     await expect(s.groups.create("voxloom", { name: "Wrong proof", agents: [target] })).rejects.toMatchObject(refused)
@@ -344,7 +344,7 @@ describe("moving the home", () => {
   test("a machine that cannot be pointed now is said, and healed on a later pass", async () => {
     const { s, group } = await linked()
     s.local.failures.putGroupLink = Array.from({ length: 6 }, () => new Error("busy"))
-    await expect(s.groups.move(group.groupId, "srv-1")).rejects.toMatchObject({ message: expect.stringContaining("This computer could not be pointed at it") })
+    await expect(s.groups.move(group.groupId, "srv-1")).rejects.toMatchObject({ message: expect.stringContaining("这台电脑 could not be pointed at it") })
     expect((await s.groups.get("srv-1", group.groupId)).place.viaHome).toBe(true)
     await s.links.heal()
     expect(s.local.holds.get(group.groupId)!.homeEngineId).toBe(s.servers[0]!.engineId)
@@ -359,14 +359,14 @@ describe("moving the home", () => {
     s.restart("srv-1")
     s.local.failures.handoffGroupHome = [new Error("replica_behind: the copy is not complete")]
     await expect(s.groups.move(group.groupId, "srv-1")).rejects.toMatchObject({ message: expect.stringContaining("The group was not moved") })
-    expect((await s.groups.list())[0]!.place.homeName).toBe("This computer")
+    expect((await s.groups.list())[0]!.place.homeName).toBe("这台电脑")
   })
 
   test("management waits for a home that is not connected, with the machine named", async () => {
     const { s, group } = await linked()
     s.up.set("voxloom", false)
-    await expect(s.groups.update("voxloom", group.groupId, { name: "x" })).rejects.toMatchObject({ message: notConnectedText("This computer") })
-    await expect(s.groups.addAgents("voxloom", group.groupId, [{ ownerAccountId: "acct-local", agentId: "a1" }])).rejects.toMatchObject({ message: notConnectedText("This computer") })
+    await expect(s.groups.update("voxloom", group.groupId, { name: "x" })).rejects.toMatchObject({ message: notConnectedText("这台电脑") })
+    await expect(s.groups.addAgents("voxloom", group.groupId, [{ ownerAccountId: "acct-local", agentId: "a1" }])).rejects.toMatchObject({ message: notConnectedText("这台电脑") })
   })
 })
 

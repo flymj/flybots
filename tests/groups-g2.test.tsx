@@ -114,7 +114,7 @@ describe("machines on the page", () => {
     expect(html).toContain('class="chip group-machine">devbox<')
     expect(html).toContain(`aria-label="${GROUP_PRESENCE_WORDS.offline}"`)
     expect(html).toContain('presence-connected')
-    expect(html).toContain("Lives on This computer")
+    expect(html).toContain("群聊放在 这台电脑")
     const single = renderToStaticMarkup(createElement(GroupMembersPanel, { detail: detail(), agents: [], machines: machines.slice(0, 1), agentsOf: () => [], iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
     expect(single).not.toContain("group-machine")
     expect(single).not.toContain("presence-")
@@ -139,14 +139,14 @@ describe("machines on the page", () => {
   test("move targets are the other machines that can host; the one that cannot says why; management waits for an absent home", () => {
     const targets = moveTargets([machines[0]!, { ...machines[1]!, canHost: false, hostReason: "no address" }, machines[2]!], detail())
     // Beta lives on the server "devbox": it cannot reach another server's group, so moving there is not offered; the first target cannot host.
-    expect(targets.map((t) => [t.machine.name, t.disabled])).toEqual([["devbox", "no address"], ["buildbox", "Agents on other servers could not reach buildbox: each server is connected to this computer only."]])
+    expect(targets.map((t) => [t.machine.name, t.disabled])).toEqual([["devbox", "no address"], ["buildbox", "Agents on other servers could not reach buildbox: each server is connected to 这台电脑 only."]])
     expect(managementProblem(detail())).toBeNull()
-    expect(managementProblem(detail({ place: away }))).toBe("This group lives on This computer, which is not connected")
+    expect(managementProblem(detail({ place: away }))).toBe("这个群放在 这台电脑，现在没有连上")
     const html = renderToStaticMarkup(createElement(GroupMembersPanel, { detail: detail({ place: away, botId: "srv-1" }), agents: [], machines, agentsOf: () => [], readBotId: "srv-1", onTakeOver: async () => null, onMove: async () => null, iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
-    expect(html).toContain("which is not connected")
+    expect(html).toContain("现在没有连上")
     expect(html).toContain("Take this group over here…")
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Move this group to devbox<\/button>/u)
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Delete group…<\/button>/u)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>删除群聊…<\/button>/u)
     const up = renderToStaticMarkup(createElement(GroupMembersPanel, { detail: detail(), agents: [], machines, agentsOf: () => [], onMove: async () => null, iconOf, onRename: async () => null, onRouting: async () => null, onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: async () => null, onClose: noop }))
     expect(up).toContain("Move this group to devbox")
     expect(up).not.toContain("Take this group over")
@@ -155,32 +155,30 @@ describe("machines on the page", () => {
   test("the header says where the group lives and the banner says the home is away, with what happens to a post", () => {
     const api = { post: async () => true, retry: async () => undefined, dismiss: noop, loadEarlier: async () => undefined, rename: async () => null, setRouting: async () => null, setWaitSeconds: async () => null, addAgent: async () => null, removeAgent: async () => null, deleteGroup: async () => null }
     const html = renderToStaticMarkup(createElement(GroupView, { summary: summary({ place: away }), detail: detail({ place: away }), detailError: null, timeline: emptyTimeline, agents: [], api }))
-    expect(html).toContain("lives on this computer")
-    expect(html).toContain("home is away")
-    expect(html).toContain("This computer is away since")
-    expect(html).toContain("what you post waits for This computer and is sent when it returns")
+    expect(html).toMatch(/这台电脑从 [^<]+ 起不在线。/u)
+    expect(html).toContain("你发的消息会在它上线后自动送达。")
     const fine = renderToStaticMarkup(createElement(GroupView, { summary: summary(), detail: detail(), detailError: null, timeline: emptyTimeline, agents: [], api }))
     expect(fine).not.toContain("group-home-banner")
   })
 
   test("a waiting post is drawn as waiting for the home with a Withdraw button; a failed withdraw says why", () => {
     const tl = apply(emptyTimeline, { type: "events", events: [] }, { type: "post_start", post: pendingPost }, { type: "post_queued", eventId: "evt-queued-1" }, { type: "post_note", eventId: "evt-queued-1", error: { code: "conflict", message: "It is being delivered right now" } })
-    const html = renderToStaticMarkup(createElement(TimelineView, { timeline: tl, detail: detail({ place: away }), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop, withdraw: noop }, homeName: "This computer" }))
-    expect(html).toContain("Waiting for This computer: it is sent when it is back.")
-    expect(html).toContain("Withdraw")
+    const html = renderToStaticMarkup(createElement(TimelineView, { timeline: tl, detail: detail({ place: away }), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop, withdraw: noop }, homeName: "这台电脑" }))
+    expect(html).toContain("等 这台电脑 上线后自动发出。")
+    expect(html).toContain("撤回")
     expect(html).toContain("It is being delivered right now")
     expect(html).toContain("while away")
   })
 
   test("the rail lists the person's groups with the machine they live on and an 'away' mark; it does not depend on the selected bot", () => {
     const bots: BotView[] = [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { groups: true } as never }]
-    const list = { status: "ok" as const, error: null, rows: [summary(), summary({ groupId: "G0000000000000000000000002", name: "On devbox", botId: "srv-1", place: { ...here, homeBotId: "srv-1", homeName: "devbox" } }), summary({ groupId: "G0000000000000000000000003", name: "Away one", place: away })] }
+    const list = { status: "ok" as const, error: null, rows: [summary(), summary({ groupId: "G0000000000000000000000002", name: "放在 devbox", botId: "srv-1", place: { ...here, homeBotId: "srv-1", homeName: "devbox" } }), summary({ groupId: "G0000000000000000000000003", name: "Away one", place: away })] }
     const html = renderToStaticMarkup(createElement(GroupRail, { bots, list, selectedGroupId: null, onSelect: noop, onNew: noop }))
-    expect(html).toContain("On devbox")
+    expect(html).toContain("放在 devbox")
     expect(html).toContain('class="chip group-machine">devbox<')
-    expect(html).toContain("home is away")
+    expect(html).toContain("建群的电脑不在线")
     expect(html.match(/class="row group-row/gu)).toHaveLength(3)
-    expect(html).not.toContain(">This computer<")
+    expect(html).not.toContain(">这台电脑<")
   })
 
   test("New group asks where it lives, says the honest line, shows each Agent's machine and can link two remote Agents through a local home without a local Agent", () => {
@@ -192,14 +190,14 @@ describe("machines on the page", () => {
     const dialog = { ...newGroupDialog("voxloom"), name: "Remote team", picked: [`${S}/b1`, "acct-s2/c1"] }
     const render = (rows: typeof choices) => renderToStaticMarkup(createElement(NewGroupDialogView, { dialog, dispatch: noop, choices: rows, agentsError: null, hosts: ms, onHost: noop, onCreate: noop, onClose: noop }))
     const html = render(choices)
-    expect(html).toContain("Lives on")
-    expect(html).toContain("Others can post while it is running.")
+    expect(html).toContain("放在哪台电脑")
+    expect(html).toContain("那台电脑开着时大家都能发消息")
     expect(html).toContain('class="chip group-machine">devbox<')
-    expect(html).toMatch(/<button class="primary">Create<\/button>/)
+    expect(html).toMatch(/<button class="primary">建群<\/button>/)
     expect(createPayload(dialog, choices)?.agents).toEqual([B1, { ownerAccountId: "acct-s2", agentId: "c1" }])
     const unlinked = remoteAgentChoices(agentsOf, machines.map(machine => machine.botId === "srv-2" ? { ...machine, link: "failed" } : machine), "voxloom")
     expect(createPayload(dialog, unlinked)).toBeNull()
-    expect(render(unlinked)).toMatch(/<button class="primary" disabled="">Create<\/button>/)
+    expect(render(unlinked)).toMatch(/<button class="primary" disabled="">建群<\/button>/)
     // Two servers do not reach one another: the Agent of the other server is disabled with the reason.
     const onServer = remoteAgentChoices((id) => (id === "srv-2" ? [agent("c1", "acct-s2", "Gamma")] : undefined), machines, "srv-1")
     expect(onServer[0]!.disabled).toContain("each server is connected to this computer only")
@@ -210,9 +208,9 @@ describe("machines on the page", () => {
 
 describe("what a turn on another machine says", () => {
   test("engine_offline and replica_behind are said in words, with what to do", () => {
-    expect(turnOutcomeText("Beta", "unavailable", "engine_offline")).toContain("not connected to this group right now")
-    expect(turnOutcomeText("Beta", "unavailable", "engine_offline")).toContain("mention it again")
-    expect(turnOutcomeText("Beta", "unavailable", "replica_behind")).toContain("had not caught up yet")
+    expect(turnOutcomeText("Beta", "unavailable", "engine_offline")).toContain("没有连上这个群")
+    expect(turnOutcomeText("Beta", "unavailable", "engine_offline")).toContain("再 @ 它")
+    expect(turnOutcomeText("Beta", "unavailable", "replica_behind")).toContain("还在同步这个群")
   })
 })
 

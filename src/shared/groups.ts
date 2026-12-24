@@ -63,7 +63,9 @@ export type GroupFloor = "running" | "quiet"
 /** What Stop answers. `pending`: the stop was handed to the group's home through a copy (it takes effect when the home has it); `stopped` false: nothing was running on the home. */
 export interface GroupStopView { stopped: boolean; floor: GroupFloor; pending: boolean }
 
-export type GroupAuthorView = { kind: "you" } | { kind: "agent"; agent: AgentTarget } | { kind: "person" } | { kind: "system" }
+export type GroupAuthorView = { kind: "you" } | { kind: "agent"; agent: AgentTarget } | OtherPerson | { kind: "system" }
+/** Another person. `who` tells them apart within this run of the app; it is not their account id. */
+export interface OtherPerson { kind: "person"; who?: string }
 
 /**
  * Where a group lives and how this app reaches it (design group-chat section 2, G2). Names and booleans only: no engine id, key, origin or
@@ -109,7 +111,7 @@ export type GroupMemberView =
     /** Whether the engine the Agent runs on is connected to the group, as far as this app can tell. Absent: not asked (a list). */ presence?: GroupPresenceState
     /** Only in a group with other people: whether the Agent is one of yours, and its owner's name (so "waiting for <owner>" can be said of another person's Agent). */
     mine?: boolean; ownerName?: string }
-  | { kind: "person"; name: string; handle: string; role: "admin" | "member" }
+  | OtherPerson & { name: string; handle: string; role: "admin" | "member" }
 
 /** What a turn waits for from its Agent's owner: a decision on an approval, or the answer to a question. */
 export type GroupWaitKind = "approval" | "input" | "draft"
@@ -213,7 +215,7 @@ export type GroupEventView = { seq: number; at: number; eventId: string } & (
   | { type: "turn.ended"; agent: AgentTarget; outcome: GroupTurnOutcome; grantSeq: number | null; triggerSeq: number; reason?: string; /** The reason in words for a person (a Qoder Cloud Agent's turn), one bounded line. */ detail?: string; messageSeq?: number }
   | { type: "other" }
 )
-export type GroupMemberRefView = { kind: "you" } | { kind: "person" } | { kind: "agent"; agent: AgentTarget }
+export type GroupMemberRefView = { kind: "you" } | OtherPerson | { kind: "agent"; agent: AgentTarget }
 
 /** Frames that are never logged or replayed: "is typing" and the streamed text of a reply being written. */
 export type GroupLiveView =
@@ -306,14 +308,14 @@ export const NOT_MEMBER_TEXT = "That Agent is not in this group."
 export const NO_OPEN_ROUTING = "This VoxLoom has no free conversation, @all or Stop for groups yet. Update VoxLoom (voxloom update), then reopen this page."
 /** The same, said of the machine the group lives on (the group view's switch). */
 export const noOpenRoutingText = (machine: string | null): string => `VoxLoom on ${machine ?? "the machine this group lives on"} has no free conversation, @all or Stop for groups yet. Update VoxLoom (voxloom update), then reopen this page.`
-export const NOT_ADMIN_FLOW = "Only an admin of this group can change this."
+export const NOT_ADMIN_FLOW = "只有群管理员能改。"
 
 // ---------------------------------------------------------------- machines and links (phase G2)
 
 /** How the local computer is named in the group dialogs ("Lives on: This computer"). */
-export const THIS_COMPUTER = "This computer"
+export const THIS_COMPUTER = "这台电脑"
 /** What an Agent's machine reads when its owner's engine is not one this Flybots runs (a server that was removed). */
-export const OTHER_COMPUTER = "another computer"
+export const OTHER_COMPUTER = "另一台电脑"
 
 /** One machine that runs an engine of this Flybots, as the group dialogs see it. */
 export interface GroupMachineView {
@@ -336,12 +338,12 @@ export const ACCOUNT_APART = "账号里的群只能加入账号里的 Agent。�
 export const NO_LINK_SUPPORT = "This VoxLoom is too old to link machines. Update VoxLoom (voxloom update), then reconnect."
 export const NO_HOST_ADDRESS = "This VoxLoom does not say where other machines can reach it, so it cannot host a group that other machines join. Flybots gives each engine its collaboration address when it starts it: restart Flybots; on a server, check that openssl exists there and that collaboration is connected."
 /** The honest line of the New group dialog (design: "When the home is away"). */
-export const LIVES_ON_LINE = "Others can post while it is running. If that machine is off, the group stays readable on your other machines and what you post waits there."
+export const LIVES_ON_LINE = "那台电脑开着时大家都能发消息；它关机时仍能看以前的消息，新消息会等它开机再发出。"
 export const LEGACY_GROUP_TEXT = "This group was made before groups could span machines, so Agents of other machines cannot be added to it. Make a new group on the machine you want it to live on."
-export const livesOnText = (machine: string): string => `Lives on ${machine}`
-export const notConnectedText = (machine: string): string => `This group lives on ${machine}, which is not connected`
+export const livesOnText = (machine: string): string => `群聊放在 ${machine}`
+export const notConnectedText = (machine: string): string => `这个群放在 ${machine}，现在没有连上`
 /** A post waiting in an engine's outbox. */
-export const waitingForText = (machine: string | null): string => `waiting for ${machine ?? "its home"}`
+export const waitingForText = (machine: string | null): string => `等 ${machine ?? "建群的电脑"} 上线`
 export const GROUP_PRESENCE_WORDS: Record<GroupPresenceState, string> = { connected: "connected", offline: "offline", unknown: "unknown" }
 
 /** A turn's `detail` (a Qoder Cloud Agent's reason in words) as shown: one line, bounded, never markup. */
@@ -356,9 +358,9 @@ export function turnDetailText(detail: string | undefined): string | null {
 export function turnOutcomeText(name: string, outcome: GroupTurnOutcome, reason?: string): string | null {
   switch (outcome) {
     case "replied": return null
-    case "silent": return `${name} had nothing to add.`
+    case "silent": return `${name} 没有要补充的。`
     // Stop (SDK 1.4.25): the group says "<who> stopped the conversation" once; each turn it ended says nothing more.
-    case "cancelled": return reason === "stopped" ? null : reason === "members_changed" ? `${name} was stopped because someone else joined the group. With other people here it can only chat: mention it again.` : reason === "draft_rejected" ? `${name}'s owner did not send the drafted reply.` : reason === "removed" ? `${name} was removed from the group, so its turn ended.` : `${name}'s turn was cancelled.`
+    case "cancelled": return reason === "stopped" ? null : reason === "members_changed" ? `有新成员加入，${name} 这次回答已停止。请再 @ 它一次。` : reason === "draft_rejected" ? `${name} 的主人没有发出它写的回复。` : reason === "removed" ? `${name} 已被移出群聊，这次回答已结束。` : `${name} 的这次回答已取消。`
     case "failed":
     case "unavailable": return `${name} ${reasonText(outcome, reason)}`
   }
@@ -367,10 +369,10 @@ export function turnOutcomeText(name: string, outcome: GroupTurnOutcome, reason?
 /** What the timeline says where a turn is parked for you. */
 export function waitingText(name: string, kind: GroupWaitKind, active = true, ownerName?: string): string {
   // Another person's Agent: the wait is theirs, in words only (there is never a dock for it).
-  if (ownerName !== undefined) return active ? `${name} is waiting for ${ownerName}` : `${name} waited for ${ownerName}`
-  if (kind === "input") return `${name} asked you a question`
-  if (kind === "draft") return active ? `${name} drafted a reply and is waiting for you` : `${name} drafted a reply for you to decide`
-  return active ? `${name} is waiting for you` : `${name} waited for your approval`
+  if (ownerName !== undefined) return active ? `${name} 在等 ${ownerName} 处理` : `${name} 等过 ${ownerName} 处理`
+  if (kind === "input") return `${name} 问了你一个问题`
+  if (kind === "draft") return active ? `${name} 写好了回复，等你确认` : `${name} 写过一条回复让你确认`
+  return active ? `${name} 在等你确认` : `${name} 等过你确认`
 }
 
 function reasonText(outcome: "failed" | "unavailable", reason: string | undefined): string {
@@ -379,24 +381,24 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "waiting_for_approval": return "needed your approval, and this VoxLoom cannot ask for it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation."
     case "waiting_for_input": return "had a question for you, and this VoxLoom cannot ask it inside a group. Update VoxLoom (voxloom update), or ask it in its own conversation."
     case "owner_timeout": return "stopped waiting for you: nobody decided in time, so its turn was cancelled. Ask again; \"Wait for me up to\" in Members sets how long it waits."
-    case "owner_offline": return "did not run: its owner is offline, so nothing ran on their model. Ask again when they are back."
-    case "muted": return "did not run: its owner muted it in this group."
-    case "budget_used_up": return "did not run: its owner's daily limit for this group is used up. It starts again tomorrow (UTC)."
+    case "owner_offline": return "没有回答：它主人的电脑不在线。等对方打开 Flybots 后再 @ 它。"
+    case "muted": return "没有回答：它的主人在这个群里把它静音了。"
+    case "budget_used_up": return "没有回答：它主人给这个群设的今日次数已用完，UTC 0 点恢复。"
     case "chain_runs": return "was not asked: this reply chain reached its limit of runs."
     case "chain_agent_runs": return "was not asked again: it reached its limit of runs in this reply chain."
-    case "conversation_busy": return "is still busy with an earlier turn in this group. Try again in a moment."
+    case "conversation_busy": return "还在回答上一条，请稍后再试。"
     case "executor_model_pending": return "could not start: VoxLoom's executor has not read the new model yet; it switches once its running work has finished. Nothing was sent. Ask again in a moment."
-    case "executor_unavailable": return "cannot run right now: VoxLoom's model is not ready. Check Models, then ask again."
-    case "agent_unavailable": return "is not available (it may be disabled or deleted)."
-    case "engine_offline": return "is on a machine that is not connected to this group right now (its Flybots is closed, or the connection is down). Start Flybots there or reconnect that machine, then mention it again."
-    case "replica_behind": return "is on a machine whose copy of the group had not caught up yet, so it did not answer. Mention it again in a moment."
-    case "not_member": return "is no longer a member of this group."
+    case "executor_unavailable": return "没有回答：它所在电脑的模型还没准备好。请它的主人检查 Models 页面，然后再 @ 它。"
+    case "agent_unavailable": return "现在不可用，可能已停用或删除。"
+    case "engine_offline": return "没有回答：它所在的电脑没有连上这个群，可能是 Flybots 没开或网络断了。连上后再 @ 它。"
+    case "replica_behind": return "没有回答：它所在的电脑还在同步这个群。稍后再 @ 它。"
+    case "not_member": return "已经不在群里了。"
     case "removed": return "was removed from the group before it could answer."
     case "account_not_connected": return "could not be reached: this account is not connected."
-    case "timeout": return "took too long and was stopped. Ask again, or ask something smaller."
+    case "timeout": return "回答超时，已停止。请再问一次，或者把问题拆小。"
     case "poll_failed": return "was interrupted: VoxLoom lost track of the run. Ask again."
-    case "start_failed": return "could not start. Check that it has a model, then ask again."
-    case "run_failed": return "could not finish its reply. Ask again; if it keeps failing, open its own conversation."
+    case "start_failed": return "没能开始回答。请检查它有没有可用的模型，然后再问。"
+    case "run_failed": return "没能答完。请再问一次；如果一直失败，请打开它自己的会话看看。"
     // A Qoder Cloud Agent runs in Qoder's cloud and is reached through the owner's Flybots.
     case "qca_offline": return "is offline: Qoder Agents are reached through this computer's Flybots, and VoxLoom is not hearing from it. Check that Flybots is running and its Qoder connection is on, then mention it again."
     case "qca_failed": return "was reached, but Qoder reported a failure and gave no answer. Open its own conversation to see why, then mention it again."
@@ -419,24 +421,24 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     case "a2a_unknown_outcome": return "may have received the message, but it is not known: VoxLoom restarted while it was being sent, and did not send it again. Mention it again if it does not answer."
     default:
       // The engine passes on the reason of the run itself (`executor_run_failed`, `executor_disconnected`, ...): VoxLoom's executor, not the group, failed.
-      if (reason !== undefined && reason.startsWith("executor_")) return "could not finish: VoxLoom's executor stopped the run. Ask again in a moment."
-      return outcome === "failed" ? "could not answer." : "is unavailable."
+      if (reason !== undefined && reason.startsWith("executor_")) return "没能答完：引擎中断了这次运行。请稍后再问。"
+      return outcome === "failed" ? "没能回答。" : "现在不可用。"
   }
 }
 
-export const FREE_CONVERSATION = "Free conversation"
-export const NO_LIMITS = "No limits"
+export const FREE_CONVERSATION = "自由聊天"
+export const NO_LIMITS = "不限次数"
 /** The short help of the "Free conversation" switch: what it does and what it costs, truthfully. */
-export const FREE_CONVERSATION_HELP = "Every message with no @mention lets each Agent decide, one at a time, whether to speak; each decision is a model run on its owner's account. Turning it on asks every Agent about the newest message at once."
+export const FREE_CONVERSATION_HELP = "没有 @ 的消息，每个 Agent 都会依次看到并自己决定要不要回答，每次判断都会用一次它主人的模型。开启时会马上让每个 Agent 看最新一条消息。"
 /** The help of "No limits", and what ends such a conversation. */
-export const NO_LIMITS_HELP = "No limits removes the caps on runs per conversation, so it goes on until the Agents have nothing more to say, you press Stop, or you address them with @ (for example @all)."
-export const ONE_AGENT_FLOW_NOTE = "With one Agent, turning free conversation off goes back to that Agent answering every message."
+export const NO_LIMITS_HELP = "每轮对话不再限制次数，直到 Agent 没话说、你按「停止」，或者你 @ 它们（例如 @all）。"
+export const ONE_AGENT_FLOW_NOTE = "群里只有一个 Agent 时，关闭后它会回答每条消息。"
 
 /** The routing policy in words, for the New group dialog and the members panel. */
 export const ROUTING_LABELS: Record<Exclude<GroupRoutingPolicy, "single">, { label: string; sentence: string }> = {
-  open: { label: FREE_CONVERSATION, sentence: "Every message with no @mention lets each Agent decide, one at a time, whether to speak. Each decision is a model run on its owner's account." },
-  mention_only: { label: "Only when mentioned", sentence: "Agents answer only when you @mention them (or another Agent does)." },
-  facilitator: { label: "One Agent answers unaddressed messages", sentence: "A message without an @mention goes to the Agent you pick; it can pass the turn on." },
+  open: { label: FREE_CONVERSATION, sentence: "没有 @ 的消息，每个 Agent 都会看到并自己决定要不要回答，每次判断都会用一次它主人的模型。" },
+  mention_only: { label: "被 @ 才回答", sentence: "只有被人或别的 Agent @ 到时才回答。" },
+  facilitator: { label: "指定一个 Agent 回答", sentence: "没有 @ 的消息都由你选的 Agent 回答，它也可以转给别的 Agent。" },
 }
 
 // ---------------------------------------------------------------- the event channel's shape check (preload)
