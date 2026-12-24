@@ -14,8 +14,8 @@ import { afterAll, describe, expect, mock, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import * as realReact from "react"
-import * as realCapacitor from "@capacitor/core"
+import * as realReactModule from "react"
+import * as realCapacitorModule from "@capacitor/core"
 import type { AgentBackend, ConversationHistory, LoggedRunEvent, RunArtifact, RunView } from "../vendor/voxloom-agent-client/src/types.ts"
 import { createA2aBackend } from "../vendor/voxloom-agent-client/src/a2a.ts"
 import {
@@ -66,6 +66,11 @@ import {
 import type { Result } from "../src/shared/model.ts"
 import { FakeA2aBackend, fakeSafeStorage, runView as baseRunView, secureDeps } from "./fakes.ts"
 import { cleanup, tempDir } from "./helpers.ts"
+
+// Copies, because mock.module changes a module's namespace in place: restoring the namespace itself would leave the
+// mock behind for whichever test file runs next.
+const realReact = { ...realReactModule }
+const realCapacitor = { ...realCapacitorModule }
 
 afterAll(cleanup)
 
