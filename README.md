@@ -287,6 +287,12 @@ At the top of a chat, choose the computer the Agent works on; you can also ask i
 from one to another. The password is typed in a separate window and not kept; each computer keeps its own sign-in in the system's
 secure storage, sends it only to the server it was made at, and loses it when you sign out.
 
+**Agents that were on a computer before it signed in** stay there, next to the account's. *把这台电脑的 Agent 并入账号* on the same page brings
+them into the account in one click: skills, memory, conversations and the files in them. Nothing in the account is replaced (a name that is taken
+gets the computer's name behind it), the originals stay, and pressing it again brings only what is new, also after an interruption. The Agent
+goes on with what was said before. What does not go along: model keys, sign-ins of tools, the content of knowledge bases, files in working
+folders, schedules and groups. Both computers need an engine of this version.
+
 Publishers name their server with `FLYBOTS_DEFAULT_SERVER=https://bots.example.com bun run build`; `FLYBOTS_SERVER` does the same when
 Flybots starts. Either only fills in the form: a person can type another address.
 
@@ -388,6 +394,7 @@ bun run build                   # dist/main.cjs, dist/preload.cjs, dist/renderer
 bun run start                   # electron .   (in a container add: -- --no-sandbox)
 bun run dev                     # build, start, rebuild on change (reload the window to see renderer changes)
 bun run e2e:teams               # two copies of the app with the sibling voxloom, as two people in a team who become friends
+bun run e2e:merge               # one person's two computers: sign in to the account and merge the Agents of the second into it
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)
 bun run smoke:qca-ui            # loads the built QCA workspace in headless Chromium with a deterministic gateway fixture
