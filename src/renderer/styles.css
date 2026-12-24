@@ -758,6 +758,8 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .choice.group-agent { align-items: center; }
 .choice.group-agent.disabled { opacity: .7; }
 .choice.group-agent > span { min-width: 0; overflow-wrap: anywhere; }
+.choice.group-friend { align-items: center; }
+.choice.group-friend .ct-portrait { width: 24px; height: 24px; font-size: 12px; }
 
 .group-view { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .group-header { flex: none; flex-wrap: nowrap; gap: 10px; min-width: 0; }

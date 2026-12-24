@@ -65,7 +65,7 @@ export interface AppStatus {
 
 export interface AccountView { botId: string; origin: string; serverName: string; username: string }
 /** This computer as the one others sign in to: the public address (null: not open), and the local port its https front passes requests to. */
-export interface AccountHostView { origin: string | null; port: number; username?: string; /** The engine was not started by Flybots, so the person has to restart it. */ restartNeeded?: true; /** The engine runs without it: another program has the port. */ notListening?: true }
+export interface AccountHostView { origin: string | null; port: number; username?: string; /** The engine was not started by Flybots, so the person has to restart it. */ restartNeeded?: true; /** The engine runs without it: another program has the port. */ notListening?: true; /** A team code does not make an account here. */ noNewAccounts?: true }
 
 /** Choices of {@link ComputersView} that are not a computer's id. */
 export const THIS_COMPUTER_CHOICE = "self"

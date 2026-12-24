@@ -50,14 +50,14 @@ export class AccountHost {
   #view(raw: Record<string, unknown>): AccountHostView {
     const origin = raw.open === true ? parseAccountServer(raw.publicOrigin) : null
     const { username } = raw
-    return { origin, port: typeof raw.port === "number" ? raw.port : 47_825, ...(typeof username === "string" ? { username } : {}), ...(origin !== null && raw.listening === false ? { notListening: true as const } : {}) }
+    return { origin, port: typeof raw.port === "number" ? raw.port : 47_825, ...(typeof username === "string" ? { username } : {}), ...(origin !== null && raw.listening === false ? { notListening: true as const } : {}), ...(origin !== null && raw.registration === "closed" ? { noNewAccounts: true as const } : {}) }
   }
 
   async read(): Promise<AccountHostView> { return this.#view(await this.#run(["status"])) }
 
   async open(origin: string): Promise<AccountHostView> {
     if (!(await (this.#deps.desktop.confirmAccountServer?.({ origin }) ?? false))) throw new AgentApiError("not_granted", "没有确认，所以什么都没有改变。", 0)
-    return await this.#apply(["open", "--origin", origin])
+    return await this.#apply(["open", "--origin", origin, "--registration", "code"])
   }
 
   async close(): Promise<AccountHostView> { return await this.#apply(["close"]) }

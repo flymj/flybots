@@ -24,6 +24,8 @@ const LOCAL_VOXLOOM = "voxloom"
  * conversation must not depend on it: they all have to end up in the same one.
  */
 export const HOME_BOT_PREFIX = "home-"
+/** A server this computer signed in to only for its teams: never the main computer, and not a bot in any list. */
+export const VISIT_BOT_PREFIX = "visit-"
 export const isHomeBot = (botId: string): boolean => botId.startsWith(HOME_BOT_PREFIX)
 
 /**

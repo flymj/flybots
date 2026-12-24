@@ -44,6 +44,17 @@
 .ct-toolbar h1 { font-size: 18px; letter-spacing: -.02em; font-weight: 650; }
 .ct-toolbar button[aria-label] { padding: 6px; min-width: 32px; }
 .ct-toolbar button.ct-back { display: none; }
+.ct-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--panel); }
+.ct-toolbar .ct-tabs button { min-height: 28px; padding: 3px 14px; border: 0; border-radius: 7px; color: var(--muted); background: transparent; font-size: 14px; }
+.ct-toolbar .ct-tabs button[aria-pressed="true"] { color: var(--text); background: var(--bg); box-shadow: 0 1px 2px color-mix(in srgb, var(--text) 14%, transparent); }
+.ct-invite { gap: 10px; }
+.ct-invite summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+.ct-invite details[open] summary { margin-bottom: 9px; }
+.ct-member { padding: 11px 0; border-bottom: 1px solid var(--line); }
+.ct-place { display: flex; align-items: center; justify-content: space-between; margin: 2px 9px; }
+.contacts-workspace .ct-place button.ct-link { margin: 0; padding: 0; min-height: 28px; }
+.ct-peer form.ct-actions { margin-top: 9px; }
+.ct-peer form.ct-actions label input { width: 64px; padding: 3px 7px; font: 13px var(--font); color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; }
 .ct-body { min-height: 0; flex: 1; display: grid; grid-template-columns: clamp(212px, 27%, 284px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .ct-directory {
   display: flex;

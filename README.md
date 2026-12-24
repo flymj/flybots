@@ -79,10 +79,20 @@ account registry, it stops and reports how to recover. Check the mount and selec
 - **Chat window (local app).** Reached via *Local agents*; **← QCA workspace** returns. Bots on the left (the local VoxLoom
   and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
   The *Navigation* menu changes views. A failed queued message can be retried or removed in its original conversation.
-- **Contacts (desktop).** Choose *Local agents → 联系人*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
-  The recipient uses *添加联系人 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
+- **Friends (desktop).** *Local agents → 联系人 → 好友 → 加好友*, with the other person's username. Usernames are those of one account server: the one you
+  joined a team on, or your own computer once it takes sign-ins (*Sign in with an account instead of ssh*). The member list of a team has *加好友* too. After
+  they accept, you can chat and each of you can pick the other under *Friends* in *New group*; they are in at once and see what is written from then on.
+  *我的授权* has the switch for being asked first. Both computers need Flybots open to connect; messages between them are encrypted end to end and pass
+  through that server. Two accounts that keep their Agents on one shared server cannot be friends yet.
+- **Contact cards (desktop).** For somebody without such a server: *加好友 → 用名片添加*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
+  The recipient uses *加好友 → 用名片添加 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
   Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
   Drafts and replies in this panel follow the contact and Agent across local views for this window only. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
+- **Teams (desktop).** *Local agents → 联系人 → Team*. Make a team, press *复制邀请* and send the text. The other person copies it, presses
+  *加入 team*, picks a username and a password, and is in. Every member can press *开放我的 bot*; the others then chat with that bot, up to a number of
+  requests a day. An opened bot only chats: it never reads its owner's files or runs commands. Somebody who joined with an invitation opens bots of their own
+  computer; those answer while Flybots is open there, and the messages pass through the team's server. The person who makes the team needs an address the
+  others can open (see *Sign in with an account instead of ssh*; with `tailscale serve` only your own devices can). *重置* ends an invitation that went to the wrong people.
 - **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
   *已添加* opens saved peers and imports new ones. *电脑* chooses the main computer and manages the others over SSH. *网络设置* controls LAN sharing, relay and proxy settings.
   Search for *联系人* or *连接与分享* with ⌘K. See [A2A address changes and cross-network pairing](docs/design/2026-12-12-a2a-roaming.md).
@@ -368,6 +378,7 @@ bun run typecheck
 bun run build                   # dist/main.cjs, dist/preload.cjs, dist/renderer/
 bun run start                   # electron .   (in a container add: -- --no-sandbox)
 bun run dev                     # build, start, rebuild on change (reload the window to see renderer changes)
+bun run e2e:teams               # two copies of the app with the sibling voxloom, as two people in a team who become friends
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)
 bun run smoke:qca-ui            # loads the built QCA workspace in headless Chromium with a deterministic gateway fixture

@@ -25,6 +25,9 @@ import { PersonalMemoryService } from "./personal-memory.ts"
 import { ExtensionsService } from "./extensions.ts"
 import { GroupPeople } from "./group-people.ts"
 import { Contacts } from "./contacts.ts"
+import { TeamRelayClient } from "./team-relay.ts"
+import { Teams } from "./teams.ts"
+import { Friends } from "./friends.ts"
 import { GroupLinks } from "./group-links.ts"
 import { PresenceService } from "./presence.ts"
 import { GroupsService, type GroupsOptions } from "./groups.ts"
@@ -205,6 +208,8 @@ export function createCore(options: CoreOptions): Core {
   })
   // eslint-disable-next-line prefer-const
   let emit: () => void = () => undefined
+  const hintListeners = new Set<(hint: AccountHint) => void>()
+  const hint = (value: AccountHint): void => { for (const listener of [...hintListeners]) listener(value) }
   // eslint-disable-next-line prefer-const
   let presence: PresenceService
   const settings = new SettingsService({
@@ -258,6 +263,17 @@ export function createCore(options: CoreOptions): Core {
   let links: GroupLinks
   const computerDir = options.computerDir ?? join(tmpdir(), `flybots-computer-${process.pid}`)
   const account = new AccountService({ store, registry, runs, keys: keyStore, secure, computerDir, onChange: () => emit(), ...options.account })
+  // A server whose teams this person uses beside their own account.
+  const visit = new AccountService({ slot: "visit", store, registry, runs, keys: keyStore, secure, computerDir, onChange: () => { emit(); for (const kind of ["teams", "friends"] as const) hint({ botId: LOCAL_VOXLOOM_ID, kind }); void teamRelay.check(); void friends.check() }, ...options.account })
+  /** The engine this person's own things are on: their account's, or this computer's. */
+  const homeBot = (): string => account.current?.record.id ?? LOCAL_VOXLOOM_ID
+  const teamRelay: TeamRelayClient = new TeamRelayClient({ registry, visit, home: homeBot })
+  const friends: Friends = new Friends({
+    registry, visit, home: homeBot,
+    homeName: () => { const record = account.current?.record; return record === undefined ? { name: "这台电脑", username: null } : { name: record.name, username: record.username } },
+    accepted: { get: () => store.read().friendAccepts ?? [], set: (ids) => { store.update((raw) => { if (ids.length > 0) raw.friendAccepts = [...ids]; else delete raw.friendAccepts }) } },
+    onChange: () => { for (const kind of ["friends", "contacts"] as const) hint({ botId: homeBot(), kind }) },
+  })
   const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
   const servers = new ServersService({
     account,
@@ -353,10 +369,15 @@ export function createCore(options: CoreOptions): Core {
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
   const contacts = new Contacts({
-    registry, clipboard, localBotId: LOCAL_VOXLOOM_ID,
-    ownAccount: () => ownAccount(LOCAL_VOXLOOM_ID),
+    registry, clipboard, home: homeBot,
+    ownAccount: () => ownAccount(homeBot()),
     ...(desktop.confirmRemoveContact === undefined ? {} : { confirm: { removeContact: (input: { name: string; state: string }) => desktop.confirmRemoveContact!(input) } }),
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
+  })
+  const teams = new Teams({
+    registry, clipboard, localBotId: LOCAL_VOXLOOM_ID, account, visit, host: () => accountHost.read(), relay: teamRelay,
+    ...(desktop.confirmTeam === undefined ? {} : { confirm: (input: { title: string; message: string; detail: string; button: string }) => desktop.confirmTeam!(input) }),
+    ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }),
   })
   const plazaNotices = desktop.showPlazaNotice && new PlazaNotifications({
     recipients: () => plazaRecipients(registry, keyStore, () => keys.current()?.account.accountId, options.sidecar.env ?? {}),
@@ -382,7 +403,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -391,15 +412,14 @@ export function createCore(options: CoreOptions): Core {
   const status = (): AppStatus => buildStatus(deps)
 
   const listeners = new Set<(status: AppStatus) => void>()
-  const hintListeners = new Set<(hint: AccountHint) => void>()
   const watchTriggeredListeners = new Set<(notice: WatchTriggeredNotice) => void>()
   const wakeStartedListeners = new Set<(notice: WakeStartedNotice) => void>()
   const a2aApprovalListeners = new Set<(notice: A2aApprovalNotice) => void>()
   // The account event streams follow the engines: a state, login or server-list change is when one may start, restart (a new key) or end.
   const accountEvents = new AccountEventsService({
     registry,
-    engines,
-    emit: (hint) => { for (const listener of [...hintListeners]) listener(hint) },
+    engines: () => { const visiting = visit.current; return [...engines(), ...(visiting === undefined ? [] : [engineOf(visiting.record.id, visiting.sidecar, visiting.keys)])] },
+    emit: hint,
     onWatchTriggered: (notice) => { for (const listener of [...watchTriggeredListeners]) listener(notice) },
     onWakeStarted: (notice) => { for (const listener of [...wakeStartedListeners]) listener(notice) },
     onA2aApproval: (notice) => { for (const listener of [...a2aApprovalListeners]) listener(notice) },
@@ -462,8 +482,8 @@ export function createCore(options: CoreOptions): Core {
     onA2aApproval(listener) { a2aApprovalListeners.add(listener); return () => { a2aApprovalListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
-    async start() { servers.startAll(); account.start(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { computers.stop(); account.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async start() { servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
+    async stop() { computers.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }

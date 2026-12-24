@@ -37,10 +37,17 @@ model, the IPC surface or how credentials are held.
 - Group links (`src/main/group-links.ts`): the person link is signed by each engine for its own account and stored on each; the token a home mints for a
   member engine passes through main-process memory only (never logged, never returned to the page, never in settings); the page sees machine names, booleans and
   sentences, never an engine id, key, origin or certificate pin. A forced takeover of a group's home needs the native confirmation (`confirmTakeover`), which the page cannot give.
-- Contacts (`src/main/contacts.ts`): a contact card (`vxc1_…`, a one-time capability) is minted on the local engine, held under a short-lived
+- Contacts (`src/main/contacts.ts`): a contact card (`vxc1_…`, a one-time capability) is minted on the person's own engine (their account's, else the local one), held under a short-lived
   handle and copied to the clipboard by the main process; it is never returned to the page, logged or stored in settings. A card read for a
   preview is held the same way and dropped when the dialog closes. The page sees names, fingerprints, states and local `ct_…` ids, never an
   engine id, key, origin or pin. Removing a contact needs the native confirmation (`confirmRemoveContact`), which the page cannot give.
+- Friends (`src/main/friends.ts`): the account server only introduces two people by username; the friendship is a contact of each person's own engine, the
+  one `homeBot()` names in `core.ts`. The cards exchanged on the way never reach the page. Only the computer where a request was accepted may connect it
+  (`friendAccepts` in settings), because a card works once. A friend gets a chat and may bring this person into groups (`joinGroups`), never an Agent.
+- Teams (`src/main/teams.ts`): a team code (`vxt1_…`) lets anybody who has it join, and makes an account on the server of the person who gave it.
+  Main copies it and reads it from the clipboard; the page sees a handle. A server used only for its teams is the `visit` sign-in: its bot is hidden,
+  is never the main computer and never replaces the person's own account. For own bots opened there, `src/main/team-relay.ts` carries requests to the
+  person's own engine, which alone decides what is open (`/teams/away`); Flybots never widens that. Ending, leaving, resetting and removing need `confirmTeam`.
 - Files never pass through the page: bundle export/import and every other file read or write happen in the main process
   behind native dialogs; the page sees names, sizes and plans, never a path or bundle bytes. One narrow, explicit exception
   (group files and images, `src/main/blob-handles.ts`, `docs/design/2026-11-25-group-chat.md` section 5): the page may DISPLAY an

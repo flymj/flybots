@@ -14,7 +14,7 @@ import { GroupComposer, MentionList } from "../src/renderer/components/GroupComp
 import { GroupView } from "../src/renderer/components/GroupView.tsx"
 import { NewGroupDialogView } from "../src/renderer/components/NewGroupDialog.tsx"
 import { agentMembers, mentionCandidates } from "../src/renderer/state/mentions.ts"
-import { agentChoices, createPayload, newGroupDialog, newGroupReducer } from "../src/renderer/state/new-group.ts"
+import { agentChoices, createPayload, newGroupDialog, newGroupReducer, withHost } from "../src/renderer/state/new-group.ts"
 import { emptyTimeline, timelineReducer, type GroupTimeline as Timeline, type TimelineAction } from "../src/renderer/state/groups.ts"
 
 const O = "acct-owner"
@@ -112,6 +112,17 @@ describe("New group dialog", () => {
     const facilitator = view(dialog({ type: "toggle", key: `${O}/a1`, on: true }, { type: "toggle", key: `${O}/a2`, on: true }, { type: "routing", value: "facilitator" }, { type: "facilitator", key: `${O}/a2` }))
     expect(facilitator).toContain('aria-label="Agent that answers"')
     expect(facilitator).toMatch(/<option value="acct-owner\/a2" selected="">Reviewer<\/option>/u)
+  })
+
+  test("friends can be brought along, with or without an Agent, when the group lives where they are", () => {
+    const friends = [{ contactId: "ct_bob", name: "Bob" }], alone = dialog({ type: "name", value: "Trip" }, { type: "toggle_friend", contactId: "ct_bob", on: true })
+    expect(view(alone, { friends })).toMatch(/<input type="checkbox" checked=""\/>(?:(?!<\/label>).)*Bob/su)
+    expect(view(alone, { friends })).not.toMatch(/<button class="primary" disabled="">/u)
+    expect(createPayload(alone, choices)).toEqual({ name: "Trip", agents: [] })
+    expect(createPayload(dialog({ type: "name", value: "Trip" }), choices)).toBeNull()
+    expect(view(dialog(), { friends: null })).toContain("lives where your account is")
+    expect(view(dialog())).not.toContain("Friends")
+    expect(withHost(alone, "srv").friends).toEqual([])
   })
 
   test("states: reading the Agents, none usable, a failed read, a refusal after Create, and while it creates", () => {

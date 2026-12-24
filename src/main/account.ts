@@ -5,6 +5,7 @@
 //  - the password is typed in the secure-input window and used for one request; what stays is this computer's own sign-in, in the
 //    system's secure storage (key-store.ts). Neither reaches the page;
 //  - the sign-in is sent only to the origin it was made at, and only after that origin says it is the same server (`serverId`);
+//  - a second one (`slot: "visit"`) is a server this person uses only for its teams: hidden from the bots, never the main computer;
 //  - it is renewed while it is used. Signing out ends it on the server too, when the server can be reached.
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -12,7 +13,7 @@ import { arch, homedir, hostname, userInfo } from "node:os"
 import { join } from "node:path"
 import { AgentApiError, createAgentClient } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { parseAccountServer } from "../shared/account-server.ts"
-import { HOME_BOT_PREFIX } from "../shared/agent-thread.ts"
+import { HOME_BOT_PREFIX, VISIT_BOT_PREFIX } from "../shared/agent-thread.ts"
 import type { AccountView, SecureOpenOutcome, SidecarView } from "../shared/model.ts"
 import { LocalVoxloomBot, type BackendRegistry, type EngineKeys, type EngineProcess } from "./backends.ts"
 import { computerName } from "./computers.ts"
@@ -27,6 +28,8 @@ const COMPUTER_ID = /^pc-[a-z0-9]{8,40}$/u
 const RENEW_BEFORE_MS = 7 * 24 * 3_600_000
 
 export interface AccountDeps {
+  /** Which sign-in this is: the person's own account, or a server used only for its teams. */
+  slot?: "account" | "visit"
   store: SettingsStore
   registry: BackendRegistry
   runs: Pick<Runs, "stopBot">
@@ -84,7 +87,7 @@ async function ask(doFetch: typeof fetch, origin: string, path: string, init: { 
     const code = typeof record?.code === "string" ? record.code : ""
     if (response.status === 401) throw new AgentApiError("unauthorized", init.token === undefined ? WORDS.unauthorized! : "这台电脑的登录已失效，请重新登录。", 401)
     if (response.status >= 500) throw new AgentApiError("unavailable", "服务器暂时不可用，请稍后再试。", response.status)
-    const words = WORDS[code] ?? (response.status === 409 ? "这个用户名已经有人用了。" : response.status === 404 ? "这个地址不是 Flybots 的登录服务器。" : "服务器没有接受这次请求。请检查用户名，密码需要 10 到 256 个字符。")
+    const words = WORDS[code] ?? (response.status === 409 ? "这个用户名已经有人用了。" : response.status === 404 ? "这个地址不是 Flybots 的登录服务器。" : "服务器没有接受这次请求。用户名需要 3 到 64 个字符，密码需要 10 到 256 个字符。")
     throw new AgentApiError("invalid_request", words, response.status)
   }
   if (record === null) throw new AgentApiError("unavailable", "这个地址不是 Flybots 的登录服务器。", 0)
@@ -217,11 +220,12 @@ export class AccountService {
   readonly #fetch: typeof fetch
   #engine: AccountEngine | null = null
   #running = false
+  get #slot(): "account" | "visit" { return this.#deps.slot ?? "account" }
 
   constructor(deps: AccountDeps) {
     this.#deps = deps
     this.#fetch = deps.fetch ?? fetch
-    const { account } = deps.store.read()
+    const account = deps.store.read()[this.#slot]
     if (account !== undefined) this.#open(account)
   }
 
@@ -230,6 +234,7 @@ export class AccountService {
     engine.sidecar.onChange(() => this.#deps.onChange())
     engine.keys.onChange(() => this.#deps.onChange())
     this.#deps.registry.add(new LocalVoxloomBot({ sidecar: engine.sidecar, keys: engine.keys, server: { id: record.id, name: record.name, host: new URL(record.origin).host },
+      ...(this.#slot === "visit" ? { hidden: true as const } : {}),
       // The account server answers nobody without a sign-in, `meta` included, for which the client sends none.
       createClient: (options) => createAgentClient({ ...options, fetch: ((input, init) => this.#fetch(input as string, { ...init, redirect: "error", headers: { ...(init?.headers as Record<string, string> | undefined), authorization: `Bearer ${options.token}` } })) as typeof fetch }) }))
     this.#engine = engine
@@ -251,8 +256,11 @@ export class AccountService {
     return engine === null ? undefined : { botId: engine.record.id, origin: engine.record.origin, serverName: engine.record.name, username: engine.record.username }
   }
 
-  /** Asks for the password in the secure window. With `register`, an invitation makes a new account. */
-  async signIn(input: { origin?: string; username: string; register?: true }): Promise<SecureOpenOutcome> {
+  /**
+   * Asks for the password in the secure window. With `register`, an invitation makes a new account; a team code (`code`) is one too, and is
+   * not asked for again. `after` runs once signed in; its failure is shown in that window, and the sign-in stays.
+   */
+  async signIn(input: { origin?: string; username: string; register?: true; code?: string; after?: () => Promise<void> }): Promise<SecureOpenOutcome> {
     const origin = input.origin === undefined ? this.defaultServer : parseAccountServer(input.origin)
     if (origin === null) throw new AgentApiError("invalid_request", "请填写服务器地址。", 0)
     if (!this.#deps.keys.available()) throw new AgentApiError("unavailable", KEY_STORAGE_UNAVAILABLE, 0)
@@ -261,8 +269,8 @@ export class AccountService {
     return this.#deps.secure.openPassword({
       id: `account-${server.serverId}`, done: "已登录。",
       summary: `${input.register === true ? "注册并登录" : "登录"}：${server.name}（${origin}），用户名 ${input.username}`,
-      fields: [{ name: "password", label: input.register === true ? "设置密码（10 到 256 个字符）" : "密码" }, ...(input.register === true ? [{ name: "code", label: "邀请码" }] : [])],
-      submit: async (values, active) => { await this.#finishSignIn(origin, server, input.username, values.password!, input.register === true ? values.code!.trim() : null, active) },
+      fields: [{ name: "password", label: input.register === true ? "设置密码（10 到 256 个字符）" : "密码" }, ...(input.register === true && input.code === undefined ? [{ name: "code", label: "邀请码" }] : [])],
+      submit: async (values, active) => { await this.#finishSignIn(origin, server, input.username, values.password!, input.register === true ? input.code ?? values.code!.trim() : null, active); await input.after?.() },
     })
   }
 
@@ -279,7 +287,8 @@ export class AccountService {
     if (typeof answer.token !== "string" || !TOKEN.test(answer.token) || typeof answer.expiresAt !== "number" || typeof user?.userId !== "string") throw new AgentApiError("unavailable", "服务器的回答无法识别。请更新 Flybots 或服务器上的引擎。", 0)
     const undo = async (): Promise<void> => { await ask(this.#fetch, origin, "/api/auth/v1/devices/current", { method: "DELETE", token: answer.token as string }).catch(() => undefined) }
     if (!active()) { await undo(); throw new AgentApiError("invalid_request", "登录已取消。", 0) }
-    const record: AccountRecord = { id: `${HOME_BOT_PREFIX}${server.serverId}`, serverId: server.serverId, origin, name: server.name, username: typeof user.username === "string" ? user.username.slice(0, 64) : username, computerId: id }
+    if (answer.visitor === true && this.#slot === "account") { await undo(); throw new AgentApiError("invalid_request", "这是访客账号，没有自己的 Agent。请在“联系人”的 Team 页面里粘贴 team 号来使用它。", 0) }
+    const record: AccountRecord = { id: `${this.#slot === "visit" ? VISIT_BOT_PREFIX : HOME_BOT_PREFIX}${server.serverId}`, serverId: server.serverId, origin, name: server.name, username: typeof user.username === "string" ? user.username.slice(0, 64) : username, computerId: id }
     // A sign-in to another server, or as somebody else, ends the one before; the same account just gets its new sign-in.
     const before = this.#engine
     if (before !== null) {
@@ -287,7 +296,8 @@ export class AccountService {
       if (same) { before.stop(); this.#deps.runs.stopBot(before.record.id); registry.remove(before.record.id); this.#engine = null } else await this.#forget(before)
     }
     try { keys.set(record.id, JSON.stringify({ token: answer.token, expiresAt: answer.expiresAt, accountId: user.userId } satisfies SignIn)) } catch (error) { await undo(); throw error }
-    store.update((raw) => { if (raw.homeBotId !== record.id) { delete raw.computerAccess; delete raw.currentComputer } raw.account = record; raw.homeBotId = record.id })
+    if (this.#slot === "visit") store.update((raw) => { raw.visit = record })
+    else store.update((raw) => { if (raw.homeBotId !== record.id) { delete raw.computerAccess; delete raw.currentComputer } raw.account = record; raw.homeBotId = record.id })
     await this.#open(record).check()
     this.#deps.onChange()
   }
@@ -315,7 +325,7 @@ export class AccountService {
     registry.remove(id)
     store.update((raw) => {
       const { quickAsk, agentIcons } = store.read()
-      delete raw.account
+      delete raw[this.#slot]
       if (raw.homeBotId === id) { delete raw.homeBotId; delete raw.computerAccess; delete raw.currentComputer }
       raw.quickAsk = { selection: quickAsk.selection?.botId === id ? null : quickAsk.selection, conversations: Object.fromEntries(Object.entries(quickAsk.conversations).filter(([key]) => !key.startsWith(`${id}|`))) }
       raw.agentIcons = Object.fromEntries(Object.entries(agentIcons).filter(([key]) => !key.startsWith(`${id}|`)))

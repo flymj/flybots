@@ -356,7 +356,7 @@ export function turnOutcomeText(name: string, outcome: GroupTurnOutcome, reason?
     case "replied": return null
     case "silent": return `${name} had nothing to add.`
     // Stop (SDK 1.4.25): the group says "<who> stopped the conversation" once; each turn it ended says nothing more.
-    case "cancelled": return reason === "stopped" ? null : reason === "draft_rejected" ? `${name}'s owner did not send the drafted reply.` : reason === "removed" ? `${name} was removed from the group, so its turn ended.` : `${name}'s turn was cancelled.`
+    case "cancelled": return reason === "stopped" ? null : reason === "members_changed" ? `${name} was stopped because someone else joined the group. With other people here it can only chat: mention it again.` : reason === "draft_rejected" ? `${name}'s owner did not send the drafted reply.` : reason === "removed" ? `${name} was removed from the group, so its turn ended.` : `${name}'s turn was cancelled.`
     case "failed":
     case "unavailable": return `${name} ${reasonText(outcome, reason)}`
   }
