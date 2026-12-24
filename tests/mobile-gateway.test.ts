@@ -574,7 +574,7 @@ describe("mobile-build flags", () => {
 })
 
 // Static verification of the native safety rules that TypeScript cannot execute.
-// Where swiftc is available, the behavioral test below compiles and runs the
+// On a Mac with swiftc (the sources import CryptoKit, which Linux Swift lacks), the behavioral test below compiles and runs the
 // real Swift code instead of trusting these patterns alone.
 describe("the native gateway source keeps its safety rules", () => {
   const appRoot = new URL("../ios/App/App/", import.meta.url)
@@ -653,7 +653,7 @@ describe("the native gateway source keeps its safety rules", () => {
 // managed machines). Skipped — static checks still apply — without a toolchain.
 let hasSwift = false
 try {
-  hasSwift = Bun.spawnSync(["swiftc", "--version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0
+  hasSwift = process.platform === "darwin" && Bun.spawnSync(["swiftc", "--version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0
     && Bun.spawnSync(["swift", "--version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0
 } catch { /* no Swift toolchain on PATH */ }
 

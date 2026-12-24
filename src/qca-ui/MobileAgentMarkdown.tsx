@@ -1,5 +1,7 @@
 import MarkdownIt from "markdown-it"
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
+import { useMath } from "../renderer/components/math.ts"
+import { mathPlugin } from "../renderer/state/math.ts"
 import { ImageViewer } from "./MessageImages.tsx"
 
 const SVG_LIMIT = 96 * 1024
@@ -8,7 +10,7 @@ const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 const svgElements = new Set("svg g defs title desc path circle ellipse line polygon polyline rect text tspan textPath clipPath mask marker pattern linearGradient radialGradient stop symbol use".split(" "))
 const svgAttributes = new Set("id viewBox preserveAspectRatio width height x y dx dy x1 x2 y1 y2 cx cy r rx ry d points transform rotate opacity fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit color font-family font-size font-weight font-style text-anchor dominant-baseline alignment-baseline textLength lengthAdjust letter-spacing offset gradientUnits gradientTransform spreadMethod fx fy fr stop-color stop-opacity clip-path clip-rule clipPathUnits mask maskUnits maskContentUnits marker-start marker-mid marker-end markerWidth markerHeight markerUnits orient refX refY patternUnits patternContentUnits patternTransform href".split(" "))
 
-const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false })
+const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true, typographer: false }).use(mathPlugin)
 const svgAtStart = /^<svg(?=[\s/>])[\s\S]*?<\/svg\s*>/iu
 
 markdown.inline.ruler.before("text", "mobile_svg", (state, silent) => {
@@ -179,8 +181,10 @@ export function MobileAgentMarkdown({ text }: { text: string }) {
     const previews: Preview[] = []
     return { html: markdown.render(text, { previews }), previews }
   }, [text])
+  const root = useRef<HTMLDivElement>(null)
+  useMath(root, html)
   return <>
-    <div className="qca-markdown qca-mobile-markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
+    <div ref={root} className="qca-markdown qca-mobile-markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
       // The DOM supplies only a list index. Image sources come from the
       // renderer's validated PNG and static SVG paths, never an anchor.
       const button = (event.target as Element).closest<HTMLButtonElement>("button[data-preview]")

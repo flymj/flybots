@@ -7,6 +7,7 @@
 //   bun scripts/mobile-build.ts --sync-only   sync the existing dist/mobile
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { copyMathAssets } from "./math-assets.ts"
 
 const root = resolve(import.meta.dir, "..")
 const out = join(root, "dist", "mobile")
@@ -32,7 +33,8 @@ if (!syncOnly) {
   copyFileSync(join(root, "src/mobile/index.html"), join(out, "index.html"))
   copyFileSync(join(root, "src/qca-ui/qca.css"), join(out, "qca.css"))
   copyFileSync(join(root, "src/agent-settings/agent-settings.css"), join(out, "agent-settings.css"))
-  console.log("built dist/mobile/ (index.html, app.js, qca.css, agent-settings.css)")
+  copyMathAssets(out)
+  console.log("built dist/mobile/ (index.html, app.js, qca.css, agent-settings.css, math.css, fonts/)")
 }
 
 if (!noSync) {

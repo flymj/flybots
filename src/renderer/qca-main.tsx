@@ -3,6 +3,7 @@
 // Result is unwrapped, events arrive through `onQcaSession`, and the PAT and
 // origin stay in the main process. A stream the main process could not open is
 // reported to the workspace as a real failure banner, never guessed away.
+import "katex/contrib/copy-tex" // copying a formula copies its LaTeX
 import { useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { createA2aBackendProxy, type FlybotsApi } from "../shared/ipc.ts"

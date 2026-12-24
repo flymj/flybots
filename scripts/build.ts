@@ -2,6 +2,7 @@
 // for the browser (one classic script, so a `file:` page can load it under the strict CSP). Output: dist/.
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { copyMathAssets } from "./math-assets.ts"
 import { parseAccountServer } from "../src/shared/account-server.ts"
 
 const root = resolve(import.meta.dir, "..")
@@ -73,6 +74,8 @@ export async function build(): Promise<void> {
   copyFileSync(join(root, "src/mobile/index.html"), join(dist, "mobile", "index.html"))
   copyFileSync(join(root, "src/qca-ui/qca.css"), join(dist, "mobile", "qca.css"))
   copyFileSync(join(root, "src/agent-settings/agent-settings.css"), join(dist, "mobile", "agent-settings.css"))
+  copyMathAssets(join(dist, "renderer"))
+  copyMathAssets(join(dist, "mobile"))
   writeBuildInfo()
 }
 

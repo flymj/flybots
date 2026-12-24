@@ -335,7 +335,7 @@ describe("the native import stores secrets and returns a bot view only", () => {
 // checks still apply — without a toolchain.
 let hasSwift = false
 try {
-  hasSwift = Bun.spawnSync(["swiftc", "--version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0
+  hasSwift = process.platform === "darwin" && Bun.spawnSync(["swiftc", "--version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0
     && Bun.spawnSync(["swift", "--version"], { stdout: "pipe", stderr: "pipe" }).exitCode === 0
 } catch { /* no Swift toolchain on PATH */ }
 

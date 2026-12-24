@@ -1,5 +1,6 @@
 // The Capacitor entry: the very same shared workspace, on the native gateway
 // (QCA plus the A2A surface: the vendored client over the native transport).
+import "katex/contrib/copy-tex" // copying a formula copies its LaTeX
 import { useLayoutEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import type { WorkspaceGateway } from "../qca-ui/useQcaWorkspace.ts"

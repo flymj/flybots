@@ -1,0 +1,7 @@
+/* Formulas in replies (components/math.ts). The build puts KaTeX's own stylesheet in front of these rules. */
+/* Numbered equations count from (1) in every reply. */
+.markdown, .qca-markdown { counter-reset: katexEqnNo mmlEqnNo; }
+.math .katex { font-size: 1.12em; }
+.math-display { display: block; margin-block: .8em; overflow-x: auto; overflow-y: hidden; max-width: 100%; }
+.math-display > .katex-display, .math > .katex-display { margin: 0; padding-block: 3px; }
+.math-unread { font-family: var(--mono, var(--qmono, monospace)); font-size: .9em; white-space: pre-wrap; overflow-wrap: anywhere; }

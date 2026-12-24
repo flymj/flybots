@@ -20,6 +20,7 @@ import { canRespond, canSend, latestSessionOf, relativeTime, type QcaLayout, typ
 import { ComposerTools, type ComposerDictation } from "./ComposerTools.tsx"
 import type { QcaGateway } from "./gateway.ts"
 import { renderMarkdown } from "../renderer/state/markdown.ts"
+import { useMath } from "../renderer/components/math.ts"
 import { selectA2aMonologueStages } from "../../vendor/voxloom-agent-client/src/narration.ts"
 import { processSummary, stepCount } from "../shared/process-summary.ts"
 import { ReaderAway, useFold } from "../shared/use-fold.ts"
@@ -28,7 +29,9 @@ import { MobileMarkdown, MessageImages } from "./MessageImages.tsx"
 
 function AnswerMarkdown({ text }: { text: string }) {
   const html = useMemo(() => renderMarkdown(text), [text])
-  return <div className="qca-markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
+  const root = useRef<HTMLDivElement>(null)
+  useMath(root, html)
+  return <div ref={root} className="qca-markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={event => {
     const anchor = (event.target as Element).closest("a")
     if (!anchor) return
     if (!/^https?:\/\//i.test(anchor.getAttribute("href") ?? "")) {
