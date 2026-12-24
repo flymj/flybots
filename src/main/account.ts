@@ -326,6 +326,7 @@ export class AccountService {
     store.update((raw) => {
       const { quickAsk, agentIcons } = store.read()
       delete raw[this.#slot]
+      if (this.#slot === "account") delete raw.mergedAgents
       if (raw.homeBotId === id) { delete raw.homeBotId; delete raw.computerAccess; delete raw.currentComputer }
       raw.quickAsk = { selection: quickAsk.selection?.botId === id ? null : quickAsk.selection, conversations: Object.fromEntries(Object.entries(quickAsk.conversations).filter(([key]) => !key.startsWith(`${id}|`))) }
       raw.agentIcons = Object.fromEntries(Object.entries(agentIcons).filter(([key]) => !key.startsWith(`${id}|`)))

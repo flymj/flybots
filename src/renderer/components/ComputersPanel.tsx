@@ -2,6 +2,7 @@ import { useState } from "react"
 import { statusFor, type AppStatus, type BotView, type ComputersView, type Result, type SidecarView } from "../../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { Icon } from "../../shared/Icon.tsx"
+import { AccountMergeSection } from "./AccountMerge.tsx"
 import { AccountHostSection, SignInForm } from "./AccountPanel.tsx"
 import { PeerConnections } from "./PeerConnections.tsx"
 
@@ -166,6 +167,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
 
       {message !== null && <p className="note warn" role="alert">{message}</p>}
 
+      {account !== undefined && status !== null && <AccountMergeSection status={status} busy={busy} act={act} />}
       {account === undefined && <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />}
       {home === undefined && (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && <AccountHostSection busy={busy} act={act} onProblem={setMessage} />}
 

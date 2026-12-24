@@ -159,6 +159,8 @@ export const CHANNELS = {
   computersForget: "flybots:computers.forget",
   accountSignIn: "flybots:account.signIn",
   accountSignOut: "flybots:account.signOut",
+  accountMergePlan: "flybots:account.merge.plan",
+  accountMerge: "flybots:account.merge",
   accountHost: "flybots:account.host",
   accountHostOpen: "flybots:account.host.open",
   accountHostClose: "flybots:account.host.close",
@@ -660,6 +662,8 @@ export interface Payloads {
   [CHANNELS.accountSignIn]: { origin?: string; username: string; register?: true }
   [CHANNELS.accountSignOut]: undefined
   /** This computer as the one others sign in to. */
+  [CHANNELS.accountMergePlan]: undefined
+  [CHANNELS.accountMerge]: undefined
   [CHANNELS.accountHost]: undefined
   [CHANNELS.accountHostOpen]: { origin: string }
   [CHANNELS.accountHostClose]: undefined
@@ -1011,6 +1015,8 @@ export interface Responses {
   [CHANNELS.computersForget]: AppStatus
   [CHANNELS.accountSignIn]: SecureOpenOutcome
   [CHANNELS.accountSignOut]: AppStatus
+  [CHANNELS.accountMergePlan]: { agents: string[] }
+  [CHANNELS.accountMerge]: AppStatus
   [CHANNELS.accountHost]: AccountHostView
   [CHANNELS.accountHostOpen]: AccountHostView
   [CHANNELS.accountHostClose]: AccountHostView
@@ -1301,7 +1307,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -2024,6 +2030,8 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     return { ...(r.origin === undefined ? {} : { origin: accountOrigin(r.origin) }), username, ...(r.register === true ? { register: true as const } : {}) }
   },
   [CHANNELS.accountSignOut]: nothing,
+  [CHANNELS.accountMergePlan]: nothing,
+  [CHANNELS.accountMerge]: nothing,
   [CHANNELS.accountHost]: nothing,
   [CHANNELS.accountHostOpen]: (raw) => ({ origin: accountOrigin(record(raw, "account.host.open", ["origin"]).origin) }),
   [CHANNELS.accountHostClose]: nothing,
@@ -3373,6 +3381,10 @@ export interface FlybotsApi {
   forgetComputer(id: string): Promise<Result<AppStatus>>
   accountSignIn(input: { origin?: string; username: string; register?: true }): Promise<Result<SecureOpenOutcome>>
   accountSignOut(): Promise<Result<AppStatus>>
+  /** The names of this computer's Agents that a merge would bring into the account. */
+  accountMergePlan(): Promise<Result<{ agents: string[] }>>
+  /** Starts it; `AppStatus.merge` tells how it goes. */
+  mergeIntoAccount(): Promise<Result<AppStatus>>
   accountHost(): Promise<Result<AccountHostView>>
   openAccountHost(origin: string): Promise<Result<AccountHostView>>
   closeAccountHost(): Promise<Result<AccountHostView>>

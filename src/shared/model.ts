@@ -50,6 +50,10 @@ export interface AppStatus {
   homeBotId?: string
   /** The account this computer is signed in to; its engine is in `servers` too. */
   account?: AccountView
+  /** The latest merge of this computer's Agents into the account, since Flybots was opened. */
+  merge?: AccountMergeView
+  /** The Agents of this computer that are in the account too, by their ids here. */
+  mergedAgents?: string[]
   /** The account server this build or the environment names. */
   defaultAccountServer?: string
   /** Once the main computer (this one or another) answered. */
@@ -63,6 +67,33 @@ export interface AppStatus {
   engineCommand?: boolean
 }
 
+/** Agents of this computer on their way into the account ({@link AppStatus.account}), or how the last time went. */
+export interface AccountMergeView {
+  /** The account they go to, by its bot. */
+  botId: string
+  state: "running" | "done"
+  startedAt: number
+  /** How many there are; null while that is being found out. */
+  total: number | null
+  /** The one that is being brought over. */
+  current?: string | undefined
+  /** Turns brought over this time. */
+  turns: number
+  agents: MergedAgentView[]
+  /** Why it stopped before the end. */
+  problem?: string
+}
+export interface MergedAgentView {
+  name: string
+  /** Its name in the account, where that one was taken. */
+  nameThere?: string
+  turns: number
+  /** Turns the account did not take. */
+  lost?: number
+  /** Why it is not over there completely. */
+  problem?: string
+  notes: string[]
+}
 export interface AccountView { botId: string; origin: string; serverName: string; username: string }
 /** This computer as the one others sign in to: the public address (null: not open), and the local port its https front passes requests to. */
 export interface AccountHostView { origin: string | null; port: number; username?: string; /** The engine was not started by Flybots, so the person has to restart it. */ restartNeeded?: true; /** The engine runs without it: another program has the port. */ notListening?: true; /** A team code does not make an account here. */ noNewAccounts?: true }

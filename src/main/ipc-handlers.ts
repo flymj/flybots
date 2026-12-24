@@ -39,6 +39,7 @@ import { readConnection } from "./a2a-connection.ts"
 import { A2aTransferService } from "./a2a-transfer.ts"
 import { LOCAL_VOXLOOM_ID, type BackendRegistry, type EngineProcess } from "./backends.ts"
 import { sshReplicasOn } from "./ssh-replicas.ts"
+import type { AccountMerge } from "./account-merge.ts"
 import type { BundleService } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import type { SettingsService } from "./settings-service.ts"
@@ -121,6 +122,7 @@ export interface HandlerDeps {
   computers?: ComputersService
   account?: AccountService
   accountHost?: AccountHost
+  accountMerge?: AccountMerge
   qcaPeerAccess?: QcaPeerAccess
   /** Group chat (absent in tests that have none). */
   groups?: GroupsService
@@ -162,15 +164,18 @@ export interface HandlerDeps {
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "account">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "account" | "accountMerge">): AppStatus {
   const computers = deps.computers?.view()
   const servers = deps.servers?.statuses()
   const account = deps.account?.view()
+  const merge = deps.accountMerge?.view(), merged = deps.accountMerge?.merged() ?? []
   return {
     ...(servers === undefined ? {} : { servers }),
     ...(deps.servers?.home === undefined ? {} : { homeBotId: deps.servers.home }),
     ...(computers === undefined ? {} : { computers }),
     ...(account === undefined ? {} : { account }),
+    ...(merge === undefined ? {} : { merge }),
+    ...(merged.length === 0 ? {} : { mergedAgents: merged }),
     ...(deps.account?.defaultServer == null ? {} : { defaultAccountServer: deps.account.defaultServer }),
     // Optional reads: a stand-in sidecar (tests) has neither.
     ...((deps.sidecar.droppedEnv ?? []).length === 0 ? {} : { droppedEnv: deps.sidecar.droppedEnv.slice(0, 40) }),
@@ -736,6 +741,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     }),
     [CHANNELS.accountSignIn]: handler(CHANNELS.accountSignIn, (input) => need(deps.account).signIn(input)),
     [CHANNELS.accountSignOut]: handler(CHANNELS.accountSignOut, async () => { await need(deps.account).signOut(); return buildStatus(deps) }),
+    [CHANNELS.accountMergePlan]: handler(CHANNELS.accountMergePlan, () => need(deps.accountMerge).plan()),
+    [CHANNELS.accountMerge]: handler(CHANNELS.accountMerge, async () => { need(deps.accountMerge).start(); return buildStatus(deps) }),
     [CHANNELS.accountHost]: handler(CHANNELS.accountHost, () => need(deps.accountHost).read()),
     [CHANNELS.accountHostOpen]: handler(CHANNELS.accountHostOpen, ({ origin }) => need(deps.accountHost).open(origin)),
     [CHANNELS.accountHostClose]: handler(CHANNELS.accountHostClose, () => need(deps.accountHost).close()),

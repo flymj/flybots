@@ -210,12 +210,14 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       const prevBotSnap = state.threadActivityByBot[botId]
       const nextBotSnap = { ...prevBotSnap }
       const unread = new Set(state.unreadByBot[botId] ?? [])
+      // What a merge brought into the account was read where it came from.
+      const mergedAt = state.status?.merge?.botId === botId ? state.status.merge.startedAt : 0
       for (const conv of action.conversations) {
         if (!isAgentThread(conv.id)) continue
         const agent = agents.find((candidate) => candidate.ownerAccountId === conv.agent.ownerAccountId && candidate.agentId === conv.agent.agentId)
         if (agent === undefined) continue
         if (conv.id !== agentThreadId(agent, botId)) continue
-        if (prevBotSnap !== undefined && threadAdvanced(prevBotSnap[agent.ref], conv) && !viewingAgentThread(state, botId, agent)) unread.add(agent.ref)
+        if (prevBotSnap !== undefined && conv.lastActivityAt >= mergedAt && threadAdvanced(prevBotSnap[agent.ref], conv) && !viewingAgentThread(state, botId, agent)) unread.add(agent.ref)
         nextBotSnap[agent.ref] = { runCount: conv.runCount, lastActivityAt: conv.lastActivityAt, busy: conv.busy }
       }
       return {
