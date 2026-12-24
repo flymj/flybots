@@ -102,11 +102,13 @@ describe("scripts/build-app.sh", () => {
     expect(kept()).toHaveLength(1)
     expect(readdirSync(apps)).toEqual(["Flybots.app"])
   })
-  test("a VoxLoom that needs another Runtime is not built", () => {
+  test("a VoxLoom that needs a newer Runtime is not built, one that needs an older one is", () => {
     app(join(apps, "Flybots.app"), "old")
-    commit("voxloom", { "scripts/deploy-remote.sh": deploy("f".repeat(40), revisions.aerie!) })
+    commit("voxloom", { "scripts/deploy-remote.sh": deploy(git(join(origin, "flyclaw-runtime"), "rev-parse", "HEAD"), revisions.aerie!) })
     expect(run(["--install"])).toMatchObject({ code: 1, out: expect.stringContaining("cannot be built together yet") })
     expect(installed()).toBe("old")
+    commit("voxloom", { "scripts/deploy-remote.sh": deploy(git(join(origin, "flyclaw-runtime"), "rev-parse", "HEAD~2"), revisions.aerie!) })
+    expect(run().code).toBe(0)
   })
   test("in an empty folder it clones the repositories beside this one", () => {
     for (const repo of ["voxloom", "flyclaw-runtime", "aerie"]) rmSync(join(work, repo), { recursive: true })

@@ -104,10 +104,11 @@ esac
 say "1/5 the four repositories"
 newest "$work/voxloom"
 runtime=$(sed -n 's/^export const BUNDLED_RUNTIME_REVISION = "\([0-9a-f]*\)"$/\1/p' scripts/lib/package-lib.ts)
-# VoxLoom's main line can be ahead of the Runtime that Flybots names.
-[ "$(sed -n 's/^REQUIRED_RUNTIME=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")" = "$runtime" ] \
-  || stop "the newest VoxLoom needs another Runtime than this Flybots names, so they cannot be built together yet. Nothing was built; try again once Flybots is updated."
 pinned "$work/flyclaw-runtime" "$runtime"
+# VoxLoom's main line can be ahead of the Runtime that Flybots names.
+needed=$(sed -n 's/^REQUIRED_RUNTIME=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")
+git -C "$work/flyclaw-runtime" merge-base --is-ancestor "$needed" "$runtime" 2>/dev/null \
+  || stop "the newest VoxLoom needs a newer Runtime than this Flybots names, so they cannot be built together yet. Nothing was built; try again once Flybots is updated."
 # VoxLoom's web input method is built from this one.
 pinned "$work/aerie" "$(sed -n 's/^PIN_AERIE=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")"
 for repo in flybots voxloom flyclaw-runtime aerie; do echo "$repo $(git -C "$work/$repo" rev-parse --short HEAD)"; done
