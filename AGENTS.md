@@ -62,7 +62,8 @@ model, the IPC surface or how credentials are held.
   `assets/ime/` holds its pinned dictionary and indexes, never rebuilt here.
   `src/renderer/ime/` and `BuiltinIme.tsx` are adapted copies of Aerie's web
   IME layer. The renderer receives the bytes over IPC and refuses a digest this
-  build did not pin; the page never reads a file. The IME is on by default on
+  build did not pin; the page never reads a file. Every page that types mounts it (chat, quick ask, the Qoder workspace); the
+  secure window never does. The IME is on by default on
   Windows and Linux, off on macOS (which keeps its system input method), and
   Settings can force either way.
 - A failure always states its reason and what the user can do (no model yet,

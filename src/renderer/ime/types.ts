@@ -7,11 +7,11 @@ export type WebImeSchemeId = "pinyin" | "wubi86"
 
 export type BuiltinImeSchemeConfig = { id: WebImeSchemeId; index_sha256: string }
 
-export type PinyinDictionaryId = "rime-pinyin-simp"
+export type PinyinDictionaryId = "rime-ice"
 
-/** The one dictionary shipped in assets/ime (Aerie's `rime-pinyin-simp` build, Apache-2.0). */
-export const PINYIN_DICTIONARY_ID: PinyinDictionaryId = "rime-pinyin-simp"
-export const PINYIN_DICTIONARY_SHA256 = "8f123aad877c25087ab824d861fffdaa5790dadf60037c50b595b91eb18e2022"
+/** The one dictionary shipped in assets/ime (Aerie's `rime-ice` build, about 929,000 entries, GPL-3.0-only; see docs/design/2026-11-18-builtin-ime.md). */
+export const PINYIN_DICTIONARY_ID: PinyinDictionaryId = "rime-ice"
+export const PINYIN_DICTIONARY_SHA256 = "a7742bf4d7b2033c93f5d052dabf09fd069939b042ba7cabb1b97af30a04aef6"
 export const PINYIN_INDEX_SHA256 = "ef6dc7badce4c847fc0a6aab3f669c0d345ea281a8c328b7b392f7696fe4589b"
 export const WUBI_INDEX_SHA256 = "8e413135247c59c4d2725856cda4837fd5f148f7e5c7611815fac2ec70533885"
 
