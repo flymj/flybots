@@ -133,7 +133,7 @@ export function InviteDialog({ botId, groupId, onClose }: Props) {
           setBusy(false)
           if (r.ok) {
             setInvitedContacts((cur) => new Set([...cur, contactId]))
-            setFeedback({ tone: "ok", text: `Invited ${r.value.contactName}. They can accept directly in Network → Contacts.` })
+            setFeedback({ tone: "ok", text: r.value.state === "accepted" ? `${r.value.contactName} is in the group.` : `Invited ${r.value.contactName}. They can accept it in 联系人.` })
             await readList()
           } else {
             setFeedback({ tone: "warn", text: engineWords(r.error.message) })

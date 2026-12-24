@@ -106,6 +106,11 @@ export function supportsMcpManagement(meta: Meta): boolean {
   return meta?.capabilities?.mcpManagement === true;
 }
 
+/** True when the owner's other computers can attach and a conversation can name the one the person is on (`computers`). */
+export function supportsComputers(meta: Meta): boolean {
+  return meta?.capabilities?.computers === true;
+}
+
 /** True when the server exposes allowed remote skill source hostnames (`skillSourceHosts`). */
 export function supportsSkillSourceHosts(meta: Meta): boolean {
   return meta?.capabilities?.skillSourceHosts === true;
@@ -191,6 +196,26 @@ export function supportsConversationWake(meta: Meta): boolean {
  */
 export function supportsPeerReplies(meta: Meta): boolean {
   return meta?.capabilities?.peerReplies === true;
+}
+
+/** True when accounts on this server can find each other by username (`friends`, SDK 1.5.10). */
+export function supportsFriends(meta: Meta): boolean {
+  return meta?.capabilities?.friends === true;
+}
+
+/** True when this server, the person's own, can take the relay of an account server they are signed in to (`friendLink`, SDK 1.5.10). */
+export function supportsFriendLink(meta: Meta): boolean {
+  return meta?.capabilities?.friendLink === true;
+}
+
+/** True when accounts on this server can form teams and open their Agents to them (`teams`, SDK 1.5.8). */
+export function supportsTeams(meta: Meta): boolean {
+  return meta?.capabilities?.teams === true;
+}
+
+/** True when a team can use Agents of its members' own computers (`teamRemoteBots`, SDK 1.5.9). Both the team's server and the member's own need it. */
+export function supportsTeamRemoteBots(meta: Meta): boolean {
+  return meta?.capabilities?.teamRemoteBots === true;
 }
 
 /** True when the server holds contacts with people on other engines (`contacts`, SDK 1.5.1): contact cards, requests, accept, decline, remove. */

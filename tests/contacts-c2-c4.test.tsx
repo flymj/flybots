@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
-import { AddContactDialogView, ContactsListView, ContactThreads, ShareCardDialogView } from "../src/renderer/components/ContactsPanel.tsx"
+import { AddContactDialogView, AddFriendDialog, ContactsListView, ContactThreads, ShareCardDialogView } from "../src/renderer/components/ContactsPanel.tsx"
 import { InviteDialogView } from "../src/renderer/components/InviteDialog.tsx"
 import { NetworkPage } from "../src/renderer/components/NetworkPage.tsx"
 import type { ContactGroupInviteRowView, ContactRowView, ContactsView } from "../src/shared/contacts.ts"
+import { NO_FRIEND_PLACE, type FriendRequestRow, type FriendsView } from "../src/shared/friends.ts"
 import type { AgentView } from "../src/shared/model.ts"
 
 const contact = (id: string, name: string, state: ContactRowView["state"] = "active"): ContactRowView => ({
@@ -33,6 +34,7 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
     const view: ContactsView = {
       supported: true,
       reason: null,
+      homeBotId: "voxloom",
       yourFingerprint: "1111:2222:3333:4444",
       relay: { configured: true, connected: true },
       contacts: [contact("ct_0000000000000000000001", "Bob")],
@@ -103,7 +105,7 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
 
   const noop = () => undefined
   const view = (contacts: ContactRowView[]): ContactsView => ({
-    contacts, supported: true, reason: null, yourFingerprint: "1111:2222:3333:4444",
+    contacts, supported: true, reason: null, homeBotId: "voxloom", yourFingerprint: "1111:2222:3333:4444",
   })
   const actions = { onShare: noop, onAdd: noop, onSync: noop, onAccept: noop, onDecline: noop, onRemove: noop }
 
@@ -116,6 +118,27 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
     expect(html).toContain("自动重试")
     expect(html).not.toContain("我的授权")
     expect(html).not.toContain("私聊")
+  })
+
+  test("a friend request by username says who, from where, and offers accept, refuse and block", () => {
+    const request: FriendRequestRow = { botId: "voxloom", requestId: "fr_00000001", direction: "in", name: "bobby", state: "pending", note: "Lunch group", createdAt: 1 }
+    const friends = (item: FriendRequestRow): FriendsView => ({ places: [{ botId: "voxloom", name: "Studio", username: "ann", problem: null, blocked: [] }], reason: null, requests: [item] })
+    const render = (item: FriendRequestRow) => renderToStaticMarkup(<ContactsListView {...actions} view={view([])} busy={false} feedback={null} friends={friends(item)} />)
+    const html = render(request)
+    for (const text of ["好友申请", "bobby", "Lunch group", "Studio", "接受", "拒绝并拉黑"]) expect(html).toContain(text)
+    expect(render({ ...request, state: "connecting" })).toContain("现在重试")
+    const sent = render({ ...request, direction: "out" })
+    expect(sent).toContain("撤回申请")
+    expect(sent).not.toContain("拉黑")
+  })
+
+  test("adding a friend starts with the username; without a server it says what to do, and a card still works", () => {
+    const dialog = (friends: FriendsView) => renderToStaticMarkup(<AddFriendDialog friends={friends} onClose={noop} onCard={noop} onAsked={noop} onChanged={noop} />)
+    const html = dialog({ places: [{ botId: "voxloom", name: "Studio", username: "ann", problem: null, blocked: ["mallory"] }], reason: null, requests: [] })
+    for (const text of ["对方的用户名", "<strong>ann</strong>", "已拉黑 1 人", "用名片添加"]) expect(html).toContain(text)
+    const none = dialog({ places: [], reason: NO_FRIEND_PLACE, requests: [] })
+    expect(none).toContain("team 邀请")
+    expect(none).toContain("用名片添加")
   })
 
   test("group invitations only offer owned, enabled, local agents and preserve human-only joining", () => {

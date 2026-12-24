@@ -209,7 +209,8 @@ describe("adding an Agent that lives on another engine", () => {
     expect(s.local.log.some(call => call.startsWith("attest:"))).toBe(false)
     const one = await s.groups.create("voxloom", { name: "Just Dev", agents: [left] })
     expect(one.routing.policy).toBe("single")
-    await expect(s.groups.create("voxloom", { name: "None", agents: [] })).rejects.toMatchObject({ code: "invalid_request" })
+    // Without any Agent: a group for friends, who are invited next.
+    expect((await s.groups.create("voxloom", { name: "None", agents: [] })).members.some(member => member.kind === "agent")).toBe(false)
   })
 
   test("adding a managed QCA to an SSH home takes the desktop owner's attestation and its live registration", async () => {

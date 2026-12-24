@@ -653,6 +653,12 @@ describe("app state", () => {
     expect(odd).not.toBe(agentThreadId({ ownerAccountId: "other", agentId: long }))
     // Under a peer bot the id also names the bot, even for a plain Agent id.
     expect(agentThreadId({ ownerAccountId: "p", agentId: "main" }, "a2a-1")).not.toBe(agentThreadId({ ownerAccountId: "p", agentId: "main" }, "a2a-2"))
+    // The main computer's engine has another bot id in every Flybots; its Agents have one conversation all the same.
+    for (const agentId of ["3b9f721c-4ac7-4146-88d3-05868516aa74", long]) {
+      const ref = { ownerAccountId: "o", agentId }
+      expect(agentThreadId(ref, "home-laptop")).toBe(agentThreadId(ref, "home-studio"))
+      expect(agentThreadId(ref, "srv-1")).not.toBe(agentThreadId(ref, "home-laptop"))
+    }
     expect(isAgentThread("agent.x")).toBe(true)
     expect(isAgentThread("qa-1")).toBe(false)
     const topicId = createTopicThreadId()
@@ -726,6 +732,19 @@ describe("app state", () => {
     expect([...unreadAgentsOf(s)]).toEqual(["o/b"])
     s = appReducer(s, { type: "show_view", view: "chat" })
     expect(unreadAgentsOf(s).size).toBe(0)
+  })
+
+  test("the conversation from before a server became the main computer is kept as an earlier, read-only one", () => {
+    const home = { ...loom, id: "home-1" }
+    const former = agentThreadId(agent(), "srv-1"), shared = agentThreadId(agent(), home.id)
+    let s = appReducer(initialState, { type: "bots", bots: [home] })
+    s = appReducer(s, { type: "agents_read", botId: home.id, result: { ok: true, value: [agent()] } })
+    s = appReducer(s, { type: "select_agent", ref: agent().ref })
+    s = appReducer(s, { type: "conversations", conversations: [conv(former, 10), conv(shared, 20)] })
+    expect(s.selectedConversation).toBe(shared)
+    expect(viewingEarlier(s)).toBe(false)
+    expect(conversationRows(s, 100).map((row) => row.id)).toEqual([former])
+    expect(viewingEarlier(appReducer(s, { type: "select_conversation", id: former }))).toBe(true)
   })
 
   test("a scheduled reply finishing on another bot leaves the selected bot's list and identical Agent ref alone", () => {

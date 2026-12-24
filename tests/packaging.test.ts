@@ -51,7 +51,10 @@ describe("electron-builder configuration", () => {
       expect(config.productName).toBe("Flybots")
       expect(config.asar).toBe(true)
       expect(config.files).toEqual(expect.arrayContaining(["dist/**", "package.json", "assets/**", "!**/node_modules/**"]))
-      expect(config.extraResources).toEqual([{ from: ".package/voxloom", to: "voxloom" }])
+      expect(config.extraResources).toEqual([
+        { from: ".package/voxloom", to: "voxloom" },
+        { from: "assets/ime", to: "licenses/ime", filter: ["LICENSE*", "NOTICE*", "SOURCE*", "dict.manifest.json"] },
+      ])
     }
   })
   test("Linux: one tar.gz named by version, the launcher next to the Electron binary", () => {

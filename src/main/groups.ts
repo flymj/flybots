@@ -238,8 +238,7 @@ export class GroupsService {
     const owner = this.#o.ownAccount(botId)
     const generation = this.#generationOf(botId)
     const { local, remote, a2a } = await this.#split(botId, input.agents)
-    if (input.agents.length === 0) throw new AgentApiError("invalid_request", "Pick at least one Agent for the group.", 0)
-    // The creator is the human admin. Validate the remote choices before creating even a temporary empty room.
+    // The creator is the human admin, and there may be no Agent: a group with friends only. Validate the remote choices before creating even a temporary empty room.
     const join = remote.length === 0 ? null : await this.#links.prepareMembers(botId, remote)
     const routing = input.routing ?? (input.agents.length === 1 ? { policy: "single" as const } : { policy: "mention_only" as const })
     await this.#needOpenRouting(botId, routing)

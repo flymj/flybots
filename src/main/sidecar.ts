@@ -21,7 +21,7 @@ import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
 import { openSshPeerForward, type PeerForward } from "./ssh-peer-forward.ts"
-import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, prepareRemote, pruneRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
+import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, BOOT_ID_COMMAND, parseBootId, parseResidentBin, parseResidentPort, prepareRemote, pruneRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, residentEndpointCommand, residentPort, residentReadCommand, residentStartCommand, residentStopCommand, RESIDENT_TUNNEL_COMMAND, RESIDENT_TUNNEL_READY, run, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -79,6 +79,13 @@ export interface SidecarConfig {
    * names a VoxLoom already installed there, and nothing is copied.
    */
   remoteHost?: string | undefined
+  /**
+   * With `remoteHost`: the main computer. Its engine is started detached (or found running) and attached to through a tunnel; closing Flybots
+   * closes the tunnel only, and other computers of the same person attach to the same engine. Ends only through `stopResident()`.
+   */
+  resident?: boolean | undefined
+  /** How often the attached main engine is asked whether it still answers. */
+  residentPollMs?: number
   remoteA2aPort?: number
   /** Delays between attempts to set the collaboration forwards up again (the last repeats). */
   collaborationBackoffMs?: readonly number[]
@@ -99,10 +106,19 @@ export interface SidecarDeps {
   isExecutable?: (path: string) => boolean
   /** A free local port (remote mode). */
   freePort?: () => Promise<number>
+  /** The port a main computer's engine is started on when none runs. */
+  residentPort?: () => number
+  /** Whether anything answers HTTP at this loopback origin (the main engine through its tunnel). */
+  answers?: (origin: string) => Promise<boolean>
   /** sha256 of the local binary (remote mode). */
   hash?: (path: string) => { sha256: string; size: number }
   /** Writes the engine's `voxloom` command file (executable, replaced atomically). */
   writeShim?: (path: string, script: string) => void
+}
+
+/** Any HTTP answer counts: the question is whether the engine is there, not what it says to a caller without a key. */
+async function answersHttp(origin: string): Promise<boolean> {
+  try { await (await fetch(`${origin}/api/agent/v1/meta`, { signal: AbortSignal.timeout(10_000), redirect: "manual" })).body?.cancel(); return true } catch { return false }
 }
 
 function writeShimFile(path: string, script: string): void {
@@ -188,12 +204,16 @@ export class SidecarManager {
   #generation = 0
   #stopping = false
   #failures = 0
+  /** Attached to the main computer's engine since the last start: from then on a lost connection (a laptop asleep) is retried for as long as it takes. */
+  #attachedOnce = false
   #origin: string | null = null
   #binary: string | null = null
   readonly #dataGuard: EngineDataGuard
   /** Set while the binary in use is the packaged one: every view then says so. */
   #bundled: { version: string | null } | null = null
   readonly #freePort: () => Promise<number>
+  readonly #residentPort: () => number
+  readonly #answers: (origin: string) => Promise<boolean>
   readonly #hash: (path: string) => { sha256: string; size: number }
   /** Remote mode: the VoxLoom on the server, once it is known to be there. */
   #remoteBin: string | null = null
@@ -225,6 +245,8 @@ export class SidecarManager {
     this.#clock = deps.clock ?? systemClock
     this.#isExecutable = deps.isExecutable ?? isExecutableFile
     this.#freePort = deps.freePort ?? netFreePort
+    this.#residentPort = deps.residentPort ?? residentPort
+    this.#answers = deps.answers ?? answersHttp
     this.#hash = deps.hash ?? hashFile
     this.#writeShim = deps.writeShim ?? writeShimFile
   }
@@ -242,6 +264,8 @@ export class SidecarManager {
   /** The server VoxLoom runs on, or null when it runs on this machine. */
   get remoteHost(): string | null { return this.#remote }
   get #remote(): string | null { return this.#config.remoteHost ?? null }
+  /** Whether this is the main computer's engine: attached to, never ended with the app. */
+  get resident(): boolean { return this.#remote !== null && this.#config.resident === true }
   get #ssh(): string { return this.#config.sshBin ?? "ssh" }
 
   /**
@@ -361,18 +385,35 @@ export class SidecarManager {
   /** Stops what this manager started (stdin close, SIGTERM, SIGKILL) and never touches an attached server. */
   async stop(): Promise<void> {
     this.#stopping = true
+    this.#attachedOnce = false
     this.#generation += 1
     this.#clearTimers()
     const child = this.#child
     this.#child = null
     const collab = this.#collab
     this.#dropCollaboration()
+    // The main computer's tunnel has no engine behind it to end cleanly, and ssh would wait for the last forwarded connection: end it at once.
+    if (this.resident) child?.kill("SIGTERM")
     await Promise.all([
       child !== null && child.exitCode === null && child.signalCode === null ? this.#terminate(child) : Promise.resolve(),
       collab !== null && collab.exitCode === null && collab.signalCode === null ? this.#terminate(collab) : Promise.resolve(),
     ])
     this.#origin = null
     this.#set({ state: "stopped" })
+  }
+
+  /**
+   * Ends the main computer's engine for every computer that uses it (the caller asked the user). Throws in words when it could not, and then
+   * nothing is known to have changed: the caller keeps treating it as the main engine.
+   */
+  async stopResident(): Promise<void> {
+    const host = this.#remote
+    if (host === null || !this.resident) return
+    await this.stop()
+    const result = await run(this.#spawn, this.#ssh, sshArgs(host, residentStopCommand()), { env: this.#config.env, timeoutMs: 40_000 })
+    if (result.code === 0) return
+    throw new Error(result.spawnError !== undefined ? `ssh could not be started on this computer (${result.spawnError}).`
+      : result.code === SSH_FAILED ? sshFailure(host, result.stderr) : `The engine on ${host} did not end in time. Try again in a moment.`)
   }
 
   // ------------------------------------------------------------ internals
@@ -419,6 +460,7 @@ export class SidecarManager {
       if (!REMOTE_PATH.test(preinstalled)) { this.#set({ state: "failed", reason: "FLYBOTS_REMOTE_VOXLOOM_BIN is not a plain path (letters, digits, / . _ - only)." }); return }
       this.#remoteBin = preinstalled
       this.#pruneSha = null // an engine named by hand: nothing under .flybots/voxloom is ours to judge
+      if (this.resident) { void this.#attachResident(generation, this.#remote, preinstalled); return }
       void this.#spawnRemote(generation, this.#remote, preinstalled)
       return
     }
@@ -437,6 +479,7 @@ export class SidecarManager {
       return
     }
     this.#binary = resolved.path
+    if (this.#remote !== null && this.resident) { void this.#launchResident(generation, this.#remote, resolved.path, note); return }
     if (this.#remote !== null) { void this.#launchRemote(generation, this.#remote, resolved.path, note); return }
     // The packaged VoxLoom is always started: whatever else runs on this system is not what this app was shipped with.
     if (this.#bundled === null) {
@@ -470,6 +513,129 @@ export class SidecarManager {
       this.#after(this.#config.attachPollMs ?? 3_000, poll)
     }
     this.#after(this.#config.attachPollMs ?? 3_000, poll)
+  }
+
+  /**
+   * The main computer: the engine that runs there is used as it is, whatever Flybots version started it. Only when none runs is this
+   * computer's engine copied there and started; a main computer of another kind (a Mac using a Linux one) starts the copy it already has.
+   */
+  async #launchResident(generation: number, host: string, binary: string, note?: string): Promise<void> {
+    const read = await run(this.#spawn, this.#ssh, sshArgs(host, residentReadCommand()), { env: this.#config.env, timeoutMs: 30_000 })
+    if (generation !== this.#generation) return
+    if (read.code !== 0) { this.#failed(generation, read.spawnError !== undefined ? `ssh could not be started on this computer (${read.spawnError}). Install an ssh client, then retry.` : sshFailure(host, read.timedOut ? "the connection timed out" : read.stderr)); return }
+    const known = parseResidentBin(read.stdout)
+    if (known !== null) {
+      const port = await this.#residentEndpoint(host, known)
+      if (generation !== this.#generation) return
+      if (port !== null) { this.#remoteBin = known; this.#openTunnel(generation, host, port); return }
+    }
+    let sha256: string
+    try {
+      if (this.#hashed?.path !== binary) this.#hashed = { path: binary, sha256: this.#hash(binary).sha256 }
+      sha256 = this.#hashed.sha256
+    } catch { this.#set({ state: "failed", reason: `The engine at ${binary} could not be read to copy it to ${host}.` }); return }
+    const prepared = await prepareRemote({
+      spawn: this.#spawn, ssh: this.#ssh, host, env: this.#config.env, localBinary: binary, sha256,
+      platform: this.#config.platform ?? process.platform, arch: this.#config.arch ?? process.arch,
+      onInstall: () => { if (generation === this.#generation) this.#set({ state: "starting", step: "installing", ...(note === undefined ? {} : { reason: note }) }) },
+    })
+    if (generation !== this.#generation) return
+    if (prepared.ok) { await this.#attachResident(generation, host, prepared.remoteBin); return }
+    if (prepared.otherKind === true && known !== null) { await this.#attachResident(generation, host, known); return }
+    this.#remoteBin = null
+    this.#set({ state: "failed", reason: prepared.otherKind === true ? `${prepared.reason} Or set it as the main computer once from a computer of its own kind; after that this one can connect.` : prepared.reason })
+  }
+
+  async #residentEndpoint(host: string, bin: string): Promise<number | null> {
+    const asked = await run(this.#spawn, this.#ssh, sshArgs(host, residentEndpointCommand(bin)), { env: this.#config.env, timeoutMs: 30_000 })
+    return asked.code === 0 ? parseResidentPort(asked.stdout) : null
+  }
+
+  /** Starts the main engine there unless it runs, then opens the tunnel to the address it reports. */
+  async #attachResident(generation: number, host: string, bin: string): Promise<void> {
+    this.#remoteBin = bin
+    const started = await run(this.#spawn, this.#ssh, sshArgs(host, residentStartCommand(bin, this.#residentPort())), { env: this.#config.env, timeoutMs: 90_000 })
+    if (generation !== this.#generation) return
+    const port = started.code === 0 ? parseResidentPort(started.stdout) : null
+    if (port === null) {
+      const detail = errorSummary(started.stderr)
+      this.#failed(generation, started.code === SSH_FAILED ? sshFailure(host, started.stderr) : `The engine on ${host} did not start${detail === "" ? "." : `: ${detail}`}`)
+      return
+    }
+    this.#openTunnel(generation, host, port)
+  }
+
+  /** Whether this engine's server is the computer Flybots runs on. */
+  async isThisComputer(): Promise<boolean> { return this.#remote !== null && await this.#isThisComputer(this.#remote) }
+
+  /** Whether `host` is the computer Flybots runs on (the main computer's own Flybots signs in to itself). */
+  async #isThisComputer(host: string): Promise<boolean> {
+    const options = { env: this.#config.env, timeoutMs: 15_000 }
+    const [here, there] = await Promise.all([run(this.#spawn, "sh", ["-c", BOOT_ID_COMMAND], options), run(this.#spawn, this.#ssh, sshArgs(host, BOOT_ID_COMMAND), options)])
+    const id = parseBootId(here.stdout)
+    return id !== null && id === parseBootId(there.stdout)
+  }
+
+  /**
+   * One ssh process that forwards the engine's loopback port. It is all that ends when Flybots does. `forward` is false when the engine runs on
+   * this very computer: its port is already here (which is why forwarding it was refused), and the ssh process only tells when the login ends.
+   */
+  #openTunnel(generation: number, host: string, port: number, forward = true): void {
+    const origin = `http://127.0.0.1:${port}`
+    let child: ChildProcess
+    try {
+      child = this.#spawn(this.#ssh, sshArgs(host, RESIDENT_TUNNEL_COMMAND, forward ? ["-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${port}`] : []), { stdio: ["pipe", "pipe", "pipe"], env: this.childEnv() as NodeJS.ProcessEnv, windowsHide: true, shell: false })
+    } catch { this.#set({ state: "failed", reason: "ssh could not be started on this computer. Install an ssh client, then retry." }); return }
+    this.#child = child
+    child.stdin?.on("error", () => undefined)
+    let stderrTail = ""
+    let buffer = ""
+    let up = false
+    let gone = false
+    const giveUp = this.#after(this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS, () => { if (!up && this.#child === child) child.kill("SIGTERM") })
+    // The engine is not a child of the tunnel, so a tunnel that is up says nothing about it: ask, and connect again when it is gone twice in a row.
+    let misses = 0
+    const poll = (): void => {
+      if (generation !== this.#generation || this.#child !== child) return
+      void this.#answers(origin).then((ok) => {
+        if (generation !== this.#generation || this.#child !== child) return
+        misses = ok ? 0 : misses + 1
+        if (misses >= 2) { gone = true; child.kill("SIGTERM"); return }
+        this.#after(this.#config.residentPollMs ?? 15_000, poll)
+      })
+    }
+    child.stdout?.setEncoding("utf8")
+    child.stdout?.on("data", (chunk: string) => {
+      buffer = (buffer + chunk).slice(-4_096)
+      if (up || generation !== this.#generation || this.#child !== child || !buffer.split("\n").some((line) => line.trim() === RESIDENT_TUNNEL_READY)) return
+      up = true
+      this.#cancel(giveUp)
+      this.#failures = 0
+      this.#attachedOnce = true
+      this.#origin = origin
+      this.#set({ state: "attached" })
+      this.#after(this.#config.residentPollMs ?? 15_000, poll)
+    })
+    child.stderr?.setEncoding("utf8")
+    child.stderr?.on("data", (chunk: string) => { stderrTail = (stderrTail + chunk).slice(-4_096) })
+    const ended = (): void => {
+      this.#cancel(giveUp)
+      if (generation !== this.#generation || this.#child !== child) return
+      this.#child = null
+      this.#origin = null
+      const busy = ADDRESS_IN_USE.test(stderrTail) || /cannot listen to port/iu.test(stderrTail)
+      if (busy && forward) {
+        void this.#isThisComputer(host).then((same) => {
+          if (generation !== this.#generation) return
+          if (same) this.#openTunnel(generation, host, port, false)
+          else this.#failed(generation, `Port ${port} on this computer is in use by another program, and the main computer's engine needs the same number here. Close that program, then retry.`)
+        })
+        return
+      }
+      this.#failed(generation, gone ? `The engine on ${host} stopped answering` : up ? `The connection to ${host} dropped` : sshFailure(host, stderrTail))
+    }
+    child.once("error", (error: NodeJS.ErrnoException) => { stderrTail += `${error.code ?? error.message}\n`; ended() })
+    child.once("exit", ended)
   }
 
   /** Remote mode: make sure the server holds this VoxLoom (copying it there the first time), then start it over ssh. */
@@ -708,7 +874,7 @@ export class SidecarManager {
   /** An unexpected exit of a child we started: back off and restart, or give up after repeated immediate failures. */
   #failed(generation: number, reason: string): void {
     this.#failures += 1
-    if (this.#failures >= (this.#config.maxImmediateFailures ?? 3)) { this.#set({ state: "failed", reason }); return }
+    if (this.#failures >= (this.#config.maxImmediateFailures ?? 3) && !this.#attachedOnce) { this.#set({ state: "failed", reason }); return }
     const backoff = this.#config.backoffMs ?? DEFAULT_BACKOFF_MS
     const delay = backoff[Math.min(this.#failures - 1, backoff.length - 1)] ?? 1_000
     this.#set({ state: "starting", reason: `restarting after: ${reason}` })

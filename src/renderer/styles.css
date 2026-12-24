@@ -113,18 +113,6 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .status-detail { color: var(--muted); }
 .versions { color: var(--muted); }
 
-/* ---- built-in input method (the standard IME from Aerie) */
-.ime-hint { position: fixed; z-index: 40; display: flex; align-items: center; gap: 6px; padding: 2px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 12px; line-height: 18px; white-space: nowrap; max-width: calc(100vw - 16px); overflow: hidden; }
-.ime-hint button { padding: 0 4px; border: none; background: none; color: inherit; font-size: 12px; }
-.ime-hint button:hover:not(:disabled) { color: var(--text); }
-.ime-hint-keys { overflow: hidden; text-overflow: ellipsis; }
-.ime-panel { position: fixed; z-index: 41; display: flex; align-items: baseline; gap: 12px; padding: 4px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); overflow-x: auto; overflow-y: hidden; white-space: nowrap; font-size: 14px; }
-.ime-preedit { color: var(--muted); font-family: var(--mono); font-size: 12px; }
-.ime-candidates { display: flex; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.ime-candidate { cursor: default; }
-.ime-candidate.is-active { color: var(--accent); font-weight: 600; }
-.ime-page { color: var(--muted); font-size: 12px; }
-
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .status-ok .dot, .dot-ok { background: var(--ok); }
 .status-busy .dot, .dot-busy { background: var(--busy); animation: pulse 1.4s ease-in-out infinite; }
@@ -556,6 +544,10 @@ span.header-icon { border: 1px solid transparent; }
 .header-model { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-size: 13px; }
 .header-model select { max-width: 220px; }
 .header-model-error { flex-basis: 100%; }
+.header-computer { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 220px; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+.header-computer:focus-within { border-color: var(--accent); }
+.header-computer.is-away { color: var(--warn); }
+.header-computer select { min-width: 0; padding: 3px 4px; border: 0; background: transparent; color: var(--text); font-size: 12.5px; text-overflow: ellipsis; }
 .header-runtime { position: relative; display: inline-flex; align-items: center; }
 .header-runtime-trigger { display: inline-flex; align-items: center; gap: 6px; max-width: min(360px, 46vw); padding: 3px 10px; border-radius: 999px; color: var(--text); }
 .header-runtime-trigger.is-open { border-color: var(--accent); background: var(--panel); }
@@ -754,6 +746,8 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .choice.group-agent { align-items: center; }
 .choice.group-agent.disabled { opacity: .7; }
 .choice.group-agent > span { min-width: 0; overflow-wrap: anywhere; }
+.choice.group-friend { align-items: center; }
+.choice.group-friend .ct-portrait { width: 24px; height: 24px; font-size: 12px; }
 
 .group-view { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .group-header { flex: none; flex-wrap: nowrap; gap: 10px; min-width: 0; }
@@ -1107,3 +1101,33 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .ext-tool-list summary { cursor: pointer; color: var(--muted); }
 .ext-tool-list ul { margin: 4px 0 0; padding-left: 18px; max-height: 14rem; overflow: auto; }
 .ext-tool-list li { padding: 1px 0; font-family: var(--mono); font-size: 12px; }
+
+/* the person's computers (连接 → 电脑) */
+.computers h2 { font-size: 15px; margin: 0 0 4px; }
+.computers h3 { font-size: 13px; margin: 16px 0 0; }
+.computers .muted { margin: 0; font-size: 13px; }
+.computer-list { list-style: none; margin: 12px 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--agent); }
+.computer-row { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; }
+.computer-row + .computer-row { border-top: 1px solid var(--line); }
+.computer-icon { flex: none; display: flex; padding-top: 1px; color: var(--muted); }
+.computer-row.is-main .computer-icon { color: var(--accent); }
+.computer-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.computer-body p { margin: 0; }
+.computer-name { font-weight: 600; }
+.computer-main { margin-left: 8px; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 500; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.computer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+.computer-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.computer-dot.is-ok { background: var(--ok); }
+.computer-dot.is-busy { background: var(--busy); }
+.computer-dot.is-bad { background: var(--bad); }
+.computer-body .computer-detail { margin-top: 4px; color: var(--warn); font-size: 12.5px; }
+.computer-confirm { margin-top: 8px; font-size: 13px; }
+.computer-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.computer-actions button { padding: 3px 10px; font-size: 12.5px; }
+.computer-row.is-offline .computer-icon, .computer-row.is-offline .computer-name { color: var(--muted); }
+.computer-add-line { display: flex; gap: 8px; margin: 10px 0 8px; }
+.computer-add-line input { flex: 1; min-width: 0; }
+.computer-add-main { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.computer-add-main input { width: auto; margin: 3px 0 0; }
+.computer-add-main small { display: block; color: var(--muted); font-size: 12.5px; }
+@media (max-width: 640px) { .computer-row { flex-wrap: wrap; } .computer-actions { width: 100%; padding-left: 32px; justify-content: flex-start; } }

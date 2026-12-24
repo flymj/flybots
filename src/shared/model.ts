@@ -46,6 +46,14 @@ export interface AppStatus {
   versions: { app: string; sdk: string; apiMajor: number; apiRevision: number }
   /** The same facts for every server the user added, by bot id (absent: none). */
   servers?: Record<string, ServerStatus>
+  /** The server chosen as the main computer, by bot id (absent: this computer). */
+  homeBotId?: string
+  /** The account this computer is signed in to; its engine is in `servers` too. */
+  account?: AccountView
+  /** The account server this build or the environment names. */
+  defaultAccountServer?: string
+  /** Once the main computer (this one or another) answered. */
+  computers?: ComputersView
   /**
    * `VOXLOOM_*` variables of the user's environment the packaged engine was started without, because they wire another VoxLoom
    * install (names only, never values). Absent: none, or the engine is not the packaged one.
@@ -53,6 +61,27 @@ export interface AppStatus {
   droppedEnv?: string[]
   /** The engine in use has its own `voxloom` command for Agents' shells (first on their PATH). */
   engineCommand?: boolean
+}
+
+export interface AccountView { botId: string; origin: string; serverName: string; username: string }
+/** This computer as the one others sign in to: the public address (null: not open), and the local port its https front passes requests to. */
+export interface AccountHostView { origin: string | null; port: number; username?: string; /** The engine was not started by Flybots, so the person has to restart it. */ restartNeeded?: true; /** The engine runs without it: another program has the port. */ notListening?: true; /** A team code does not make an account here. */ noNewAccounts?: true }
+
+/** Choices of {@link ComputersView} that are not a computer's id. */
+export const THIS_COMPUTER_CHOICE = "self"
+export const MAIN_COMPUTER = "main"
+/** The computers the Agent on the main computer can work on, and which one the person is on. */
+export interface ComputersView {
+  /** False: the engine on the main computer is too old for this. */
+  supported: boolean
+  /** This computer: the main one itself, not shared, or its agent's state. */
+  self: { state: "main" | "off" | "connecting" | "connected"; detail?: string }
+  selfId?: string
+  computers: { id: string; name: string; platform: string; connected: boolean; /** Its person lets the Agent work there. */ access: boolean; /** It signed in to the account itself. */ signedIn: boolean; lastSeenAt: number }[]
+  /** What was picked here: `self`, `main` or an id. */
+  choice: string
+  /** Where the next message works: an id, or null for the main computer. */
+  current: string | null
 }
 
 export interface ServerPeerPairView {
@@ -69,7 +98,7 @@ export interface PeerConnectionsView {
 }
 
 /** A server's engine, as `AppStatus` tells it for the one on this machine. */
-export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; collaboration?: boolean; cardsRevision?: number; collaborationProblem?: string }
+export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; collaboration?: boolean; cardsRevision?: number; collaborationProblem?: string; /** Its engine stays when Flybots closes, and other computers may be using it. */ resident?: true }
 
 /** Changes whenever any engine (this machine's or a server's) changes state or login: what a list of all bots depends on. */
 export const enginesKey = (status: AppStatus | null): string =>
@@ -724,7 +753,7 @@ export interface OnboardingState { conversations: string[] }
  * the field labels). No chat content, no tool name, no arguments, no secret. `requestId` is minted by the main process.
  */
 export interface SecureRequestView {
-  requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat" | "qca_connection"
+  requestId: string; summary: string; items: ChangeItemView[]; fields: ChangeFieldView[]; expiresAt: number; purpose?: "qoder_pat" | "qca_connection" | "account"
   /** File fields whose content the main process holds (read from a file the user chose): the file's name and size only. */
   loaded?: Record<string, LoadedFileView>
 }

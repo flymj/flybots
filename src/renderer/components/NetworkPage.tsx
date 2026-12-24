@@ -2,13 +2,12 @@ import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { builtinAgentIcon } from "../../shared/agent-icons.ts"
 import { enginesKey, statusFor, type A2aInboundModeView, type A2aInboundPolicyOutcome, type A2aInboundPolicyPatchView, type A2aInvitesOutcome, type A2aMigrateOutcome, type AgentView, type AppStatus, type BotTestResult, type BotView, type IpcError, type ProxyMode, type ProxySettings, type Result, type SettingsView } from "../../shared/model.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings, DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
-import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { checkBotForm, describeCapabilities, describeTest } from "../state/bot-form.ts"
 import { A2A_INBOUND_MODE_OPTIONS, buildNetworkAgents, DEFAULT_A2A_INBOUND_POLICY, inviteStatus } from "../state/network-agents.ts"
 import { describeStatus } from "../state/status-text.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
+import { ComputersPanel } from "./ComputersPanel.tsx"
 import { Icon } from "../../shared/Icon.tsx"
-import { PeerConnections } from "./PeerConnections.tsx"
 
 const CUSTOM_HOST = "__custom__"
 
@@ -29,7 +28,7 @@ interface Props {
 }
 
 const sections = [
-  ["mine", "我的分享"], ["external", "已添加"], ["servers", "远程机器"], ["settings", "网络设置"],
+  ["mine", "我的分享"], ["external", "已添加"], ["servers", "电脑"], ["settings", "网络设置"],
 ] as const
 type Section = typeof sections[number][0]
 
@@ -77,10 +76,6 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
   const [inboundPolicy, setInboundPolicy] = useState<A2aInboundPolicyOutcome | null>(null)
   const [policyBusy, setPolicyBusy] = useState(false)
   const [policyError, setPolicyError] = useState<string | null>(null)
-
-  // 通过 SSH 添加远程机器
-  const [serverHost, setServerHost] = useState("")
-  const [serverMessage, setServerMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
 
   // Legacy external A2A bots & migration
   const [migrating, setMigrating] = useState(false)
@@ -313,21 +308,6 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
       setA2aMessage({ tone: "ok", text: "已保存 A2A 监听配置，点击右上角「重启 VoxLoom」生效。" })
     } else {
       setA2aMessage({ tone: "warn", text: r.error.message })
-    }
-  }
-
-  const addServer = async (destination = serverHost): Promise<void> => {
-    const host = parseRemoteHost(destination)
-    if (host === null) { setServerMessage({ tone: "warn", text: REMOTE_HOST_HINT }); return }
-    setBusy(true); setServerMessage(null)
-    const r = await window.flybots.addServer({ host })
-    setBusy(false)
-    if (r.ok) {
-      setServerHost("")
-      setServerMessage({ tone: "ok", text: `正在连接 ${host}，连接后将双向同步 Agent 名片。` })
-      await refreshBots()
-    } else {
-      setServerMessage({ tone: "warn", text: r.error.message })
     }
   }
 
@@ -855,42 +835,7 @@ export function NetworkPage({ initialSection = "mine", status, bots, agents = []
             </div>
           )}
 
-          {section === "servers" && (
-            <div className="network-detail-stack">
-              <form className="card form" onSubmit={(event) => { event.preventDefault(); void addServer() }} aria-label="Run bots on another machine">
-                <p className="card-title">通过 SSH 部署远程 Flybots 引擎</p>
-                <p className="muted">仅当需要在远程机器上部署独立的 VoxLoom 引擎并常驻运行 Agent 时才需添加（需免密 SSH 登录）。普通本机 Agent 可直接通过 SSH 访问任何能连通的远程机器干活，无需在此配置。</p>
-                <label>主机<input type="text" value={serverHost} placeholder="devbox or me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setServerHost(event.target.value)} /></label>
-                {serverMessage !== null && <p className={`note ${serverMessage.tone === "warn" ? "warn" : ""}`} role={serverMessage.tone === "warn" ? "alert" : "status"}>{serverMessage.text}</p>}
-                <div className="choices"><button type="submit" className="primary" disabled={busy || serverHost.trim() === ""}>添加机器…</button></div>
-                <p className="muted">确认后，Flybots 会通过 SSH 双向同步 Agent 名片。委派任务给对方 Agent 即可使用那台机器的 MCP 服务。</p>
-              </form>
-
-              {remoteServers.length > 0 && <PeerConnections bots={bots} />}
-              {remoteServers.length > 0 && (
-                <ul className="bot-list" aria-label="Connected SSH servers">
-                  {remoteServers.map((bot) => (
-                    <li className="card" key={bot.id}>
-                      <p className="card-title">{bot.name} <span className="chip">On {bot.server}</span></p>
-                      {describeCapabilities(bot) !== "" && <p className="muted">{describeCapabilities(bot)}</p>}
-                      {bot.problem !== undefined && <p className="note warn">{bot.problem}</p>}
-                      <p className="muted">{describeStatus(statusFor(status, bot.id)).text}</p>
-                      {status?.servers?.[bot.id]?.collaborationProblem && <p className="note warn">{status.servers[bot.id]?.collaborationProblem}</p>}
-                      {bot.removable && (
-                        <div className="choices">
-                          <button onClick={() => { void window.flybots.retrySidecar(bot.id) }}>重新连接</button>
-                          {status?.servers?.[bot.id]?.collaboration === false && <button disabled={busy} onClick={() => { if (bot.server) void addServer(bot.server) }}>开启 Agent 协作</button>}
-                          {confirming === bot.id
-                            ? <><span className="muted">断开与「{bot.name}」的连接？Agent 将保留在远程机器上。</span><button className="danger" onClick={() => void remove(bot.id)}>确认移除</button><button onClick={() => setConfirming(null)}>取消</button></>
-                            : <button onClick={() => setConfirming(bot.id)}>移除</button>}
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
+          {section === "servers" && <ComputersPanel status={status} bots={bots} onChanged={refreshBots} />}
 
           {section === "external" && (
             <div className="network-detail-stack">
