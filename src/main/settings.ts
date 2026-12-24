@@ -80,6 +80,8 @@ export interface Settings {
   account?: AccountRecord
   /** The same for a server whose teams this person uses, beside their own account. */
   visit?: AccountRecord
+  /** This computer's Agents that were brought into the account (by its bot id), by their ids here. */
+  mergedAgents?: { botId: string; agentIds: string[] }
   servers: ServerRecord[]
   /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server or the account. */
   homeBotId?: string
@@ -362,6 +364,8 @@ export function parseSettings(text: string | null): Settings {
   const out: Settings = { servers, sshAgentCards, serverPeerPairs: parsePeerPairs(record.serverPeerPairs, servers), serverPeerCards: parsePeerCards(record.serverPeerCards), bots, acpBots: parseAcpBots(record.acpBots, new Set(bots.map(bot => bot.id))), quickAsk: parseQuick(record.quickAsk), managementOff: parseManagementOff(record.managementOff), onboarding: parseOnboarding(record.onboarding), agentIcons: parseAgentIcons(record.agentIcons), runImageNames: parseRunImageNames(record.runImageNames) }
   const account = parseAccount(record.account)
   if (account !== undefined) out.account = account
+  const merged = record.mergedAgents
+  if (account !== undefined && isRecord(merged) && merged.botId === account.id && Array.isArray(merged.agentIds)) out.mergedAgents = { botId: account.id, agentIds: merged.agentIds.filter((id): id is string => typeof id === "string" && OPAQUE_ID.test(id)).slice(0, 2_000) }
   const visit = parseAccount(record.visit, VISIT_BOT_PREFIX)
   if (visit !== undefined) out.visit = visit
   if ((account !== undefined && account.id === record.homeBotId) || servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string

@@ -244,6 +244,7 @@ export function BotRail({ bots, selectedBotId, groups, selectedRef, status, onSe
               {avatar}
               <span className="agent-name">{name}</span>
               {bot.server && <span className="chip agent-server" title={`On ${bot.name}`}>{bot.name}</span>}
+              {bot.id === "voxloom" && status?.mergedAgents?.includes(agent.agentId) && <span className="chip agent-server" title="账号里已经有它的一份，这是这台电脑上的原件">已并入账号</span>}
               {draft}
               {unreadDot}
               {!agent.owned && agent.ownerLabel && <span className="agent-owner muted">{agent.ownerLabel}</span>}

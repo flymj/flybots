@@ -35,9 +35,10 @@ import { ModelSetup } from "./model-setup.ts"
 import { SecureInput } from "./secure-input.ts"
 import { machinesOf, resolvePlacement } from "./placement.ts"
 import { ServersService } from "./servers.ts"
+import { AccountMerge } from "./account-merge.ts"
 import { AccountService, type AccountDeps } from "./account.ts"
 import { AccountHost } from "./account-host.ts"
-import { ComputersService, type ComputersDeps } from "./computers.ts"
+import { computerName, ComputersService, type ComputersDeps } from "./computers.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
@@ -48,7 +49,7 @@ import { SettingsService } from "./settings-service.ts"
 import { MAX_RUN_IMAGE_RUNS, memorySettingsIo, SettingsStore, type SettingsIo } from "./settings.ts"
 import { Runs, type RunsOptions } from "./runs.ts"
 import { SidecarManager, type Clock, type SidecarConfig, type SidecarDeps } from "./sidecar.ts"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { KeyHolder, type KeyHolderOptions } from "./voxloom-key.ts"
 import type { AccountHint } from "../shared/ipc.ts"
@@ -275,6 +276,12 @@ export function createCore(options: CoreOptions): Core {
     onChange: () => { for (const kind of ["friends", "contacts"] as const) hint({ botId: homeBot(), kind }) },
   })
   const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
+  const accountMerge = new AccountMerge({
+    registry, store, computer: options.account?.name ?? computerName(hostname()), log: options.log,
+    account: () => { const current = account.current; return current === undefined ? undefined : { botId: current.record.id, accountId: current.keys.current()?.account.accountId ?? null } },
+    localAccount: () => keys.current()?.account.accountId ?? null,
+    onChange: () => emit(), onMerged: (botId) => hint({ botId, kind: "agents" }),
+  })
   const servers = new ServersService({
     account,
     store, registry, runs, desktop, sidecar: options.sidecar, onChange: () => { qcaPeers.sync(); emit() },
@@ -403,7 +410,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, accountMerge, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),
@@ -483,7 +490,7 @@ export function createCore(options: CoreOptions): Core {
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
     async start() { servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { computers.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { computers.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }
