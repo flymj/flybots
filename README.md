@@ -26,7 +26,7 @@ Windows build or Developer ID signing and notarization. See [the release guide](
   and a model provider. On a fresh install the chat opens on a welcome that offers *Add a model provider…* (the key is typed in a
   separate secure window and goes to VoxLoom only); the status line offers the same, with the `provisions add-provider` command as
   the terminal way.
-- Bun 1.3.14 (`.bun-version`) for install, test and build; Node 22.6+ only for `bun run e2e`.
+- Bun 1.4.2 (`.bun-version`) for install, test and build; Node 22.6+ only for `bun run e2e`.
 
 The app's own files live in its user-data directory (`${XDG_CONFIG_HOME:-$HOME/.config}/flybots` by default on Linux;
 `FLYBOTS_USER_DATA` sets it explicitly). An existing `Flybots` profile is also recognized. If both directories contain a

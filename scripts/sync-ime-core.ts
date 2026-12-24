@@ -1,7 +1,9 @@
 // Re-vendors Aerie's built-in input method engine and its data files from the sibling checkout (../aerie):
 //   packages/ime-core/{package.json,README.md,src/**}  -> vendor/ime-core/**
-//   packaging/pinyin/{pinyin.dict,pinyin.index,...}    -> assets/ime/**
+//   packaging/pinyin-ice/{pinyin.dict,...}             -> assets/ime/** (the large dictionary, GPL-3.0-only)
+//   packaging/pinyin/{pinyin.index,...}                -> assets/ime/** (the small fallback index, Apache-2.0)
 //   packaging/wubi/{wubi86.index,...}                  -> assets/ime/** (renamed, see IME_ASSETS)
+//   scripts/ime/build-pinyin-dict.ts                   -> scripts/ime/** (its engine import pointed at vendor/)
 // plus vendor/ime-core/PROVENANCE.md (source commit, date).
 //
 // The copied sources get one added first line, `// @ts-nocheck`: Aerie's engine is checked without
@@ -24,10 +26,13 @@ export const TS_NOCHECK = "// @ts-nocheck\n"
 
 /** Data files that ship inside the app; the page never reads them, the main process does. */
 export const IME_ASSETS: ReadonlyArray<readonly [string, string]> = [
-  ["packaging/pinyin/pinyin.dict", "assets/ime/pinyin.dict"],
+  ["packaging/pinyin-ice/pinyin.dict", "assets/ime/pinyin.dict"],
+  ["packaging/pinyin-ice/SOURCE.dict.json", "assets/ime/SOURCE.dict.json"],
+  ["packaging/pinyin-ice/dict.manifest.json", "assets/ime/dict.manifest.json"],
+  ["packaging/pinyin-ice/NOTICE.md", "assets/ime/NOTICE.dict.md"],
+  ["packaging/pinyin-ice/LICENSE-GPL-3.0.txt", "assets/ime/LICENSE-GPL-3.0.txt"],
   ["packaging/pinyin/pinyin.index", "assets/ime/pinyin.index"],
   ["packaging/pinyin/SOURCE.json", "assets/ime/SOURCE.json"],
-  ["packaging/pinyin/SOURCE.dict.json", "assets/ime/SOURCE.dict.json"],
   ["packaging/pinyin/NOTICE.md", "assets/ime/NOTICE.md"],
   ["packaging/pinyin/LICENSE-Apache-2.0.txt", "assets/ime/LICENSE-Apache-2.0.txt"],
   ["packaging/wubi/wubi86.index", "assets/ime/wubi86.index"],
@@ -35,6 +40,10 @@ export const IME_ASSETS: ReadonlyArray<readonly [string, string]> = [
   ["packaging/wubi/NOTICE.md", "assets/ime/NOTICE.wubi.md"],
   ["packaging/wubi/LICENSE-LGPL-3.0.txt", "assets/ime/LICENSE-LGPL-3.0.txt"],
 ]
+
+/** The program that builds pinyin.dict. The dictionary's licence asks for it with the binary, so it is published here too. */
+const GENERATOR = "scripts/ime/build-pinyin-dict.ts"
+const generatorHere = (source: string): string => TS_NOCHECK + source.replaceAll(`../../${IME_SOURCE}/src/`, `../../${IME_TARGET}/src/`)
 
 const INCLUDED = (name: string): boolean => name === "package.json" || name === "README.md" || name.startsWith("src/")
 
@@ -70,6 +79,7 @@ export function siblingFiles(sibling: string, options: { workingTree?: boolean }
       : bytes)
   }
   for (const [source, target] of IME_ASSETS) files.set(target, read(source))
+  files.set(GENERATOR, Buffer.from(generatorHere(read(GENERATOR).toString("utf8"))))
   return files
 }
 
@@ -97,7 +107,7 @@ export function provenance(sibling: string, options: { workingTree?: boolean } =
   const dirty = options.workingTree === true ? "\nCopied from the working tree, not from a commit." : ""
   return `# Vendored: @fly-family/ime-core
 
-Source: Aerie (\`${relative(ROOT, resolve(sibling)).split("\\").join("/") || "."}\`), \`${IME_SOURCE}\` and \`packaging/{pinyin,wubi}\`.
+Source: Aerie (\`${relative(ROOT, resolve(sibling)).split("\\").join("/") || "."}\`), \`${IME_SOURCE}\` and \`packaging/{pinyin-ice,pinyin,wubi}\`.
 
 Source commit: ${commit}
 
@@ -108,11 +118,11 @@ Flybots' renderer enables \`noUncheckedIndexedAccess\` and \`exactOptionalProper
 \`scripts/sync-ime-core.ts\` adds that line on every sync and the freshness test compares the rest byte for byte; never
 edit these files by hand.
 
-The data files in \`assets/ime/\` are Aerie's pinned builds: \`pinyin.dict\` (SmartPinyin, Apache-2.0), \`pinyin.index\`
-(the v1 text index used only when the dictionary cannot be decoded), and \`wubi86.index\` (wubi, LGPL-3.0). Their
+The data files in \`assets/ime/\` are Aerie's pinned builds: \`pinyin.dict\` (rime-ice, GPL-3.0-only), \`pinyin.index\`
+(rime-pinyin-simp, Apache-2.0: the v1 text index used only when the dictionary cannot be decoded), and \`wubi86.index\` (wubi, LGPL-3.0). Their
 \`SOURCE*.json\`, \`NOTICE*\` and license files sit next to them.
 
-Refresh with \`bun scripts/sync-ime-core.ts\`; the copy is checked by \`bun test tests/ime-vendor.test.ts\`.
+Refresh with \`bun scripts/sync-ime-core.ts\`; the copy is checked by \`bun test tests/ime.test.ts\`.
 `
 }
 

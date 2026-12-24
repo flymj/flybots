@@ -17,6 +17,10 @@ npmRebuild: false
 extraResources:
   - from: .package/voxloom
     to: voxloom
+  # The input method's licences and source directions, readable without opening the asar.
+  - from: assets/ime
+    to: licenses/ime
+    filter: ["LICENSE*", "NOTICE*", "SOURCE*", "dict.manifest.json"]
 mac:
   target:
     - dir

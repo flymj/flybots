@@ -4,11 +4,11 @@ import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { parseImeIndex, PinyinScheme, WubiScheme } from "../vendor/ime-core/src/index.ts"
+import { parseImeIndex, PinyinDictionary, PinyinScheme, SmartPinyinScheme, WubiScheme } from "../vendor/ime-core/src/index.ts"
 import { IME_ASSET_DIGESTS, fileImeAssets } from "../src/main/ime-assets.ts"
 import { PINYIN_DICTIONARY_SHA256, PINYIN_INDEX_SHA256, WUBI_INDEX_SHA256 } from "../src/renderer/ime/types.ts"
 import { builtinImePlatformDefault, resolveBuiltinImeEnabled } from "../src/renderer/ime/enabled-storage.ts"
-import { parsers, CHANNELS, IME_ASSET_NAMES } from "../src/shared/ipc.ts"
+import { parsers, CHANNELS, CHANNEL_SURFACES, IME_ASSET_NAMES } from "../src/shared/ipc.ts"
 import { isGitCheckout, siblingFiles, vendoredDifferences } from "../scripts/sync-ime-core.ts"
 
 const root = join(import.meta.dir, "..")
@@ -24,6 +24,16 @@ test("the renderer, the main process and the shipped files agree on every asset 
     expect(asset.bytes.length).toBeGreaterThan(0)
     expect(asset.sha256).toBe(IME_ASSET_DIGESTS[name])
   }
+})
+
+test("the shipped dictionary types a sentence and carries its licence and source", () => {
+  const scheme = new SmartPinyinScheme(PinyinDictionary.decode(fileImeAssets(assets).read("pinyin-dict").bytes))
+  for (const letter of "rengongzhineng") scheme.press(letter)
+  expect(scheme.candidates()[0]).toBe("人工智能")
+  const source = JSON.parse(readFileSync(join(assets, "SOURCE.dict.json"), "utf8")) as { dictionary: { id: string; license: string; license_file: string }; output: { sha256: string } }
+  expect(source.dictionary).toMatchObject({ id: "rime-ice", license: "GPL-3.0-only" })
+  expect(source.output.sha256).toBe(PINYIN_DICTIONARY_SHA256)
+  for (const file of [source.dictionary.license_file, "NOTICE.dict.md", "dict.manifest.json"]) expect(existsSync(join(assets, file))).toBe(true)
 })
 
 test("the v1 pinyin index still types a common word", () => {
@@ -64,6 +74,17 @@ test("the IPC parser only accepts the asset names this build has", () => {
   expect(() => parsers[CHANNELS.imeAsset]({ name: "pinyin.dict" })).toThrow()
   expect(() => parsers[CHANNELS.imeAsset]({ name: "../credentials" })).toThrow()
   expect(() => parsers[CHANNELS.imeAsset]({})).toThrow()
+})
+
+test("every page that types gets the input method, and the secure window never does", () => {
+  expect([...CHANNEL_SURFACES[CHANNELS.imeAsset]].sort()).toEqual(["main", "qca", "quick"])
+  for (const page of ["src/renderer/app.tsx", "src/renderer/quick/quick-app.tsx", "src/renderer/qca-main.tsx"]) {
+    expect(readFileSync(join(root, page), "utf8")).toContain("<BuiltinIme")
+  }
+  for (const page of ["index.html", "quick/index.html", "qca.html"]) {
+    expect(readFileSync(join(root, "src/renderer", page), "utf8")).toContain('href="ime.css"')
+  }
+  expect(readFileSync(join(root, "src/renderer/secure/main.tsx"), "utf8")).not.toContain("BuiltinIme")
 })
 
 const sibling = join(root, "..", "aerie")

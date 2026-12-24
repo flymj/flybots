@@ -9,10 +9,12 @@
 // running (draft yes, send no), Cancel, Deny and Allow on a real tool approval,
 // a blocked custom tool (named, no fake resolution), the account panel focus
 // trap + a region-switch race, tablet inspector drawer, phone level-by-level
-// navigation, a new conversation on a session-less bot, creating a bot end to
+// navigation, Chinese typed with the built-in input method in the composer and in
+// a dialog, a new conversation on a session-less bot, creating a bot end to
 // end, the phone FIRST FRAME (never desktop), three-size resize, no console
 // errors and no clipping.
-import { existsSync, mkdtempSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { existsSync, mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -372,6 +374,11 @@ function installFixture(): void {
   let fullscreen = true
   let fullscreenListener: ((value: boolean) => void) | undefined
   w.flybots = {
+    // The real shipped bytes, read by installIme below; the page still checks their digest.
+    async imeAsset(name: string) {
+      const asset = await (w.__smokeImeAsset as (name: string) => Promise<{ base64: string; sha256: string }>)(name)
+      return ok({ bytes: Uint8Array.from(atob(asset.base64), char => char.charCodeAt(0)), sha256: asset.sha256 })
+    },
     qcaShell: shell,
     a2aShell,
     onA2aRun(runId: string, listener: (frame: unknown) => void) {
@@ -440,6 +447,15 @@ function check(name: string, condition: boolean, detail?: string): void {
   else { failures.push(name); console.error(`FAIL  ${name}${detail ? `: ${detail}` : ""}`) }
 }
 
+/** Serves assets/ime to a page the way the main process does. */
+async function installIme(page: Page): Promise<void> {
+  const files: Record<string, string> = { "pinyin-dict": "pinyin.dict", "pinyin-index": "pinyin.index", "wubi86-index": "wubi86.index" }
+  await page.exposeFunction("__smokeImeAsset", (name: string) => {
+    const bytes = readFileSync(join(root, "assets", "ime", files[name]!))
+    return { base64: bytes.toString("base64"), sha256: createHash("sha256").update(bytes).digest("hex") }
+  })
+}
+
 async function noOverflow(page: Page, label: string): Promise<void> {
   const report = await page.evaluate(() => {
     const problems: string[] = []
@@ -469,6 +485,7 @@ try {
   const consoleErrors: string[] = []
   page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()) })
   page.on("pageerror", error => consoleErrors.push(String(error)))
+  await installIme(page)
   await page.addInitScript(installFixture)
   await page.goto(pathToFileURL(pagePath).href)
 
@@ -927,6 +944,7 @@ try {
   const phoneErrors: string[] = []
   phonePage.on("console", message => { if (message.type() === "error") phoneErrors.push(message.text()) })
   phonePage.on("pageerror", error => phoneErrors.push(String(error)))
+  await installIme(phonePage)
   await phonePage.addInitScript(installFixture)
   await phonePage.addInitScript(installLayoutRecorder)
   await phonePage.goto(pathToFileURL(pagePath).href)
@@ -946,6 +964,63 @@ try {
   await phonePage.getByLabel("Message", { exact: true }).press("Enter")
   check("phone: Return inserts a newline", (await phonePage.getByLabel("Message", { exact: true }).inputValue()) === "Line one\n")
   await phonePage.close()
+
+  // ---- the built-in input method, forced on so the host platform does not decide -
+  const imePage = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  const imeErrors: string[] = []
+  imePage.on("console", message => { if (message.type() === "error") imeErrors.push(message.text()) })
+  imePage.on("pageerror", error => imeErrors.push(String(error)))
+  await installIme(imePage)
+  await imePage.addInitScript(() => localStorage.setItem("flybots.web-ime.enabled.v1", "on"))
+  await imePage.addInitScript(installFixture)
+  await imePage.goto(pathToFileURL(pagePath).href)
+  await imePage.locator(".bot-row", { hasText: "Atlas" }).click()
+  const imeField = imePage.getByLabel("Message", { exact: true })
+  const candidate = imePage.locator(".ime-candidate")
+  await imeField.click()
+  await imePage.keyboard.type("nihao")
+  await candidate.filter({ hasText: "你好" }).first().waitFor()
+  check("ime: the candidate panel is themed and on screen", await imePage.locator(".ime-panel").evaluate(panel => {
+    const box = panel.getBoundingClientRect()
+    return getComputedStyle(panel).backgroundColor !== "rgba(0, 0, 0, 0)" && box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth
+  }))
+  await imePage.screenshot({ path: join(shots, "desktop-ime.png") })
+  await imePage.keyboard.press("Space")
+  check("ime: pinyin types Chinese in the composer", (await imeField.inputValue()) === "你好", await imeField.inputValue())
+  await imePage.keyboard.type("hello")
+  await candidate.first().waitFor()
+  await imePage.keyboard.press("Enter")
+  check("ime: Enter ends a composition without sending", (await imeField.inputValue()) === "你好hello", await imeField.inputValue())
+  await imeField.fill("")
+  await imePage.keyboard.press("Control+]")
+  // The wubi index loads on this first switch, and letters typed before it is ready go in as they are.
+  for (let i = 0; i < 50 && await candidate.count() === 0; i += 1) {
+    await imeField.fill("")
+    await imePage.keyboard.type("w")
+    await imePage.waitForTimeout(100)
+  }
+  await imePage.keyboard.type("qvb")
+  await candidate.filter({ hasText: "你好" }).first().waitFor()
+  await imePage.keyboard.press("Space")
+  check("ime: wubi types Chinese in the composer", (await imeField.inputValue()) === "你好", await imeField.inputValue())
+  await imeField.fill("")
+  await imePage.getByRole("button", { name: "New bot", exact: true }).first().click()
+  const nameField = imePage.locator(".qdialog").getByPlaceholder("e.g. Research Scout")
+  await nameField.click()
+  await imePage.keyboard.type("wqvb")
+  await candidate.first().waitFor()
+  check("ime: the candidate panel draws above a dialog", await imePage.locator(".ime-panel").evaluate(panel => {
+    const box = panel.getBoundingClientRect()
+    return panel.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+  }))
+  await imePage.screenshot({ path: join(shots, "desktop-ime-dialog.png") })
+  await imePage.keyboard.press("Escape")
+  await candidate.first().waitFor({ state: "detached" })
+  check("ime: Escape drops the composition and keeps the dialog", await nameField.isVisible() && (await nameField.inputValue()) === "")
+  await imePage.keyboard.press("Escape")
+  await nameField.waitFor({ state: "detached" })
+  check("ime: no console errors", imeErrors.length === 0, imeErrors.join(" | "))
+  await imePage.close()
 
   // End on a QCA conversation so the live-stream invariant below reads one open
   // QCA stream (the a2a section above left the a2a peer selected).

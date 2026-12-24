@@ -1,0 +1,16 @@
+/* The built-in input method (components/BuiltinIme.tsx), shared by every page that types: chat, quick ask and the Qoder workspace. */
+.ime-hint { position: fixed; z-index: 40; display: flex; align-items: center; gap: 6px; padding: 2px 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 12px; line-height: 18px; white-space: nowrap; max-width: calc(100vw - 16px); overflow: hidden; }
+.ime-hint button { padding: 0 4px; border: none; background: none; color: inherit; font-size: 12px; }
+.ime-hint button:hover:not(:disabled) { color: var(--text); }
+.ime-hint-keys { overflow: hidden; text-overflow: ellipsis; }
+.ime-panel { position: fixed; z-index: 41; display: flex; align-items: baseline; gap: 12px; padding: 4px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); overflow-x: auto; overflow-y: hidden; white-space: nowrap; font-size: 14px; }
+.ime-preedit { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+.ime-candidates { display: flex; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ime-candidate { cursor: default; }
+.ime-candidate.is-active { color: var(--accent); font-weight: 600; }
+.ime-page { color: var(--muted); font-size: 12px; }
+
+/* The Qoder workspace names its colours --q… and scopes them to .qca, so its input method is drawn in a host of that class
+   (qca-main.tsx) which has no box of its own and only hands the page's theme on. */
+.qca.ime-host { display: contents; --panel: var(--qsurface); --line: var(--qline-strong); --text: var(--qink); --muted: var(--qmuted); --accent: var(--quser); --mono: var(--qmono); }
+.qca.ime-host .ime-hint, .qca.ime-host .ime-panel { font-family: var(--qfont); }
