@@ -213,6 +213,11 @@ export function supportsFriendLink(meta: Meta): boolean {
   return meta?.capabilities?.friendLink === true;
 }
 
+/** True when this server hands what an Agent asks of its owner's friends to the owner's client (`friendAsks`, SDK 1.5.14). */
+export function supportsFriendAsks(meta: Meta): boolean {
+  return meta?.capabilities?.friendAsks === true;
+}
+
 /** True when accounts on this server can form teams and open their Agents to them (`teams`, SDK 1.5.8). */
 export function supportsTeams(meta: Meta): boolean {
   return meta?.capabilities?.teams === true;
@@ -328,6 +333,11 @@ export function conversation(backend: AgentBackend, agent: AgentRef, id: string 
 /** True when the server configured a Vivarium skill marketplace. */
 export function supportsMarketplaceSkills(meta: Meta): boolean {
   return meta?.capabilities?.marketplaceSkills === true;
+}
+
+/** The engine runs DingTalk conversation robots and shows their chats to the owner (`dingTalkRobots`, SDK 1.5.13). */
+export function supportsDingTalkRobots(meta: Meta): boolean {
+  return meta?.capabilities?.dingTalkRobots === true;
 }
 
 /** External DingTalk groups managed through the owner's DWS digital twins. */

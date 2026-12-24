@@ -30,15 +30,23 @@ function writable(path: string): void { if (!lstatSync(path).isDirectory()) retu
 
 // A model that answers everything with one sentence, and keeps what it was sent.
 export const asks: Array<{ text: string; tools: string[] }> = []
+/** What the model does instead when it returns something: a sentence, or a call of `voxloom_admin.invoke`. */
+export type Said = string | { tool: string; args: Record<string, unknown> }
+export const script: { answer?: (messages: Array<{ role: string; content?: unknown }>) => Said | undefined } = {}
 const model = createServer((request, response) => {
   let text = ""
   request.on("data", (chunk) => { text += chunk }).on("end", () => {
-    const asked = JSON.parse(text || "{}") as { stream?: boolean; tools?: Array<{ function?: { name?: string } }> }
+    const asked = JSON.parse(text || "{}") as { stream?: boolean; tools?: Array<{ function?: { name?: string } }>; messages?: Array<{ role: string; content?: unknown }> }
     asks.push({ text, tools: (asked.tools ?? []).map((tool) => tool.function?.name ?? "") })
+    const invoke = asked.tools?.find((tool) => /^voxloom_admin_invoke(_[0-9a-f]+)?$/u.test(tool.function?.name ?? ""))?.function?.name
+    const said = invoke === undefined ? undefined : script.answer?.(asked.messages ?? [])
+    const message = said === undefined || typeof said === "string" ? { role: "assistant", content: said ?? REPLY }
+      : { role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${asks.length}`, type: "function", function: { name: invoke, arguments: JSON.stringify(said) } }] }
+    const reason = "tool_calls" in message ? "tool_calls" : "stop"
     const streamed = asked.stream !== false
     const choice = (key: string, reason: string | null, message: object) => ({ id: "u", created: 1, model: "m", object: streamed ? "chat.completion.chunk" : "chat.completion", choices: [{ index: 0, [key]: message, finish_reason: reason }] })
     response.writeHead(200, { "content-type": streamed ? "text/event-stream" : "application/json" })
-    response.end(streamed ? `data: ${JSON.stringify(choice("delta", null, { role: "assistant", content: REPLY }))}\n\ndata: ${JSON.stringify(choice("delta", "stop", {}))}\n\ndata: [DONE]\n\n` : JSON.stringify(choice("message", "stop", { role: "assistant", content: REPLY })))
+    response.end(streamed ? `data: ${JSON.stringify(choice("delta", null, message))}\n\ndata: ${JSON.stringify(choice("delta", reason, {}))}\n\ndata: [DONE]\n\n` : JSON.stringify(choice("message", reason, message)))
   })
 })
 await new Promise<void>((done) => model.listen(0, "127.0.0.1", done))
@@ -93,6 +101,7 @@ export async function enterPassword(who: Person, password: string, shot?: string
 export async function play(scene: () => Promise<void>): Promise<void> {
   try { await scene() } catch (error) {
     for (const [index, app] of apps.entries()) if (shots !== undefined) for (const [at, page] of app.windows().entries()) await page.screenshot({ path: join(shots, `failed-${index}-${at}.png`), timeout: 3_000 }).catch(() => undefined)
+    if (shots !== undefined) writeFileSync(join(shots, "failed-asks.json"), JSON.stringify(asks.slice(-6), null, 1))
     console.error(error)
     process.exitCode = 1
   } finally {

@@ -1,7 +1,7 @@
 import type { TwinActiveRunViewModel, TwinDraftViewModel } from "../../shared/model.ts"
 import type { TwinDraftFeedback } from "../hooks/use-twin-drafts.ts"
 import type { ChatState, Turn } from "../state/chat.ts"
-import { pendingAsks, type ChangesState } from "../state/changes.ts"
+import { onlyChanges, pendingAsks, type ChangesState } from "../state/changes.ts"
 import { ApprovalCard } from "./ApprovalCard.tsx"
 import { ChangeCard, type ChangeCardActions } from "./ChangeCard.tsx"
 import type { TurnActions } from "./Chat.tsx"
@@ -24,7 +24,7 @@ export function ApprovalDock({ chat, now, busyKeys, turnActions, changes, twinDr
   const asks = pendingAsks(chat, changes?.state ?? null, now).filter((ask) => decidesApprovals || ask.kind !== "approval")
   const drafts = twinDrafts?.drafts ?? []
   const activeRuns = twinDrafts?.active ?? []
-  const total = asks.length + drafts.length
+  const total = asks.filter((ask) => ask.kind !== "approval" || !onlyChanges(ask.turn.run?.approvals ?? [], ask.asChanges)).length + drafts.length
   if (total === 0 && activeRuns.length === 0) return null
   return (
     <section className="approval-dock" aria-label={total > 0 ? `Waiting for you (${total})` : "数字分身后台处理中"}>
@@ -47,7 +47,7 @@ export function ApprovalDock({ chat, now, busyKeys, turnActions, changes, twinDr
         />
       ))}
       {asks.map((ask) => ask.kind === "approval"
-        ? <ApprovalCard key={`approval:${ask.turn.key}`} compact run={ask.turn.run} busy={busyKeys.has(ask.turn.key)} refreshKey={ask.turn.approvalSignal}
+        ? <ApprovalCard key={`approval:${ask.turn.key}`} compact asChanges={ask.asChanges} run={ask.turn.run} busy={busyKeys.has(ask.turn.key)} refreshKey={ask.turn.approvalSignal}
             onNeedView={() => turnActions.loadApprovals(ask.turn as Turn)} onDecide={(id, decision, where) => turnActions.decide(ask.turn as Turn, id, decision, where)} agentName={agentName} />
         : changes === undefined ? null : <ChangeCard key={`change:${ask.entry.change.changeId}`} compact entry={ask.entry} now={now} actions={changes.actions} />)}
     </section>

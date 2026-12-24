@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test"
 import { bareToolName, toChangeView } from "../src/main/project.ts"
 import { effortNote, effortOptionsWithoutLevels, NO_LEVELS_NOTE, NO_OFF_NOTE, showsEffortControl } from "../src/renderer/state/agent-effort.ts"
 import { chatReducer, emptyChat } from "../src/renderer/state/chat.ts"
-import { changesReducer, initialChanges, pendingAsks } from "../src/renderer/state/changes.ts"
+import { changesReducer, initialChanges, onlyChanges, pendingAsks } from "../src/renderer/state/changes.ts"
 import { agentHosts, newAgentReducer } from "../src/renderer/state/new-agent.ts"
 import { newAgentListChanges } from "../src/renderer/state/onboarding.ts"
 import type { AgentView, BotView, ChangeView, RunViewModel } from "../src/shared/model.ts"
@@ -82,6 +82,15 @@ describe("the dock above the composer", () => {
     expect(pendingAsks(chat, initialChanges, 10_000)).toEqual([])
     // A window without Changes (an A2A bot) still docks its approvals and nothing else.
     expect(pendingAsks(chatWith(run({ status: "waiting_for_approval", changes: [change({})] })), null, 5).map((ask) => ask.kind)).toEqual(["approval"])
+  })
+
+  test("a run that waits for a Change asks once: the Change's card, not a second one for the same approval", () => {
+    const [approval] = pendingAsks(chatWith(run({ status: "waiting_for_approval", changes: [change({})] })), initialChanges, 5)
+    expect(approval?.kind === "approval" && [...approval.asChanges]).toEqual(["c1"])
+    expect(onlyChanges([{ approvalId: "c1" }], new Set(["c1"]))).toBe(true)
+    // Another approval of the run, or none read yet, keeps its card.
+    expect(onlyChanges([{ approvalId: "c1" }, { approvalId: "mcp" }], new Set(["c1"]))).toBe(false)
+    expect(onlyChanges([], new Set(["c1"]))).toBe(false)
   })
 })
 

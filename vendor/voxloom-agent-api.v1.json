@@ -67,6 +67,7 @@
       "contact.changed",
       "conversation.run_started",
       "dream.report",
+      "friend.asked",
       "friend.changed",
       "group.activity",
       "group.changed",
@@ -122,6 +123,9 @@
         "ownerAccountId",
         "reportId"
       ],
+      "friend.asked": [
+        "askId"
+      ],
       "friend.changed": [],
       "group.activity": [
         "groupId",
@@ -162,6 +166,7 @@
       "contact.changed",
       "conversation.run_started",
       "dream.report",
+      "friend.asked",
       "friend.changed",
       "group.activity",
       "group.changed",
@@ -781,6 +786,61 @@
     "recoveryCapability": "dingTalkDutyRecovery",
     "scope": "management"
   },
+  "dingTalkRobots": {
+    "capability": "dingTalkRobots",
+    "chatKeys": [
+      "agentId",
+      "conversation",
+      "current",
+      "kind",
+      "lastMessageAt",
+      "messageCount",
+      "problem",
+      "title"
+    ],
+    "chatKinds": [
+      "direct",
+      "group"
+    ],
+    "connectionStates": [
+      "connected",
+      "connecting",
+      "failed"
+    ],
+    "conversationPattern": "^group\\.[A-Za-z0-9_-]{26}\\.[0-9a-f]{8}$",
+    "detailKeys": [
+      "chat",
+      "messages",
+      "notes",
+      "robot"
+    ],
+    "messageKeys": [
+      "at",
+      "detail",
+      "endedAt",
+      "id",
+      "model",
+      "reason",
+      "run",
+      "sender",
+      "status",
+      "text"
+    ],
+    "messageStatuses": [
+      "answered",
+      "failed",
+      "queued",
+      "running"
+    ],
+    "robotKeys": [
+      "agent",
+      "chats",
+      "connection",
+      "name",
+      "robotId"
+    ],
+    "scope": "management"
+  },
   "errorBody": {
     "detailsKeys": [
       "toolCode"
@@ -872,6 +932,58 @@
     "acceptFields": [
       "engineId"
     ],
+    "asks": {
+      "actions": {
+        "add": [
+          "note",
+          "to"
+        ],
+        "answer": [
+          "accept",
+          "requestId"
+        ],
+        "list": []
+      },
+      "answerFields": [
+        "code",
+        "list",
+        "message",
+        "name",
+        "ok",
+        "outcome"
+      ],
+      "capability": "friendAsks",
+      "limits": {
+        "addressMaxChars": 320,
+        "answeredMs": 60000,
+        "asksMax": 10,
+        "friendsMax": 500,
+        "messageMaxChars": 400,
+        "nameMaxChars": 80,
+        "noteMaxChars": 140,
+        "requestsMax": 200,
+        "takenMs": 8000
+      },
+      "listKeys": [
+        "address",
+        "friends",
+        "problem",
+        "requests"
+      ],
+      "outcomes": [
+        "connected",
+        "connecting",
+        "declined",
+        "sent"
+      ],
+      "requestKeys": [
+        "direction",
+        "name",
+        "note",
+        "requestId",
+        "state"
+      ]
+    },
     "capability": "friends",
     "engineFields": [
       "engineId",
@@ -894,6 +1006,7 @@
       "relayUrl"
     ],
     "reasons": [
+      "answer_invalid",
       "card_invalid",
       "engine_refused",
       "engine_unknown",
@@ -2656,12 +2769,37 @@
     },
     {
       "method": "GET",
+      "path": "/dingtalk-robots",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/dingtalk-robots/chats/:conversation",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/dingtalk-robots/chats/:conversation/clear",
+      "auth": true
+    },
+    {
+      "method": "GET",
       "path": "/events",
       "auth": true
     },
     {
       "method": "GET",
       "path": "/friends",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/friends/asks/:id/answer",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/friends/asks/:id/take",
       "auth": true
     },
     {

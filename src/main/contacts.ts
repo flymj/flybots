@@ -220,16 +220,21 @@ export class Contacts {
 
   /** Asks somebody on an account server by `username@address`. This computer's engine goes there, so it needs no address of its own. */
   async request(address: string, note?: string): Promise<ContactsView> {
+    await this.requestRow(address, note)
+    return await this.list()
+  }
+
+  /** The same, and answers only the request it made. */
+  async requestRow(address: string, note?: string): Promise<ContactRowView> {
     const to = parseFriendAddress(address)
     if (to === null) throw new AgentApiError("invalid_request", BAD_FRIEND_ADDRESS, 0)
     if ((await this.#o.registry.features(this.#o.home())).contactRequests !== true) throw new AgentApiError("unsupported", NO_CONTACT_REQUESTS, 0)
-    try { await this.#call((backend) => backend.requestContact?.({ ...to, ...(note === undefined || note === "" ? {} : { note }) })) } catch (error) {
+    try { return contactRow(await this.#call((backend) => backend.requestContact?.({ ...to, ...(note === undefined || note === "" ? {} : { note }) }))) } catch (error) {
       if (!(error instanceof AgentApiError)) throw error
       if (error.toolCode === "own_code") throw new AgentApiError(error.code, CONTACT_REFUSALS.own_server!, error.status, "own_server")
       if (error.toolCode === "peer_unsupported") throw new AgentApiError(error.code, OLD_FRIEND_SERVER, error.status, error.toolCode)
       throw error
     }
-    return await this.list()
   }
 
   async accept(contactId: string): Promise<ContactsView> {

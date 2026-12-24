@@ -9,7 +9,7 @@ import { copyFileSync, mkdirSync, readFileSync } from "node:fs"
 import { networkInterfaces } from "node:os"
 import { join, resolve } from "node:path"
 import type { FlybotsApi } from "../src/shared/ipc.ts"
-import { base, check, enterPassword, modelUrl, person, play, REPLY, type Person } from "./e2e-people.mts"
+import { base, check, enterPassword, modelUrl, person, play, REPLY, script, type Person } from "./e2e-people.mts"
 
 const engine = process.env.FLYBOTS_E2E_ENGINE
 if (process.platform !== "linux" || engine === undefined) { console.error("this needs Linux and FLYBOTS_E2E_ENGINE"); process.exit(2) }
@@ -51,6 +51,29 @@ const accountOf = async ({ page }: Person) => {
 }
 const send = async ({ page }: Person, to: string, text: string): Promise<void> => { const box = page.getByPlaceholder(new RegExp(`^(Message|发消息给) ${to}`, "u")); await box.fill(text, { timeout: 30_000 }); await box.press("Enter") }
 
+// The model of these tests is told what to do in the message: it calls the tool, and then says what came back.
+script.answer = (messages) => {
+  const text = (content: unknown): string => typeof content === "string" ? content : JSON.stringify(content ?? "")
+  const at = messages.findLastIndex((message) => message.role === "user"), wanted = /【(加|处理申请)(?: (\S+))?】/u.exec(text(messages[at]?.content)), last = messages.at(-1)!
+  if (wanted === null) return undefined
+  const came = last.role === "tool" ? text(last.content).replace(/\\"/gu, '"') : null
+  if (wanted[1] === "加") return came === null ? { tool: "add_friend", args: { friend: wanted[2]!, note: "我是同事" } } : `工具说：${/"result":\s*"([^"]+)"/u.exec(came)?.[1] ?? came.slice(0, 600)}`
+  if (came === null) return { tool: "list_friends", args: {} }
+  const request = /"request":\s*"([^"]+)"[^{}]*"direction":\s*"in"/u.exec(came)?.[1]
+  return request !== undefined ? { tool: "answer_friend_request", args: { request, answer: "accept" } } : `工具说：${/"result":\s*"([^"]+)"/u.exec(came)?.[1] ?? came.slice(0, 600)}`
+}
+/** Tells the person's Agent on the server, or on their own computer, something, says yes to what it wants to do, and waits for what it reports. */
+async function tell(who: Person, where: "server" | "own computer", text: string, report: string, shot: string): Promise<void> {
+  await who.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+  await who.page.locator(".agent-line", where === "server" ? { hasText: "vm" } : { hasNotText: "vm" }).locator("button.agent").first().click({ timeout: 60_000 })
+  await send(who, "Assistant", text)
+  await who.page.getByRole("button", { name: /^(Approve|批准)$/u }).first().click({ timeout: 60_000, trial: true })
+  await who.shot(`${shot}-ask`)
+  await who.page.getByRole("button", { name: /^(Approve|批准)$/u }).first().click()
+  await who.page.getByText(report).last().waitFor({ timeout: 60_000 })
+  await who.shot(`${shot}-done`)
+}
+
 await play(async () => {
   mkdirSync(home)
   try {
@@ -83,7 +106,12 @@ await play(async () => {
     await bo.page.getByRole("button", { name: "加好友", exact: true }).first().click()
     await bo.page.getByLabel("对方的用户名").fill("ann")
     await bo.shot("3-add-friend")
-    await bo.page.getByRole("button", { name: "发送申请" }).click()
+    await bo.page.getByRole("button", { name: "关闭", exact: true }).last().click()
+    // He asks his bot on the server instead. The window does the same.
+    await tell(bo, "server", "帮我加个好友【加 an】", "工具说：没有找到这个用户名", "3b-wrong-name")
+    await tell(bo, "server", "帮我加个好友【加 ann】", "工具说：The request was sent.", "3a-agent-adds")
+    check(true, "Bo tells his bot to add Ann, says yes once, and the request is out")
+    await friends(bo)
     await friends(ann)
     await ann.page.getByText("想加你为好友", { exact: false }).first().waitFor({ timeout: 30_000 })
     await ann.page.getByRole("button", { name: "接受", exact: true }).click()
@@ -133,11 +161,12 @@ await play(async () => {
     await cy.page.getByText("添加第一位好友").waitFor({ timeout: 15_000 })
     check(true, "Ann ends it, and both lists are clean at once")
     await cy.shot("13-ended")
-    await cy.page.getByRole("button", { name: "加好友", exact: true }).first().click()
-    await cy.page.getByLabel("对方的好友地址").fill(`ann@${lan}`)
-    await cy.page.getByRole("button", { name: "发送申请" }).click()
-    await cyContact.first().click({ timeout: 30_000 })
-    await ann.page.getByRole("button", { name: "接受申请" }).click()
+    // This time both leave it to a bot. Ann's is the one on her own computer, which is not where her friends are.
+    await tell(cy, "own computer", `帮我加个好友【加 ann@${lan}】`, "工具说：The request was sent.", "13a-agent-adds-by-address")
+    await cyContact.first().waitFor({ timeout: 30_000 })
+    await tell(ann, "own computer", "谁想加我？都接受【处理申请】", "工具说：They are friends now", "13b-agent-accepts")
+    await friends(cy)
+    await friends(ann)
     await cy.page.getByRole("button", { name: "与 ann 私聊" }).waitFor({ timeout: 10_000 })
     check(await cyContact.count() === 1 && await cy.page.locator(".ct-directory .ct-entry").count() === 1, "added again, each has the other once")
     await cy.shot("14-again")

@@ -27,6 +27,7 @@ import { GroupPeople } from "./group-people.ts"
 import { Contacts } from "./contacts.ts"
 import { TeamRelayClient } from "./team-relay.ts"
 import { Teams } from "./teams.ts"
+import { FriendDesk } from "./friend-desk.ts"
 import { Friends } from "./friends.ts"
 import { GroupLinks } from "./group-links.ts"
 import { PresenceService } from "./presence.ts"
@@ -384,6 +385,12 @@ export function createCore(options: CoreOptions): Core {
     ...(desktop.confirmRemoveContact === undefined ? {} : { confirm: { removeContact: (input: { name: string; state: string }) => desktop.confirmRemoveContact!(input) } }),
     ...(options.bundles?.clock === undefined ? {} : { clock: options.bundles.clock }), ...(options.bundles?.newHandle === undefined ? {} : { newHandle: options.bundles.newHandle }),
   })
+  const engineName = (botId: string): string => botId === LOCAL_VOXLOOM_ID ? "这台电脑" : account.current?.record.id === botId ? account.current.record.name : registry.get(botId)?.name ?? "另一台电脑"
+  const friendDesk = new FriendDesk({
+    registry, friends, contacts, home: homeBot, local: LOCAL_VOXLOOM_ID, nameOf: engineName, visiting: (botId) => visit.current?.record.id === botId,
+    onChange: () => { for (const kind of ["friends", "contacts"] as const) hint({ botId: homeBot(), kind }) },
+    ...(options.log === undefined ? {} : { log: options.log }),
+  })
   const teams = new Teams({
     registry, clipboard, localBotId: LOCAL_VOXLOOM_ID, account, visit, host: () => accountHost.read(), relay: teamRelay,
     ...(desktop.confirmTeam === undefined ? {} : { confirm: (input: { title: string; message: string; detail: string; button: string }) => desktop.confirmTeam!(input) }),
@@ -433,6 +440,7 @@ export function createCore(options: CoreOptions): Core {
     onWatchTriggered: (notice) => { for (const listener of [...watchTriggeredListeners]) listener(notice) },
     onWakeStarted: (notice) => { for (const listener of [...wakeStartedListeners]) listener(notice) },
     onA2aApproval: (notice) => { for (const listener of [...a2aApprovalListeners]) listener(notice) },
+    onFriendAsked: (botId, askId) => { void friendDesk.asked(botId, askId) },
     ...options.accountEvents,
   })
   // One person, several engines: when the set of connected engines changes, the person link is brought in line (idempotent), a link left behind
