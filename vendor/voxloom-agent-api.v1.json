@@ -683,10 +683,19 @@
       "peer_unsupported",
       "pending_full",
       "private_address",
+      "server_unreachable",
       "signature_refused",
-      "state_conflict"
+      "state_conflict",
+      "tries_exceeded",
+      "user_not_found"
     ],
     "relayCapability": "p2pRelay",
+    "requestCapability": "contactRequests",
+    "requestFields": [
+      "note",
+      "server",
+      "username"
+    ],
     "setGrantsFields": [
       "agents",
       "allowGroupInvites",
@@ -770,6 +779,61 @@
     "organizationCapability": "dingTalkDutyOrganizations",
     "profileCapability": "dingTalkDutyProfiles",
     "recoveryCapability": "dingTalkDutyRecovery",
+    "scope": "management"
+  },
+  "dingTalkRobots": {
+    "capability": "dingTalkRobots",
+    "chatKeys": [
+      "agentId",
+      "conversation",
+      "current",
+      "kind",
+      "lastMessageAt",
+      "messageCount",
+      "problem",
+      "title"
+    ],
+    "chatKinds": [
+      "direct",
+      "group"
+    ],
+    "connectionStates": [
+      "connected",
+      "connecting",
+      "failed"
+    ],
+    "conversationPattern": "^group\\.[A-Za-z0-9_-]{26}\\.[0-9a-f]{8}$",
+    "detailKeys": [
+      "chat",
+      "messages",
+      "notes",
+      "robot"
+    ],
+    "messageKeys": [
+      "at",
+      "detail",
+      "endedAt",
+      "id",
+      "model",
+      "reason",
+      "run",
+      "sender",
+      "status",
+      "text"
+    ],
+    "messageStatuses": [
+      "answered",
+      "failed",
+      "queued",
+      "running"
+    ],
+    "robotKeys": [
+      "agent",
+      "chats",
+      "connection",
+      "name",
+      "robotId"
+    ],
     "scope": "management"
   },
   "errorBody": {
@@ -2617,6 +2681,11 @@
     },
     {
       "method": "POST",
+      "path": "/contacts/request",
+      "auth": true
+    },
+    {
+      "method": "POST",
       "path": "/contacts/sync",
       "auth": true
     },
@@ -2638,6 +2707,21 @@
     {
       "method": "GET",
       "path": "/conversations/:id/runs",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/dingtalk-robots",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/dingtalk-robots/chats/:conversation",
+      "auth": true
+    },
+    {
+      "method": "POST",
+      "path": "/dingtalk-robots/chats/:conversation/clear",
       "auth": true
     },
     {

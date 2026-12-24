@@ -10,7 +10,7 @@ import { CHANNELS, CHANNEL_SURFACES, IpcValidationError, parsers } from "../src/
 import { activityOf, emptyTimeline, timelineReducer, type GroupTimeline, type TimelineAction } from "../src/renderer/state/groups.ts"
 import { dockRows, waitReducer, type WaitEntries } from "../src/renderer/state/group-waiting.ts"
 import { FakeBot, FakeGroupsBackend, groupIdOf, OWNER, runView } from "./fakes.ts"
-const AT = { botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false } } as const
+const AT = { botId: "voxloom", place: { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false } } as const
 
 const G = groupIdOf(1)
 const A1 = { ownerAccountId: OWNER, agentId: "a1" }
@@ -182,9 +182,9 @@ describe("the timeline", () => {
     expect(tl.items.map((item) => item.kind)).toEqual(["waiting"])
     expect(tl.waits).toEqual([{ agent: A1, grantSeq: 2, kind: "approval", sinceSeq: 3 }])
     expect(activityOf(tl)).toEqual([])
-    expect(waitingText("Builder", "approval")).toBe("Builder is waiting for you")
-    expect(waitingText("Builder", "input")).toBe("Builder asked you a question")
-    expect(waitingText("Builder", "approval", false)).toBe("Builder waited for your approval")
+    expect(waitingText("Builder", "approval")).toBe("Builder 在等你确认")
+    expect(waitingText("Builder", "input")).toBe("Builder 问了你一个问题")
+    expect(waitingText("Builder", "approval", false)).toBe("Builder 等过你确认")
   })
   test("turn.ended clears the wait; so does the live typing frame of a resumed turn; a replay does not bring one back", () => {
     let tl = apply(emptyTimeline, { type: "events", events: [granted(2), waiting(3, 2)] })

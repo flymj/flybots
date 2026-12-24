@@ -9,11 +9,12 @@ import { AgentApiError, type AgentBackend, type ContactGrantsView as SdkContactG
 import { createA2aBackend } from "../../vendor/voxloom-agent-client/src/a2a.ts"
 import { fingerprintOf } from "../shared/group-people.ts"
 import {
-  CONTACT_CODE, CONTACT_DAYS, CONTACT_HANDLE, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACT_ORIGIN, NO_CONTACTS_ENGINE,
+  CONTACT_CODE, CONTACT_DAYS, CONTACT_HANDLE, BAD_FRIEND_ADDRESS, CONTACT_NOTE_MAX, CONTACT_REFUSALS, NO_CONTACT_ORIGIN, NO_CONTACT_REQUESTS, NO_CONTACTS_ENGINE, OLD_FRIEND_SERVER,
   type ContactCardOutcome, type ContactCardsView, type ContactChatOutcome, type ContactGrantsInput, type ContactGrantsView,
   type ContactGroupInviteAcceptOutcome, type ContactGroupInviteRowView, type ContactGroupInviteStateView, type ContactGroupInvitesView,
   type ContactPeerAgentView, type ContactPeerAskOutcome, type ContactPreviewOutcome, type ContactRowView, type ContactsView, type ContactStateView,
 } from "../shared/contacts.ts"
+import { parseFriendAddress } from "../shared/friends.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import type { BackendRegistry } from "./backends.ts"
 import type { ClipboardLike } from "./desktop.ts"
@@ -22,11 +23,12 @@ import { systemClock, type Clock } from "./sidecar.ts"
 
 const HANDLE_TTL_MS = 10 * 60_000
 const MAX_HELD = 8
+const DECLINED_SHOWN_MS = 7 * 86_400_000
 const GONE = "That contact card is no longer held here. Make a new one, or copy theirs again."
 const STATES: readonly ContactStateView[] = ["pending_in", "pending_out", "active", "declined", "removed"]
 
 export interface ContactsConfirm {
-  /** Native, never the page: ending a contact cannot be undone from this side alone (a new card is needed). */
+  /** Native, never the page: ending a contact cannot be undone from this side alone (the other person has to agree again). */
   removeContact?(input: { name: string; state: ContactStateView }): Promise<boolean>
 }
 
@@ -49,6 +51,16 @@ export function contactError(error: unknown): unknown {
   if (!(error instanceof AgentApiError)) return error
   const code = error.toolCode
   return code !== undefined && CONTACT_REFUSALS[code] !== undefined ? new AgentApiError(error.code, CONTACT_REFUSALS[code]!, error.status, code) : error
+}
+
+/**
+ * What a person has to see: who is or may become a friend, and who just declined. A friendship that ended is over on both sides and leaves no
+ * entry; a declined request goes after a week, or once the same person is asked again.
+ */
+export function currentContacts(rows: ContactRowView[], now: number): ContactRowView[] {
+  const person = (row: ContactRowView): string => `${row.fingerprint} ${row.name}`
+  return rows.filter((row, index) => row.state !== "removed" && (row.state !== "declined" || (row.endedBy === "them" && now - row.updatedAt < DECLINED_SHOWN_MS
+    && !rows.some((other, at) => at !== index && other.state !== "removed" && person(other) === person(row) && (other.updatedAt > row.updatedAt || (other.updatedAt === row.updatedAt && at < index))))))
 }
 
 /** One contact as the page may see it. */
@@ -195,7 +207,7 @@ export class Contacts {
     if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, homeBotId: this.#o.home(), yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.listContacts?.())
     const snap = await this.#engineSnapshot()
-    return { supported: true, reason: null, homeBotId: this.#o.home(), yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    return { supported: true, reason: null, homeBotId: this.#o.home(), yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: currentContacts(rows.map(contactRow), this.#clock.now()).filter((row) => row.contactId !== "").slice(0, 500) }
   }
 
   /** Asks the other computers now (requests sent, contacts that cannot tell this one about a change), then answers the list. */
@@ -203,7 +215,21 @@ export class Contacts {
     if (!(await this.#supported())) return { supported: false, reason: NO_CONTACTS_ENGINE, homeBotId: this.#o.home(), yourFingerprint: null, contacts: [] }
     const rows = await this.#call((backend) => backend.syncContacts?.())
     const snap = await this.#engineSnapshot()
-    return { supported: true, reason: null, homeBotId: this.#o.home(), yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: rows.slice(0, 500).map(contactRow).filter((row) => row.contactId !== "") }
+    return { supported: true, reason: null, homeBotId: this.#o.home(), yourFingerprint: snap.fingerprint, ...(snap.relay === undefined ? {} : { relay: snap.relay }), contacts: currentContacts(rows.map(contactRow), this.#clock.now()).filter((row) => row.contactId !== "").slice(0, 500) }
+  }
+
+  /** Asks somebody on an account server by `username@address`. This computer's engine goes there, so it needs no address of its own. */
+  async request(address: string, note?: string): Promise<ContactsView> {
+    const to = parseFriendAddress(address)
+    if (to === null) throw new AgentApiError("invalid_request", BAD_FRIEND_ADDRESS, 0)
+    if ((await this.#o.registry.features(this.#o.home())).contactRequests !== true) throw new AgentApiError("unsupported", NO_CONTACT_REQUESTS, 0)
+    try { await this.#call((backend) => backend.requestContact?.({ ...to, ...(note === undefined || note === "" ? {} : { note }) })) } catch (error) {
+      if (!(error instanceof AgentApiError)) throw error
+      if (error.toolCode === "own_code") throw new AgentApiError(error.code, CONTACT_REFUSALS.own_server!, error.status, "own_server")
+      if (error.toolCode === "peer_unsupported") throw new AgentApiError(error.code, OLD_FRIEND_SERVER, error.status, error.toolCode)
+      throw error
+    }
+    return await this.list()
   }
 
   async accept(contactId: string): Promise<ContactsView> {

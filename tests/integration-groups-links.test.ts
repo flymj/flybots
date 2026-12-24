@@ -133,7 +133,7 @@ suite(`group chat across two real engines (${voxloomUnderTest(options)})`, () =>
       await engine(backend => backend.registerQcaOutbound!({ agentId: cloud.agentId, name: "CloudPeer", region: "global", templateId: "tmpl_integration", identityId: "idn_integration", cardUrl: "https://api.qoder.com/api/v1/forward/templates/tmpl_integration/a2a/agent-card.json?identity_id=idn_integration" }))
       registered.push({ botId: cloud.agentId, name: "CloudPeer", state: "ready", agent: cloud })
       const peerRoom = await groups.create("srv-1", { name: "Remote review", agents: [b.agent, cloud], routing: { policy: "mention_only" } })
-      expect(peerRoom.members.find(member => member.kind === "agent" && member.agent.agentId === cloud.agentId)).toMatchObject({ agentKind: "qca", machine: "This computer" })
+      expect(peerRoom.members.find(member => member.kind === "agent" && member.agent.agentId === cloud.agentId)).toMatchObject({ agentKind: "qca", machine: "这台电脑" })
       await until(async () => (await groups.get("srv-1", peerRoom.groupId)).members.some(m => m.kind === "agent" && m.agent.agentId === cloud.agentId && m.presence === "connected"), 60_000, "the QCA member engine to connect")
       await groups.post("srv-1", peerRoom.groupId, { eventId: "fb-peer-review-01", text: "ROUTE-TO-CLOUD-TEST", mentions: [b.agent] })
       let review = await engine(backend => backend.reviewQcaOutbound!())
@@ -160,10 +160,10 @@ suite(`group chat across two real engines (${voxloomUnderTest(options)})`, () =>
 
       // Create on A with A's Agent, then add B's Agent (attest on B, add on A, put the link on B).
       const created = await groups.create("voxloom", { name: "Two machines", agents: [a.agent] })
-      expect(created.place).toMatchObject({ homeName: "This computer", viaHome: true })
+      expect(created.place).toMatchObject({ homeName: "这台电脑", viaHome: true })
       const withBeta = await groups.addAgents("voxloom", created.groupId, [b.agent])
       const gid = created.groupId
-      expect(withBeta.members.flatMap((m) => (m.kind === "agent" ? [[m.name, m.machine]] : []))).toEqual([["Alpha", "This computer"], ["Beta", "devbox"]])
+      expect(withBeta.members.flatMap((m) => (m.kind === "agent" ? [[m.name, m.machine]] : []))).toEqual([["Alpha", "这台电脑"], ["Beta", "devbox"]])
       expect(JSON.stringify(withBeta)).not.toMatch(/"token"|certPin|127\.0\.0\.1|eng_|publicKey/u)
 
       // B holds a full copy and the merged list shows ONE row.
@@ -198,11 +198,11 @@ suite(`group chat across two real engines (${voxloomUnderTest(options)})`, () =>
       expect(groups.open).toEqual([`srv-1/${gid}`])
       await until(async () => (await groups.get("voxloom", gid)).place.away === true, 120_000, "B to notice that the home is away")
       const away = await groups.get("voxloom", gid)
-      expect(away).toMatchObject({ botId: "srv-1", headSeq: before, place: { homeName: "This computer", viaHome: false, away: true } })
+      expect(away).toMatchObject({ botId: "srv-1", headSeq: before, place: { homeName: "这台电脑", viaHome: false, away: true } })
       expect(away.place.reason).not.toBeNull()
       const history = await groups.history("voxloom", gid, { limit: 50 })
       expect(history.events.at(-1)!.seq).toBe(before)
-      await expect(groups.update("voxloom", gid, { name: "renamed while away" })).rejects.toMatchObject({ message: "This group lives on This computer, which is not connected" })
+      await expect(groups.update("voxloom", gid, { name: "renamed while away" })).rejects.toMatchObject({ message: "这个群放在 这台电脑，现在没有连上" })
       const queued = await groups.post("voxloom", gid, { eventId: "fb-links-0002", text: "written while the home is away", mentions: [] })
       expect(queued).toMatchObject({ queued: true, event: { seq: 0 } })
       expect((await groups.get("voxloom", gid)).queued.map((post) => post.eventId)).toEqual(["fb-links-0002"])

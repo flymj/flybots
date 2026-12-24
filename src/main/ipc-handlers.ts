@@ -1,4 +1,5 @@
 import { manageDingTalkDuty } from "./dingtalk-duties.ts"
+import { toRobotChatDetail, toRobotView } from "../shared/dingtalk-robots.ts"
 import { VivariumMarketplace } from "./marketplace.ts"
 import type { QcaPeerAccess } from "./qca-peer-access.ts"
 // The main-process side of the IPC surface. Every handler gets the raw payload from the renderer, runs it through the
@@ -215,6 +216,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   /** A2A's ListTasks accepts at most 100 per page (VoxLoom's A2A server answers -32602 above that). */
   const A2A_PAGE = 100
   const NO_LIST = "This bot does not keep a list of conversations."
+  const NO_DINGTALK_ROBOTS = "This VoxLoom does not run DingTalk robots; update it."
   const NEEDS_NEWER = "This VoxLoom is too old for configuration Changes; update it (voxloom update), then reopen this page."
   const NO_CHANGES = "This bot has no configuration Changes."
   const NO_CREATE = "This bot does not create Agents from Flybots."
@@ -1047,6 +1049,18 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         throw error
       }
     }),
+    [CHANNELS.dingTalkRobots]: handler(CHANNELS.dingTalkRobots, async ({ botId }) => await registry.call(botId, async (backend) => {
+      if (backend.dingTalkRobots === undefined) throw new AgentApiError("unsupported", NO_DINGTALK_ROBOTS, 0)
+      return (await backend.dingTalkRobots()).map(toRobotView)
+    })),
+    [CHANNELS.dingTalkRobotChat]: handler(CHANNELS.dingTalkRobotChat, async ({ botId, conversation }) => await registry.call(botId, async (backend) => {
+      if (backend.dingTalkRobotChat === undefined) throw new AgentApiError("unsupported", NO_DINGTALK_ROBOTS, 0)
+      return toRobotChatDetail(await backend.dingTalkRobotChat(conversation))
+    })),
+    [CHANNELS.dingTalkRobotChatClear]: handler(CHANNELS.dingTalkRobotChatClear, async ({ botId, conversation }) => await registry.call(botId, async (backend) => {
+      if (backend.clearDingTalkRobotChat === undefined) throw new AgentApiError("unsupported", NO_DINGTALK_ROBOTS, 0)
+      return toRobotChatDetail(await backend.clearDingTalkRobotChat(conversation))
+    })),
     [CHANNELS.dingTalkDuties]: handler(CHANNELS.dingTalkDuties, input => manageDingTalkDuty(registry, input,
       () => (input.botId === LOCAL_VOXLOOM_ID ? deps.keys : deps.servers?.engine(input.botId)?.keys)?.current()?.account.accountId ?? null)),
     [CHANNELS.twinDraftsList]: handler(CHANNELS.twinDraftsList, async ({ botId, status }) => {
@@ -1231,6 +1245,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.teamsBotClose]: handler(CHANNELS.teamsBotClose, ({ botId, teamId, agent }) => need(deps.teams).closeBot(botId, teamId, agent)),
     [CHANNELS.teamsBotAsk]: handler(CHANNELS.teamsBotAsk, ({ botId, teamId, agent, ...input }) => need(deps.teams).askBot(botId, teamId, agent, input)),
     [CHANNELS.friendsList]: handler(CHANNELS.friendsList, () => need(deps.friends).list()),
+    [CHANNELS.friendsAddressCopy]: handler(CHANNELS.friendsAddressCopy, ({ botId }) => need(deps.friends).copyAddress(botId)),
     [CHANNELS.friendsAsk]: handler(CHANNELS.friendsAsk, ({ botId, ...input }) => need(deps.friends).ask(botId, input)),
     [CHANNELS.friendsAccept]: handler(CHANNELS.friendsAccept, ({ botId, requestId }) => need(deps.friends).accept(botId, requestId)),
     [CHANNELS.friendsRemove]: handler(CHANNELS.friendsRemove, ({ botId, requestId }) => need(deps.friends).remove(botId, requestId)),
@@ -1246,6 +1261,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.contactsCards]: handler(CHANNELS.contactsCards, () => contacts().cards()),
     [CHANNELS.contactsCardRevoke]: handler(CHANNELS.contactsCardRevoke, ({ inviteId }) => contacts().revokeCard(inviteId)),
     [CHANNELS.contactsPreview]: handler(CHANNELS.contactsPreview, ({ source }) => contacts().preview(source)),
+    [CHANNELS.contactsRequest]: handler(CHANNELS.contactsRequest, ({ address, note }) => contacts().request(address, note)),
     [CHANNELS.contactsConnect]: handler(CHANNELS.contactsConnect, ({ handle, allowPrivate }) => contacts().connect(handle, { allowPrivate })),
     [CHANNELS.contactsOpenChat]: handler(CHANNELS.contactsOpenChat, ({ contactId }) => contacts().openChat(contactId)),
     [CHANNELS.contactsGrantsGet]: handler(CHANNELS.contactsGrantsGet, ({ contactId }) => contacts().grants(contactId)),

@@ -65,7 +65,7 @@ const WORDS: Readonly<Record<string, string>> = {
   invalid_credentials: "用户名或密码不对。",
   rate_limited: "尝试次数太多，请 15 分钟后再试。",
   registration_closed: "这台服务器不开放注册。",
-  invite_invalid: "邀请码不对、已经用过或已过期。",
+  invite_invalid: "邀请码不对、已经用过或已过期。如果邀请是刚发的，可能是服务器上的 VoxLoom 版本太旧，请管理员更新它。",
   too_many_computers: "这个账号登录的电脑太多了，请先移除不用的电脑。",
   account_unavailable: "这个账号不能在这台服务器上使用。",
 }

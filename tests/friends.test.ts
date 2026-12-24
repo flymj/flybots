@@ -4,7 +4,7 @@ import { AgentApiError, type AgentBackend, type FriendRequest } from "../vendor/
 import { hintKindOf } from "../src/main/account-events.ts"
 import { Friends } from "../src/main/friends.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
-import { FRIEND_REFUSALS } from "../src/shared/friends.ts"
+import { FRIEND_REFUSALS, friendAddress, parseFriendAddress } from "../src/shared/friends.ts"
 import { CHANNELS, CHANNEL_SURFACES, parseAccountHint, parsers } from "../src/shared/ipc.ts"
 
 const CARD = "vxc1_secretsecret", R = "fr_00000001", VISIT = "visit-studio"
@@ -72,7 +72,7 @@ describe("friends in the main process", () => {
 
   test("on the person's own server nothing has to be linked", async () => {
     const { friends, calls } = harness({ own: true, requests: [request()] })
-    expect((await friends.list()).places).toMatchObject([{ botId: "voxloom", username: "ann" }])
+    expect((await friends.list()).places).toMatchObject([{ botId: "voxloom", username: "ann", address: "ann@studio.example" }])
     await friends.accept("voxloom", R)
     expect(calls.some((call) => call.startsWith("link") || call.startsWith("register"))).toBe(false)
     expect(calls.at(-1)).toBe(`finish ${R}`)
@@ -120,9 +120,17 @@ describe("friends in the main process", () => {
     await friends.check()
     await friends.check()
     expect(calls).toEqual(["link https://studio.example", "register eng_mine", "link none"])
-    expect(await friends.list()).toMatchObject({ places: [], reason: expect.stringContaining("team 邀请") })
+    expect(await friends.list()).toMatchObject({ places: [], reason: expect.stringContaining("好友地址") })
     expect((await harness({ link: false }).friends.list()).places[0]!.problem).toBe(FRIEND_REFUSALS.link_unavailable!)
   })
+})
+
+test("a friend address is short, and reads back as the same server", () => {
+  for (const [server, text] of [["http://30.1.2.3:47825", "ann@30.1.2.3"], ["http://192.168.1.20:8080", "ann@192.168.1.20:8080"], ["https://bots.example.com", "ann@bots.example.com"], ["http://studio:47825", "ann@http://studio:47825"], ["http://127.0.0.1:47825", "ann@http://127.0.0.1:47825"]] as const) {
+    expect(friendAddress("ann", server)).toBe(text)
+    expect(parseFriendAddress(` ${text} `)).toEqual({ username: "ann", server })
+  }
+  for (const bad of ["ann", "@192.168.1.20", "ann@", "a b@192.168.1.20", "ann@http://example.com", "ann@192.168.1.20/x"]) expect(parseFriendAddress(bad)).toBeNull()
 })
 
 describe("friends across the window boundary", () => {

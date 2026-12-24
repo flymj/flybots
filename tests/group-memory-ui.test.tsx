@@ -18,7 +18,7 @@ const A1 = { ownerAccountId: O, agentId: "a1" }
 const A2 = { ownerAccountId: O, agentId: "a2" }
 const G = "G0000000000000000000000001"
 const noop = () => undefined
-const here = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+const here = { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }
 const row = (): GroupSummaryView => ({ groupId: G, botId: "voxloom", place: here, name: "Release crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 0 })
 const members: GroupMemberView[] = [
   { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false },
@@ -154,7 +154,7 @@ describe("the timeline and the group view with pins", () => {
     expect(html).toContain("Builder proposes to pin:")
     expect(html).toContain("Use bun")
     expect(html).toContain("Builder proposed to pin: “Release window is Wednesday”. Pinned by you.")
-    expect(buttons(html).filter((label) => label !== "Show earlier messages")).toEqual(["Confirm", "Reject"])
+    expect(buttons(html).filter((label) => label !== "查看更早的消息")).toEqual(["Confirm", "Reject"])
   })
 
   const api = { post: async () => true, retry: async () => undefined, dismiss: noop, loadEarlier: async () => undefined, rename: async () => null, setRouting: async () => null, setWaitSeconds: async () => null, addAgent: async () => null, removeAgent: async () => null, deleteGroup: async () => null, decidePin: async () => null, removePin: async () => null }
@@ -162,7 +162,7 @@ describe("the timeline and the group view with pins", () => {
 
   test("the header counts the pins; a pending proposal is in the timeline AND docked above the composer", () => {
     const html = view(detail(head({ pins: [{ pinId: "p0", text: "Old pin", addedSeq: 1, confirmedBy: { kind: "you" } }], proposals: [{ pinId: "pin-1", text: "Release window is Wednesday", proposer: A1, sources: 2, proposedSeq: 3 }] })))
-    expect(html).toContain("Pinned 1")
+    expect(html).toContain("置顶 1")
     expect(html.match(/Builder proposes to pin:/gu)).toHaveLength(2)
     expect(html).toContain('aria-label="Pin proposals waiting for you (1)"')
     expect(html.indexOf("group-pin-dock")).toBeLessThan(html.indexOf('aria-label="Message"'))
@@ -170,10 +170,10 @@ describe("the timeline and the group view with pins", () => {
 
   test("an engine without group memory shows no Pinned button, no dock and no pin controls", () => {
     const html = view(detail(NO_MEMORY_HEAD))
-    expect(html).not.toContain("Pinned")
+    expect(html).not.toContain("置顶")
     expect(html).not.toContain("group-pin-dock")
     expect(html).not.toContain("Confirm")
-    expect(view(undefined)).not.toContain("Pinned")
+    expect(view(undefined)).not.toContain("置顶")
   })
 })
 

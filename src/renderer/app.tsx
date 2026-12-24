@@ -33,13 +33,14 @@ import { ConversationHeader, ConversationSidebar, type HeaderEffortProps } from 
 import { ComposerDrafts } from "./state/composer-drafts.ts"
 import { Composer, type ComposerHandle } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
+import { DingTalkChatList, DingTalkChatPanel, robotChatsOf } from "./components/DingTalkChats.tsx"
+import { useDingTalkRobots } from "./hooks/use-dingtalk-robots.ts"
 import { GroupRail } from "./components/GroupRail.tsx"
 import { GroupView } from "./components/GroupView.tsx"
 import { JoinGroupDialog } from "./components/JoinGroupDialog.tsx"
 import { InviteDialog } from "./components/InviteDialog.tsx"
 import { NewGroupDialogView } from "./components/NewGroupDialog.tsx"
-import { useFriendRequests } from "./hooks/use-friend-requests.ts"
-import { useGroupFriends } from "./hooks/use-group-friends.ts"
+import { useFriends } from "./hooks/use-friends.ts"
 import { ImportAgentDialog } from "./components/ImportAgentDialog.tsx"
 import { NewAgentDialogView } from "./components/NewAgentDialog.tsx"
 import { ModelsPage } from "./components/ModelsPage.tsx"
@@ -86,7 +87,7 @@ import { groupKey } from "./state/groups.ts"
 import { agentThreadId, createTopicThreadId } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, emptyChat, nextQueued, visibleTurns, type ChatAction } from "./state/chat.ts"
 import { resolveRejectedSteer } from "./state/run-input.ts"
-import { pendingCount, type ChangesAction } from "./state/changes.ts"
+import { changeToOpen, entryFor, pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
 import { computerChoice } from "./state/computer-choice.ts"
@@ -185,9 +186,8 @@ export function App() {
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [inviteGroup, setInviteGroup] = useState<{ botId: string; groupId: string } | null>(null)
   const [joining, setJoining] = useState(false)
-  const friendRequests = useFriendRequests()
+  const people = useFriends()
   const accountBotId = state.status?.account?.botId
-  const groupFriends = useGroupFriends(newGroup !== null)
   const qcaTargets = useQcaGroupTargets(newGroup !== null)
   // The machines a group can live on (and how each is linked), and YOUR Agents on every one of them: the New group dialog picks across machines.
   const groupLinks = useGroupLinks(newGroup !== null)
@@ -199,9 +199,9 @@ export function App() {
     ]
   }
   /** Opens New group on `host` (this computer by default); every connected machine's Agents are read so they can be picked. `picked`: Agent keys chosen beforehand. */
-  const openNewGroup = (host: BotView | undefined, picked: readonly string[] = []) => {
+  const openNewGroup = (host: BotView | undefined, picked: readonly string[] = [], start: Partial<NewGroupDialog> = {}) => {
     if (host === undefined) return
-    setNewGroup(newGroupDialog(host.id, picked))
+    setNewGroup({ ...newGroupDialog(host.id, picked), ...start })
     for (const candidate of state.bots) if (candidate.kind === "voxloom" && candidate.capabilities?.groups === true) void readAgents(candidate.id)
   }
   const dispatchNewGroup = useCallback((action: NewGroupAction) => setNewGroup((current) => (current === null ? current : newGroupReducer(current, action))), [])
@@ -459,7 +459,12 @@ export function App() {
   const allExchanges = useAgentExchanges(state, dispatch)
   const threadId = agent === null || botId === null ? null : agentThreadId(agent, botId)
   const exchanges = useMemo(() => allExchanges.filter(exchange => (exchange.conversationId ?? threadId) === conversationId), [allExchanges, threadId, conversationId])
-  const rows = useMemo(() => conversationRows(state, Date.now()), [state])
+  const reloadRobotChat = useCallback((id: string) => { if (botId !== null) void readHistory(botId, id) }, [botId, readHistory])
+  const dingTalk = useDingTalkRobots({ botId, enabled: bot?.capabilities?.dingTalkRobots === true && agent?.owned === true, conversation: conversationId, onActivity: reloadRobotChat })
+  const rows = useMemo(() => {
+    const listed = new Set(robotChatsOf(dingTalk.robots, agent?.agentId ?? null).map(({ chat }) => chat.conversation))
+    return conversationRows(state, Date.now()).filter((row) => !listed.has(row.id))
+  }, [state, dingTalk.robots, agent?.agentId])
 
   // ---- history of the selected conversation, loaded once per conversation (chats started here are already current)
   const loaded = useRef(new Set<string>())
@@ -505,6 +510,16 @@ export function App() {
     enabled: mcpOAuthSupported,
     onCompleted: () => { void refreshAgents(); void changes.refresh() },
   })
+  // A connection the user asked for just now goes straight to the window that takes its values.
+  const inputOpened = useRef(new Set<string>())
+  useEffect(() => {
+    const open = changes.actions.openSecure
+    if (open === undefined || !document.hasFocus()) return
+    const change = changeToOpen(chat.turns, inputOpened.current, Date.now())
+    if (change === null) return
+    inputOpened.current.add(change.changeId)
+    open(entryFor(state.changes, change))
+  }, [chat.turns, state.changes, changes.actions.openSecure])
   const oauthServerIds = useMemo(() => {
     const ids = new Set<string>()
     for (const entry of Object.values(state.changes.entries)) {
@@ -857,7 +872,7 @@ export function App() {
   const newTopicBusy = activeTurn(chat) !== null
   const newTopicEmpty = inTopic && visibleTurns(chat).length === 0
   const liveGate = chatGate(chat)
-  const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: liveGate.canCancel, ...(liveGate.cancelling === true ? { cancelling: true } : {}) } : liveGate
+  const gate = earlier ? { enabled: false, reason: dingTalk.detail !== null ? `这是钉钉里的对话，在这里只能查看。要让它回答，请在钉钉里 @ 它。` : `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: liveGate.canCancel, ...(liveGate.cancelling === true ? { cancelling: true } : {}) } : liveGate
   // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
   const imagesOk = bot?.kind === "voxloom" && (bot.capabilities?.runImages === true || bot.capabilities?.runUploads === true) && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
   const imagesReason = bot?.kind === "voxloom" && bot.capabilities?.runImages !== true && bot.capabilities?.runUploads !== true && agent !== null && agent.kind !== "a2a" ? engineWords(NO_RUN_IMAGES) : null
@@ -1043,7 +1058,7 @@ export function App() {
           </button>
         </div>
         <QuickSwitch onPick={openDestination} source={{
-          bots: state.bots, agents: state.railGroups, groups: state.groups.list.rows, selectedGroup: visibleGroupId,
+          bots: state.bots, agents: state.railGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
           unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
         }} />
         <nav className="workspace-sections" aria-label="工作区">
@@ -1052,7 +1067,7 @@ export function App() {
               onClick={() => show(view)} title={view === "network" ? "连接与分享" : undefined}>
               <Icon name={view === "chat" ? "message" : view === "contacts" ? "users" : "network"} size={15} />
               {view === "chat" ? "会话" : view === "contacts" ? "联系人" : "连接"}
-              {view === "contacts" && friendRequests > 0 && <span className="badge" aria-label={`${friendRequests} 个好友申请`}>{friendRequests}</span>}
+              {view === "contacts" && people.waiting > 0 && <span className="badge" aria-label={`${people.waiting} 个申请或邀请等你处理`}>{people.waiting}</span>}
             </button>
           ))}
         </nav>
@@ -1064,10 +1079,11 @@ export function App() {
           onNewAgent={createAgent}
           onDelete={(targetBot, targetAgent) => { setDeleteDialog({ bot: targetBot, agent: targetAgent, busy: false, error: null }) }}
           sharing={sharing} onPublish={publishAgent} />
-        <GroupRail held={heldDrafts} bots={state.bots} list={state.groups.list} selectedGroupId={visibleGroupId}
+        <GroupRail held={heldDrafts} chats={people.chats} bots={state.bots} list={state.groups.list} selectedGroupId={visibleGroupId}
           onSelect={openGroup} onRetry={groups.readList} hasDraft={groupDraft}
           onJoin={() => setJoining(true)}
           onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
+        {state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}{updateAvailable && <span className="badge" aria-label="Update available">新</span>}</summary>
@@ -1101,7 +1117,8 @@ export function App() {
         {state.view === "changes" && <ChangesView bot={bot} changes={state.changes} actions={changeActions} twinDrafts={twinDrafts} onRefresh={() => { void changes.refresh(); void twinDrafts.refresh() }} onClearSettled={() => dispatchChange({ type: "inbox_clear_settled" })} />}
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
-        {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onOpenNetwork={() => show("network", true)}
+        {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
+          (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => show("network", true)}
           tabs={<PeopleTabs teams onSwitch={setShowsTeams} />} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
         {state.view === "contacts" && !showsTeams && <ContactsPanel agentsOf={(id) => state.railGroups[id]?.agents ?? []} threads={contactThreads}
           tabs={<PeopleTabs teams={false} onSwitch={setShowsTeams} />}
@@ -1117,7 +1134,7 @@ export function App() {
           onCreateAgent={localHost && (() => createAgent(localHost))}
           sharingNotice={sharing} onShareAgent={publishAgent}
         />}
-        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
+        {state.view === "chat" && (showsGroup(state) ? <GroupView key={state.groups.selected} chatWith={people.chats.get(state.groups.selected ?? "")} onAttachments={setGroupAttachments} draft={drafts.get(`group:${state.groups.selected}`)} summary={selectedGroup(state)} detail={selectedGroupDetail(state)} detailError={state.groups.selected === null ? null : state.groups.detailErrors[groupKey("", state.groups.selected)] ?? null} timeline={selectedTimeline(state)} agents={state.agents} agentsByBot={state.railGroups} bots={state.bots} botId={selectedGroupBot(state)} api={groups} /> : showingWelcome && firstRun !== null
           ? <>
             {ownedSettingsTarget !== null && <ConversationHeader agentName={agent?.name ?? null} agentRef={agent?.ref} icon={agent?.icon} newGroup={headerNewGroup} onOpenSettings={() => setSettingsTarget(ownedSettingsTarget)} />}
             <WelcomeCard welcome={firstRun} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")}
@@ -1178,6 +1195,7 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
+              {dingTalk.detail !== null && <DingTalkChatPanel key={`dingtalk:${conversationId}`} detail={dingTalk.detail} robot={dingTalk.robots.find((robot) => robot.chats.some((chat) => chat.conversation === conversationId)) ?? null} error={dingTalk.detailError} onClear={dingTalk.clear} />}
               <Chat key={`chat:${composerKey}`} peers={peerLook} readOnly={earlier}
                 onQueuedAction={(id, action) => chatDispatch(action === "retry" ? { type: "queue_status", id, status: "waiting" } : { type: "dequeued", id })} chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onContinue={gate.enabled ? (prompt) => { void send(prompt) } : undefined} onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
@@ -1275,7 +1293,7 @@ export function App() {
       {inviteGroup && <InviteDialog {...inviteGroup} onClose={() => setInviteGroup(null)} />}
       {newGroup !== null && <NewGroupDialogView dialog={newGroup} dispatch={dispatchNewGroup}
         canInvite={state.bots.find(bot => bot.id === newGroup.botId)?.capabilities?.groupInvitations === true}
-        friends={groupFriends === null || groupFriends.friends.length === 0 ? [] : groupFriends.homeBotId === newGroup.botId ? groupFriends.friends : null}
+        friends={people.friends.length === 0 ? [] : people.homeBotId === newGroup.botId ? people.friends : null}
         choices={state.railGroups[newGroup.botId] === undefined || qcaTargets === null ? null : newGroupChoices(newGroup)}
         agentsError={state.railGroups[newGroup.botId]?.error ?? null}
         hosts={hostMachines} openRouting={state.bots.find((bot) => bot.id === newGroup.botId)?.capabilities?.groupOpenRouting === true}
@@ -1291,8 +1309,9 @@ export function App() {
             setNewGroup(null)
             const { groupId } = result.value
             void Promise.all(newGroup.friends.map(async (contactId) => ({ contactId, invited: await window.flybots.inviteContactToGroup(contactId, { groupId }) }))).then((answers) => {
-              const failed = answers.flatMap(({ contactId, invited }) => invited.ok ? [] : [`${groupFriends?.friends.find((friend) => friend.contactId === contactId)?.name ?? "A friend"}: ${engineWords(invited.error.message)}`])
-              if (failed.length > 0) setWorkspaceError(`The group was created, but not everyone could be invited. ${failed.join(" ")} Invite them again in Members.`)
+              const failed = answers.flatMap(({ contactId, invited }) => invited.ok ? [] : [`${people.friends.find((friend) => friend.contactId === contactId)?.name ?? "好友"}：${engineWords(invited.error.message)}`])
+              const asked = answers.flatMap(({ invited }) => invited.ok && invited.value.state === "pending" ? [invited.value.contactName] : [])
+              if (failed.length + asked.length > 0) setWorkspaceError(`群已建好。${asked.length > 0 ? `${asked.join("、")} 还没进群，要对方在「联系人」里接受邀请。` : ""}${failed.length > 0 ? `有人没拉进来：${failed.join(" ")} 可以在「成员」里再邀请一次。` : ""}`)
             })
             if (invite) setInviteGroup({ botId: newGroup.botId, groupId: result.value.groupId })
           })

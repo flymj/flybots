@@ -393,6 +393,23 @@ export interface ComputersResult { main: { name: string; platform: string }; com
 export interface ConversationComputer { computer: string | null; chosen: boolean }
 
 /** One row of `GET /conversations`. */
+/**
+ * One DingTalk chat of a conversation robot, answered by one Agent. `conversation` is an ordinary conversation id: its runs and traces are read there.
+ * `current` is false for a chat from before its owner cleared it, or with an Agent the robot no longer uses. `problem` says why the newest message got no answer.
+ */
+export interface DingTalkRobotChat { conversation: string; kind: "group" | "direct"; title: string; agentId: string; messageCount: number; lastMessageAt: number | null; current: boolean; problem: string | null }
+export interface DingTalkRobot {
+  robotId: string; name: string; agent: AgentRef & { name: string | null };
+  connection: { state: "connected" | "connecting" | "failed"; detail: string | null; since: number };
+  chats: DingTalkRobotChat[];
+}
+/** A message somebody wrote to the robot. `run` is the run that answered it and `model` the model it used; `reason` is a code and `detail` the same in words when there was no answer. */
+export interface DingTalkRobotMessage { id: string; at: number; sender: string; text: string; status: "queued" | "running" | "answered" | "failed"; reason: string | null; detail: string | null; run: string | null; model: string | null; endedAt: number | null }
+export interface DingTalkRobotChatDetail {
+  robot: { robotId: string; name: string; removed: boolean }; chat: DingTalkRobotChat;
+  /** Oldest first, the newest 100. */ messages: DingTalkRobotMessage[];
+  /** What the Agent noted for itself in this chat, newest first. */ notes: Array<{ text: string; at: number }>;
+}
 export interface ConversationInfo {
   id: string;
   agent: AgentRef;
@@ -694,7 +711,7 @@ export interface ContactView {
 export interface ContactChatResult { groupId: string; created: boolean; pending: boolean }
 export interface ContactAgentGrantInput { ownerAccountId: string; agentId: string; dailyRuns?: number | null }
 export interface ContactAgentGrantView { agent: AgentRef; name: string; dailyRuns: number | null; usedToday: number }
-export interface ContactGrantsView { contactId: string; allowGroupInvites: boolean; /** SDK 1.5.10: their group invitations are accepted at once, without any Agent (friends start with this on). */ joinGroups?: boolean; agents: ContactAgentGrantView[]; updatedAt: number }
+export interface ContactGrantsView { contactId: string; allowGroupInvites: boolean; /** SDK 1.5.10: their group invitations are accepted at once, without any Agent (on until this person turns it off). */ joinGroups?: boolean; agents: ContactAgentGrantView[]; updatedAt: number }
 export interface ContactPeerAgentView { agentId: string; name: string; description: string; streaming: boolean; dailyRuns: number | null; usedToday: number }
 /**
  * SDK 1.5.10 (`capabilities.friends`): requests by username on an account server. `name` of a request is the other person. `accepted`: agreed, the
@@ -1016,6 +1033,11 @@ export interface TwinDraftDecisionInput {
 }
 
 export interface AgentBackend {
+  /** DingTalk conversation robots of the caller's account, with the chats each was addressed in. Management preset. See supportsDingTalkRobots. */
+  dingTalkRobots?(): Promise<DingTalkRobot[]>;
+  dingTalkRobotChat?(conversation: string): Promise<DingTalkRobotChatDetail>;
+  /** The chat starts over with an empty context and notebook; the earlier conversation stays readable. */
+  clearDingTalkRobotChat?(conversation: string): Promise<DingTalkRobotChatDetail>;
   /** Manage an owned Agent's external DingTalk group duties through the management preset. See supportsDingTalkDuties. */
   dingTalkDuties?(agent: AgentRef, action: import("./dingtalk-duties.ts").DutyAction): Promise<import("./dingtalk-duties.ts").DutyResult>;
   /** List pending & recent Digital Twin reply drafts for the owner (`capabilities.twinDrafts`). */
@@ -1214,6 +1236,8 @@ export interface AgentBackend {
   revokeContactInvite?(inviteId: string): Promise<ContactInviteView>;
   previewContactCard?(code: string, options?: { allowPrivate?: boolean }): Promise<ContactCardPreview>;
   connectContact?(code: string, options?: { allowPrivate?: boolean; /** SDK 1.5.10: the card came from a friend request. */ friend?: boolean }): Promise<ContactView>;
+  /** SDK 1.5.12 (supportsContactRequests): asks somebody by the username they have on an account server; `server` is its origin. They accept or decline. */
+  requestContact?(input: { server: string; username: string; note?: string }): Promise<ContactView>;
   acceptContact?(contactId: string): Promise<ContactView>;
   declineContact?(contactId: string): Promise<ContactView>;
   removeContact?(contactId: string): Promise<ContactView>;

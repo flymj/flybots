@@ -114,11 +114,15 @@ Schedules, groups, model keys and files stay in Preview's folder. Once nothing t
   The *Navigation* menu changes views. A failed queued message can be retried or removed in its original conversation.
 - **Friends (desktop).** *Local agents → 联系人 → 好友 → 加好友*, with the other person's username. Usernames are those of one account server: the one you
   joined a team on, or your own computer once it takes sign-ins (*One set of Agents on several computers*). The member list of a team has *加好友* too. After
-  they accept, you can chat and each of you can pick the other under *Friends* in *New group*; they are in at once and see what is written from then on.
+  they accept, you can chat (*私聊*) and each of you can pick the other under *好友* in *新建群聊*; they are in at once, see what is written from then on, and
+  bring their own Agents with *把我的 Agent 加进来*. In a group everybody's Agents carry their owner's name, and `@all` asks all of them.
   *我的授权* has the switch for being asked first. Both computers need Flybots open to connect; messages between them are encrypted end to end and pass
   through that server. Two accounts that keep their Agents
   on one shared server are friends inside it; nothing leaves that server.
-- **Contact cards (desktop).** For somebody without such a server: *加好友 → 用名片添加*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
+- **A friend who signs in nowhere (desktop).** Whoever has an account on a server gives the other person their address, shown under *加好友* with *复制*: `ann@192.168.1.20`.
+  The other person enters it under *加好友*; you accept or decline as usual, and they need no account. It works in this direction only, because nothing can reach a computer
+  that never contacted the server. The server's VoxLoom and both Flybots must be new enough. A friendship that one side ends disappears from both lists.
+- **Contact cards (desktop).** For two people who both have no such server: *加好友 → 用名片添加*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
   The recipient uses *加好友 → 用名片添加 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
   Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
   Drafts and replies in this panel follow the contact and Agent across local views for this window only. See [the contacts design](docs/design/2026-12-10-p2p-contacts.md).
@@ -127,6 +131,7 @@ Schedules, groups, model keys and files stay in Preview's folder. Once nothing t
   requests a day. An opened bot only chats: it never reads its owner's files or runs commands. Somebody who joined with an invitation opens bots of their own
   computer; those answer while Flybots is open there, and the messages pass through the team's server. The person who makes the team needs an address the
   others can open (see *One set of Agents on several computers*). *重置* ends an invitation that went to the wrong people.
+  *成员 → 用这个 team 建群* starts a group with those of the team who are your friends. Somebody without an account joins a team on a shared server the same way.
 - **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
   *已添加* opens saved peers and imports new ones. *电脑* is where you sign in, and lists your computers. *网络设置* controls LAN sharing, relay and proxy settings.
   Search for *联系人* or *连接与分享* with ⌘K. See [A2A address changes and cross-network pairing](docs/design/2026-12-12-a2a-roaming.md).

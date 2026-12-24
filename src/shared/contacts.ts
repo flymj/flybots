@@ -17,6 +17,9 @@ export const CONTACT_MAX_GRANTED_AGENTS = 64
 export const NO_CONTACTS_ENGINE = "This VoxLoom is too old for contacts. Update it (in Settings, Check for updates) to add people from other computers."
 /** Why this computer cannot hand out a contact card: its VoxLoom has no public address or relay. */
 export const NO_CONTACT_ORIGIN = "This computer cannot hand out a contact card yet: its VoxLoom has no address other people's computers can reach. In Network, turn on “Enable A2A LAN sharing” or configure a P2P relay, press Save, then Restart VoxLoom. You can still add someone else with their card."
+export const BAD_FRIEND_ADDRESS = "请填写完整的好友地址，例如 ann@192.168.1.20。"
+export const NO_CONTACT_REQUESTS = "你的 VoxLoom 版本太旧，还不能用好友地址加人。更新 Flybots 后再试；如果你登录了服务器，请管理员更新它。"
+export const OLD_FRIEND_SERVER = "对方服务器上的 VoxLoom 版本太旧，还不能用好友地址加人。请对方的管理员更新服务器后再试。"
 export const CONTACT_NOTE = "Contacts can chat 1:1, invite each other to groups, and call Agents you explicitly share with them. Removing a contact ends it on both computers."
 
 /** Every refusal of a contact call in words (the engine's `toolCode`s). */
@@ -39,6 +42,10 @@ export const CONTACT_REFUSALS: Readonly<Record<string, string>> = {
   no_public_origin: NO_CONTACT_ORIGIN,
   state_conflict: "That contact changed meanwhile. Look again.",
   signature_refused: "The other computer did not accept this computer's signature. Try again; if it keeps happening, ask for a new card.",
+  own_server: "You are on that server too: enter the username alone.",
+  server_unreachable: "Nothing answers at that address. Check it, and that this computer is on the same network.",
+  user_not_found: "Nobody on that server has this username. Check the spelling.",
+  tries_exceeded: "Too many requests. Try again in an hour.",
   not_found: "That contact is not here any more.",
   not_active: "Only active contacts can do this. Wait until they accept your request.",
   agent_not_granted: "This contact has not shared that Agent with you.",

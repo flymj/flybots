@@ -89,16 +89,19 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
         onDeclineGroupInvite={() => undefined}
       />,
     )
-    expect(html).toContain("与 Bob 私聊")
-    expect(html).toContain("对方的 Agent")
-    expect(html).toContain("我的授权")
-    expect(html).toContain("连接详情")
+    // What waits for an answer opens first; the friend is a row next to it, with the private chat, once nothing waits.
+    expect(html).toContain("加入群聊")
+    const friend = renderToStaticMarkup(<ContactsListView {...actions} view={view} busy={false} feedback={null} onChat={noop} />)
+    expect(friend).toContain("与 Bob 私聊")
+    expect(friend).toContain("对方的 Agent")
+    expect(friend).toContain("我的授权")
+    expect(friend).toContain("连接详情")
     expect(html).not.toContain("abcd:ef01:2345:6789")
     expect(html).not.toContain("1111:2222:3333:4444")
     expect(html).not.toContain("在线")
     expect(html).toContain("收到的邀请")
     expect(html).toContain("Design Review")
-    expect(html).not.toContain("SLA助手")
+    expect(html).toContain("SLA助手")
     expect(html).toContain("已发出")
     expect(html).toContain("Infra Ops")
   })
@@ -117,12 +120,12 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
     expect(html).toContain("拒绝")
     expect(html).toContain("自动重试")
     expect(html).not.toContain("我的授权")
-    expect(html).not.toContain("私聊")
+    expect(html).not.toContain("与 Bob 私聊")
   })
 
   test("a friend request by username says who, from where, and offers accept, refuse and block", () => {
     const request: FriendRequestRow = { botId: "voxloom", requestId: "fr_00000001", direction: "in", name: "bobby", state: "pending", note: "Lunch group", createdAt: 1 }
-    const friends = (item: FriendRequestRow): FriendsView => ({ places: [{ botId: "voxloom", name: "Studio", username: "ann", problem: null, blocked: [] }], reason: null, requests: [item] })
+    const friends = (item: FriendRequestRow): FriendsView => ({ places: [{ botId: "voxloom", name: "Studio", username: "ann", address: null, problem: null, blocked: [] }], reason: null, requests: [item] })
     const render = (item: FriendRequestRow) => renderToStaticMarkup(<ContactsListView {...actions} view={view([])} busy={false} feedback={null} friends={friends(item)} />)
     const html = render(request)
     for (const text of ["好友申请", "bobby", "Lunch group", "Studio", "接受", "拒绝并拉黑"]) expect(html).toContain(text)
@@ -133,11 +136,12 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
   })
 
   test("adding a friend starts with the username; without a server it says what to do, and a card still works", () => {
-    const dialog = (friends: FriendsView) => renderToStaticMarkup(<AddFriendDialog friends={friends} onClose={noop} onCard={noop} onAsked={noop} onChanged={noop} />)
-    const html = dialog({ places: [{ botId: "voxloom", name: "Studio", username: "ann", problem: null, blocked: ["mallory"] }], reason: null, requests: [] })
-    for (const text of ["对方的用户名", "<strong>ann</strong>", "已拉黑 1 人", "用名片添加"]) expect(html).toContain(text)
+    const dialog = (friends: FriendsView) => renderToStaticMarkup(<AddFriendDialog friends={friends} onClose={noop} onCard={noop} onAsked={noop} onRequested={noop} onChanged={noop} />)
+    const html = dialog({ places: [{ botId: "voxloom", name: "Studio", username: "ann", address: "ann@192.168.1.20", problem: null, blocked: ["mallory"] }], reason: null, requests: [] })
+    for (const text of ["对方的用户名或好友地址", "<strong>ann@192.168.1.20</strong>", "已拉黑 1 人", "用名片添加"]) expect(html).toContain(text)
     const none = dialog({ places: [], reason: NO_FRIEND_PLACE, requests: [] })
-    expect(none).toContain("team 邀请")
+    expect(none).toContain("对方的好友地址")
+    expect(none).toContain("发送申请")
     expect(none).toContain("用名片添加")
   })
 
@@ -200,7 +204,7 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
     expect(memory.snapshot().size).toBe(0)
   })
 
-  test("InviteDialogView renders 1-click Invite a contact section above fallback invitation code", () => {
+  test("InviteDialogView renders 1-click 邀请好友 section above fallback invitation code", () => {
     const html = renderToStaticMarkup(
       <InviteDialogView
         outcome={null}
@@ -223,10 +227,10 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
         onClose={() => undefined}
       />,
     )
-    expect(html).toContain("Invite a contact")
+    expect(html).toContain("邀请好友")
     expect(html).toContain("Bob")
     expect(html).not.toContain("Charlie")
-    expect(html).toContain("Or share an invitation code")
+    expect(html).toContain("不是好友？用邀请码")
   })
 
   test("NetworkPage offers a separate relay configuration in settings", () => {

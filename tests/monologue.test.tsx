@@ -89,7 +89,7 @@ describe("human-intent monologue helpers", () => {
     expect(activityOf(tl)).toEqual([{ agent: A1, grantSeq: 2, text: "", monologue: ["先核对最近记录。", "准备整理最终答复。"] }])
 
     const detail: GroupDetailView = {
-      groupId: G, botId: "voxloom", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false },
+      groupId: G, botId: "voxloom", place: { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false },
       name: "Test", routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 2, lastActivityAt: 1000, lastMessage: null, readSeq: 0, unread: 0,
       chain: { maxRuns: 12, maxRunsPerAgent: 3 }, openRouting: false, a2aMembers: false, floor: "running", waitSeconds: 1800,
       people: { multiPerson: false, myRole: "admin", closed: null },
@@ -108,7 +108,7 @@ describe("human-intent monologue helpers", () => {
     expect(html).toContain("准备整理最终答复。")
     expect(html).not.toContain("is thinking")
     expect(html.match(/role="status"/g)).toHaveLength(1)
-    expect(html).toContain("Builder is working…")
+    expect(html).toContain("Builder 正在处理…")
 
     // Streaming delta replaces the progress and transitions into the answer bubble.
     tl = timelineReducer(tl, { type: "live", frame: { type: "message.delta", agent: A1, grantSeq: 2, delta: "结论如下" } })

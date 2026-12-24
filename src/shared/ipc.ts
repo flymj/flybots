@@ -10,6 +10,7 @@ import type {
   SkillPickLocalOutcome, SkillSourceHostsOutcome,
 } from "./extensions.ts"
 import { readDutyAction, type DutyRequest, type DutyResult } from "./dingtalk-duties.ts"
+import { ROBOT_CHAT_ID, type RobotChatDetailView, type RobotView } from "./dingtalk-robots.ts"
 import { checkAcpCommand, isAcpPresetId, type AcpPresetId } from "./acp.ts"
 import { checkAccelerator } from "./accelerator.ts"
 import {
@@ -27,14 +28,14 @@ import { PERSONAL_MEMORY_LIMITS, PERSONAL_MEMORY_SCOPES, PERSONAL_MEMORY_USES, t
 import { GROUP_EVENT_ID, GROUP_ID, GROUP_LIMITS, type GroupLinksView, GROUP_ROUTING_POLICIES, WAIT_SECONDS, type GroupWaitingView, type QcaGroupTargetView, type GroupDetailView, type GroupHistoryView, type GroupPostView, type GroupReadView, type GroupRoutingView, type GroupStopView, type GroupStreamView, type GroupSummaryView } from "./groups.ts"
 import { CONTROL_LIMITS, INVITATION_CODE, INVITATION_ID, INVITE_DAYS, INVITE_HANDLE, PERSON_HANDLE, type AgentControlsState, type AgentControlsView, type GroupDraftView, type GroupPersonView, type InvitationsView, type InviteOutcome, type JoinPreviewOutcome, type JoinResult, type PersonRole } from "./group-people.ts"
 import {
-  CONTACT_CODE, CONTACT_DAILY_RUNS_MAX, CONTACT_DAYS, CONTACT_GROUP_INVITE_ID, CONTACT_HANDLE, CONTACT_ID, CONTACT_INVITE_ID, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX,
+  BAD_FRIEND_ADDRESS, CONTACT_CODE, CONTACT_DAILY_RUNS_MAX, CONTACT_DAYS, CONTACT_GROUP_INVITE_ID, CONTACT_HANDLE, CONTACT_ID, CONTACT_INVITE_ID, CONTACT_MAX_GRANTED_AGENTS, CONTACT_NOTE_MAX,
   type ContactCardOutcome, type ContactCardsView, type ContactChatOutcome, type ContactGrantsInput, type ContactGrantsView, type ContactGroupInviteAcceptOutcome, type ContactGroupInviteRowView, type ContactGroupInvitesView, type ContactPeerAgentView, type ContactPeerAskOutcome, type ContactPreviewOutcome, type ContactsView,
 } from "./contacts.ts"
 import {
   TEAM_DAILY_RUNS_MAX, TEAM_DESCRIPTION_MAX, TEAM_HANDLE, TEAM_ID, TEAM_NAME_MAX,
   type TeamCodeCopied, type TeamCodeInfo, type TeamReadOutcome, type TeamsView,
 } from "./teams.ts"
-import { FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REQUEST_ID, type FriendAsked, type FriendsView } from "./friends.ts"
+import { FRIEND_ADDRESS_MAX, FRIEND_NAME_MAX, FRIEND_NOTE_MAX, FRIEND_REQUEST_ID, type FriendAsked, type FriendsView } from "./friends.ts"
 import { checkAgentUrl } from "./agent-url.ts"
 import { isPlazaRoaming, PZONE_HANDLE, type PlazaCommand, type PlazaView } from "./pzone.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "./network-settings.ts"
@@ -266,6 +267,9 @@ export const CHANNELS = {
   schedulesList: "flybots:schedules.list",
   schedule: "flybots:schedules.manage",
   dingTalkDuties: "flybots:dingtalk.duties",
+  dingTalkRobots: "flybots:dingtalk.robots",
+  dingTalkRobotChat: "flybots:dingtalk.robotChat",
+  dingTalkRobotChatClear: "flybots:dingtalk.robotChatClear",
   twinDraftsList: "flybots:twinDrafts.list",
   twinDraftsDecide: "flybots:twinDrafts.decide",
   watchesList: "flybots:watches.list",
@@ -320,6 +324,7 @@ export const CHANNELS = {
   contactsCardRevoke: "flybots:contacts.card.revoke",
   contactsPreview: "flybots:contacts.preview",
   contactsConnect: "flybots:contacts.connect",
+  contactsRequest: "flybots:contacts.request",
   contactsOpenChat: "flybots:contacts.openChat",
   contactsGrantsGet: "flybots:contacts.grants.get",
   contactsGrantsSet: "flybots:contacts.grants.set",
@@ -349,6 +354,7 @@ export const CHANNELS = {
   /** Friends by username (src/main/friends.ts). */
   friendsList: "flybots:friends.list",
   friendsAsk: "flybots:friends.ask",
+  friendsAddressCopy: "flybots:friends.address.copy",
   friendsAccept: "flybots:friends.accept",
   friendsRemove: "flybots:friends.remove",
   friendsBlock: "flybots:friends.block",
@@ -787,6 +793,9 @@ export interface Payloads {
   [CHANNELS.imagegenSetDefault]: { botId: string; providerId?: string; model?: string }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
   [CHANNELS.dingTalkDuties]: DutyRequest
+  [CHANNELS.dingTalkRobots]: { botId: string }
+  [CHANNELS.dingTalkRobotChat]: { botId: string; conversation: string }
+  [CHANNELS.dingTalkRobotChatClear]: { botId: string; conversation: string }
   [CHANNELS.twinDraftsList]: { botId: string; status?: TwinDraftStatusView }
   [CHANNELS.twinDraftsDecide]: { botId: string; draftId: string; revision: number; digest: string; decision: "approve" | "reject"; text?: string }
   [CHANNELS.schedule]: import("./model.ts").ScheduleRequest
@@ -856,6 +865,7 @@ export interface Payloads {
   [CHANNELS.contactsPreview]: { source: { mode: "clipboard" } | { mode: "text"; code: string } }
   /** `allowPrivate`: the person said yes to the sentence that names a private-network address (required when the preview said so). */
   [CHANNELS.contactsConnect]: { handle: string; allowPrivate: boolean }
+  [CHANNELS.contactsRequest]: { address: string; note?: string }
   /** 1-click direct chat (DM) with an active contact. */
   [CHANNELS.contactsOpenChat]: { contactId: string }
   /** C2: read or update per-contact Agent grants and group-invite permission. */
@@ -887,6 +897,7 @@ export interface Payloads {
   [CHANNELS.teamsBotAsk]: { botId: string; teamId: string; agent: AgentTarget; message: string; conversationId?: string }
   [CHANNELS.friendsList]: undefined
   [CHANNELS.friendsAsk]: { botId: string; username: string; note?: string }
+  [CHANNELS.friendsAddressCopy]: { botId: string }
   [CHANNELS.friendsAccept]: { botId: string; requestId: string }
   [CHANNELS.friendsRemove]: { botId: string; requestId: string }
   [CHANNELS.friendsBlock]: { botId: string; username: string; on: boolean }
@@ -1124,6 +1135,9 @@ export interface Responses {
   [CHANNELS.imagegenSetDefault]: ImagegenProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
   [CHANNELS.dingTalkDuties]: DutyResult
+  [CHANNELS.dingTalkRobots]: RobotView[]
+  [CHANNELS.dingTalkRobotChat]: RobotChatDetailView
+  [CHANNELS.dingTalkRobotChatClear]: RobotChatDetailView
   [CHANNELS.twinDraftsList]: TwinDraftsListOutcome
   [CHANNELS.twinDraftsDecide]: TwinDraftViewModel
   [CHANNELS.schedule]: import("./model.ts").ScheduleDetailView | null
@@ -1174,6 +1188,7 @@ export interface Responses {
   [CHANNELS.contactsCardRevoke]: ContactCardsView
   [CHANNELS.contactsPreview]: ContactPreviewOutcome
   [CHANNELS.contactsConnect]: ContactsView
+  [CHANNELS.contactsRequest]: ContactsView
   [CHANNELS.contactsOpenChat]: ContactChatOutcome
   [CHANNELS.contactsGrantsGet]: ContactGrantsView
   [CHANNELS.contactsGrantsSet]: ContactGrantsView
@@ -1201,6 +1216,7 @@ export interface Responses {
   [CHANNELS.teamsBotAsk]: ContactPeerAskOutcome
   [CHANNELS.friendsList]: FriendsView
   [CHANNELS.friendsAsk]: FriendAsked
+  [CHANNELS.friendsAddressCopy]: null
   [CHANNELS.friendsAccept]: FriendAsked
   [CHANNELS.friendsRemove]: FriendsView
   [CHANNELS.friendsBlock]: FriendsView
@@ -1339,7 +1355,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.imagegenList]: MAIN, [CHANNELS.imagegenAdd]: MAIN, [CHANNELS.imagegenUpdate]: MAIN, [CHANNELS.imagegenRotateKey]: MAIN, [CHANNELS.imagegenRemove]: MAIN, [CHANNELS.imagegenSetDefault]: MAIN, [CHANNELS.schedulesList]: MAIN,
-  [CHANNELS.schedule]: MAIN, [CHANNELS.dingTalkDuties]: MAIN, [CHANNELS.twinDraftsList]: MAIN, [CHANNELS.twinDraftsDecide]: MAIN,
+  [CHANNELS.schedule]: MAIN, [CHANNELS.dingTalkDuties]: MAIN, [CHANNELS.dingTalkRobots]: MAIN, [CHANNELS.dingTalkRobotChat]: MAIN, [CHANNELS.dingTalkRobotChatClear]: MAIN, [CHANNELS.twinDraftsList]: MAIN, [CHANNELS.twinDraftsDecide]: MAIN,
   [CHANNELS.watchesList]: MAIN, [CHANNELS.watchesCheck]: MAIN, [CHANNELS.watchesCancel]: MAIN,
   [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
@@ -1359,12 +1375,12 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // Contacts: the chat window's. A contact card never reaches any page; quick ask has none of this.
   [CHANNELS.contactsList]: MAIN, [CHANNELS.contactsSync]: MAIN, [CHANNELS.contactsAccept]: MAIN, [CHANNELS.contactsDecline]: MAIN, [CHANNELS.contactsRemove]: MAIN,
   [CHANNELS.contactsCardCreate]: MAIN, [CHANNELS.contactsCardCopy]: MAIN, [CHANNELS.contactsCardDiscard]: MAIN, [CHANNELS.contactsCards]: MAIN, [CHANNELS.contactsCardRevoke]: MAIN,
-  [CHANNELS.contactsPreview]: MAIN, [CHANNELS.contactsConnect]: MAIN,
+  [CHANNELS.contactsPreview]: MAIN, [CHANNELS.contactsConnect]: MAIN, [CHANNELS.contactsRequest]: MAIN,
   [CHANNELS.contactsOpenChat]: MAIN, [CHANNELS.contactsGrantsGet]: MAIN, [CHANNELS.contactsGrantsSet]: MAIN,
   [CHANNELS.contactsPeerAgents]: MAIN, [CHANNELS.contactsPeerAsk]: MAIN,
   [CHANNELS.contactsGroupInvite]: MAIN, [CHANNELS.contactsGroupInvites]: MAIN, [CHANNELS.contactsGroupInviteAccept]: MAIN, [CHANNELS.contactsGroupInviteDecline]: MAIN,
   [CHANNELS.teamsList]: MAIN, [CHANNELS.teamsCreate]: MAIN, [CHANNELS.teamsLeave]: MAIN, [CHANNELS.teamsCode]: MAIN, [CHANNELS.teamsCodeCopy]: MAIN, [CHANNELS.teamsCodeRevoke]: MAIN, [CHANNELS.teamsRead]: MAIN, [CHANNELS.teamsDiscard]: MAIN, [CHANNELS.teamsJoin]: MAIN, [CHANNELS.teamsSignIn]: MAIN, [CHANNELS.teamsDisconnect]: MAIN, [CHANNELS.teamsMemberRemove]: MAIN, [CHANNELS.teamsRole]: MAIN, [CHANNELS.teamsBotOpen]: MAIN, [CHANNELS.teamsBotClose]: MAIN, [CHANNELS.teamsBotAsk]: MAIN,
-  [CHANNELS.friendsList]: MAIN, [CHANNELS.friendsAsk]: MAIN, [CHANNELS.friendsAccept]: MAIN, [CHANNELS.friendsRemove]: MAIN, [CHANNELS.friendsBlock]: MAIN,
+  [CHANNELS.friendsList]: MAIN, [CHANNELS.friendsAsk]: MAIN, [CHANNELS.friendsAddressCopy]: MAIN, [CHANNELS.friendsAccept]: MAIN, [CHANNELS.friendsRemove]: MAIN, [CHANNELS.friendsBlock]: MAIN,
   // Groups with other people: the chat window's. The invitation code never reaches any page; quick ask has none of this.
   [CHANNELS.groupsInvite]: MAIN, [CHANNELS.groupsInviteCopy]: MAIN, [CHANNELS.groupsInviteDiscard]: MAIN, [CHANNELS.groupsInvitations]: MAIN, [CHANNELS.groupsInvitationRevoke]: MAIN,
   [CHANNELS.groupsJoinPreview]: MAIN, [CHANNELS.groupsJoinAccept]: MAIN, [CHANNELS.groupsJoinDecline]: MAIN,
@@ -1903,6 +1919,13 @@ const grantSeq = (value: unknown): number => {
 const seqNumber = (value: unknown, field: string): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new IpcValidationError(`${field} must be a non-negative integer`)
   return value
+}
+
+/** One chat of a DingTalk robot, named by its conversation id. */
+function robotChat(raw: unknown, what: string): { botId: string; conversation: string } {
+  const r = record(raw, what, ["botId", "conversation"])
+  if (typeof r.conversation !== "string" || !ROBOT_CHAT_ID.test(r.conversation)) throw new IpcValidationError("Invalid DingTalk chat.")
+  return { botId: opaque(r.botId, "botId"), conversation: r.conversation }
 }
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
@@ -2675,6 +2698,9 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "watches.cancel", ["botId", "watchId"])
     return { botId: opaque(r.botId, "botId"), watchId: opaque(r.watchId, "watchId") }
   },
+  [CHANNELS.dingTalkRobots]: (raw) => ({ botId: opaque(record(raw, "dingTalk.robots", ["botId"]).botId, "botId") }),
+  [CHANNELS.dingTalkRobotChat]: (raw) => robotChat(raw, "dingTalk.robotChat"),
+  [CHANNELS.dingTalkRobotChatClear]: (raw) => robotChat(raw, "dingTalk.robotChatClear"),
   [CHANNELS.dingTalkDuties]: (raw) => {
     const r = record(raw, "dingTalk.duties", ["botId", "ownerAccountId", "agentId", "action"])
     const botId = opaque(r.botId, "botId"), ownerAccountId = opaque(r.ownerAccountId, "ownerAccountId"), agentId = opaque(r.agentId, "agentId")
@@ -2834,6 +2860,12 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     }
     throw new IpcValidationError("source.mode must be clipboard or text")
   },
+  [CHANNELS.contactsRequest]: (raw) => {
+    const r = record(raw, "contacts.request", ["address", "note"])
+    const address = oneLine(r.address, "address", FRIEND_ADDRESS_MAX), note = r.note === undefined ? "" : oneLine(r.note, "note", FRIEND_NOTE_MAX)
+    if (address === "") throw new IpcValidationError(BAD_FRIEND_ADDRESS)
+    return { address, ...(note === "" ? {} : { note }) }
+  },
   [CHANNELS.contactsConnect]: (raw) => {
     const r = record(raw, "contacts.connect", ["handle", "allowPrivate"])
     if (typeof r.allowPrivate !== "boolean") throw new IpcValidationError("allowPrivate must be true or false")
@@ -2901,6 +2933,7 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.contactsGroupInviteDecline]: (raw) => ({ inviteId: pattern(record(raw, "contacts.groupInvite.decline", ["inviteId"]).inviteId, "inviteId", CONTACT_GROUP_INVITE_ID) }),
   [CHANNELS.friendsList]: nothing,
+  [CHANNELS.friendsAddressCopy]: (raw) => ({ botId: opaque(record(raw, "friends.address.copy", ["botId"]).botId, "botId") }),
   [CHANNELS.friendsAsk]: (raw) => {
     const r = record(raw, "friends.ask", ["botId", "username", "note"])
     const note = r.note === undefined ? "" : oneLine(r.note, "note", FRIEND_NOTE_MAX)
@@ -3523,6 +3556,11 @@ export interface FlybotsApi {
   setDefaultImagegen(botId: string, providerId?: string, model?: string): Promise<Result<ImagegenProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
   dingTalkDuties(request: DutyRequest): Promise<Result<DutyResult>>
+  /** The DingTalk conversation robots of an engine and the chats each answers. */
+  listDingTalkRobots(botId: string): Promise<Result<RobotView[]>>
+  getDingTalkRobotChat(botId: string, conversation: string): Promise<Result<RobotChatDetailView>>
+  /** The robot starts this chat over: an empty context and notebook. The page asks first; the earlier record stays. */
+  clearDingTalkRobotChat(botId: string, conversation: string): Promise<Result<RobotChatDetailView>>
   listTwinDrafts(botId: string, options?: { status?: TwinDraftStatusView }): Promise<Result<TwinDraftsListOutcome>>
   decideTwinDraft(input: { botId: string; draftId: string; revision: number; digest: string; decision: "approve" | "reject"; text?: string }): Promise<Result<TwinDraftViewModel>>
   schedule(request: import("./model.ts").ScheduleRequest): Promise<Result<import("./model.ts").ScheduleDetailView | null>>
@@ -3553,6 +3591,8 @@ export interface FlybotsApi {
   stopGroup(botId: string, groupId: string): Promise<Result<GroupStopView>>
   /** Friends by username (chat window only). `botId` is the VoxLoom a request is on, from `FriendsView.places`. */
   friends(): Promise<Result<FriendsView>>
+  /** Puts this person's address on that server (`FriendPlace.address`) on the clipboard. */
+  copyFriendAddress(botId: string): Promise<Result<null>>
   askFriend(botId: string, input: { username: string; note?: string }): Promise<Result<FriendAsked>>
   acceptFriend(botId: string, requestId: string): Promise<Result<FriendAsked>>
   removeFriendRequest(botId: string, requestId: string): Promise<Result<FriendsView>>
@@ -3589,6 +3629,8 @@ export interface FlybotsApi {
   revokeContactCard(inviteId: string): Promise<Result<ContactCardsView>>
   previewContactCard(source: Payloads[typeof CHANNELS.contactsPreview]["source"]): Promise<Result<ContactPreviewOutcome>>
   connectContact(handle: string, allowPrivate: boolean): Promise<Result<ContactsView>>
+  /** Asks somebody on a server this person is not on, as `username@address`. */
+  requestContact(input: { address: string; note?: string }): Promise<Result<ContactsView>>
   openContactChat(contactId: string): Promise<Result<ContactChatOutcome>>
   contactGrants(contactId: string): Promise<Result<ContactGrantsView>>
   setContactGrants(contactId: string, input: ContactGrantsInput): Promise<Result<ContactGrantsView>>

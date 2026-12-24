@@ -1,4 +1,4 @@
-// Free conversation, @all and Stop in the main process: the validators and surface tables, the handler, the service against the scripted engines
+// 自由聊天, @all and Stop in the main process: the validators and surface tables, the handler, the service against the scripted engines
 // (stop routed like a post: home, a copy, queued while the home is away; the capability as a boolean; update and create with open/unbounded).
 import { describe, expect, test } from "bun:test"
 import { AgentApiError } from "../vendor/voxloom-agent-client/src/index.ts"

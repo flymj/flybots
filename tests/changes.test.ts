@@ -46,6 +46,11 @@ describe("the Change projection", () => {
 
   test("an unknown state stays visible as unknown; unreadable fields still mean needs input", () => {
     expect(toChangeView(changeInfo({ state: "frozen" as never })).state).toBe("unknown")
+    // Only a connection the Agent proposed in the conversation opens the secure window by itself.
+    const fields = [{ name: "webhook", label: "Webhook", secret: true }]
+    const robot = { ...changeInfo(), origin: "model", tool: "voxloom_admin.add_dingtalk_webhook_robot", fields }
+    expect(toChangeView(robot as never).opensInput).toBe(true)
+    for (const other of [{ ...robot, origin: "app" }, { ...robot, fields: [] }, { ...robot, tool: "voxloom_admin.add_model_provider" }]) expect(toChangeView(other as never).opensInput).toBeUndefined()
     const odd = toChangeView({ ...changeInfo(), fields: [{ nope: 1 }] } as never)
     expect(odd.fields.length).toBeGreaterThan(0)
     const real = toChangeView({ ...changeInfo(), fields: [{ name: "apiKey", label: "API key", secret: true }] } as never)

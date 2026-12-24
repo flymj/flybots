@@ -330,6 +330,11 @@ export function supportsMarketplaceSkills(meta: Meta): boolean {
   return meta?.capabilities?.marketplaceSkills === true;
 }
 
+/** The engine runs DingTalk conversation robots and shows their chats to the owner (`dingTalkRobots`, SDK 1.5.13). */
+export function supportsDingTalkRobots(meta: Meta): boolean {
+  return meta?.capabilities?.dingTalkRobots === true;
+}
+
 /** External DingTalk groups managed through the owner's DWS digital twins. */
 export function supportsDingTalkDuties(meta: Meta): boolean {
   return meta?.capabilities?.dingTalkDuties === true;
@@ -363,6 +368,11 @@ export function supportsContactGrants(meta: Meta): boolean {
 /** True when the server supports C4 group invitations over the contact link. */
 export function supportsContactGroups(meta: Meta): boolean {
   return meta?.capabilities?.contactGroups === true;
+}
+
+/** True when the server can ask a person of an account server by username, with only its address (`requestContact`, SDK 1.5.12). */
+export function supportsContactRequests(meta: Meta): boolean {
+  return meta?.capabilities?.contactRequests === true;
 }
 
 /** True when the server supports C3 end-to-end encrypted P2P relay transport. */
