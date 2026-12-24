@@ -33,6 +33,8 @@ import { ConversationHeader, ConversationSidebar, type HeaderEffortProps } from 
 import { ComposerDrafts } from "./state/composer-drafts.ts"
 import { Composer, type ComposerHandle } from "./components/Composer.tsx"
 import { ConversationList } from "./components/ConversationList.tsx"
+import { DingTalkChatList, DingTalkChatPanel, robotChatsOf } from "./components/DingTalkChats.tsx"
+import { useDingTalkRobots } from "./hooks/use-dingtalk-robots.ts"
 import { GroupRail } from "./components/GroupRail.tsx"
 import { GroupView } from "./components/GroupView.tsx"
 import { JoinGroupDialog } from "./components/JoinGroupDialog.tsx"
@@ -459,7 +461,12 @@ export function App() {
   const allExchanges = useAgentExchanges(state, dispatch)
   const threadId = agent === null || botId === null ? null : agentThreadId(agent, botId)
   const exchanges = useMemo(() => allExchanges.filter(exchange => (exchange.conversationId ?? threadId) === conversationId), [allExchanges, threadId, conversationId])
-  const rows = useMemo(() => conversationRows(state, Date.now()), [state])
+  const reloadRobotChat = useCallback((id: string) => { if (botId !== null) void readHistory(botId, id) }, [botId, readHistory])
+  const dingTalk = useDingTalkRobots({ botId, enabled: bot?.capabilities?.dingTalkRobots === true && agent?.owned === true, conversation: conversationId, onActivity: reloadRobotChat })
+  const rows = useMemo(() => {
+    const listed = new Set(robotChatsOf(dingTalk.robots, agent?.agentId ?? null).map(({ chat }) => chat.conversation))
+    return conversationRows(state, Date.now()).filter((row) => !listed.has(row.id))
+  }, [state, dingTalk.robots, agent?.agentId])
 
   // ---- history of the selected conversation, loaded once per conversation (chats started here are already current)
   const loaded = useRef(new Set<string>())
@@ -867,7 +874,7 @@ export function App() {
   const newTopicBusy = activeTurn(chat) !== null
   const newTopicEmpty = inTopic && visibleTurns(chat).length === 0
   const liveGate = chatGate(chat)
-  const gate = earlier ? { enabled: false, reason: `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: liveGate.canCancel, ...(liveGate.cancelling === true ? { cancelling: true } : {}) } : liveGate
+  const gate = earlier ? { enabled: false, reason: dingTalk.detail !== null ? `这是钉钉里的对话，在这里只能查看。要让它回答，请在钉钉里 @ 它。` : `This is an earlier conversation. Talk to ${agent?.name ?? "the Agent"} in its own conversation: “Back to ${agent?.name ?? "the Agent"}”.`, canCancel: liveGate.canCancel, ...(liveGate.cancelling === true ? { cancelling: true } : {}) } : liveGate
   // Pictures in an ordinary conversation (phase G4): only with an engine that takes them, an Agent of that engine, and a conversation that can be written to.
   const imagesOk = bot?.kind === "voxloom" && (bot.capabilities?.runImages === true || bot.capabilities?.runUploads === true) && agent !== null && agent.kind !== "a2a" && conversationId !== null && !earlier
   const imagesReason = bot?.kind === "voxloom" && bot.capabilities?.runImages !== true && bot.capabilities?.runUploads !== true && agent !== null && agent.kind !== "a2a" ? engineWords(NO_RUN_IMAGES) : null
@@ -1078,6 +1085,7 @@ export function App() {
           onSelect={openGroup} onRetry={groups.readList} hasDraft={groupDraft}
           onJoin={() => setJoining(true)}
           onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
+        {state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
         <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
           <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}{updateAvailable && <span className="badge" aria-label="Update available">新</span>}</summary>
@@ -1188,6 +1196,7 @@ export function App() {
                   },
                 } : undefined} />
               {hint !== null && <SetupHintBar hint={hint} onEnd={endSetup} />}
+              {dingTalk.detail !== null && <DingTalkChatPanel key={`dingtalk:${conversationId}`} detail={dingTalk.detail} robot={dingTalk.robots.find((robot) => robot.chats.some((chat) => chat.conversation === conversationId)) ?? null} error={dingTalk.detailError} onClear={dingTalk.clear} />}
               <Chat key={`chat:${composerKey}`} peers={peerLook} readOnly={earlier}
                 onQueuedAction={(id, action) => chatDispatch(action === "retry" ? { type: "queue_status", id, status: "waiting" } : { type: "dequeued", id })} chat={chat} agentName={agent?.name ?? null} agentIcon={builtinAgentIcon(agent?.icon, agent?.ref ?? "")} status={status} busyKeys={busyKeys} actions={actions} exchanges={exchanges} approvals={bot?.kind === "a2a" ? "external" : "decide"} asks="docked" onContinue={gate.enabled ? (prompt) => { void send(prompt) } : undefined} onConfigureImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} {...(bot?.capabilities?.activity === true ? { steps: { onWant: (turn) => chatDispatch({ type: "activity_want", key: turn.key }) } } : {})} {...(bot?.kind === "voxloom" ? { changes: { state: state.changes, actions: { ...changeActions, ...askAgain, agentName: agent?.name } } } : {})} />
               {hint !== null && canStartSetup(state.onboarding, conversationId, chat) && <SetupStart agentName={agent?.name ?? null} disabled={!gate.enabled} onStart={() => { void send(ONBOARDING_FIRST_INPUT) }} />}
