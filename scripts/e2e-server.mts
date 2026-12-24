@@ -1,0 +1,144 @@
+// A Linux server for everybody: packaging/server/install.sh sets one up in a folder of this machine, on this machine's LAN address and with plain
+// http. Two people, each with a copy of the built app, make their accounts there, become friends, write to each other and share a group. Then
+// the server moves to another address, and each signs in once more and finds everything.
+// Run with NODE on Linux after `bun run build` (see scripts/e2e-smoke.mts), and with the engine that linux-server.sh builds:
+//   FLYBOTS_E2E_ENGINE=../voxloom/dist/voxloom-linux-x64-baseline-… node scripts/e2e-server.mts. FLYBOTS_E2E_SHOTS=<dir> keeps screenshots.
+import { spawnSync } from "node:child_process"
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs"
+import { networkInterfaces } from "node:os"
+import { join, resolve } from "node:path"
+import type { FlybotsApi } from "../src/shared/ipc.ts"
+import { base, check, enterPassword, modelUrl, person, play, REPLY, type Person } from "./e2e-people.mts"
+
+const engine = process.env.FLYBOTS_E2E_ENGINE
+if (process.platform !== "linux" || engine === undefined) { console.error("this needs Linux and FLYBOTS_E2E_ENGINE"); process.exit(2) }
+const lan = Object.values(networkInterfaces()).flat().find((item) => item?.family === "IPv4" && !item.internal && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./u.test(item.address))?.address
+if (lan === undefined) { console.error("this machine has no address of an internal network"); process.exit(2) }
+const home = join(base, "server"), folder = join(home, ".flybots-server")
+/** Runs a command on the server. It has no systemd there: XDG_RUNTIME_DIR names none. */
+function server(file: string, ...args: string[]): string {
+  const done = spawnSync(file, args, { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: base } as unknown as NodeJS.ProcessEnv })
+  if (done.status !== 0) throw new Error(`FAILED: ${file} ${args.join(" ")}\n${done.stdout}\n${done.stderr}`)
+  return done.stdout
+}
+const install = (origin: string): string => {
+  copyFileSync(resolve(engine), join(home, "new-engine"))
+  return server("sh", resolve(import.meta.dirname, "../packaging/server/install.sh"), join(home, "new-engine"), "--origin", origin)
+}
+const voxloom = (...args: string[]): string => server(join(folder, "voxloom"), ...args)
+
+const computers = async ({ page }: Person): Promise<void> => {
+  await page.getByRole("button", { name: "连接", exact: true }).click()
+  await page.getByRole("button", { name: /^电脑/ }).first().click()
+}
+/** Signs in with the form, as a person does; `code` makes a new account. */
+async function signIn(who: Person, address: string, username: string, code?: string, shot?: string): Promise<void> {
+  await computers(who)
+  const form = who.page.getByRole("form", { name: "登录账号" })
+  await form.getByLabel("服务器地址").fill(address)
+  await form.getByLabel("用户名").fill(username)
+  if (code !== undefined) await form.getByRole("checkbox").check()
+  if (shot !== undefined) await who.shot(shot)
+  await form.getByRole("button", { name: code === undefined ? "登录…" : "注册…" }).click()
+  await enterPassword(who, `${username}-password-1`, undefined, code)
+  await form.waitFor({ state: "detached", timeout: 40_000 })
+}
+const accountOf = async ({ page }: Person) => {
+  const status = await page.evaluate(async () => await (globalThis as unknown as { flybots: FlybotsApi }).flybots.status())
+  if (!status.ok) throw new Error(status.error.message)
+  return status.value.account
+}
+const send = async ({ page }: Person, to: string, text: string): Promise<void> => { const box = page.getByPlaceholder(`Message ${to}`); await box.fill(text, { timeout: 30_000 }); await box.press("Enter") }
+
+await play(async () => {
+  mkdirSync(home)
+  try {
+    const first = `http://${lan}:47825`
+    const said = install(first)
+    check(said.includes(`Other computers sign in at ${first}`) && said.includes("provisions add-provider"), "one command sets the server up on its LAN address and says what is left to do")
+    voxloom("provisions", "add-provider", "--provider", "main", "--label", "Main", "--base-url", modelUrl, "--api-key", "fixture-key-0123456789", "--models", "model")
+    voxloom("provisions", "set-default-model", "--provider", "main", "--model", "model")
+    const code = (): string => /vli_\S+/u.exec(voxloom("account-server", "invite"))![0]
+
+    const ann = await person("ann"), bo = await person("bo")
+    for (const w of [ann, bo]) w.page.on("console", (m) => { if (m.text().includes("DBGSEL")) console.log(w === ann ? "ANN" : "BO", m.text()) })
+    await signIn(ann, lan, "ann", code(), "1-sign-up")
+    await signIn(bo, lan, "bobby", code())
+    check((await accountOf(ann))?.origin === first && (await accountOf(bo))?.username === "bobby", "both have an account of their own there, with nothing but the server's IP address and a code")
+    await ann.shot("2-signed-in")
+
+    const chat = ann.page.locator(".agent-line button.agent")
+    await ann.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+    // The bot of her own computer is there too; the account came with one.
+    const there = (await accountOf(ann))!.botId
+    const agents = async (): Promise<number> => await ann.page.evaluate(async (bot) => { const listed = await (globalThis as unknown as { flybots: FlybotsApi }).flybots.agents(bot); return listed.ok ? listed.value.length : 0 }, there)
+    for (let left = 60; (await agents()) === 0; left -= 1) { if (left === 0) throw new Error("FAILED: the new account has no bot"); await new Promise((done) => setTimeout(done, 500)) }
+    await ann.page.locator(".agent-line", { hasText: "vm" }).locator("button.agent").click({ timeout: 60_000 })
+    await send(ann, "Assistant", "你好")
+    await ann.page.getByText(REPLY).waitFor({ timeout: 60_000 })
+    check(true, "Ann's bot on the server answers")
+
+    const friends = async ({ page }: Person): Promise<void> => { await page.getByLabel("工作区").getByRole("button", { name: "联系人" }).click(); await page.getByRole("button", { name: "好友", exact: true }).click() }
+    await friends(bo)
+    await bo.page.getByRole("button", { name: "加好友", exact: true }).first().click()
+    await bo.page.getByLabel("对方的用户名").fill("ann")
+    await bo.shot("3-add-friend")
+    await bo.page.getByRole("button", { name: "发送申请" }).click()
+    await friends(ann)
+    await ann.page.getByText("想加你为好友", { exact: false }).first().waitFor({ timeout: 30_000 })
+    await ann.page.getByRole("button", { name: "接受", exact: true }).click()
+    await ann.page.getByText("你和 bobby 已经是好友了。").waitFor({ timeout: 30_000 })
+    await ann.shot("4-friends")
+    await ann.page.getByRole("button", { name: "与 bobby 私聊" }).click()
+    await send(ann, "ann & bobby", "周末去爬山吗")
+    await bo.page.getByRole("button", { name: "与 ann 私聊" }).click({ timeout: 30_000 })
+    await bo.page.getByText("周末去爬山吗").last().waitFor({ timeout: 30_000 })
+    await send(bo, "ann & bobby", "去，几点")
+    await ann.page.getByText("去，几点").last().waitFor({ timeout: 30_000 })
+    check(true, "the two are friends and write to each other")
+    await bo.shot("5-direct")
+
+    await ann.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+    await ann.page.getByRole("button", { name: "New group", exact: true }).click()
+    await ann.page.getByText("New group…", { exact: true }).click()
+    await ann.page.getByLabel("Name", { exact: true }).fill("周末爬山")
+    await ann.page.locator(".group-friend", { hasText: "bobby" }).getByRole("checkbox").check()
+    await ann.page.locator(".group-agent").getByRole("checkbox").first().check()
+    await ann.shot("6-new-group")
+    await ann.page.getByRole("button", { name: "Create", exact: true }).click()
+    await bo.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+    await bo.page.getByRole("button", { name: /周末爬山/ }).first().click({ timeout: 30_000 })
+    await send(bo, "周末爬山", "我到了")
+    await ann.page.locator(".group-msg", { hasText: "我到了" }).waitFor({ timeout: 30_000 })
+    await bo.page.locator(".group-msg", { hasText: REPLY }).waitFor({ timeout: 60_000 })
+    check(true, "Bo is in Ann's group at once, and her bot answers him there")
+    await ann.shot("7-group-ann")
+    await bo.shot("8-group-bo")
+
+    // As in the change from http to https later: another address, the same accounts. The engine is replaced as well.
+    const second = "http://127.0.0.1:47825"
+    install(second)
+    await computers(ann)
+    await ann.page.getByText("服务器换了地址时", { exact: false }).waitFor({ timeout: 90_000 })
+    await ann.shot("9-moved")
+    await signIn(ann, second, "ann")
+    await signIn(bo, second, "bobby")
+    check((await accountOf(ann))?.origin === second, "after the server got another address, one sign-in is enough")
+    for (const who of [ann, bo]) {
+      await who.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+      await who.page.getByRole("button", { name: /周末爬山/ }).first().click({ timeout: 40_000 })
+      await who.page.locator(".group-msg", { hasText: "我到了" }).waitFor({ timeout: 30_000 })
+    }
+    await send(ann, "周末爬山", "都还在")
+    await bo.page.locator(".group-msg", { hasText: "都还在" }).waitFor({ timeout: 30_000 })
+    await bo.shot("10-after")
+    check(true, "the group and its messages are there, and it goes on")
+  } catch (error) {
+    console.error(readFileSync(join(folder, "log"), "utf8").slice(-6_000))
+    spawnSync("sh",["-c","rm -rf /tmp/srvcopy; cp -r "+folder+" /tmp/srvcopy; cp "+modelUrl.slice(-1)+" /dev/null"])
+    throw error
+  } finally {
+    try { process.kill(Number(readFileSync(join(folder, "pid"), "utf8"))) } catch { /* it never started */ }
+    await new Promise((done) => setTimeout(done, 4_000))
+  }
+})

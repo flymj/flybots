@@ -26,6 +26,7 @@
     "e2e": "node scripts/e2e-smoke.mts",
     "e2e:files": "node scripts/e2e-files.mts",
     "e2e:teams": "node scripts/e2e-teams.mts",
+    "e2e:server": "node scripts/e2e-server.mts",
     "e2e:merge": "node scripts/e2e-merge.mts",
     "e2e:upgrade": "node scripts/e2e-upgrade.mts",
     "smoke:qca-ui": "node scripts/qca-ui-smoke.mts",

@@ -21,7 +21,7 @@ import type { ReadyInfo, SidecarView } from "../shared/model.ts"
 import { errorSummary, isLoopbackOrigin } from "./origin.ts"
 import { hashFile, type BundledCheck } from "./bundled-voxloom.ts"
 import { openSshPeerForward, type PeerForward } from "./ssh-peer-forward.ts"
-import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, BOOT_ID_COMMAND, parseBootId, parseResidentBin, parseResidentPort, prepareRemote, pruneRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, residentEndpointCommand, residentPort, residentReadCommand, residentStartCommand, residentStopCommand, RESIDENT_TUNNEL_COMMAND, RESIDENT_TUNNEL_READY, run, SSH_FAILED, sshArgs, sshFailure } from "./remote.ts"
+import { ADDRESS_IN_USE, collaborationProblem, COLLABORATION_BACKOFF_MS, COLLABORATION_COMMAND, COLLABORATION_READY, COLLABORATION_READY_MS, freePort as netFreePort, BOOT_ID_COMMAND, parseBootId, parseResidentBin, parseResidentPort, prepareRemote, pruneRemote, remoteA2aCommand, remoteA2aForwards, remoteCommand, REMOTE_DATA_DIR, REMOTE_PATH, residentEndpointCommand, residentPort, residentReadCommand, residentStartCommand, residentStopCommand, RESIDENT_TUNNEL_COMMAND, RESIDENT_TUNNEL_READY, run, SSH_FAILED, sshArgs, sshFailure, type ServerEngine } from "./remote.ts"
 
 export const BINARY_NAME = "voxloom"
 export const READY_TIMEOUT_MS = 45_000
@@ -58,6 +58,8 @@ export interface SidecarConfig {
   shimDir?: string | undefined
   /** The VoxLoom packaged with the app: checked (checksum against its manifest) when the resolver reaches it; null when none is bundled. */
   bundled?: (() => BundledCheck | null) | undefined
+  /** The engines packaged with the app for servers of another kind than this computer. */
+  serverEngines?: (() => readonly ServerEngine[]) | undefined
   readyTimeoutMs?: number
   /** After closing stdin, how long the child gets to exit by itself before SIGTERM; then the same before SIGKILL. */
   stopGraceMs?: number
@@ -517,7 +519,7 @@ export class SidecarManager {
 
   /**
    * The main computer: the engine that runs there is used as it is, whatever Flybots version started it. Only when none runs is this
-   * computer's engine copied there and started; a main computer of another kind (a Mac using a Linux one) starts the copy it already has.
+   * app's engine for that kind of machine copied there and started; without one, the copy that is already there.
    */
   async #launchResident(generation: number, host: string, binary: string, note?: string): Promise<void> {
     const read = await run(this.#spawn, this.#ssh, sshArgs(host, residentReadCommand()), { env: this.#config.env, timeoutMs: 30_000 })
@@ -536,7 +538,7 @@ export class SidecarManager {
     } catch { this.#set({ state: "failed", reason: `The engine at ${binary} could not be read to copy it to ${host}.` }); return }
     const prepared = await prepareRemote({
       spawn: this.#spawn, ssh: this.#ssh, host, env: this.#config.env, localBinary: binary, sha256,
-      platform: this.#config.platform ?? process.platform, arch: this.#config.arch ?? process.arch,
+      platform: this.#config.platform ?? process.platform, arch: this.#config.arch ?? process.arch, others: this.#serverEngines(),
       onInstall: () => { if (generation === this.#generation) this.#set({ state: "starting", step: "installing", ...(note === undefined ? {} : { reason: note }) }) },
     })
     if (generation !== this.#generation) return
@@ -550,6 +552,9 @@ export class SidecarManager {
     const asked = await run(this.#spawn, this.#ssh, sshArgs(host, residentEndpointCommand(bin)), { env: this.#config.env, timeoutMs: 30_000 })
     return asked.code === 0 ? parseResidentPort(asked.stdout) : null
   }
+
+  /** Only beside the packaged engine: they are the same build of it. */
+  #serverEngines(): readonly ServerEngine[] { return this.#bundled === null ? [] : this.#config.serverEngines?.() ?? [] }
 
   /** Starts the main engine there unless it runs, then opens the tunnel to the address it reports. */
   async #attachResident(generation: number, host: string, bin: string): Promise<void> {
@@ -650,13 +655,13 @@ export class SidecarManager {
     }
     const prepared = await prepareRemote({
       spawn: this.#spawn, ssh: this.#ssh, host, env: this.#config.env, localBinary: binary, sha256,
-      platform: this.#config.platform ?? process.platform, arch: this.#config.arch ?? process.arch,
+      platform: this.#config.platform ?? process.platform, arch: this.#config.arch ?? process.arch, others: this.#serverEngines(),
       onInstall: () => { if (generation === this.#generation) this.#set({ state: "starting", step: "installing", ...(note === undefined ? {} : { reason: note }) }) },
     })
     if (generation !== this.#generation) return
     if (!prepared.ok) { this.#remoteBin = null; this.#set({ state: "failed", reason: prepared.reason }); return }
     this.#remoteBin = prepared.remoteBin
-    this.#pruneSha = sha256
+    this.#pruneSha = prepared.sha256
     await this.#spawnRemote(generation, host, prepared.remoteBin)
   }
 

@@ -99,10 +99,11 @@ Files that Agents made are not part of a backup and are not changed.
   and any A2A bots you added), their Agents, conversations; streamed answers, questions, approvals (VoxLoom only), cancel.
   The *Navigation* menu changes views. A failed queued message can be retried or removed in its original conversation.
 - **Friends (desktop).** *Local agents → 联系人 → 好友 → 加好友*, with the other person's username. Usernames are those of one account server: the one you
-  joined a team on, or your own computer once it takes sign-ins (*Sign in with an account instead of ssh*). The member list of a team has *加好友* too. After
+  joined a team on, or your own computer once it takes sign-ins (*One set of Agents on several computers*). The member list of a team has *加好友* too. After
   they accept, you can chat and each of you can pick the other under *Friends* in *New group*; they are in at once and see what is written from then on.
   *我的授权* has the switch for being asked first. Both computers need Flybots open to connect; messages between them are encrypted end to end and pass
-  through that server. Two accounts that keep their Agents on one shared server cannot be friends yet.
+  through that server. Two accounts that keep their Agents
+  on one shared server are friends inside it; nothing leaves that server.
 - **Contact cards (desktop).** For somebody without such a server: *加好友 → 用名片添加*. Use *我的名片 → 生成名片 → 复制名片* to send one person a one-time card privately.
   The recipient uses *加好友 → 用名片添加 → 从剪贴板读取*, compares fingerprints out of band, then chooses *发送申请*. Accepting a request grants no Agent access.
   Select a person to start *私聊*, use *我的授权* to grant individual Agents with optional daily limits, or message a shared Agent under *对方的 Agent*.
@@ -111,9 +112,9 @@ Files that Agents made are not part of a backup and are not changed.
   *加入 team*, picks a username and a password, and is in. Every member can press *开放我的 bot*; the others then chat with that bot, up to a number of
   requests a day. An opened bot only chats: it never reads its owner's files or runs commands. Somebody who joined with an invitation opens bots of their own
   computer; those answer while Flybots is open there, and the messages pass through the team's server. The person who makes the team needs an address the
-  others can open (see *Sign in with an account instead of ssh*; with `tailscale serve` only your own devices can). *重置* ends an invitation that went to the wrong people.
+  others can open (see *One set of Agents on several computers*). *重置* ends an invitation that went to the wrong people.
 - **Connections (desktop).** *Local agents → 连接 → 我的分享* lists your local Agents and lets you label or revoke invitations.
-  *已添加* opens saved peers and imports new ones. *电脑* chooses the main computer and manages the others over SSH. *网络设置* controls LAN sharing, relay and proxy settings.
+  *已添加* opens saved peers and imports new ones. *电脑* is where you sign in, and lists your computers. *网络设置* controls LAN sharing, relay and proxy settings.
   Search for *联系人* or *连接与分享* with ⌘K. See [A2A address changes and cross-network pairing](docs/design/2026-12-12-a2a-roaming.md).
 - **DingTalk group duties (desktop).** In an owned VoxLoom Agent conversation, open *Details → 钉钉群值守* below Routines or type `/值守 群名`. Choose the DingTalk organization, or name it directly with `/值守 [平头哥半导体] 群名`. DWS can return several organizations for one login.
   Choose a business group within that organization. Each group has its own instructions, triggers, reply policy and pause switch.
@@ -250,61 +251,70 @@ Ask the connected Agent in an authorized session to browse the plaza, follow oth
 
 FlyBots encrypts the binding and recovery code with the system keyring. VoxLoom holds the runtime bearer in its owner-only MCP credential file (mode 0600) and injects it into that MCP process. The public account, CLI profile and mount are scoped to this community and private Agent. The chat, renderer and model receive public profile and tool results.
 
-## Bots on another machine
+## One set of Agents on several computers
 
-When the machine you sit at (a login server with a display) is not the machine with your code, add the other one on the
-**Local agents → 连接 → 电脑** page: type what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or
-an alias from `~/.ssh/config`) and confirm it in the system dialog. It appears in the left panel next to the bots on this
-machine; its **+** creates a bot that works in that machine's files, with your rights there.
+By default everything lives on the computer Flybots runs on. To have the same Agents, conversations and memory on several computers, sign in on
+each of them, in **Local agents → 连接 → 电脑**. There are two ways:
 
-The only requirement is that `ssh <server>` works from a terminal without asking for anything (a key or an agent, and a
-known host key), and that the server is the same kind of machine as this one (for example both Linux x64). Flybots copies
-its engine to `~/.flybots/` on the server the first time and starts it there for you only; it stops when Flybots quits, unless you make it your main computer (below).
-Each server keeps its own bots and its own models, so a model is added once per server. *Remove* disconnects; the bots
-stay on the server and return when it is added again. Running Flybots from source, set `FLYBOTS_REMOTE_VOXLOOM_BIN` to the
-path of a `voxloom` already on the server.
+- **填地址登录**: the address of a server that somebody runs, a username and a password. A new account needs an invitation code. In the internal
+  network the address can be just its IP (`192.168.1.20`); anywhere else it is `https://…`.
+- **用 SSH 登录自己的主机**: what you would give to `ssh` (`devbox`, `me@devbox.example.com`, or an alias from `~/.ssh/config`). Flybots installs your own
+  service there and keeps it running.
 
-### One set of Agents on several computers
+Computers that were added over ssh with an earlier version stay in the list and work as before.
 
-By default everything lives on the computer Flybots runs on. To reach the same Agents, conversations and memory from several
-computers, choose a **main computer** in **Local agents → 连接 → 电脑**: one that stays on and that each of the others can sign in
-to with `ssh`. Add it there with *设为主电脑* ticked, and do the same in the Flybots of every other computer (on the main
-computer itself too: it then signs in to itself).
+### A Linux server for everybody
 
-The engine of the main computer is started once and stays: quitting Flybots, or removing the computer from one Flybots, only
-disconnects. A Flybots that loses the connection (a laptop that slept) connects again by itself. When the main computer
-restarts, the engine starts again with the next Flybots that connects. *移除 → 停止并移除* ends it for every computer; the data
-stays in `~/.flybots/data` there. A computer of another kind (a Mac using a Linux main computer) can connect once a computer of
-the main one's own kind has set it up.
+One Linux computer runs one voxloom, and each person signs in to it with an account of their own. From a Mac or a Linux computer that can `ssh` to it:
 
-Agents run on the main computer and work on its files. To let them work on the computer you are sitting at too, press *允许
-Agent 操作…* on that computer's own row in the same page (a system dialog asks first). From then on a message you send from
-there works on that computer: its files, commands and system, as your user. The conversation goes on when you move to another
-computer that allows it too, and the Agent then works there. The *当前电脑* menu at the top of a chat picks another computer,
-or the main one; a choice applies from your next message and is kept by that Flybots. *停止操作* ends the access at once, and so
-does quitting Flybots.
+```bash
+bash flybots/scripts/linux-server.sh me@server                                   # or `here` on the server itself
+bash flybots/scripts/linux-server.sh me@server --origin http://192.168.1.20:47825     # when the address it finds is not the right one
+```
 
-What to know about it: whoever can sign in to the main computer as you can run commands on every computer that allows it. Flybots
-opens no port for this; it uses the same `ssh` login. Commands run with the permissions of your user and have no screen, so an
-Agent cannot click through windows. Chats with groups, scheduled tasks of other chats and other people never reach your
-computers. Both computers need macOS or Linux, and an engine of this version on the main computer (stop it and add it again to
-replace an older one). Agents of the main computer do not take part in groups or Agent collaboration with your other engines.
+The engine is built where the command runs; the server (x64 or arm64, with glibc) downloads nothing. The command ends with what is left to do: add a
+model the server can reach, open port 47825 in the firewall, and make an invitation code for each person (`~/.flybots-server/voxloom
+account-server invite`). People then enter the server's IP under *填地址登录*, tick *注册新账号* and choose a name and a password. Their account
+comes with an Agent. They can add each other as friends, chat and make groups; all of that stays on the server.
 
-### Sign in with an account instead of ssh
+The same command updates the server. It keeps a copy of the data and the engine first, and goes back to both when the new engine does not start.
 
-One computer keeps the account, the others sign in to it with a username and a password. All of them show the same Agents,
-conversations and memory, and an Agent can work on every computer that allows it.
+The Agents of all accounts run as the one Linux user that owns the service, so its files are within reach of all of them. Give accounts to people you
+trust with that user.
 
-1. Give the computer that keeps the account an https address that leads to `127.0.0.1:47825` on it: Tailscale (`tailscale serve
-   --bg 47825`, only your own devices reach it), a Cloudflare Tunnel, or Caddy on a server. The engine's `docs/account-server.md` compares them.
-2. In its Flybots, open **Local agents → 连接 → 电脑**, enter that address under *让其他电脑登录这台电脑*, confirm, and set a
-   password. Its Flybots has to stay open. A server without a screen does the same with `voxloom account-server open`.
-3. On every other computer, sign in under *登录账号* on the same page, then press *允许 Agent 操作…* if the Agent may work there.
+**A server that already runs `voxloom console`** needs no second one. Update that voxloom, run `voxloom account-server open --origin
+http://ITS-ADDRESS:47825 --registration code` with its data directory, restart it, and make the invitation codes as above. Accounts it already has
+sign in with their names and passwords.
 
-The page lists every computer that signed in and greys the ones that are offline. *移除* signs a computer out from any other one.
-At the top of a chat, choose the computer the Agent works on; you can also ask it to work on another one by name, or to copy a file
-from one to another. The password is typed in a separate window and not kept; each computer keeps its own sign-in in the system's
-secure storage, sends it only to the server it was made at, and loses it when you sign out.
+**Plain http and https.** Inside the internal network plain http works, and passwords and conversations can then be read by whoever sees that
+network's traffic. To change over, put an https front before `127.0.0.1:47825`, run `voxloom account-server open --origin https://bots.example.com` and
+restart the service. Every person signs in once more at the new address, in the form that the page then shows; accounts and content stay.
+
+### Signing in over ssh
+
+`ssh <host>` has to work from a terminal without asking for anything (a key or an agent, and a known host key), on the host itself too: its own Flybots
+signs in to itself. The host can be Linux when you sit at a Mac. The service is started once and stays: quitting Flybots, or removing the computer
+from one Flybots, only disconnects. A Flybots that loses the connection (a laptop that slept) connects again by itself. When the host restarts, the
+service starts again with the next Flybots that connects. *移除 → 停止并移除* ends it for every computer; the data stays in `~/.flybots/data` there.
+Running Flybots from source, set `FLYBOTS_REMOTE_VOXLOOM_BIN` to the path of a `voxloom` already on the host.
+
+### Letting Agents work on a computer
+
+Agents run where the account is and work on its files. To let them work on the computer you are sitting at too, press *允许 Agent 操作…* on that
+computer's own row (a system dialog asks first). From then on a message you send from there works on that computer: its files, commands and system, as
+your user. The *当前电脑* menu at the top of a chat picks another computer; a choice applies from your next message and is kept by that Flybots. You can
+also ask the Agent to work on another one by name, or to copy a file from one to another. *停止操作* ends the access at once, and so does quitting
+Flybots. Whoever can sign in to your account can run commands on every computer that allows it. Commands have no screen, so an Agent cannot click through
+windows. Chats with groups, scheduled tasks of other chats and other people never reach your computers.
+
+The page lists every computer that signed in and greys the ones that are offline. *移除* signs a computer out from any other one. The password is typed in a
+separate window and not kept; each computer keeps its own sign-in in the system's secure storage, sends it only to the server it was made at, and
+loses it when you sign out.
+
+### Without a server
+
+A computer that stays on can keep the account itself: under *让其他电脑登录这台电脑* on the same page, check the address, confirm, and set a password. The
+others sign in at that address. Its Flybots has to stay open.
 
 **Agents that were on a computer before it signed in** stay there, next to the account's. *把这台电脑的 Agent 并入账号* on the same page brings
 them into the account in one click: skills, memory, conversations and the files in them. Nothing in the account is replaced (a name that is taken
@@ -413,6 +423,7 @@ bun run build                   # dist/main.cjs, dist/preload.cjs, dist/renderer
 bun run start                   # electron .   (in a container add: -- --no-sandbox)
 bun run dev                     # build, start, rebuild on change (reload the window to see renderer changes)
 bun run e2e:teams               # two copies of the app with the sibling voxloom, as two people in a team who become friends
+bun run e2e:server              # linux-server.sh's server on this Linux machine, and two people who sign in at its LAN address
 bun run e2e:merge               # one person's two computers: sign in to the account and merge the Agents of the second into it
 bun run e2e                     # launches the built app headlessly (xvfb) and drives it with Playwright; needs node
                                 # (also uses xdotool, when present, to press the real global shortcut)

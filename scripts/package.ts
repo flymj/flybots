@@ -1,4 +1,4 @@
-// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--preview]` (or `bun run package:linux|macos`).
+// Packages the built app: `bun scripts/package.ts linux|macos [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--no-server-engines] [--preview]` (or `bun run package:linux|macos`).
 //
 //   linux  release/Flybots-<version>-linux-x64.tar.gz (+ .sha256): the app, a launcher, install.sh and uninstall.sh.
 //   macos  release/Flybots-<version>-macOS15-arm64.{zip,dmg} (+ .sha256), ad-hoc signed. Runs to completion on macOS only:
@@ -9,13 +9,14 @@
 // FLYBOTS_VOXLOOM_BINARY names another one. Whichever it is must say it was compiled with A2A (`version --json`), or the
 // app's Share… would not work: `--allow-no-a2a` packages one without. It is copied to resources/voxloom/voxloom with a
 // manifest (sha256, size, version) that the app checks before it ever starts it. `--no-voxloom` packages none, and says so.
+// The macOS package also carries VoxLoom for Linux x64 and arm64 (`serverVoxloomBinary`), which Flybots copies to an ssh server of that kind.
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { build } from "./build.ts"
 import { createInterface } from "node:readline/promises"
-import { BUNDLED_RUNTIME_REVISION, BUNDLE_COMPILE_COMMAND, BUNDLE_FEATURES, defaultVoxloomBinary, readFeatures, stageLinuxFiles, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
+import { BUNDLED_RUNTIME_REVISION, BUNDLE_COMPILE_COMMAND, BUNDLE_FEATURES, defaultVoxloomBinary, readFeatures, readSourceRevision, SERVER_TARGETS, serverVoxloomBinary, stageLinuxFiles, stageServerEngines, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
 
 const root = resolve(import.meta.dir, "..")
 const stage = join(root, ".package")
@@ -26,7 +27,7 @@ function fail(message: string): never { console.error(`package: ${message}`); pr
 
 const args = process.argv.slice(2)
 const platform = args[0] as TargetPlatform | undefined
-if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--preview] [--validate-only] [--zip-only]")
+if (platform !== "linux" && platform !== "macos") fail("usage: bun scripts/package.ts <linux|macos> [--voxloom PATH | --no-voxloom] [--build-voxloom] [--allow-no-a2a] [--no-server-engines] [--preview] [--validate-only] [--zip-only]")
 const valueOf = (flag: string): string | undefined => { const at = args.indexOf(flag); return at >= 0 ? args[at + 1] : undefined }
 const voxloomArg = valueOf("--voxloom") ?? (process.env.FLYBOTS_VOXLOOM_BINARY?.trim() || undefined)
 if (args.includes("--voxloom") && voxloomArg === undefined) fail("--voxloom needs a path")
@@ -34,6 +35,8 @@ const noVoxloom = args.includes("--no-voxloom")
 if (noVoxloom && args.includes("--voxloom")) fail("--voxloom and --no-voxloom cannot be used together")
 const buildVoxloom = args.includes("--build-voxloom")
 if (buildVoxloom && (noVoxloom || voxloomArg !== undefined)) fail("--build-voxloom requires the default VoxLoom input")
+// Only with the default VoxLoom: another one has no builds for servers beside it.
+const serverEngines = platform === "macos" && !noVoxloom && voxloomArg === undefined && !args.includes("--no-server-engines")
 const allowNoA2a = args.includes("--allow-no-a2a")
 const validateOnly = args.includes("--validate-only")
 // Flybots Preview, which runs beside an installed Flybots (src/main/edition.ts).
@@ -73,7 +76,9 @@ if (voxloom !== null && voxloomArg === undefined && (buildVoxloom || !existsSync
   ))
   if (shouldBuild) {
     console.log(`package: compiling A2A-enabled VoxLoom in ${siblingVoxloom}`)
-    run("bun", ["run", "compile"], { cwd: siblingVoxloom, env: { ...process.env, VOXLOOM_FEATURES: BUNDLE_FEATURES.join(",") } })
+    const env = { ...process.env, VOXLOOM_FEATURES: BUNDLE_FEATURES.join(",") }
+    run("bun", ["run", "compile"], { cwd: siblingVoxloom, env })
+    if (serverEngines) for (const { target } of SERVER_TARGETS) run("bun", ["run", "compile"], { cwd: siblingVoxloom, env: { ...env, VOXLOOM_BUILD_TARGET: `bun-${target}` } })
   }
   if (!existsSync(voxloom)) {
     fail(`the default VoxLoom to bundle (the A2A-enabled build) is not at ${voxloom}.\n  Build it:   cd ../voxloom && ${BUNDLE_COMPILE_COMMAND}\n  or pass:    --build-voxloom\n  or name one: --voxloom PATH (FLYBOTS_VOXLOOM_BINARY)\n  or bundle none: --no-voxloom`)
@@ -96,6 +101,7 @@ try {
     // On macOS a binary needs a signature to run on Apple silicon, and signing rewrites the file, so it happens before the manifest hashes it.
     prepare: platform === "macos" && onMac ? (path) => run("/usr/bin/codesign", ["--force", "--sign", identity, path]) : undefined,
   })
+  if (serverEngines && !validateOnly) stageServerEngines(join(stage, "voxloom"), SERVER_TARGETS.map(({ arch, target }) => ({ arch, path: serverVoxloomBinary(root, target) })), readSourceRevision(join(stage, "voxloom", "voxloom")))
 } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
 if (manifest === null) console.log("package: NO VoxLoom is bundled (--no-voxloom). The app will use the `voxloom` on the user's PATH.")
 else if (allowNoA2a) console.log(`package: A2A was not required (--allow-no-a2a); the bundled VoxLoom's features: ${readFeatures(join(stage, "voxloom", "voxloom"))?.join(", ") ?? "unknown"}`)
