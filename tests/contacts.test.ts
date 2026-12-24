@@ -58,13 +58,13 @@ function harness(opts: { contacts?: boolean; requests?: boolean; clipboard?: str
 describe("contacts in the main process", () => {
   test("somebody on a server is asked by address; what is wrong is said in words", async () => {
     const ask = harness()
-    expect((await ask.contacts.request("ann@192.0.2.20", "hi")).contacts.map((row) => row.state)).toContain("pending_out")
-    expect(ask.calls[0]).toBe('request {"username":"ann","server":"http://192.0.2.20:47825","note":"hi"}')
+    expect((await ask.contacts.request("ann@30.1.2.3", "hi")).contacts.map((row) => row.state)).toContain("pending_out")
+    expect(ask.calls[0]).toBe('request {"username":"ann","server":"http://30.1.2.3:47825","note":"hi"}')
     await expect(ask.contacts.request("ann")).rejects.toThrow("好友地址")
-    await expect(harness({ requests: false }).contacts.request("ann@192.0.2.20")).rejects.toThrow("版本太旧")
-    await expect(harness({ refuse: "peer_unsupported" }).contacts.request("ann@192.0.2.20")).rejects.toThrow("对方服务器")
-    await expect(harness({ refuse: "own_code" }).contacts.request("ann@192.0.2.20")).rejects.toMatchObject({ toolCode: "own_server" })
-    await expect(harness({ refuse: "user_not_found" }).contacts.request("ann@192.0.2.20")).rejects.toThrow(CONTACT_REFUSALS.user_not_found!)
+    await expect(harness({ requests: false }).contacts.request("ann@30.1.2.3")).rejects.toThrow("版本太旧")
+    await expect(harness({ refuse: "peer_unsupported" }).contacts.request("ann@30.1.2.3")).rejects.toThrow("对方服务器")
+    await expect(harness({ refuse: "own_code" }).contacts.request("ann@30.1.2.3")).rejects.toMatchObject({ toolCode: "own_server" })
+    await expect(harness({ refuse: "user_not_found" }).contacts.request("ann@30.1.2.3")).rejects.toThrow(CONTACT_REFUSALS.user_not_found!)
   })
 
   test("a friendship that ended leaves no entry; a declined request goes when the person is asked again, or after a week", () => {

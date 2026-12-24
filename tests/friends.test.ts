@@ -126,7 +126,7 @@ describe("friends in the main process", () => {
 })
 
 test("a friend address is short, and reads back as the same server", () => {
-  for (const [server, text] of [["http://192.0.2.20:47825", "ann@192.0.2.20"], ["http://192.168.1.20:8080", "ann@192.168.1.20:8080"], ["https://bots.example.com", "ann@bots.example.com"], ["http://studio:47825", "ann@http://studio:47825"], ["http://127.0.0.1:47825", "ann@http://127.0.0.1:47825"]] as const) {
+  for (const [server, text] of [["http://30.1.2.3:47825", "ann@30.1.2.3"], ["http://192.168.1.20:8080", "ann@192.168.1.20:8080"], ["https://bots.example.com", "ann@bots.example.com"], ["http://studio:47825", "ann@http://studio:47825"], ["http://127.0.0.1:47825", "ann@http://127.0.0.1:47825"]] as const) {
     expect(friendAddress("ann", server)).toBe(text)
     expect(parseFriendAddress(` ${text} `)).toEqual({ username: "ann", server })
   }
