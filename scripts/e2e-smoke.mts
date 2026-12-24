@@ -183,15 +183,15 @@ async function checkGroupDeleteConfirmation(page: Page): Promise<void> {
   }, names)
   const groupA = page.locator(".group-row").filter({ hasText: names[0] })
   const groupB = page.locator(".group-row").filter({ hasText: names[1] })
-  const members = page.getByRole("complementary", { name: "Members" })
-  const confirmation = page.getByRole("alertdialog", { name: "Delete group" })
+  const members = page.getByRole("complementary", { name: "群成员" })
+  const confirmation = page.getByRole("alertdialog", { name: "删除群聊" })
   const openMembers = () => page.locator(".group-members-toggle").click({ timeout: 15_000 })
-  const armDelete = () => members.getByRole("button", { name: "Delete group…", exact: true }).click({ timeout: 15_000 })
+  const armDelete = () => members.getByRole("button", { name: "删除群聊…", exact: true }).click({ timeout: 15_000 })
 
   // Load B's detail first so the switch tests two fully loaded rooms.
   await groupB.click({ timeout: 20_000 })
   await openMembers()
-  await members.getByRole("button", { name: "Close members" }).click()
+  await members.getByRole("button", { name: "关闭群成员" }).click()
   await groupA.click({ timeout: 20_000 })
   await openMembers()
   await armDelete()
@@ -205,7 +205,7 @@ async function checkGroupDeleteConfirmation(page: Page): Promise<void> {
   await groupA.click({ timeout: 15_000 })
   await openMembers()
   await armDelete()
-  await confirmation.getByRole("button", { name: "Delete group", exact: true }).click({ timeout: 15_000 })
+  await confirmation.getByRole("button", { name: "删除群聊", exact: true }).click({ timeout: 15_000 })
   await groupA.waitFor({ state: "detached", timeout: 15_000 })
   check(await groupB.isVisible(), "confirming deletion in the original room removes that room only")
 }
@@ -402,7 +402,7 @@ async function caseReal(): Promise<void> {
     // The rail's "+" is the engine's New Agent (it creates on the local VoxLoom whatever bot is selected); the A2A bot's own conversation has none.
     check((await page.locator(".conversation-header button[aria-label='New Agent'], .conversation button[aria-label='New Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot's conversation shows no New Agent, no management switch and no setup hint")
     // Groups belong to the person: with an A2A bot selected, the Groups rail is still there, still lists the person's groups and its + is still enabled (it never depended on the selected bot).
-    check((await page.locator("section.rail-groups[aria-label='Groups']").count()) === 1 && (await page.locator("section.rail-groups button[aria-label='New group']").isEnabled()), "the Groups rail does not depend on the selected bot: with an A2A bot selected it is still there with New group enabled")
+    check((await page.locator("section.rail-groups[aria-label='群聊']").count()) === 1 && (await page.locator("section.rail-groups button[aria-label='新建群聊']").isEnabled()), "the Groups rail does not depend on the selected bot: with an A2A bot selected it is still there with New group enabled")
     check((await page.locator("button.primary.new").count()) === 0, "an A2A bot's Agent is one conversation too: no New chat, no conversation list")
     check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
     await page.waitForSelector("textarea[aria-label='Message']:not([disabled])", { timeout: 15_000 })
@@ -512,7 +512,7 @@ async function caseReal(): Promise<void> {
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 15_000 })
     check((await page.locator(".rail[aria-label='Agents'] button.rail-add").innerText()).trim() === "+", "New Agent is a small + above the agent list in the left panel")
     // The Groups section sits under Agents with its own + (a VoxLoom with group chat): New group is available and says nothing is wrong.
-    check((await page.locator("section.rail-groups[aria-label='Groups'] button[aria-label='New group']").isEnabled()) && (await page.locator("section.rail-groups").count()) === 1, "the Groups rail is under the Agents with a New group +, enabled for this VoxLoom")
+    check((await page.locator("section.rail-groups[aria-label='群聊'] button[aria-label='新建群聊']").isEnabled()) && (await page.locator("section.rail-groups").count()) === 1, "the Groups rail is under the Agents with a New group +, enabled for this VoxLoom")
     await page.click("button[aria-label='New Agent']")
     await page.waitForSelector("[role=dialog] h2:has-text('New Agent')", { timeout: 10_000 })
     check((await page.locator("[role=dialog] input").count()) === 1 && (await page.locator("[role=dialog] [role=radiogroup][aria-label='Icon'] [role=radio]").count()) >= 8, "the dialog asks for a name and an icon, nothing else")

@@ -4,7 +4,7 @@ import type { ContactRowView } from "../../shared/contacts.ts"
 import { INVITE_EXPIRIES, type InvitationView, type InviteExpiry, type InviteOutcome } from "../../shared/group-people.ts"
 import { Modal } from "./BundleDialogs.tsx"
 
-const STATE_WORDS: Record<InvitationView["state"], string> = { open: "open", used: "used", declined: "declined", revoked: "revoked", expired: "expired" }
+const STATE_WORDS: Record<InvitationView["state"], string> = { open: "可使用", used: "已使用", declined: "已拒绝", revoked: "已撤回", expired: "已过期" }
 
 interface ViewProps {
   outcome: InviteOutcome | null
@@ -31,19 +31,18 @@ export function InviteDialogView({
 }: ViewProps) {
   const activeContacts = contacts.filter((row) => row.state === "active")
   return (
-    <Modal title="Invite someone" busy={busy} onClose={onClose}>
+    <Modal title="邀请人进群" busy={busy} onClose={onClose}>
       {activeContacts.length > 0 && onInviteContact !== undefined && (
-        <section aria-label="Invite a contact">
-          <h3 className="card-title">Invite a contact</h3>
-          <p className="muted">Send the group invitation directly over your signed contact link — no code to copy.</p>
+        <section aria-label="邀请好友">
+          <h3 className="card-title">好友</h3>
           <ul className="member-list">
             {activeContacts.map((contact) => {
               const sent = invitedContacts?.has(contact.contactId) === true
               return (
                 <li key={contact.contactId} className="member-row">
-                  <span className="member-name">{contact.name} <span className="muted">· <code>{contact.fingerprint}</code></span></span>
+                  <span className="member-name">{contact.name}</span>
                   <button type="button" className={sent ? "quiet" : "primary"} disabled={busy || sent} onClick={() => onInviteContact(contact.contactId)}>
-                    {sent ? "Invited" : "Invite"}
+                    {sent ? "已邀请" : "拉进群"}
                   </button>
                 </li>
               )
@@ -51,40 +50,40 @@ export function InviteDialogView({
           </ul>
         </section>
       )}
-      <h3 className="card-title">Or share an invitation code</h3>
+      <h3 className="card-title">不是好友？用邀请码</h3>
       {outcome?.status === "no_public_origin" ? (
         <p className="note warn" role="alert">{outcome.reason}</p>
       ) : outcome?.status === "ready" ? (
         <>
-          <p>The invitation is ready. Press Copy and send it to the person in a private message. Anyone who has it can use it once, until <strong>{new Date(outcome.expiresAt).toLocaleString()}</strong>.</p>
-          <p className="muted">Its fingerprint, to recognise it by: <code>{outcome.fingerprint}</code>. Flybots does not show the code itself.</p>
-          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCopy}>Copy the invitation</button></div>
+          <p>邀请码已生成，请私下发给对方。它只能用一次，<strong>{new Date(outcome.expiresAt).toLocaleString()}</strong> 前有效。</p>
+          <p className="muted">邀请码指纹：<code>{outcome.fingerprint}</code></p>
+          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCopy}>复制邀请码</button></div>
         </>
       ) : (
         <>
           <label className="field">
-            <span>Valid for</span>
-            <select aria-label="Valid for" value={expiry} disabled={busy} onChange={(event) => onExpiry(Number(event.target.value) as InviteExpiry)}>
-              {INVITE_EXPIRIES.map((item) => <option key={item.days} value={item.days}>{item.label}</option>)}
+            <span>有效期</span>
+            <select aria-label="有效期" value={expiry} disabled={busy} onChange={(event) => onExpiry(Number(event.target.value) as InviteExpiry)}>
+              {INVITE_EXPIRIES.map((item) => <option key={item.days} value={item.days}>{item.days} 天</option>)}
             </select>
           </label>
-          <label className="field"><span>A note for them (optional)</span><input value={note} maxLength={200} disabled={busy} onChange={(event) => onNote(event.target.value)} /></label>
-          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCreate}>Create the invitation</button></div>
+          <label className="field"><span>附言（可不填）</span><input value={note} maxLength={200} disabled={busy} onChange={(event) => onNote(event.target.value)} /></label>
+          <div className="choices"><button type="button" className="primary" disabled={busy} onClick={onCreate}>生成邀请码</button></div>
         </>
       )}
       {feedback !== null && <p className={`note ${feedback.tone === "warn" ? "warn" : ""}`} role={feedback.tone === "warn" ? "alert" : "status"}>{feedback.text}</p>}
-      <h3 className="card-title">Invitations</h3>
-      {invitations === null ? <p className="muted" role="status">Reading the invitations…</p> : invitations.length === 0 ? <p className="muted">There are no invitations.</p> : (
+      <h3 className="card-title">邀请码记录</h3>
+      {invitations === null ? <p className="muted" role="status">正在读取…</p> : invitations.length === 0 ? <p className="muted">还没有邀请码。</p> : (
         <ul className="member-list">
           {invitations.map((item) => (
             <li key={item.invitationId} className="member-row" data-state={item.state}>
-              <span className="member-name">{STATE_WORDS[item.state]}{item.byYou ? " · by you" : ""} · until {new Date(item.expiresAt).toLocaleDateString()}{item.note !== null && <span className="muted"> — “{item.note}”</span>}</span>
-              {item.state === "open" && <button type="button" className="quiet" disabled={busy} aria-label="Revoke invitation" onClick={() => onRevoke(item.invitationId)}>Revoke</button>}
+              <span className="member-name">{STATE_WORDS[item.state]}{item.byYou ? " · 我发的" : ""} · {new Date(item.expiresAt).toLocaleDateString()} 到期{item.note !== null && <span className="muted"> — “{item.note}”</span>}</span>
+              {item.state === "open" && <button type="button" className="quiet" disabled={busy} aria-label="撤回邀请码" onClick={() => onRevoke(item.invitationId)}>撤回</button>}
             </li>
           ))}
         </ul>
       )}
-      <div className="choices"><button type="button" disabled={busy} onClick={onClose}>Close</button></div>
+      <div className="choices"><button type="button" disabled={busy} onClick={onClose}>关闭</button></div>
     </Modal>
   )
 }
@@ -133,7 +132,7 @@ export function InviteDialog({ botId, groupId, onClose }: Props) {
           setBusy(false)
           if (r.ok) {
             setInvitedContacts((cur) => new Set([...cur, contactId]))
-            setFeedback({ tone: "ok", text: r.value.state === "accepted" ? `${r.value.contactName} is in the group.` : `Invited ${r.value.contactName}. They can accept it in 联系人.` })
+            setFeedback({ tone: "ok", text: r.value.state === "accepted" ? `${r.value.contactName} 已进群。` : `已邀请 ${r.value.contactName}，对方在「联系人」里接受后就会进群。` })
             await readList()
           } else {
             setFeedback({ tone: "warn", text: engineWords(r.error.message) })
@@ -141,7 +140,7 @@ export function InviteDialog({ botId, groupId, onClose }: Props) {
         })()
       }}
       onCreate={() => { void (async () => { setBusy(true); setFeedback(null); const r = await window.flybots.inviteToGroup(botId, groupId, { expiresInDays: expiry, ...(note.trim() === "" ? {} : { note: note.trim() }) }); setBusy(false); if (r.ok) { setOutcome(r.value); await readList() } else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }}
-      onCopy={() => { if (outcome?.status !== "ready") return; void (async () => { setBusy(true); const r = await window.flybots.copyGroupInvite(outcome.handle); setBusy(false); setFeedback(r.ok ? { tone: "ok", text: "Invitation copied to the clipboard." } : { tone: "warn", text: engineWords(r.error.message) }) })() }}
+      onCopy={() => { if (outcome?.status !== "ready") return; void (async () => { setBusy(true); const r = await window.flybots.copyGroupInvite(outcome.handle); setBusy(false); setFeedback(r.ok ? { tone: "ok", text: "邀请码已复制。" } : { tone: "warn", text: engineWords(r.error.message) }) })() }}
       onRevoke={(id) => { void (async () => { setBusy(true); const r = await window.flybots.revokeGroupInvitation(botId, groupId, id); setBusy(false); if (r.ok) setInvitations(r.value.invitations); else setFeedback({ tone: "warn", text: engineWords(r.error.message) }) })() }}
     />
   )

@@ -156,15 +156,19 @@ function Bots({ team, agents, opens, visit, run, changed, sessions }: { team: Te
 }
 
 type Known = "friend" | "asked" | "asking"
+/** What a group started from a team begins with. */
+export interface TeamGroup { botId: string; name: string; friends: string[]; agentIds: string[] }
 /** What this person and the others here are to each other, by username. Null: friends cannot be made on this server. */
-function useKnown(botId: string): { known: ReadonlyMap<string, Known> | null; reread(): void } {
+function useKnown(botId: string): { known: ReadonlyMap<string, Known> | null; friends: ReadonlyMap<string, string>; reread(): void } {
   const [known, setKnown] = useState<ReadonlyMap<string, Known> | null>(null)
+  const [friends, setFriends] = useState<ReadonlyMap<string, string>>(new Map())
   const [round, setRound] = useState(0)
   useEffect(() => {
     let current = true
     void Promise.all([window.flybots.friends(), window.flybots.listContacts()]).then(([friends, contacts]) => {
       if (!current || !friends.ok || !contacts.ok) return
       if (!friends.value.places.some((place) => place.botId === botId && place.problem === null)) { setKnown(null); return }
+      setFriends(new Map(contacts.value.contacts.filter((row) => row.state === "active").map((row) => [row.name, row.contactId])))
       setKnown(new Map<string, Known>([
         ...friends.value.requests.filter((request) => request.botId === botId).map((request) => [request.name, request.direction === "out" ? "asked" : "asking"] as const),
         ...contacts.value.contacts.filter((row) => row.state === "active").map((row) => [row.name, "friend"] as const),
@@ -173,14 +177,22 @@ function useKnown(botId: string): { known: ReadonlyMap<string, Known> | null; re
     const cancel = window.flybots.onAccountChanged((hint) => { if (hint.kind === "friends" || hint.kind === "contacts") setRound((value) => value + 1) })
     return () => { current = false; cancel() }
   }, [botId, round])
-  return { known, reread: () => setRound((value) => value + 1) }
+  return { known, friends, reread: () => setRound((value) => value + 1) }
 }
 
-function Members({ team, run, changed }: { team: TeamRow; run: Act; changed: Changed }) {
+function Members({ team, run, changed, onNewGroup }: { team: TeamRow; run: Act; changed: Changed; onNewGroup?: ((group: TeamGroup) => void) | undefined }) {
   const { botId, teamId, role } = team
-  const { known, reread } = useKnown(botId)
+  const { known, friends, reread } = useKnown(botId)
+  const others = team.members.filter((member) => !member.you)
+  const strangers = others.filter((member) => !friends.has(member.name))
   return (
     <div>
+      {onNewGroup && known !== null && others.length > 0 && (
+        <div className="ct-actions ct-member">
+          <p className="ct-dim ct-spacer">{strangers.length === 0 ? "把成员和你的 bot 拉到一个群里聊天。" : `只能拉好友进群，${strangers.map((member) => member.name).join("、")} 要先加好友。`}</p>
+          <button type="button" className="primary" onClick={() => onNewGroup({ botId, name: team.name, friends: others.flatMap((member) => friends.get(member.name) ?? []), agentIds: team.bots.filter((bot) => bot.yours).map((bot) => bot.agentId) })}><Icon name="users" size={15} />用这个 team 建群</button>
+        </div>
+      )}
       {team.members.map((member) => (
         <div className="ct-actions ct-member" key={member.accountId}>
           <Portrait name={member.name} />
@@ -195,7 +207,7 @@ function Members({ team, run, changed }: { team: TeamRow; run: Act; changed: Cha
   )
 }
 
-function TeamDetail({ team, place, agents, run, changed, sessions, onOpenNetwork }: { team: TeamRow; place: TeamPlace | undefined; agents: readonly AgentView[]; run: Act; changed: Changed; sessions: ReturnType<typeof useThreads>["sessions"]; onOpenNetwork?: (() => void) | undefined }) {
+function TeamDetail({ team, place, agents, run, changed, sessions, onOpenNetwork, onNewGroup }: { onNewGroup?: ((group: TeamGroup) => void) | undefined; team: TeamRow; place: TeamPlace | undefined; agents: readonly AgentView[]; run: Act; changed: Changed; sessions: ReturnType<typeof useThreads>["sessions"]; onOpenNetwork?: (() => void) | undefined }) {
   const [section, setSection] = useState<"bots" | "members">("bots")
   return (
     <div className="ct-stack">
@@ -209,7 +221,7 @@ function TeamDetail({ team, place, agents, run, changed, sessions, onOpenNetwork
         <button type="button" aria-pressed={section === "bots"} onClick={() => setSection("bots")}>Bot {team.bots.length}</button>
         <button type="button" aria-pressed={section === "members"} onClick={() => setSection("members")}>成员 {team.members.length}</button>
       </div>
-      {section === "bots" ? <Bots team={team} agents={agents} opens={place?.opens != null} visit={place?.visit === true} run={run} changed={changed} sessions={sessions} /> : <Members team={team} run={run} changed={changed} />}
+      {section === "bots" ? <Bots team={team} agents={agents} opens={place?.opens != null} visit={place?.visit === true} run={run} changed={changed} sessions={sessions} /> : <Members team={team} run={run} changed={changed} onNewGroup={place?.visit === true ? undefined : onNewGroup} />}
     </div>
   )
 }
@@ -268,7 +280,7 @@ function JoinTeamDialog({ onClose, onJoined, onSigningIn }: { onClose(): void; o
               <button type="button" aria-pressed={register} onClick={() => setRegister(true)}>注册新账号</button>
               <button type="button" aria-pressed={!register} onClick={() => setRegister(false)}>我已有账号</button>
             </div>
-            <label className="ct-field">用户名<input autoFocus required minLength={register ? 3 : 1} maxLength={64} autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} /></label>
+            <label className="ct-field">用户名<input data-web-wubi="off" autoFocus required minLength={register ? 3 : 1} maxLength={64} autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} /></label>
             {register && <p className="ct-dim">其他成员会看到这个名字。3 个字符以上，只能用字母、数字、点、下划线和短横线。</p>}
             <p className="ct-dim">下一步在单独的窗口里输入密码，完成后自动加入。你自己的账号和 bot 不受影响。</p>
             <div><button type="submit" className="primary" disabled={busy || !username.trim()}>继续</button></div>
@@ -281,7 +293,7 @@ function JoinTeamDialog({ onClose, onJoined, onSigningIn }: { onClose(): void; o
   )
 }
 
-export function TeamsPanel({ threads, tabs, agentsOf, onOpenNetwork }: { threads?: ContactThreads; tabs?: ReactNode; agentsOf(botId: string): readonly AgentView[]; onOpenNetwork?: () => void }) {
+export function TeamsPanel({ threads, tabs, agentsOf, onOpenNetwork, onNewGroup }: { onNewGroup?: (group: TeamGroup) => void; threads?: ContactThreads; tabs?: ReactNode; agentsOf(botId: string): readonly AgentView[]; onOpenNetwork?: () => void }) {
   const [view, setView] = useState<TeamsView | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [inDetail, setInDetail] = useState(false)
@@ -383,7 +395,7 @@ export function TeamsPanel({ threads, tabs, agentsOf, onOpenNetwork }: { threads
               </div>
             </aside>
             <div className="ct-detail">{current
-              ? <TeamDetail key={current.teamId} team={current} place={places.find((place) => place.botId === current.botId)} agents={agentsOf(places.find((place) => place.botId === current.botId)?.opens ?? "")} run={run} changed={changed} sessions={sessions} onOpenNetwork={onOpenNetwork} />
+              ? <TeamDetail key={current.teamId} team={current} place={places.find((place) => place.botId === current.botId)} agents={agentsOf(places.find((place) => place.botId === current.botId)?.opens ?? "")} run={run} changed={changed} sessions={sessions} onOpenNetwork={onOpenNetwork} onNewGroup={onNewGroup} />
               : <div className="ct-empty"><p>还没有 team。新建一个，或用收到的邀请加入。</p></div>}</div>
           </div>
         )}

@@ -23,7 +23,7 @@ const A2 = { ownerAccountId: O, agentId: "a2" }
 const G = "G0000000000000000000000001"
 const noop = () => undefined
 const bot = (groups: boolean, extra: Partial<BotView> = {}): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true, ...(groups ? { groups: true } : {}) }, ...extra })
-const here = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+const here = { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }
 const row = (partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId: G, botId: "voxloom", place: here, name: "Release crew", routing: { policy: "mention_only" }, memberCount: 3, agentCount: 2, headSeq: 9, lastActivityAt: 5, lastMessage: null, readSeq: 4, unread: 0, ...partial })
 const members: GroupMemberView[] = [
   { kind: "you", name: "You", handle: "You", role: "admin", via: [A1, A2], own: false },
@@ -49,8 +49,8 @@ describe("rail: Groups section", () => {
     expect(html).toContain("Reading club")
     expect(html).toContain('aria-label="3 unread"')
     expect(html).not.toContain("0 unread")
-    expect(html).toContain('aria-label="New group"')
-    expect(html).not.toMatch(/aria-label="New group"[^>]*disabled/u)
+    expect(html).toContain('aria-label="新建群聊"')
+    expect(html).not.toMatch(/aria-label="新建群聊"[^>]*disabled/u)
   })
 
   test("the selected group is the only highlighted row and shows no count", () => {
@@ -61,15 +61,21 @@ describe("rail: Groups section", () => {
 
   test("where the engine lacks groups the + is disabled and the reason is on the page and in its title", () => {
     const html = rail({ bots: [bot(false)], list: { status: "idle", rows: [], error: null } })
-    expect(html).toMatch(/aria-label="New group" disabled=""/u)
+    expect(html).toMatch(/aria-label="新建群聊" disabled=""/u)
     expect(html).toContain("This engine has no group chat yet")
     expect(html).toContain('title="This engine has no group chat yet')
     expect(html).not.toContain('class="row group-row')
   })
 
+  test("a private chat is listed by the friend's name, without the computer it is on", () => {
+    const html = rail({ chats: new Map([[row().groupId, "Bo"]]) })
+    expect(html).toContain('<span class="agent-name">Bo</span>')
+    expect(html).not.toContain("Release crew")
+  })
+
   test("an engine that is not up says why, an empty list says what to do, a failed read says what happened", () => {
     expect(rail({ bots: [bot(false, { capabilities: null, problem: "VoxLoom is not running." })], list: { status: "idle", rows: [], error: null } })).toContain("VoxLoom is not running.")
-    expect(rail({ list: { status: "ok", rows: [], error: null } })).toContain("No groups yet. Press + to start one")
+    expect(rail({ list: { status: "ok", rows: [], error: null } })).toContain("还没有群聊。点 + 新建")
     expect(rail({ list: { status: "failed", rows: [], error: { code: "unavailable", message: "VoxLoom did not answer." } } })).toContain("VoxLoom did not answer.")
   })
 
@@ -85,32 +91,27 @@ describe("New group dialog", () => {
 
   test("lists your Agents to pick; an imported Agent is shown disabled with its reason; Create waits for a name and an Agent", () => {
     const html = view(dialog())
-    expect(html).toContain("New group")
+    expect(html).toContain("新建群聊")
     expect(html).toContain("Builder")
     expect(html).toMatch(/<input type="checkbox" disabled=""[^>]*\/><[^>]*><span>[^]*?Imported<\/strong>(?: <span class="chip a2a-chip"[^]*?<\/span><span class="muted group-a2a-line">[^]*?<\/span>)?<span class="muted"> — Only its owner can add this Agent/u)
     expect(html).toContain("Only its owner can add this Agent")
     expect(html).not.toContain("Not supported in groups yet")
     expect(html).toContain("Disabled")
-    expect(html).toMatch(/<button class="primary" disabled="">Create<\/button>/u)
-  })
-
-  test("the owner row says you are added because you own the Agents picked", () => {
-    expect(view(dialog({ type: "toggle", key: `${O}/a1`, on: true }))).toContain("You — added because you own Builder")
-    expect(view(dialog({ type: "toggle", key: `${O}/a1`, on: true }, { type: "toggle", key: `${O}/a2`, on: true }))).toContain("You — added because you own Builder and Reviewer")
+    expect(html).toMatch(/<button class="primary" disabled="">建群<\/button>/u)
   })
 
   test("routing appears with two Agents (only-when-mentioned first, a picker for the other), and one Agent gets a plain sentence", () => {
     const one = view(dialog({ type: "name", value: "Crew" }, { type: "toggle", key: `${O}/a1`, on: true }))
-    expect(one).not.toContain("Only when mentioned")
-    expect(one).toContain("every message goes to it")
+    expect(one).not.toContain("被 @ 才回答")
+    expect(one).toContain("它会回答每条消息")
     expect(one).not.toMatch(/<button class="primary" disabled="">/u)
     const two = view(dialog({ type: "toggle", key: `${O}/a1`, on: true }, { type: "toggle", key: `${O}/a2`, on: true }))
-    expect(two).toContain("Only when mentioned")
-    expect(two).toContain("One Agent answers unaddressed messages")
+    expect(two).toContain("被 @ 才回答")
+    expect(two).toContain("指定一个 Agent 回答")
     expect(two).toMatch(/name="routing" checked=""/u)
-    expect(two).not.toContain('aria-label="Agent that answers"')
+    expect(two).not.toContain('aria-label="由谁回答"')
     const facilitator = view(dialog({ type: "toggle", key: `${O}/a1`, on: true }, { type: "toggle", key: `${O}/a2`, on: true }, { type: "routing", value: "facilitator" }, { type: "facilitator", key: `${O}/a2` }))
-    expect(facilitator).toContain('aria-label="Agent that answers"')
+    expect(facilitator).toContain('aria-label="由谁回答"')
     expect(facilitator).toMatch(/<option value="acct-owner\/a2" selected="">Reviewer<\/option>/u)
   })
 
@@ -120,26 +121,26 @@ describe("New group dialog", () => {
     expect(view(alone, { friends })).not.toMatch(/<button class="primary" disabled="">/u)
     expect(createPayload(alone, choices)).toEqual({ name: "Trip", agents: [] })
     expect(createPayload(dialog({ type: "name", value: "Trip" }), choices)).toBeNull()
-    expect(view(dialog(), { friends: null })).toContain("lives where your account is")
-    expect(view(dialog())).not.toContain("Friends")
+    expect(view(dialog(), { friends: null })).toContain("群聊得放在你账号所在的电脑上")
+    expect(view(dialog())).not.toContain("好友")
     expect(withHost(alone, "srv").friends).toEqual([])
   })
 
   test("states: reading the Agents, none usable, a failed read, a refusal after Create, and while it creates", () => {
-    expect(view(dialog(), { choices: null })).toContain("Reading your Agents…")
-    expect(view(dialog(), { choices: [] })).toContain("You have no Agent here that can join a group yet")
+    expect(view(dialog(), { choices: null })).toContain("正在读取你的 Agent…")
+    expect(view(dialog(), { choices: [] })).toContain("你还没有能进群的 Agent")
     expect(view(dialog(), { choices: null, agentsError: { code: "unavailable", message: "VoxLoom is not running." } })).toContain("VoxLoom is not running.")
     expect(view(dialog({ type: "failed", message: "Group not created: the engine said no." }))).toContain("Group not created: the engine said no.")
     const creating = view(dialog({ type: "name", value: "Crew" }, { type: "toggle", key: `${O}/a1`, on: true }, { type: "creating" }))
-    expect(creating).toContain("Creating the group…")
-    expect(buttons(creating)).toEqual(["Select all", "Creating…", "Cancel"])
-    expect(creating).toMatch(/<fieldset class="choice-group" disabled="">(?:(?!<\/fieldset>).)*Select all<\/button>/su)
-    expect(creating).toMatch(/<button class="primary" disabled="">Creating…/u)
+    expect(creating).toContain("正在建群…")
+    expect(buttons(creating)).toEqual(["全选", "正在建群…", "取消"])
+    expect(creating).toMatch(/<fieldset class="choice-group" disabled="">(?:(?!<\/fieldset>).)*全选<\/button>/su)
+    expect(creating).toMatch(/<button class="primary" disabled="">正在建群…/u)
   })
 
   test("the engine to live on is a choice only when there is more than one", () => {
-    expect(view(dialog())).not.toContain("Lives on")
-    expect(view(dialog(), { hosts: [bot(true), bot(true, { id: "srv", name: "devbox" })] })).toContain("Lives on")
+    expect(view(dialog())).not.toContain("放在哪台电脑")
+    expect(view(dialog(), { hosts: [bot(true), bot(true, { id: "srv", name: "devbox" })] })).toContain("放在哪台电脑")
   })
 })
 
@@ -158,10 +159,10 @@ describe("group timeline", () => {
     expect(html).not.toContain("is thinking")
   })
 
-  test("a granted turn is 'Builder is thinking…', a streamed reply is its text, and the logged message replaces both", () => {
+  test("a granted turn is 'Builder 正在思考…', a streamed reply is its text, and the logged message replaces both", () => {
     const granted: GroupEventView = { ...at(3), type: "turn.granted", agent: A1, reason: "mention", triggerSeq: 2 }
     const thinking = apply(events([posted(2, "go", { kind: "you" }), granted]))
-    expect(draw(thinking)).toContain("Builder is thinking…")
+    expect(draw(thinking)).toContain("Builder 正在思考…")
     const streaming = timelineReducer(thinking, { type: "live", frame: { type: "message.delta", agent: A1, grantSeq: 3, delta: "Working on **it**" } })
     const html = draw(streaming)
     expect(html).toContain("bubble agent streaming")
@@ -179,30 +180,30 @@ describe("group timeline", () => {
     const html = draw(apply(events([end(2, "failed", "waiting_for_approval"), end(3, "silent", undefined, A2), end(4, "unavailable", "chain_runs"), end(5, "cancelled")])))
     expect(html).toContain("Builder needed your approval, and this VoxLoom cannot ask for it inside a group.")
     expect(html).not.toContain("do not support")
-    expect(html).toContain("Reviewer had nothing to add.")
+    expect(html).toContain("Reviewer 没有要补充的。")
     expect(html).toContain("limit of runs")
-    expect(html).toContain("Builder&#x27;s turn was cancelled.")
+    expect(html).toContain("Builder 的这次回答已取消。")
     expect(html.match(/class="group-outcome/gu)).toHaveLength(4)
     expect(html).toContain('data-outcome="failed"')
   })
 
   test("a message being sent, one that was not sent (with the reason, Retry and Dismiss), and who joined", () => {
     const sending = apply({ type: "post_start", post: { eventId: "evt-aaaaaaaa", text: "hello", mentions: [], at: 1, status: "sending" } })
-    expect(draw(sending)).toContain("Sending…")
+    expect(draw(sending)).toContain("正在发送…")
     const failed = timelineReducer(sending, { type: "post_failed", eventId: "evt-aaaaaaaa", error: { code: "unavailable", message: "VoxLoom is not running." } })
     const html = draw(failed)
-    expect(html).toContain("Not sent: VoxLoom is not running.")
-    expect(buttons(html)).toEqual(["Retry", "Dismiss"])
+    expect(html).toContain("没有发出：VoxLoom is not running.")
+    expect(buttons(html)).toEqual(["重试", "不发了"])
     expect(html).toContain("pending failed")
     const joined: GroupEventView = { ...at(2), type: "member.joined", member: { kind: "agent", agent: A2 }, name: "Reviewer", handle: "Reviewer", role: "member" }
-    expect(draw(apply(events([joined])))).toContain("Reviewer joined.")
+    expect(draw(apply(events([joined])))).toContain("Reviewer 加入了群聊。")
   })
 
   test("an empty group says what to do; an opened one with earlier messages offers them; before the first read it says it is opening", () => {
-    expect(draw(apply(events([])))).toContain("No messages yet.")
-    expect(draw(emptyTimeline)).toContain("Opening the group…")
-    expect(draw(apply({ type: "history", events: [posted(8, "later", { kind: "you" })] }))).toContain("Show earlier messages")
-    expect(draw(apply(events([posted(1, "first", { kind: "you" })])))).not.toContain("Show earlier messages")
+    expect(draw(apply(events([])))).toContain("还没有消息。")
+    expect(draw(emptyTimeline)).toContain("正在打开…")
+    expect(draw(apply({ type: "history", events: [posted(8, "later", { kind: "you" })] }))).toContain("查看更早的消息")
+    expect(draw(apply(events([posted(1, "first", { kind: "you" })])))).not.toContain("查看更早的消息")
   })
 })
 
@@ -219,12 +220,12 @@ describe("mention list and composer", () => {
 
   test("the composer offers @ in its placeholder, is off for a group that is gone, and says why", () => {
     const draw = (extra: Partial<Parameters<typeof GroupComposer>[0]> = {}) => renderToStaticMarkup(createElement(GroupComposer, { members: agentMembers(detail()), iconSeedOf: () => "s", enabled: true, reason: null, groupName: "Release crew", onSend: async () => true, ...extra }))
-    expect(draw()).toContain("Message Release crew — @ to mention an Agent")
+    expect(draw()).toContain("发消息给 Release crew，@ 可以点名 Agent")
     expect(draw()).not.toContain("mention-list")
-    const off = draw({ enabled: false, reason: "This group is gone, so nothing can be posted in it." })
-    expect(off).toContain("This group is gone")
+    const off = draw({ enabled: false, reason: "这个群已不存在，不能再发消息。" })
+    expect(off).toContain("这个群已不存在")
     expect(off).toMatch(/<textarea[^>]*disabled=""/u)
-    expect(draw({ members: [] })).toContain('placeholder="Message Release crew"')
+    expect(draw({ members: [] })).toContain('placeholder="发消息给 Release crew"')
   })
 })
 
@@ -234,23 +235,23 @@ describe("members panel", () => {
 
   test("members with why you are there, your Agents to remove, and the Agents that can be added or why not", () => {
     const html = draw()
-    expect(html).toContain("You — added because you own Builder and Reviewer")
-    expect(buttons(html)).toContain("Remove")
-    expect(html).toContain('aria-label="Remove Builder"')
-    expect(html).toContain('aria-label="Add Scribe"')
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Add Imported"/u)
+    expect(html).toContain("我（带着 Builder、Reviewer）")
+    expect(buttons(html)).toContain("移出")
+    expect(html).toContain('aria-label="移出 Builder"')
+    expect(html).toContain('aria-label="加入 Scribe"')
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="加入 Imported"/u)
     expect(html).toContain("Only its owner can add this Agent")
-    expect(html).not.toContain('aria-label="Add Builder"')
+    expect(html).not.toContain('aria-label="加入 Builder"')
   })
 
   test("a sole mention-only member has an explicit way to answer all messages, available to a connected admin", () => {
     const solo = detail({ members: members.slice(0, 2), agentCount: 1, routing: { policy: "mention_only" } })
     const html = draw(solo)
-    expect(html).toContain("only @mentioned Agents answer")
-    expect(html).not.toContain("The one Agent answers every message.")
-    expect(html).toMatch(/<button type="button">Let Builder answer every message<\/button>/)
-    expect(draw({ ...solo, place: { ...solo.place, viaHome: false, away: true } })).toMatch(/<button type="button" disabled="">Let Builder answer every message/)
-    expect(draw({ ...solo, members: [{ ...members[0]!, role: "member" }, members[1]!] })).not.toContain("Let Builder answer every message")
+    expect(html).toContain("只有被 @ 的 Agent 回答")
+    expect(html).not.toContain("唯一的 Agent 会回答每条消息。")
+    expect(html).toMatch(/<button type="button">让 Builder 回答每条消息<\/button>/)
+    expect(draw({ ...solo, place: { ...solo.place, viaHome: false, away: true } })).toMatch(/<button type="button" disabled="">让 Builder 回答每条消息/)
+    expect(draw({ ...solo, members: [{ ...members[0]!, role: "member" }, members[1]!] })).not.toContain("让 Builder 回答每条消息")
   })
 
   test("two machines may have the same Agent id: the saved facilitator is selected by owner and Agent", () => {
@@ -261,15 +262,15 @@ describe("members panel", () => {
   })
 
   test("routing is a choice with two Agents, a sentence with one; delete asks first", () => {
-    expect(draw()).toContain("Only when mentioned")
-    expect(draw()).toContain("Now: only @mentioned Agents answer.")
+    expect(draw()).toContain("被 @ 才回答")
+    expect(draw()).toContain("现在：只有被 @ 的 Agent 回答。")
     const solo = draw(detail({ members: members.slice(0, 2), agentCount: 1, routing: { policy: "single" } }))
-    expect(solo).toContain("The one Agent answers every message.")
-    expect(solo).not.toContain("Only when mentioned")
+    expect(solo).toContain("唯一的 Agent 会回答每条消息。")
+    expect(solo).not.toContain("被 @ 才回答")
     const html = draw()
-    expect(html).toContain("Delete group…")
+    expect(html).toContain("删除群聊…")
     expect(html).not.toContain("alertdialog")
-    expect(html).not.toContain("Keep it")
+    expect(html).not.toContain("保留")
   })
 
   test("reopening Members shows a pending deletion or lets the user retry its refusal", () => {
@@ -278,18 +279,18 @@ describe("members panel", () => {
       onWaitSeconds: async () => null, onAdd: async () => null, onRemove: async () => null, onDelete: noop, onClose: noop,
     }))
     const pending = panel({ status: "pending" })
-    expect(pending).toContain('role="status">Deleting this group…')
-    expect(pending).not.toContain("Delete group…")
+    expect(pending).toContain('role="status">正在删除…')
+    expect(pending).not.toContain("删除群聊…")
     const failed = panel({ status: "failed", reason: "The home is away." })
-    expect(failed).toContain('role="alert">Could not delete this group. The home is away.')
-    expect(failed).toContain("Delete group…")
+    expect(failed).toContain('role="alert">没能删除这个群。The home is away.')
+    expect(failed).toContain("删除群聊…")
     expect(failed).not.toContain("alertdialog")
   })
 
   test("at the engine's member limit it says so instead of offering Add", () => {
     const html = draw(detail({ memberCount: 32 }))
-    expect(html).toContain("the most members VoxLoom allows")
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Add Scribe"/u)
+    expect(html).toContain("群成员已达上限（32）")
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="加入 Scribe"/u)
   })
 })
 
@@ -300,19 +301,19 @@ describe("the group view", () => {
   test("shows the group, its Agents and routing, the timeline and the composer — and none of an Agent's own controls", () => {
     const html = view(apply(events([{ ...at(1), type: "message.posted", author: { kind: "you" }, text: "hello", mentions: [] }])))
     expect(html).toContain("Release crew")
-    expect(html).toContain("only @mentioned Agents answer")
-    expect(html).toContain("Members 3")
+    expect(html).toContain("只有被 @ 的 Agent 回答")
+    expect(html).toContain("成员 3")
     expect(html).toContain('aria-label="Message"')
     for (const absent of ["Model", "Thinking effort", "Run details", "approval-dock", "Approve", "Always allow", "Stop the run", "Skills", "Routines"]) expect(html).not.toContain(absent)
   })
 
   test("a connection that dropped, and a group that is gone, are said above the timeline; a gone group cannot be posted in", () => {
-    const reconnecting = view(apply(events([]), { type: "stream", state: "reconnecting", message: "The engine is not running." }))
-    expect(reconnecting).toContain("The engine is not running. Reconnecting…")
+    const reconnecting = view(apply(events([]), { type: "stream", state: "reconnecting", message: "VoxLoom 没有在运行。" }))
+    expect(reconnecting).toContain("VoxLoom 没有在运行。正在重新连接…")
     const gone = view(apply(events([]), { type: "stream", state: "closed", closed: "deleted" }))
-    expect(gone).toContain("This group was deleted.")
+    expect(gone).toContain("这个群已被删除。")
     expect(gone).toMatch(/<textarea[^>]*disabled=""/u)
-    expect(view(apply(events([])), detail({ members: members.slice(0, 1), agentCount: 0 }))).toContain("There is no Agent in this group yet")
+    expect(view(apply(events([])), detail({ members: members.slice(0, 1), agentCount: 0 }))).not.toMatch(/<textarea[^>]*disabled=""/u)
   })
 
   test("before the detail is read, the list's row is enough to show the name; an unreadable group says so", () => {
@@ -338,11 +339,11 @@ describe("waiting turns in the group view", () => {
     const log = events([{ ...at(2), type: "turn.granted", agent: A1, reason: "mention", triggerSeq: 1 }, { ...at(3), type: "turn.waiting", agent: A1, grantSeq: 2, kind: "approval" }, { ...at(4), type: "turn.waiting", agent: A2, grantSeq: 3, kind: "input" }])
     const tl = apply(log)
     const html = renderToStaticMarkup(createElement(GroupTimeline, { timeline: tl, detail: detail(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))
-    expect(html).toContain("Builder is waiting for you")
-    expect(html).toContain("Reviewer asked you a question")
+    expect(html).toContain("Builder 在等你确认")
+    expect(html).toContain("Reviewer 问了你一个问题")
     expect(html).not.toContain("is thinking")
     const after = apply(log, events([{ ...at(5), type: "turn.ended", agent: A1, outcome: "replied", grantSeq: 2, triggerSeq: 1 }]))
-    expect(renderToStaticMarkup(createElement(GroupTimeline, { timeline: after, detail: detail(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))).toContain("Builder waited for your approval")
+    expect(renderToStaticMarkup(createElement(GroupTimeline, { timeline: after, detail: detail(), iconOf, actions: { retry: noop, dismiss: noop, loadEarlier: noop } }))).toContain("Builder 等过你确认")
   })
 
   test("an approval is the compact approval line of an Agent's conversation: Approve and Reject, Details; no Always allow", () => {
@@ -351,7 +352,7 @@ describe("waiting turns in the group view", () => {
     expect(html).toContain("rm -rf build")
     expect(buttons(html)).toEqual(["Approve", "Reject"])
     expect(html).not.toMatch(/always/iu)
-    expect(html).toContain("Builder is waiting for you")
+    expect(html).toContain("Builder 在等你确认")
     expect(html).toContain("<summary>Details</summary>")
   })
 
@@ -367,7 +368,7 @@ describe("waiting turns in the group view", () => {
 
   test("a question is the question card, with a reply box", () => {
     const html = dock([{ ...wait, kind: "input" }], ready({ ...approvalView, kind: "input", approvals: [], question: "Which branch should I use?" }))
-    expect(html).toContain("Builder asked you a question")
+    expect(html).toContain("Builder 问了你一个问题")
     expect(html).toContain("Which branch should I use?")
     expect(html).toContain('aria-label="Your answer"')
     expect(buttons(html)).toEqual(["Reply"])
@@ -390,7 +391,6 @@ describe("waiting turns in the group view", () => {
     expect(panel(detail({ waitSeconds: 600 }))).toContain('<option value="600" selected="">10 minutes</option>')
     const dialog = renderToStaticMarkup(createElement(NewGroupDialogView, { dialog: newGroupDialog("voxloom"), dispatch: noop, choices: [], agentsError: null, hosts: [], onHost: noop, onCreate: noop, onClose: noop }))
     expect(dialog).not.toMatch(/cannot take approvals|not supported|do not support/iu)
-    expect(dialog).toContain("waits for you in the group")
   })
 
   test("a turn that ended 'owner_timeout' is one line in words", () => {
@@ -406,7 +406,7 @@ describe("Qoder Cloud Agents in groups", () => {
   const qcaBots = [bot(true), { id: "qoder", kind: "a2a" as const, name: "Qoder helper", host: "api.qoder.com", capabilities: null, removable: true, hasKey: true }]
   const target = (state: QcaGroupTargetView["state"]): QcaGroupTargetView => ({ botId: "qoder", name: "Qoder helper", state, agent: state === "ready" ? REF : null })
   const machines = [
-    { botId: "voxloom", name: "This computer", local: true, state: "ready", link: "linked", canHost: true },
+    { botId: "voxloom", name: "这台电脑", local: true, state: "ready", link: "linked", canHost: true },
     { botId: "srv-1", name: "Devbox", local: false, state: "ready", link: "linked", canHost: true },
   ] as const
   const remotePlace = { ...here, homeBotId: "srv-1", homeName: "Devbox" }
@@ -425,7 +425,7 @@ describe("Qoder Cloud Agents in groups", () => {
     const dialog = { ...newGroupDialog("srv-1"), name: "Review", picked: ["qca:qoder"] }
     const current = (state: QcaGroupTargetView["state"], links: Parameters<typeof agentChoices>[4]) => agentChoices([], qcaBots, "srv-1", [target(state)], links)
     const choices = current("ready", machines)
-    expect(choices.find(choice => choice.qca)).toMatchObject({ target: REF, disabled: null, machine: "This computer" })
+    expect(choices.find(choice => choice.qca)).toMatchObject({ target: REF, disabled: null, machine: "这台电脑" })
     expect(createPayload(dialog, choices)).toEqual({ name: "Review", agents: [REF] })
     expect(createPayload(dialog, current("not_registered", machines))).toBeNull()
     for (const machine of machines) {
@@ -441,7 +441,7 @@ describe("Qoder Cloud Agents in groups", () => {
     expect(dialogWith("worker_not_running")).toContain("Qoder connection to VoxLoom is not running")
     expect(dialogWith("engine_too_old")).toContain("too old for Qoder Agents in groups")
     expect(dialogWith("not_managed")).toContain("Connected without collaboration")
-    expect(dialogWith("ready", "srv-1")).toContain('class="chip group-machine">This computer<')
+    expect(dialogWith("ready", "srv-1")).toContain('class="chip group-machine">这台电脑<')
     for (const html of [dialogWith("not_registered"), dialogWith("engine_too_old")]) expect(html).toMatch(/<input type="checkbox" disabled=""\/>[^]*Qoder helper/u)
   })
 
@@ -450,18 +450,18 @@ describe("Qoder Cloud Agents in groups", () => {
     const member = panel(withQca(), [target("ready")])
     expect(member).toContain("Qoder helper")
     expect(member).toContain("Runs in Qoder&#x27;s cloud on your Qoder account")
-    expect(member).not.toContain("Add a Qoder Cloud Agent")
+    expect(member).not.toContain("加入 Qoder Cloud Agent")
     const offer = panel(detail(), [target("ready")])
-    expect(offer).toContain("Add a Qoder Cloud Agent")
-    expect(offer).toMatch(/aria-label="Add Qoder helper"/u)
-    expect(offer).not.toMatch(/disabled="" aria-label="Add Qoder helper"/u)
-    expect(panel(detail(), [target("engine_too_old")])).toMatch(/disabled="" aria-label="Add Qoder helper"/u)
+    expect(offer).toContain("加入 Qoder Cloud Agent")
+    expect(offer).toMatch(/aria-label="加入 Qoder helper"/u)
+    expect(offer).not.toMatch(/disabled="" aria-label="加入 Qoder helper"/u)
+    expect(panel(detail(), [target("engine_too_old")])).toMatch(/disabled="" aria-label="加入 Qoder helper"/u)
     const remote = detail({ botId: "srv-1", place: remotePlace, members: [] })
-    expect(panel(remote, [target("ready")])).not.toContain('disabled="" aria-label="Add Qoder helper"')
-    expect(panel({ ...remote, place: { ...remotePlace, legacy: true } }, [target("ready")])).toContain('disabled="" aria-label="Add Qoder helper"')
+    expect(panel(remote, [target("ready")])).not.toContain('disabled="" aria-label="加入 Qoder helper"')
+    expect(panel({ ...remote, place: { ...remotePlace, legacy: true } }, [target("ready")])).toContain('disabled="" aria-label="加入 Qoder helper"')
     // A member can have joined from the desktop without an Agent; the owner engine checks their actual membership at Add time.
-    expect(panel({ ...remote, people: { multiPerson: true, myRole: "member", closed: null } }, [target("ready")])).not.toContain('disabled="" aria-label="Add Qoder helper"')
-    expect(panel({ ...remote, people: { multiPerson: true, myRole: "admin", closed: null } }, [target("ready")])).not.toContain('disabled="" aria-label="Add Qoder helper"')
+    expect(panel({ ...remote, people: { multiPerson: true, myRole: "member", closed: null } }, [target("ready")])).not.toContain('disabled="" aria-label="加入 Qoder helper"')
+    expect(panel({ ...remote, people: { multiPerson: true, myRole: "admin", closed: null } }, [target("ready")])).not.toContain('disabled="" aria-label="加入 Qoder helper"')
     expect(panel(detail(), null)).not.toContain("Qoder Cloud Agent")
   })
 

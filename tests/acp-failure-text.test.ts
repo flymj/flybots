@@ -26,6 +26,6 @@ describe("a run on a coding CLI that failed", () => {
   })
 
   test("a group turn names the CLI", () => {
-    expect(turnOutcomeText("Builder", "failed", "acp_model_auth")).toContain("the coding CLI it runs on failed")
+    expect(turnOutcomeText("Builder", "failed", "acp_model_auth")).toContain("编程 CLI 运行失败")
   })
 })

@@ -154,7 +154,7 @@ async function main(): Promise<void> {
 
     // ---- send
     await win.fill("textarea[aria-label='Message']", "Pictures from the harbour, the notes and the report")
-    await win.click("button.primary:has-text('Send')")
+    await win.click("button.primary:has-text('发送')")
     await win.waitForSelector(".group-you .picture-grid", { timeout: 60_000 })
     await until("the posted message is in the log", async () => (await win.locator(".group-you[data-seq] .attachments").count()) >= 1, 60_000)
     const grid = win.locator(".group-you[data-seq] .picture-grid")

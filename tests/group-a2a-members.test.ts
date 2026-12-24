@@ -130,7 +130,7 @@ describe("SSH replicas are not imports", () => {
       serverPeerCards: [],
     } as never
     expect([...sshReplicasOn(settings, "voxloom", "acct-local")]).toEqual([["acct-local/r1", "devbox"]])
-    expect([...sshReplicasOn(settings, "srv-1", "acct-s1")]).toEqual([["acct-s1/r2", "This computer"]])
+    expect([...sshReplicasOn(settings, "srv-1", "acct-s1")]).toEqual([["acct-s1/r2", "这台电脑"]])
   })
 })
 
