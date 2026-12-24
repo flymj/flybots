@@ -331,6 +331,8 @@ export interface GroupMachineView {
 }
 export interface GroupLinksView { machines: GroupMachineView[] }
 
+/** Why an Agent of this computer and one of the account cannot be in one group. */
+export const ACCOUNT_APART = "账号里的群只能加入账号里的 Agent。先在“连接 → 电脑”把这个 Agent 并入账号。"
 export const NO_LINK_SUPPORT = "This VoxLoom is too old to link machines. Update VoxLoom (voxloom update), then reconnect."
 export const NO_HOST_ADDRESS = "This VoxLoom does not say where other machines can reach it, so it cannot host a group that other machines join. Flybots gives each engine its collaboration address when it starts it: restart Flybots; on a server, check that openssl exists there and that collaboration is connected."
 /** The honest line of the New group dialog (design: "When the home is away"). */

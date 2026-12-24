@@ -1,5 +1,5 @@
 // Copies of the built app on this machine, each a computer of its own with a real `voxloom up` from the sibling checkout and a scripted model.
-// Used by e2e-teams.mts, e2e-merge.mts and e2e-upgrade.mts, which run with NODE after `bun run build` (see scripts/e2e-smoke.mts).
+// Used by e2e-teams.mts, e2e-server.mts, e2e-merge.mts and e2e-upgrade.mts, which run with NODE after `bun run build` (see scripts/e2e-smoke.mts).
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -18,7 +18,8 @@ const engine = resolve(process.env.FLYBOTS_E2E_VOXLOOM ?? join(root, "..", "voxl
 if (!existsSync(join(root, "dist", "main.cjs")) || !existsSync(join(engine, "src", "main.ts"))) { console.error("this needs `bun run build` and the sibling voxloom checkout"); process.exit(2) }
 
 export const REPLY = "这是测试模型的回答。"
-const base = mkdtempSync("/tmp/fbt-"), shots = process.env.FLYBOTS_E2E_SHOTS
+export const base = mkdtempSync("/tmp/fbt-")
+const shots = process.env.FLYBOTS_E2E_SHOTS
 const bin = join(base, "voxloom")
 writeFileSync(bin, `#!/bin/sh\nexec bun ${JSON.stringify(join(engine, "src", "main.ts"))} "$@"\n`)
 chmodSync(bin, 0o755)
@@ -41,6 +42,7 @@ const model = createServer((request, response) => {
   })
 })
 await new Promise<void>((done) => model.listen(0, "127.0.0.1", done))
+export const modelUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}`
 
 const apps: ElectronApplication[] = []
 export const refs = async (page: Page): Promise<string[]> => await page.evaluate(async () => { const agents = await (globalThis as unknown as { flybots: FlybotsApi }).flybots.agents("voxloom"); return agents.ok ? agents.value.map((agent) => agent.ref) : [] })
@@ -72,13 +74,14 @@ export async function person(name: string, old?: string): Promise<Person> {
   return { app, page, shot: async (what) => { if (shots !== undefined) await page.screenshot({ path: join(shots, `${what}.png`) }) } }
 }
 
-/** Types into the window for passwords once it is open, and sends it. */
-export async function enterPassword(who: Person, password: string, shot?: string): Promise<void> {
+/** Types into the window for passwords once it is open, and sends it. `code`: the invitation code of a new account. */
+export async function enterPassword(who: Person, password: string, shot?: string, code?: string): Promise<void> {
   let secure: Page | undefined
   for (let left = 100; left > 0 && secure === undefined; left -= 1) { secure = who.app.windows().find((item) => item.url().endsWith("secure.html")); await new Promise((done) => setTimeout(done, 100)) }
   if (secure === undefined) throw new Error("FAILED: the password window did not open")
   await secure.locator("input[type=password]").first().waitFor()
   for (const field of await secure.locator("input[type=password]").all()) await field.fill(password)
+  if (code !== undefined) await secure.locator("input[name=code]").fill(code)
   if (shots !== undefined && shot !== undefined) await secure.screenshot({ path: join(shots, `${shot}.png`) })
   await secure.locator("button.primary, button[type=submit]").first().click()
 }

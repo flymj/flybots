@@ -1,11 +1,13 @@
 // Bots on a server: the sidecar manager in remote mode, the install step and the servers service, against a fake `ssh`
 // that runs the "remote" command in a directory standing in for the server's home.
 import { afterAll, describe, expect, test } from "bun:test"
+import { spawn as nodeSpawn, spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { gzipSync } from "node:zlib"
 import { BackendRegistry } from "../src/main/backends.ts"
-import { hashFile } from "../src/main/bundled-voxloom.ts"
-import { parseUname, pruneCommand, remoteBinaryPath, remoteCommand } from "../src/main/remote.ts"
+import { hashFile, readServerEngines } from "../src/main/bundled-voxloom.ts"
+import { parseUname, prepareRemote, pruneCommand, remoteBinaryPath, remoteCommand, type Spawn } from "../src/main/remote.ts"
 import { Runs } from "../src/main/runs.ts"
 import { ServersService } from "../src/main/servers.ts"
 import { memorySettingsIo, parseSettings, SettingsStore } from "../src/main/settings.ts"
@@ -121,6 +123,20 @@ describe("SidecarManager on a server", () => {
     expect(view.reason).toContain("Could not reach deadhost over ssh: ssh: connect to host deadhost port 22: Connection refused")
     expect(view.reason).toContain("`ssh deadhost`")
     expect(describeStatus(status(view))).toMatchObject({ tone: "bad", text: "deadhost could not be used.", retry: true })
+  })
+
+  test("a server of another kind gets the engine packaged for it, unpacked there and checked", async () => {
+    const w = world(), here = parseUname(spawnSync("uname", ["-sm"], { encoding: "utf8" }).stdout)!
+    const dir = tempDir(), { sha256 } = hashFile(w.engine), listed = { ...here, file: `${here.platform}-${here.arch}.gz`, sha256 }
+    writeFileSync(join(dir, listed.file), gzipSync(readFileSync(w.engine)))
+    writeFileSync(join(dir, "servers.json"), JSON.stringify([listed, { ...listed, file: "../outside.gz" }, null]))
+    const others = readServerEngines(dir)
+    expect(others).toEqual([{ ...here, path: join(dir, listed.file), sha256 }])
+    expect(readServerEngines(tempDir())).toEqual([])
+    const remote = { spawn: nodeSpawn as Spawn, ssh: w.ssh, host: "devbox", env: { PATH: "/usr/bin:/bin" }, localBinary: "/nowhere", sha256: "0".repeat(64), platform: "plan9", arch: "x64", others }
+    expect(await prepareRemote(remote)).toEqual({ ok: true, remoteBin: remoteBinaryPath(sha256), installed: true, sha256 })
+    expect(hashFile(join(w.home, remoteBinaryPath(sha256))).sha256).toBe(sha256)
+    expect(await prepareRemote(remote)).toMatchObject({ ok: true, installed: false })
   })
 
   test("a server of another kind is refused before anything is copied", async () => {

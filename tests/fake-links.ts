@@ -317,7 +317,7 @@ export interface Setup {
 }
 
 /** The local engine (bot `voxloom`, advertising a link) and `servers` more (`srv-1`...), wired into a registry, GroupLinks and GroupsService. */
-export function setup(options: { servers?: number; serverLinks?: boolean; qcaTargets?: () => QcaGroupTargetView[]; sshReplicas?: (botId: string) => ReadonlyMap<string, string> } = {}): Setup {
+export function setup(options: { servers?: number; /** The bot that is the account the person signed in to. */ account?: string; serverLinks?: boolean; qcaTargets?: () => QcaGroupTargetView[]; sshReplicas?: (botId: string) => ReadonlyMap<string, string> } = {}): Setup {
   const world = new LinkWorld()
   const local = new LinkEngine(world, "voxloom", "acct-local", { origin: "https://127.0.0.1:47823", certPin: "a".repeat(64) })
   const servers = Array.from({ length: options.servers ?? 1 }, (_, i) => new LinkEngine(world, `srv-${i + 1}`, `acct-s${i + 1}`, options.serverLinks === false ? undefined : { origin: `https://127.0.0.1:${47824 + i}`, certPin: String(i + 1).repeat(64) }))
@@ -334,7 +334,7 @@ export function setup(options: { servers?: number; serverLinks?: boolean; qcaTar
   const engines = (): Array<{ botId: string; generation: string | null }> => present().map((engine) => ({ botId: engine.botId, generation: up.get(engine.botId) === true ? `gen-${engine.botId}-${epochs.get(engine.botId) ?? 0}` : null }))
   const links = new GroupLinks({
     registry, engines, ownAccount: (botId) => world.engines.get(botId)?.accountId ?? null,
-    machines: () => present().map((engine) => ({ botId: engine.botId, name: engine.botId === "voxloom" ? "VoxLoom" : `devbox-${engine.botId.slice(-1)}`, local: engine.botId === "voxloom" })),
+    machines: () => present().map((engine) => ({ botId: engine.botId, name: engine.botId === "voxloom" ? "VoxLoom" : `devbox-${engine.botId.slice(-1)}`, local: engine.botId === "voxloom", ...(engine.botId === options.account ? { account: true as const } : {}) })),
     personId: { get: () => personId.value, set: (id) => { personId.value = id } },
     confirmTakeover: async (input) => { confirmations.push(input); return confirm.answer },
     sleep: async () => undefined,

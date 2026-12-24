@@ -13,7 +13,7 @@
 //
 // The token a home mints passes through this process's memory only: it is never logged, never returned, never stored.
 import { AgentApiError, supportsGroupLinks, type AgentAttestation, type AgentBackend, type GroupLinkGrant, type GroupView, type Meta, type PersonLink, type SignedPersonLink } from "../../vendor/voxloom-agent-client/src/index.ts"
-import { NO_HOST_ADDRESS, NO_LINK_SUPPORT, THIS_COMPUTER, type GroupLinksView, type GroupMachineView } from "../shared/groups.ts"
+import { ACCOUNT_APART, NO_HOST_ADDRESS, NO_LINK_SUPPORT, THIS_COMPUTER, type GroupLinksView, type GroupMachineView } from "../shared/groups.ts"
 import type { AgentTarget } from "../shared/ipc.ts"
 import type { EngineProbe } from "./account-events.ts"
 import type { BackendRegistry } from "./backends.ts"
@@ -27,7 +27,9 @@ export interface RemoteMember {
   expectedKind: "qca" | "local" | "a2a"
 }
 
-export interface MachineInfo { botId: string; name: string; local: boolean }
+/** `account`: the server this person is signed in to with an account. Its groups are theirs, but its engine may have other people's accounts too, and
+ *  this computer's engine is not made one person with it: Agents of the two do not share a group. */
+export interface MachineInfo { botId: string; name: string; local: boolean; account?: true }
 
 /** What an engine says about itself (`meta.engine`) and the account the app is signed in as there. */
 export interface EngineFacts {
@@ -85,8 +87,10 @@ export class GroupLinks {
   nameOf(botId: string): string { const m = this.#o.machines().find((item) => item.botId === botId); return m === undefined ? "another computer" : m.local ? THIS_COMPUTER : m.name }
   isLocal(botId: string): boolean { return this.#o.machines().find((item) => item.botId === botId)?.local === true }
   ready(botId: string): boolean { return this.#o.machines().some((machine) => machine.botId === botId) && this.#o.engines().find((engine) => engine.botId === botId)?.generation != null }
-  /** The ready bots (machines) in the order of `machines()`. */
-  readyBots(): string[] { return this.#o.machines().filter((m) => this.ready(m.botId)).map((m) => m.botId) }
+  /** The machines that become one person by the person link. */
+  #linked(): MachineInfo[] { return this.#o.machines().filter((m) => m.account !== true) }
+  /** The ready ones of them, in the order of `machines()`. */
+  readyBots(): string[] { return this.#linked().filter((m) => this.ready(m.botId)).map((m) => m.botId) }
 
   /** The bot whose engine signed in as `accountId` (the owner of an Agent); undefined for an account of an engine this app does not run. */
   botOfAccount(accountId: string): string | undefined {
@@ -148,7 +152,7 @@ export class GroupLinks {
   }
 
   async #pass(force: boolean): Promise<void> {
-    const machines = this.#o.machines()
+    const machines = this.#linked()
     this.#states.clear()
     const linkable: EngineFacts[] = []
     await Promise.all(machines.map(async (machine) => {
@@ -220,14 +224,14 @@ export class GroupLinks {
       try { groups = (await this.#o.registry.features(machine.botId)).groups } catch { /* stated below */ }
       let facts: EngineFacts | "unsupported" | "not_connected" = "not_connected"
       try { facts = await this.facts(machine.botId) } catch { /* the state below says it */ }
-      const state = this.#states.get(machine.botId)
+      const state = machine.account === true ? { link: "unsupported" as const, reason: ACCOUNT_APART } : this.#states.get(machine.botId)
       const hosts = typeof facts === "object" && facts.link !== undefined
       machines.push({
         ...base, state: groups ? "ready" : "no_groups",
         link: facts === "unsupported" ? "unsupported" : state?.link ?? "pending",
         ...(facts === "unsupported" ? { reason: NO_LINK_SUPPORT } : state?.reason === undefined ? {} : { reason: state.reason }),
-        canHost: groups && hosts,
-        ...(!groups ? { hostReason: "This engine has no group chat yet. Update VoxLoom (voxloom update)." } : hosts ? {} : { hostReason: facts === "unsupported" ? NO_LINK_SUPPORT : NO_HOST_ADDRESS }),
+        canHost: groups && hosts && machine.account !== true,
+        ...(!groups ? { hostReason: "This engine has no group chat yet. Update VoxLoom (voxloom update)." } : machine.account === true ? { hostReason: ACCOUNT_APART } : hosts ? {} : { hostReason: facts === "unsupported" ? NO_LINK_SUPPORT : NO_HOST_ADDRESS }),
       })
     }
     return { machines }

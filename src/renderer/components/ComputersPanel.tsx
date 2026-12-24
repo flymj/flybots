@@ -23,7 +23,7 @@ export function computerState(sidecar: SidecarView | undefined): { tone: Tone; t
       return sidecar.reason === undefined ? { tone: "busy", text: local ? "正在启动…" : "正在连接…" } : { tone: "busy", text: local ? "正在重新启动…" : "正在重新连接…", detail: sidecar.reason.replace(/^restarting after: /u, "") }
     case "failed": return { tone: "bad", text: local ? "启动失败" : "连接失败", ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }) }
     case "not_installed": return { tone: "bad", text: "这个 Flybots 没有附带引擎", detail: "请安装完整的 Flybots 安装包后重试。" }
-    case "already_running_elsewhere": return { tone: "bad", text: "正被另一个 Flybots 使用", detail: "先关闭另一个 Flybots，再把这台设为主电脑，之后多台电脑就可以同时连接它。" }
+    case "already_running_elsewhere": return { tone: "bad", text: "正被另一个 Flybots 使用", detail: "先关闭另一个 Flybots 再试。" }
     case "stopped": return { tone: "off", text: "未连接" }
     default: return { tone: "busy", text: "正在读取…" }
   }
@@ -57,7 +57,6 @@ interface Props { status: AppStatus | null; bots: readonly BotView[]; onChanged(
 /** The computers of this person: which one is the main one (account, conversations and memory live there), and the others Flybots can use. */
 export function ComputersPanel({ status, bots, onChanged }: Props) {
   const [host, setHost] = useState("")
-  const [asHome, setAsHome] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
@@ -79,13 +78,16 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
   const add = async (destination: string, home: boolean): Promise<void> => {
     const parsed = parseRemoteHost(destination)
     if (parsed === null) { setMessage(REMOTE_HOST_HINT); return }
-    if (await act(() => window.flybots.addServer({ host: parsed, ...(home ? { home: true as const } : {}) }))) { setHost(""); setAsHome(false) }
+    if (await act(() => window.flybots.addServer({ host: parsed, ...(home ? { home: true as const } : {}) }))) setHost("")
   }
 
   const computers = status?.computers
   // On the main computer itself there is nothing to allow.
   const access = computers === undefined || home === undefined ? null : accessState(computers)
   const account = status?.account
+  // Signed in, but the server does not answer or does not know this computer any more: its address may be another one now.
+  const link = account === undefined ? undefined : statusFor(status, account.botId)?.sidecar
+  const lost = account !== undefined && (link?.state === "failed" || link?.state === "stopped" || (link?.state === "starting" && link.reason !== undefined) || status?.servers?.[account.botId]?.login === "not_logged_in")
   const others = computers?.computers.filter((computer) => computer.id !== computers.selfId) ?? []
 
   const row = (id: string, name: string, address: string, extra?: BotView) => {
@@ -93,7 +95,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
     const state = computerState((extra === undefined ? status : statusFor(status, id))?.sidecar)
     const main = id === homeId
     const signedIn = account?.botId === id
-    const problem = server?.collaborationProblem ?? (state.tone === "ok" && server?.login === "not_logged_in" ? signedIn ? "这台电脑的登录已失效。请退出后重新登录。" : "已连上，但没有拿到登录凭据。请重新连接；如果一直这样，移除后再添加一次。" : undefined)
+    const problem = server?.collaborationProblem ?? (state.tone === "ok" && server?.login === "not_logged_in" ? signedIn ? "这台电脑的登录已失效。请在下面重新登录。" : "已连上，但没有拿到登录凭据。请重新连接；如果一直这样，移除后再添加一次。" : undefined)
     return (
       <li className={`computer-row${main ? " is-main" : ""}`} key={id} data-computer={id}>
         <span className="computer-icon"><Icon name="monitor" size={20} /></span>
@@ -122,7 +124,6 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
         <div className="computer-actions">
           {extra === undefined && home !== undefined && computers?.supported === true && computers.self.state === "off" && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setComputerAccess(true))}>允许 Agent 操作…</button>}
           {extra === undefined && home !== undefined && (computers?.self.state === "connected" || computers?.self.state === "connecting") && <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setComputerAccess(false))}>停止操作</button>}
-          {!main && <button type="button" disabled={busy} aria-label={`把 ${name} 设为主电脑`} onClick={() => void act(() => window.flybots.setMainComputer(id))}>设为主电脑{extra !== undefined && server?.resident !== true ? "…" : ""}</button>}
           {extra !== undefined && <>
             {server?.collaboration === false && server.resident !== true && <button type="button" disabled={busy} onClick={() => void add(address, false)}>开启 Agent 协作</button>}
             {(state.tone === "bad" || state.tone === "off" || problem !== undefined) && <button type="button" onClick={() => { void window.flybots.retrySidecar(id) }}>重新连接</button>}
@@ -137,7 +138,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
     <div className="network-detail-stack computers">
       <section aria-labelledby="computers-title">
         <h2 id="computers-title">我的电脑</h2>
-        <p className="muted">你的 Agent、对话和记忆保存在主电脑上。每台电脑都选同一台主电脑，看到的就是同一套内容。</p>
+        <p className="muted">你的 Agent、对话和记忆保存在主电脑上。每台电脑都登录到同一台主电脑，看到的就是同一套内容。</p>
         <ul className="computer-list">
           {row(THIS_COMPUTER, "这台电脑", "Flybots 正在这里运行")}
           {servers.map((bot) => row(bot.id, bot.name, account?.botId === bot.id ? `${account.username} · ${bot.server!}` : bot.server!, bot))}
@@ -163,27 +164,23 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
           </ul>
           <p className="muted">在对话顶部可以选择现在用哪台电脑，Agent 会在那台电脑上读写文件和执行命令。</p>
         </>}
-        {home !== undefined && account?.botId !== home.id && <p className="muted">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，添加 <code>{home.server}</code> 并勾选“设为主电脑”。在 {home.name} 本机上也一样，需要能 SSH 登录自己。</p>}
+        {home !== undefined && account?.botId !== home.id && <p className="muted">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，用 SSH 登录 <code>{home.server}</code>。在 {home.name} 本机上也这样做。</p>}
       </section>
 
       {message !== null && <p className="note warn" role="alert">{message}</p>}
 
       {account !== undefined && status !== null && <AccountMergeSection status={status} busy={busy} act={act} />}
-      {account === undefined && <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />}
-      {home === undefined && (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && <AccountHostSection busy={busy} act={act} onProblem={setMessage} />}
-
-      <form className="computer-add" data-ime-anchor="" aria-label="添加电脑" onSubmit={(event) => { event.preventDefault(); void add(host, asHome) }}>
-        <h2>通过 SSH 添加电脑</h2>
-        <p className="muted">填写你平时 <code>ssh</code> 登录它用的地址，需要免密登录，系统类型要与这台电脑一致。</p>
+      {home === undefined && <h2>登录</h2>}
+      {(home === undefined || lost) && <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />}
+      {home === undefined && <form className="computer-add" data-ime-anchor="" aria-label="用 SSH 登录" onSubmit={(event) => { event.preventDefault(); void add(host, true) }}>
+        <h3>用 SSH 登录自己的主机</h3>
+        <p className="muted">填写你平时 <code>ssh</code> 登录它用的地址，需要免密登录。Flybots 会在那里装好并一直运行服务，你的 Agent 和对话都放在那台主机上。</p>
         <div className="computer-add-line">
           <input type="text" aria-label="SSH 地址" value={host} placeholder="devbox 或 me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setHost(event.target.value)} />
-          <button type="submit" className="primary" disabled={busy || host.trim() === ""}>添加…</button>
+          <button type="submit" className="primary" disabled={busy || host.trim() === ""}>登录…</button>
         </div>
-        <label className="computer-add-main">
-          <input type="checkbox" checked={asHome} onChange={(event) => setAsHome(event.target.checked)} />
-          <span>设为主电脑<small>引擎会一直在那里运行，关闭 Flybots 也不停止，多台电脑可以同时连接。</small></span>
-        </label>
-      </form>
+      </form>}
+      {home === undefined && (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && <AccountHostSection busy={busy} act={act} onProblem={setMessage} />}
 
       {servers.length > 0 && <PeerConnections bots={bots} />}
     </div>

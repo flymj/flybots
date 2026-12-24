@@ -15,8 +15,10 @@ const row = (html: string, id: string): string => html.split("<li").find((part) 
 test("this computer is the main one until another is chosen", () => {
   const html = render(status({ servers: { s1: server({}) } }), [bot("s1", "devbox")])
   expect(row(html, "voxloom")).toContain("主电脑</span>")
-  expect(row(html, "voxloom")).not.toContain("设为主电脑")
-  expect(row(html, "s1")).toContain("设为主电脑…")
+  // A computer added earlier keeps its row, and there are two ways to sign in: an address, or ssh.
+  expect(row(html, "s1")).toContain("移除")
+  expect(html.match(/<form [^>]*aria-label="[^"]*"/gu)!.map((form) => form.split('aria-label="')[1])).toEqual(['登录账号"', '用 SSH 登录"'])
+  expect(html).not.toContain("设为主电脑")
   expect(html).not.toContain("要在另一台电脑上接着用")
 })
 
@@ -26,7 +28,7 @@ test("a chosen main computer is marked, says it stays, and explains how to join 
   expect(row(html, "s1")).toContain("常驻")
   expect(row(html, "s1")).toContain("已连接")
   expect(row(html, "s1")).not.toContain("开启 Agent 协作")
-  expect(row(html, "voxloom")).toContain("设为主电脑")
+  expect(html).not.toContain("<form")
   expect(html).toContain("要在另一台电脑上接着用")
 })
 
@@ -93,7 +95,10 @@ test("signed in, every computer of the account is listed, greyed when it is offl
   // One that signed in can be signed out from here, also while it is online.
   expect(listedRow("pc-c")).toContain('aria-label="移除 Home"')
   expect(html).not.toContain('data-attached="pc-a"')
-  expect(html).not.toContain("登录账号")
+  expect(html).not.toContain('aria-label="登录账号"')
+  // Its address may have changed: signing in again is offered, without signing out first.
+  const away = render(status({ homeBotId: id, account: { botId: id, origin: "http://10.0.0.5:47825", serverName: "Studio", username: "ann" }, servers: { [id]: server({ resident: true, collaboration: false, sidecar: { state: "starting", reason: "连不上 10.0.0.5:47825。", remote: "10.0.0.5:47825" } }) } }), [bot(id, "10.0.0.5:47825")])
+  expect(away).toContain("服务器换了地址时")
   expect(html).not.toContain("让其他电脑登录这台电脑")
   // The main computer lists them too.
   expect(render(status({ computers: view({ self: { state: "main" }, computers: [listed({ id: "pc-b", name: "Office", platform: "darwin", connected: true })] }) }), [])).toContain('data-attached="pc-b"')
@@ -110,8 +115,9 @@ test("without an account there is a form for one, with the server this build nam
   expect(html).toContain('value="https://bots.example.com"')
   expect(html).not.toContain('type="password"')
   const act = async () => true, onProblem = () => undefined
-  const closed = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: null, port: 47825 }} />)
+  const closed = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: null, port: 47825, suggested: "http://192.168.1.20:47825" }} />)
   expect(closed).toContain("开放登录…")
+  expect(closed).toContain('value="http://192.168.1.20:47825"')
   const open = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "https://bots.example.com", port: 47825, username: "owner", restartNeeded: true, notListening: true }} />)
   for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它", "登录服务没有启动"]) expect(open).toContain(text)
 })

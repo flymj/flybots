@@ -328,7 +328,7 @@ export function createCore(options: CoreOptions): Core {
   const ownAccount = (botId: string): string | null => (servers.engine(botId)?.keys ?? keys).current()?.account.accountId ?? null
   links = new GroupLinks({
     registry, engines, ownAccount,
-    machines: () => [{ botId: LOCAL_VOXLOOM_ID, name: "VoxLoom", local: true }, ...registry.list().filter((bot) => servers.engine(bot.id) !== undefined && !servers.isResident(bot.id)).map((bot) => ({ botId: bot.id, name: bot.name, local: false }))],
+    machines: () => [{ botId: LOCAL_VOXLOOM_ID, name: "VoxLoom", local: true }, ...registry.list().filter((bot) => servers.engine(bot.id) !== undefined && (!servers.isResident(bot.id) || bot.id === account.current?.record.id)).map((bot) => ({ botId: bot.id, name: bot.name, local: false, ...(bot.id === account.current?.record.id ? { account: true as const } : {}) }))],
     personId: { get: () => store.read().personId ?? null, set: (id) => { store.update((raw) => { raw.personId = id }) } },
     ...(desktop.confirmTakeover === undefined ? {} : { confirmTakeover: (input) => desktop.confirmTakeover!(input) }),
     ...(options.log === undefined ? {} : { log: options.log }),
