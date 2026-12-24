@@ -6,12 +6,12 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { NO_MEMORY_HEAD } from "../src/shared/group-memory.ts"
 import { blobUrl, type GroupAttachmentView, type GroupFilesView, type StagedView } from "../src/shared/attachments.ts"
 import type { GroupDetailView, GroupEventView, GroupMemberView } from "../src/shared/groups.ts"
-import { AttachmentList, FileChip, Lightbox, PictureGrid, StagedChips, type FileActions } from "../src/renderer/components/Attachments.tsx"
+import { AttachmentList, FileChip, FileStrip, Lightbox, PictureGrid, StagedChips, type FileActions } from "../src/renderer/components/Attachments.tsx"
 import { GroupFilesSection, usedFraction } from "../src/renderer/components/GroupFilesSection.tsx"
 import { GroupComposer } from "../src/renderer/components/GroupComposer.tsx"
 import { GroupTimeline } from "../src/renderer/components/GroupTimeline.tsx"
 import { ApprovalCard } from "../src/renderer/components/ApprovalCard.tsx"
-import { emptyStaging, mayRemoveFile, pictureGrid, progressReducer, progressWords, stagingReducer } from "../src/renderer/state/attachments.ts"
+import { emptyStaging, mayRemoveFile, pictureGrid, progressReducer, progressWords, saveAllKey, stagingReducer } from "../src/renderer/state/attachments.ts"
 import { emptyTimeline, timelineReducer, type GroupTimeline as Timeline, type TimelineAction } from "../src/renderer/state/groups.ts"
 import type { Staging } from "../src/renderer/hooks/use-staging.ts"
 
@@ -23,7 +23,7 @@ const H = (n: number): string => `handle${String(n).padStart(16, "0")}`
 const staged = (n: number, over: Partial<StagedView> = {}): StagedView => ({ handle: H(n), name: `file${n}.txt`, size: 2048, kind: "file", typeWords: "text file", private: false, ...over })
 const picture = (n: number, over: Partial<GroupAttachmentView> = {}): GroupAttachmentView => ({ handle: H(n), thumbHandle: H(n + 100), name: `photo${n}.png`, mediaType: "image/png", typeWords: "PNG image", size: 90_000, kind: "image", width: 640, height: 480, ...over })
 const doc = (n: number, over: Partial<GroupAttachmentView> = {}): GroupAttachmentView => ({ handle: H(n), name: "plan.pdf", mediaType: "application/pdf", typeWords: "PDF document", size: 1_500_000, kind: "file", ...over })
-const actions = (over: Partial<FileActions> = {}): FileActions => ({ view: noop, save: noop, open: noop, remove: noop, busy: new Set(), ...over })
+const actions = (over: Partial<FileActions> = {}): FileActions => ({ view: noop, save: noop, saveAll: noop, open: noop, remove: noop, busy: new Set(), ...over })
 const draw = (element: Parameters<typeof renderToStaticMarkup>[0]): string => renderToStaticMarkup(element)
 
 describe("the composer's files", () => {
@@ -113,19 +113,38 @@ describe("pictures in a message", () => {
 })
 
 describe("other files in a message", () => {
+  test("several files are one strip with one ZIP of everything the message carries; a single file has no ZIP", () => {
+    const three = draw(createElement(AttachmentList, { attachments: [picture(1), doc(2), doc(3), doc(4)], removed: (h) => h === H(4), mayRemove: false, actions: actions() }))
+    expect(three.match(/class="file-strip"/gu)).toHaveLength(1)
+    expect(three.match(/class="file-chip"/gu)).toHaveLength(2)
+    expect(three).toContain("Save all 3 (ZIP)")
+    expect(draw(createElement(AttachmentList, { attachments: [doc(2)], removed: () => false, mayRemove: false, actions: actions() }))).not.toContain("ZIP")
+    expect(draw(createElement(AttachmentList, { attachments: [picture(1), picture(2)], removed: () => false, mayRemove: false, actions: actions() }))).toContain("Save all 2 (ZIP)")
+  })
+  test("many files fold, and the ZIP still has them all; while it is saved the button waits", () => {
+    const files = Array.from({ length: 12 }, (_, i) => doc(i + 1))
+    const html = draw(createElement(FileStrip, { files, all: files, mayRemove: false, actions: actions() }))
+    expect(html.match(/class="file-chip"/gu)).toHaveLength(5)
+    expect(html).toContain("+7 more")
+    expect(html).toContain("Save all 12 (ZIP)")
+    const six = files.slice(0, 6)
+    expect(draw(createElement(FileStrip, { files: six, all: six, mayRemove: false, actions: actions() }))).not.toContain("more")
+    const saving = draw(createElement(FileStrip, { files, all: files, mayRemove: false, actions: actions({ busy: new Set([saveAllKey(files.map((f) => f.handle))]) }) }))
+    expect(saving).toMatch(/<button[^>]*disabled[^>]*>.*Saving ZIP…/u)
+  })
   test("a chip: name, type in words, size, Save as and Open", () => {
     const html = draw(createElement(FileChip, { file: doc(5), actions: actions(), mayRemove: false }))
     expect(html).toContain("plan.pdf")
     expect(html).toContain("PDF document · 1.4 MB")
     expect(html).toContain("Save as…")
-    expect(html).toContain(">Open<")
+    expect(html).toContain('aria-label="Open plan.pdf, PDF document · 1.4 MB"')
     expect(html).not.toContain("Remove file")
     expect(html).not.toContain("<img")
   })
   test("Remove file is offered to those who may, asks first, and a file being worked on is locked", () => {
     expect(draw(createElement(FileChip, { file: doc(5), actions: actions(), mayRemove: true }))).toContain("Remove file")
     const busy = draw(createElement(FileChip, { file: doc(5), actions: actions({ busy: new Set([H(5)]) }), mayRemove: true }))
-    expect(busy).toMatch(/<button[^>]*disabled[^>]*>Save as…/u)
+    expect(busy).toMatch(/<button[^>]*title="Save as…"[^>]*disabled/u)
   })
   test("a private file says so", () => {
     expect(draw(createElement(FileChip, { file: doc(5, { private: true }), actions: actions(), mayRemove: false }))).toContain("private")

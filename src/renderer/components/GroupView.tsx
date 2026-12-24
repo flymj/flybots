@@ -15,7 +15,7 @@ import { Lightbox, type FileActions } from "./Attachments.tsx"
 import { NO_GROUP_FILES, type GroupAttachmentView } from "../../shared/attachments.ts"
 import { useStaging } from "../hooks/use-staging.ts"
 import { useDropZone } from "../hooks/use-drop-zone.ts"
-import type { FileNote } from "../state/attachments.ts"
+import { saveAllKey, type FileNote } from "../state/attachments.ts"
 import { useGroupLinks } from "../hooks/use-group-links.ts"
 import { useQcaGroupTargets } from "../hooks/use-qca-group-targets.ts"
 import { InviteDialog } from "./InviteDialog.tsx"
@@ -121,6 +121,7 @@ export function GroupView({ draft, onAttachments, summary, detail, detailError, 
   const fileActions: FileActions & { canRemove(author: GroupAuthorView): boolean; progress: typeof staging.progress } = {
     view: setLightbox, busy: fileBusy, progress: staging.progress, canRemove: (author) => author.kind === "you" || admin,
     save: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.saveAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "saved" ? `Saved ${r.value.name}.` : null } : { ok: false, message: r.error.message } }) },
+    saveAll: (handles) => { void fileCall(saveAllKey(handles), async () => { const r = await window.flybots.saveAttachments([...handles]); return r.ok ? { ok: true, text: r.value.status === "saved" ? `Saved ${r.value.name}.` : null } : { ok: false, message: r.error.message } }) },
     open: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.openAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "opened" ? `Opened ${r.value.name} with your system's app.` : null } : { ok: false, message: r.error.message } }) },
     remove: (handle) => { void fileCall(handle, async () => { const r = await window.flybots.removeAttachment(handle); return r.ok ? { ok: true, text: r.value.note } : { ok: false, message: r.error.message } }) },
   }

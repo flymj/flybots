@@ -11,6 +11,8 @@ import type { A2aBot, A2aImportResult } from "./a2a-model.ts"
 export interface A2aGateway {
   a2aPickFiles?(input: { botId: string }): Promise<Array<{ handle: string; name: string; sizeBytes: number; mediaType: string }>>
   a2aShowFile?(input: { botId: string; runId: string; revisionId: string; name: string; action: "preview" | "save" }): Promise<void>
+  /** Saves several files of one run together, as one ZIP. */
+  a2aSaveFiles?(input: { botId: string; runId: string; files: Array<{ revisionId: string; name: string }> }): Promise<void>
   /** Loads persisted local A2A conversation snapshots (never keys, pins or origins). */
   a2aLoadHistory?(): Promise<A2aHistoryMap>
   /** Persists one A2A bot's bounded conversation history snapshot locally. */

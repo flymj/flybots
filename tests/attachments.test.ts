@@ -476,6 +476,37 @@ describe("saving, opening and removing a file of a group", () => {
     expect(existsSync(join(bad.dir, "y.txt"))).toBe(false)
     expect(readdirSync(bad.dir).filter((n) => n.includes(".part"))).toEqual([])
   })
+  test("Save all packs every file into one ZIP that opens, with names that do not collide", async () => {
+    const t = withBlob({ files: { chooseSave: async (name) => { offered = name; return { path: join(t0(), "all.zip"), exists: false } } } })
+    let offered = ""
+    function t0() { return t.dir }
+    const add = (name: string, content: Uint8Array): string => { t.blobs.held.set(sha(content), content); return t.service.handles.mintBlob(t.owner, { botId: "voxloom", groupId: GROUP, sha256: sha(content), name, size: content.length, mediaType: "text/plain", messageSeq: 8 }) }
+    const big = new Uint8Array(3 * 1024 * 1024 + 7).map((_, i) => (i * 31) % 256)
+    const handles = [t.handle, add("Notes.txt", new TextEncoder().encode("second")), add("../../报告.bin", big)]
+    expect(await t.service.saveAll(t.owner, handles)).toEqual({ status: "saved", name: "all.zip" })
+    expect(offered).toBe("attachments.zip")
+    // Read back by another implementation, which checks every checksum.
+    const script = "import sys,zipfile,hashlib\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\nfor i in z.infolist(): print(ascii(i.filename),hashlib.sha256(z.read(i)).hexdigest())"
+    const read = Bun.spawnSync(["python3", "-I", "-c", script, join(t.dir, "all.zip")])
+    expect(read.stderr.toString()).toBe("")
+    expect(read.stdout.toString().trim().split("\n")).toEqual([`'notes.txt' ${t.hash}`, `'Notes (2).txt' ${sha(new TextEncoder().encode("second"))}`, `'\\u62a5\\u544a.bin' ${sha(big)}`])
+    expect(readdirSync(t.dir).filter((n) => n.includes(".part"))).toEqual([])
+  })
+  test("Save all: one missing file fails the ZIP by name and leaves nothing; a cancel, another window and too much at once save nothing", async () => {
+    const t = withBlob({ files: { chooseSave: async () => ({ path: join(t0(), "all.zip"), exists: false }) } })
+    function t0() { return t.dir }
+    const gone = t.service.handles.mintBlob(t.owner, { botId: "voxloom", groupId: GROUP, sha256: "b".repeat(64), name: "gone.txt", size: 5, mediaType: "text/plain", messageSeq: 9 })
+    const error = await t.service.saveAll(t.owner, [t.handle, gone]).catch((e) => e)
+    expect(error.message).toContain("gone.txt: That file is no longer held by the group's home")
+    expect(error.message).toContain("No ZIP was saved")
+    expect(readdirSync(t.dir).filter((n) => n.includes("all.zip"))).toEqual([])
+    await expect(t.service.saveAll({}, [t.handle])).rejects.toThrow("no longer available")
+    const huge = t.service.handles.mintBlob(t.owner, { botId: "voxloom", groupId: GROUP, sha256: "c".repeat(64), name: "huge.bin", size: ATTACH_LIMITS.saveAllBytes, mediaType: "text/plain", messageSeq: 9 })
+    await expect(t.service.saveAll(t.owner, [t.handle, huge])).rejects.toThrow("too much for one ZIP")
+    const cancelled = withBlob()
+    expect(await cancelled.service.saveAll(cancelled.owner, [cancelled.handle])).toEqual({ status: "cancelled" })
+    expect(cancelled.blobs.downloads).toEqual([])
+  })
   test("a file the group no longer holds is said so", async () => {
     const t = withBlob({ files: { chooseSave: async () => ({ path: join(t0(), "z.txt"), exists: false }) } })
     function t0() { return t.dir }

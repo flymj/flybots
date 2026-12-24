@@ -1211,6 +1211,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.attachPrivate]: handler(CHANNELS.attachPrivate, async ({ handle, private: value }, { sink }) => attach().setPrivate(sink, handle, value)),
     [CHANNELS.attachClear]: handler(CHANNELS.attachClear, async ({ scope }, { sink }) => { attach().clear(sink, scope); return null }),
     [CHANNELS.attachSave]: handler(CHANNELS.attachSave, ({ handle }, { sink }) => attach().save(sink, handle)),
+    [CHANNELS.attachSaveAll]: handler(CHANNELS.attachSaveAll, ({ handles }, { sink }) => attach().saveAll(sink, handles)),
     [CHANNELS.attachOpen]: handler(CHANNELS.attachOpen, ({ handle }, { sink }) => attach().open(sink, handle)),
     [CHANNELS.attachRemoveFile]: handler(CHANNELS.attachRemoveFile, ({ handle }, { sink }) => attach().removeFile(sink, handle)),
     [CHANNELS.quickOpen]: handler(CHANNELS.quickOpen, async (target) => {
@@ -1254,6 +1255,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aShellCard]: handler(CHANNELS.a2aShellCard, ({ botId }) => a2aShell.card(botId)),
     [CHANNELS.a2aPickFiles]: handler(CHANNELS.a2aPickFiles, ({ botId }, { sink }) => a2aShell.pickFiles(botId, sink)),
     [CHANNELS.a2aShowFile]: handler(CHANNELS.a2aShowFile, async input => { await a2aShell.showFile(input); return null }),
+    [CHANNELS.a2aSaveFiles]: handler(CHANNELS.a2aSaveFiles, async input => { await a2aShell.saveFiles(input); return null }),
     [CHANNELS.a2aShellRun]: handler(CHANNELS.a2aShellRun, (input, { sink }) => a2aShell.run(input, sink)),
     [CHANNELS.a2aShellEvents]: handler(CHANNELS.a2aShellEvents, async (input, { sink }) => { a2aShell.attachEvents(input, a2aSinkOf(sink)); return null }),
     [CHANNELS.a2aShellCancel]: handler(CHANNELS.a2aShellCancel, ({ botId, runId }) => a2aShell.cancelRun(botId, runId)),

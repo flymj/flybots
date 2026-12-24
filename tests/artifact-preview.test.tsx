@@ -56,7 +56,7 @@ test("inline SVG appears once and both entry points open a zoomable preview", as
     await page.getByRole("button", { name: "Zoom out" }).click()
     expect(await width()).toBeCloseTo(fit, 0)
     await page.keyboard.press("Escape")
-    await page.locator(".file-chip", { hasText: "flow.svg" }).getByText("Open", { exact: true }).click()
+    await page.locator(".file-chip", { hasText: "flow.svg" }).getByRole("button", { name: /^Open flow\.svg/u }).click()
     await page.getByRole("dialog", { name: "flow.svg" }).waitFor()
   } finally {
     await browser.close()

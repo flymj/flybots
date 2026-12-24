@@ -20,9 +20,10 @@ import { basename, dirname, join } from "node:path"
 import { AgentApiError, type AgentBackend, type GroupAttachmentInput, type RunArtifact, type RunFile, type RunFileRef, type RunImage, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { RunArtifactView } from "../shared/model.ts"
 import {
-  ATTACH_LIMITS, ATTACH_SCOPE, EMPTY_FILE, GONE_BLOB, IMAGE_TYPES, NOT_A_FILE, NO_CLIPBOARD_IMAGE, NO_GROUP_FILES, NO_RUN_IMAGES, STAGED_GONE, STRIP_REFUSED, fileTooLargeText, formatBytes, isRisky, openConfirmation, quotaText, refusalText, typeWords,
+  ATTACH_LIMITS, ATTACH_SCOPE, EMPTY_FILE, GONE_BLOB, IMAGE_TYPES, NOT_A_FILE, NO_CLIPBOARD_IMAGE, NO_GROUP_FILES, NO_RUN_IMAGES, STAGED_GONE, STRIP_REFUSED, fileTooLargeText, formatBytes, isRisky, openConfirmation, quotaText, refusalText, saveAllTooLarge, SAVE_ALL_NAME, typeWords,
   type StageResultView, type StagedView, type UploadProgressView,
 } from "../shared/attachments.ts"
+import { crc32, uniqueNames, zipDirectory, zipLocalHeader, type ZipEntry } from "../shared/zip.ts"
 import { isWebp, metadataOf, sniffImage, stripMetadata, isAnimated, type ImageType } from "./attachment-bytes.ts"
 import { BlobCache, BlobHandles, cacheKey, type HandleEntry } from "./blob-handles.ts"
 
@@ -669,11 +670,65 @@ export class Attachments {
   /** `Save as…`: a native save dialog, then the file is downloaded beside the chosen path and moved into place; never over a file the dialog did not confirm. */
   async save(owner: object, handle: string): Promise<{ status: "saved"; name: string } | { status: "cancelled" }> {
     const entry = this.#downloadable(owner, handle)
-    const target = await this.#files.chooseSave(safeFileName(entry.name))
+    return await this.#saveTo(safeFileName(entry.name), (temp) => this.#download(entry, temp))
+  }
+
+  /** `Save all`: one save dialog, then every file is downloaded, checked and packed into one ZIP there. One file that cannot be had fails the whole archive, by name: a ZIP never lacks a file silently. */
+  async saveAll(owner: object, handles: readonly string[]): Promise<{ status: "saved"; name: string } | { status: "cancelled" }> {
+    const entries = handles.map((handle) => this.#downloadable(owner, handle))
+    if (entries.reduce((sum, entry) => sum + entry.size, 0) > ATTACH_LIMITS.saveAllBytes) throw bad(saveAllTooLarge(ATTACH_LIMITS.saveAllBytes), "payload_too_large")
+    return await this.#saveTo(SAVE_ALL_NAME, (temp) => this.#pack(entries, temp))
+  }
+
+  async #pack(entries: ReadonlyArray<Extract<HandleEntry, { kind: "blob" | "artifact" }>>, temp: string): Promise<void> {
+    const names = uniqueNames(entries.map((entry) => safeFileName(entry.name)))
+    const at = new Date(this.#now())
+    const packed: ZipEntry[] = []
+    const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
+    const write = (bytes: Uint8Array, position: number): void => { for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done, bytes.length - done, position + done) }
+    try {
+      let offset = 0
+      for (const [index, entry] of entries.entries()) {
+        const part = `${temp}.${index}`
+        try {
+          await this.#download(entry, part)
+          const file: ZipEntry = { name: names[index]!, crc: 0, size: 0, offset, at }
+          // The bytes first, then the header before them, which needs their checksum and size.
+          const start = offset + zipLocalHeader(file).length
+          const source = await open(part, "r")
+          try {
+            const buffer = new Uint8Array(1024 * 1024)
+            for (;;) {
+              const { bytesRead } = await source.read(buffer, 0, buffer.length, file.size)
+              if (bytesRead === 0) break
+              const piece = buffer.subarray(0, bytesRead)
+              // The sizes the entries claim were checked before the dialog; these are the real ones.
+              if (start + file.size + bytesRead > 2 * ATTACH_LIMITS.saveAllBytes) throw bad(saveAllTooLarge(ATTACH_LIMITS.saveAllBytes), "payload_too_large")
+              file.crc = crc32(piece, file.crc)
+              write(piece, start + file.size)
+              file.size += bytesRead
+            }
+          } finally { await source.close() }
+          write(zipLocalHeader(file), offset)
+          packed.push(file)
+          offset = start + file.size
+        } catch (error) {
+          const reason = this.#goneOr(error)
+          if (!(reason instanceof AgentApiError)) throw reason
+          throw new AgentApiError(reason.code, `${entry.name}: ${reason.message} No ZIP was saved; you can still save the other files one at a time.`, 0)
+        } finally { rmSync(part, { force: true }) }
+      }
+      write(zipDirectory(packed, offset), offset)
+      bestEffortFsync(fd)
+    } finally { closeSync(fd) }
+  }
+
+  async #saveTo(defaultName: string, fill: (temp: string) => Promise<void>): Promise<{ status: "saved"; name: string } | { status: "cancelled" }> {
+    const target = await this.#files.chooseSave(defaultName)
     if (target === null) return { status: "cancelled" }
     const temp = join(dirname(target.path), `.${basename(target.path)}.${randomBytes(6).toString("hex")}.part`)
     try {
-      await this.#download(entry, temp)
+      await fill(temp)
       if (target.exists) renameSync(temp, target.path)
       else publishWithoutOverwrite(temp, target.path)
     } catch (error) {

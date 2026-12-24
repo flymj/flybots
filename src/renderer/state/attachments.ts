@@ -58,6 +58,9 @@ export function pictureGrid(count: number): PictureGrid | null {
   return { layout: shown as 1 | 2 | 3 | 4, tiles: Array.from({ length: shown }, (_, i) => i), more: count - shown }
 }
 
+/** What stands for "Save all" of these files among the handles being worked on. */
+export const saveAllKey = (handles: readonly string[]): string => `all:${handles.join(",")}`
+
 /** Who may remove a file from a group: the one who posted it, and an admin (the engine decides; this only decides whether the control is offered). */
 export const mayRemoveFile = (input: { mine: boolean; admin: boolean }): boolean => input.mine || input.admin
 

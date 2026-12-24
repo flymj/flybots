@@ -1,5 +1,6 @@
 import { QUIET_WORDS, useQuiet } from "../hooks/use-quiet.ts"
-import { FileChip, Lightbox, Picture, type FileActions } from "./Attachments.tsx"
+import { FileStrip, Lightbox, Picture, type FileActions } from "./Attachments.tsx"
+import { saveAllKey } from "../state/attachments.ts"
 import { MessageList } from "./MessageList.tsx"
 import { useMemo, useState, type ReactNode } from "react"
 import type { AppStatus, AgentExchangeView, ApprovalDecision, RunArtifactView, RunFileView, RunImageView } from "../../shared/model.ts"
@@ -100,7 +101,7 @@ export function TurnArtifacts({ artifacts, fileActions }: { artifacts: readonly 
   const files = artifacts.map(artifactToAttachment)
   return (
     <div className="attachments turn-artifacts">
-      {files.map((file) => <FileChip key={file.handle} file={file} actions={fileActions} mayRemove={false} />)}
+      <FileStrip files={files} all={files} actions={fileActions} mayRemove={false} />
     </div>
   )
 }
@@ -134,6 +135,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
     view: (attachment) => setLightbox(attachment),
     save: (handle) => { void runArtifactAction(handle, async () => { const r = await window.flybots.saveAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "saved" ? `Saved ${r.value.name}.` : null } : { ok: false, text: r.error.message } }) },
     open: (handle) => { void runArtifactAction(handle, async () => { const r = await window.flybots.openAttachment(handle); return r.ok ? { ok: true, text: r.value.status === "opened" ? `Opened ${r.value.name}.` : null } : { ok: false, text: r.error.message } }) },
+    saveAll: (handles) => { void runArtifactAction(saveAllKey(handles), async () => { const r = await window.flybots.saveAttachments([...handles]); return r.ok ? { ok: true, text: r.value.status === "saved" ? `Saved ${r.value.name}.` : null } : { ok: false, text: r.error.message } }) },
     remove: () => undefined,
     busy: artifactBusy,
   }), [artifactBusy])
@@ -156,7 +158,7 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
   }
   return (
     <MessageList compact={compact} content={chat} extra={exchanges} outgoing={outgoing}>
-      {artifactNotice !== null && <p className={artifactNotice.ok ? "note" : "note warn"} role="status">{artifactNotice.text} <button type="button" className="quiet" onClick={() => setArtifactNotice(null)}>Dismiss</button></p>}
+      {artifactNotice !== null && <p className={`note artifact-notice${artifactNotice.ok ? "" : " warn"}`} role="status">{artifactNotice.text} <button type="button" className="quiet" onClick={() => setArtifactNotice(null)}>Dismiss</button></p>}
       {empty && chat.historyRead && <p className="empty" role="status">Loading conversation…</p>}
       {empty && !chat.historyRead && !chat.historyError && !compact && (
         readOnly || agentName === null

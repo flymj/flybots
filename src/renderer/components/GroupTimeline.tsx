@@ -32,7 +32,7 @@ interface Props {
   files?: FileActions & { /** The person may remove a file of a message by this author (the poster, an admin). */ canRemove(author: GroupAuthorView): boolean; progress: ProgressMap }
 }
 
-const NO_FILE_ACTIONS: FileActions = { view: () => undefined, save: () => undefined, open: () => undefined, remove: () => undefined, busy: new Set() }
+const NO_FILE_ACTIONS: FileActions = { view: () => undefined, save: () => undefined, saveAll: () => undefined, open: () => undefined, remove: () => undefined, busy: new Set() }
 
 const timeOf = (at: number): string => (at > 0 ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")
 

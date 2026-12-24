@@ -34,6 +34,11 @@ export const ATTACH_LIMITS = {
   runImagesTotal: 20 * 1024 * 1024,
   /** The largest image the page may be shown through the protocol; a larger one is a chip with Save as. */
   viewBytes: 40 * 1024 * 1024,
+  /** Files one "Save all" packs into a ZIP (a run lists at most this many), and their bytes together. */
+  saveAll: 64,
+  saveAllBytes: 1024 * 1024 * 1024,
+  /** The same for the files of an A2A peer, which are packed in memory. */
+  saveAllPeerBytes: 256 * 1024 * 1024,
   name: 255,
 } as const
 
@@ -61,6 +66,12 @@ export interface StagedView {
 export interface StageResultView { staged: StagedView[]; problems: string[]; cancelled?: true }
 /** How far one file's upload is (events to the chat window, coalesced). */
 export interface UploadProgressView { handle: string; sent: number; total: number }
+
+/** How many file chips a message shows before "+N more": a few files are all shown, and folding never hides just one. */
+export const shownFiles = (count: number): number => (count <= 6 ? count : 5)
+/** What the save dialog offers for "Save all". */
+export const SAVE_ALL_NAME = "attachments.zip"
+export const saveAllTooLarge = (max: number): string => `These files are more than ${formatBytes(max)} together, too much for one ZIP. Save them one at a time.`
 
 /** An attachment of a posted message as the page sees it (the hash stays in the main process). */
 export interface GroupAttachmentView {
