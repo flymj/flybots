@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { BotView, ChangeView, RunViewModel } from "../src/shared/model.ts"
 import { appReducer, initialState } from "../src/renderer/state/app-state.ts"
-import { cardKind, changesReducer, entryFor, formatExpiry, initialChanges, isExpired, needsAnswer, pendingCount, settledState, settledText, type ChangesState } from "../src/renderer/state/changes.ts"
+import { cardKind, changeToOpen, changesReducer, entryFor, formatExpiry, initialChanges, isExpired, needsAnswer, pendingCount, settledState, settledText, type ChangesState } from "../src/renderer/state/changes.ts"
 import { chatReducer, emptyChat, type ChatAction } from "../src/renderer/state/chat.ts"
 
 const change = (partial: Partial<ChangeView> = {}): ChangeView => ({
@@ -198,3 +198,16 @@ describe("the management switch is gone (2026-11-22 permission model)", () => {
   })
 })
 
+
+describe("opening the secure window without a click", () => {
+  const asks = change({ opensInput: true, fields: [{ name: "webhook", label: "Webhook", secret: true }] })
+  const turn = (changes: ChangeView[], status: RunViewModel["status"] = "running") => ({ run: run(changes, { status }), status }) as never
+
+  test("a waiting Change that is marked for it opens once, only while its run waits", () => {
+    expect(changeToOpen([turn([asks])], new Set(), NOW)).toBe(asks)
+    expect(changeToOpen([turn([asks])], new Set([asks.changeId]), NOW)).toBeNull()
+    expect(changeToOpen([turn([{ ...asks, state: "rejected" }])], new Set(), NOW)).toBeNull()
+    expect(changeToOpen([turn([asks], "completed")], new Set(), NOW)).toBeNull()
+    expect(changeToOpen([turn([change({ fields: asks.fields })])], new Set(), NOW)).toBeNull()
+  })
+})

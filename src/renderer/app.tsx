@@ -86,7 +86,7 @@ import { groupKey } from "./state/groups.ts"
 import { agentThreadId, createTopicThreadId } from "../shared/agent-thread.ts"
 import { activeTurn, chatGate, chatReducer, emptyChat, nextQueued, visibleTurns, type ChatAction } from "./state/chat.ts"
 import { resolveRejectedSteer } from "./state/run-input.ts"
-import { pendingCount, type ChangesAction } from "./state/changes.ts"
+import { changeToOpen, entryFor, pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
 import { showWelcome, welcome } from "./state/welcome.ts"
 import { computerChoice } from "./state/computer-choice.ts"
@@ -505,6 +505,16 @@ export function App() {
     enabled: mcpOAuthSupported,
     onCompleted: () => { void refreshAgents(); void changes.refresh() },
   })
+  // A connection the user asked for just now goes straight to the window that takes its values.
+  const inputOpened = useRef(new Set<string>())
+  useEffect(() => {
+    const open = changes.actions.openSecure
+    if (open === undefined || !document.hasFocus()) return
+    const change = changeToOpen(chat.turns, inputOpened.current, Date.now())
+    if (change === null) return
+    inputOpened.current.add(change.changeId)
+    open(entryFor(state.changes, change))
+  }, [chat.turns, state.changes, changes.actions.openSecure])
   const oauthServerIds = useMemo(() => {
     const ids = new Set<string>()
     for (const entry of Object.values(state.changes.entries)) {
