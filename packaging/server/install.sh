@@ -2,6 +2,7 @@
 # Runs on the Linux server, started by scripts/linux-server.sh: installs or updates the voxloom that people sign in to, each with an account of
 # their own. It downloads nothing.
 #   sh install.sh ENGINE [--origin http://LAN-ADDRESS|https://HOST] [--port N]
+#   sh install.sh --back        # the engine that ran before the last update, on the data as it is now; a second time undoes that
 # Everything is in ~/.flybots-server: `engine`, `data`, `executor`, `log`, `serve` (what runs), and `voxloom`, which runs a command of this
 # engine on this data. Another VoxLoom or Flybots of the same user is not touched. The Agents of all accounts work as this Linux user.
 set -eu
@@ -9,7 +10,12 @@ dir=$HOME/.flybots-server; unit=flybots-server
 say() { printf '%s\n' "$@"; }
 stop() { echo "flybots-server: $*" >&2; exit 1; }
 
+[ "$(id -u)" != 0 ] || stop "sign in as an ordinary user, not root: the Agents work as this user. An administrator can make one with \`useradd -m flybots\`."
 new=${1:?the engine file}; shift
+back=; if [ "$new" = --back ]; then
+  back=1 new=$dir/engine.previous
+  [ -s "$new" ] || stop "there is no engine from before an update"
+fi
 origin= port=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -99,6 +105,18 @@ WantedBy=default.target
 UNIT
   systemctl --user daemon-reload
   systemctl --user enable --quiet "$unit"
+fi
+
+if [ -n "$back" ]; then
+  halt
+  swap() { mv -f "$dir/engine" "$dir/engine.other" && mv -f "$new" "$dir/engine" && mv -f "$dir/engine.other" "$new"; }
+  swap
+  if ! start; then
+    show_log >&2; halt; swap; start || stop "neither engine starts; the last lines of the earlier one are above."
+    stop "the earlier engine did not start on today's data, so the server runs as before. Its last lines are above. The data from before the update is in $dir/data.previous."
+  fi
+  say "" "The server runs $(printf '%s\n' "$version" | head -n 1) again, with everything that is there now."
+  exit 0
 fi
 
 first=1; [ ! -e "$dir/engine" ] || first=

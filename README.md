@@ -55,7 +55,7 @@ account registry, it stops and reports how to recover. Check the mount and selec
 
 On an Apple silicon Mac, `bash scripts/build-app.sh --install` in this checkout builds the newest main line, waits until Flybots is quit, puts the
 new app in its place in Applications and opens it. The replaced app is kept as a zip in `~/Flybots-previous`, and
-`bash scripts/build-app.sh --back` puts it back without a build. A folder where Flybots Preview was built is fine; from nothing, in an empty folder:
+`bash scripts/build-app.sh --back` puts it back without a build. From nothing, in an empty folder:
 
 ```bash
 git clone https://github.com/flymj/flybots.git && bash flybots/scripts/build-app.sh --install
@@ -69,6 +69,20 @@ settings and encrypted keys to `upgrade-backups/` in the profile. *Settings → 
 that replaces is kept as another copy. To go back to an older Flybots, quit this one and start the old one: it reads the data as this version leaves
 it. Restore a backup first only when the data itself must be as it was before. Backups hold keys and deleted conversations too; *删除* removes one.
 Files that Agents made are not part of a backup and are not changed.
+
+There is one Flybots. Older versions get no more updates, and the separate *Flybots Preview* of December 2026 is not built any more. An upgrade does not
+touch Preview's data (`Flybots Preview` beside the `Flybots` profile). To bring the Agents made there into Flybots, with their skills, memory and
+conversations:
+
+1. In Flybots, open **Local agents → 连接 → 电脑**, enter `http://127.0.0.1:47825` under *让其他电脑登录这台电脑*, press *开放登录…*,
+   confirm, and set a password. The page shows your username.
+2. Quit Flybots Preview, then open its data with the new Flybots. On a Mac, in Terminal:
+   `open -n -a Flybots --env FLYBOTS_USER_DATA="$HOME/Library/Application Support/Flybots Preview"`; on Linux:
+   `FLYBOTS_USER_DATA="$HOME/.config/Flybots Preview" flybots`.
+3. In the window that opens, sign in to `http://127.0.0.1:47825` with that username under *填地址登录* on the same page,
+   and press *一键并入账号*. Then quit that second Flybots.
+
+Schedules, groups, model keys and files stay in Preview's folder. Once nothing there is needed, the app and that folder can be deleted.
 
 ## What it does
 
@@ -210,15 +224,6 @@ bun run package:macos      # on macOS only; see below
 # another binary: -- --voxloom /path/to/voxloom (or FLYBOTS_VOXLOOM_BINARY); none: -- --no-voxloom
 ```
 
-**Flybots Preview** tries a new version while the installed Flybots keeps running. It is another app (name and id) with its
-own profile (`Flybots Preview` instead of `Flybots`), engine data, login entry, sharing ports and folder on ssh servers, so neither
-app reads or writes the other's. `--preview` on either command above packages it. From nothing, in an empty folder on an Apple
-silicon Mac or Linux x64 (git signed in to GitHub, Node 22.6+):
-
-```bash
-git clone https://github.com/flymj/flybots.git && bash flybots/scripts/build-preview.sh
-```
-
 `scripts/package.ts` builds `dist/` (with `dist/build-info.json`: version from `package.json`, git commit, build time), stages
 `.package/` and runs electron-builder (`electron-builder.linux.yml` / `electron-builder.yml`). The VoxLoom binary is an
 input: build it with VoxLoom's own compile script (an ad-hoc compile is not equivalent). The default bundle is the
@@ -278,6 +283,7 @@ account-server invite`). People then enter the server's IP under *填地址登�
 comes with an Agent. They can add each other as friends, chat and make groups; all of that stays on the server.
 
 The same command updates the server. It keeps a copy of the data and the engine first, and goes back to both when the new engine does not start.
+With `--back` instead of the other options it runs the version before the last update again, on the data as it is now.
 
 The Agents of all accounts run as the one Linux user that owns the service, so its files are within reach of all of them. Give accounts to people you
 trust with that user.

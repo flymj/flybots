@@ -2,43 +2,47 @@
 # Builds Flybots from the newest main line on GitHub and, on an Apple silicon Mac, puts it in the place of the installed one.
 #   bash scripts/build-app.sh             update this checkout and the three beside it, then build
 #   bash scripts/build-app.sh --install   the same, then replace Flybots in Applications (macOS); the replaced app is kept as a zip
+#   bash scripts/build-app.sh --server-engine x64|arm64   update the same way and stop after the engine for a Linux server (linux-server.sh)
 #   bash scripts/build-app.sh --back      put the app that was replaced last back (macOS); needs no build
 # From nothing, in a new, empty folder: git clone https://github.com/flymj/flybots.git && bash flybots/scripts/build-app.sh --install
-# It needs what scripts/build-preview.sh needs, and works in the folder that one was used in. Nothing here touches Flybots' data: the new
-# version opens it as it is and makes its own backup first. Written for the bash 3.2 of macOS.
+# It needs git (signed in to GitHub) and Node 22.6+ with npm; on a Mac also `xcode-select --install`. The other three repositories are cloned
+# beside this one, and the pinned Bun goes to `.tools` there. Nothing here touches Flybots' data: the new version opens it as it is and makes
+# its own backup first. Written for the bash 3.2 of macOS.
 set -euo pipefail
 script=$(cd "$(dirname "$0")" && pwd -P)/build-app.sh
 cd "$(dirname "$script")/.."
-flybots=$(pwd -P); work=$(dirname "$flybots")
+flybots=$(pwd -P); work=$(dirname "$flybots"); origin=$(git remote get-url origin)
 kept=${FLYBOTS_PREVIOUS_APPS:-$HOME/Flybots-previous}
+say() { printf '\n== %s\n' "$*"; }
 stop() { echo "build-app: $*" >&2; exit 1; }
 
-install=; back=; updated=
-for word in "$@"; do
-  case "$word" in
+install=; back=; updated=; server=
+while [ $# -gt 0 ]; do
+  case "$1" in
     --install) install=1 ;;
     --back) back=1 ;;
     --updated) updated=1 ;; # from this script itself, once this checkout is up to date
-    *) stop "unknown option $word (--install or --back)" ;;
+    --server-engine) case "${2:-}" in x64|arm64) server=$2; shift ;; *) stop "--server-engine takes x64 or arm64" ;; esac ;;
+    *) stop "unknown option $1 (--install or --back)" ;;
   esac
+  shift
 done
 [ -z "$install$back" ] || [ "$(uname -s)" = Darwin ] || stop "--install and --back are for macOS. On Linux build without them, unpack the archive and run its install.sh; the older version stays installed beside it."
 
 clean() { [ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ] || stop "$1 has changes. Undo them there, or start in an empty folder."; }
-# <folder>: to the newest main line. A folder that is not there yet is cloned by build-preview.sh.
+# <folder>: to the newest main line, cloned when it is not there.
 newest() {
-  [ -e "$1" ] || return 0
+  if [ ! -e "$1" ]; then git clone --quiet "${origin/flybots/$(basename "$1")}" "$1"; return; fi
   clean "$1"
   [ "$(git -C "$1" symbolic-ref --quiet --short HEAD || true)" = main ] || stop "$1 is not on its main branch. Run \`git checkout main\` there, or start in an empty folder."
   git -C "$1" pull --quiet --ff-only origin main || stop "$1 could not be updated"
 }
-# <folder> <commit>: to the commit that this version is built with.
+# <folder> <commit>: to the commit that this version is built with, cloned when it is not there.
 pinned() {
-  [ -e "$1" ] || return 0
-  [ "$(git -C "$1" rev-parse HEAD)" != "$(git -C "$1" rev-parse --verify --quiet "$2^{commit}" || true)" ] || return 0
+  [ -e "$1" ] || git clone --quiet "${origin/flybots/$(basename "$1")}" "$1"
   clean "$1"
-  git -C "$1" fetch --quiet origin || stop "$1 could not be updated"
-  git -C "$1" -c advice.detachedHead=false checkout --quiet "$2" || stop "$1 does not have $2"
+  git -C "$1" rev-parse --verify --quiet "$2^{commit}" >/dev/null || git -C "$1" fetch --quiet origin || stop "$1 could not be updated"
+  [ "$(git -C "$1" rev-parse HEAD)" = "$2" ] || git -C "$1" -c advice.detachedHead=false checkout --quiet "$2" || stop "$1 does not have $2"
 }
 
 target=/Applications/Flybots.app
@@ -90,19 +94,72 @@ fi
 if [ -z "$updated" ]; then
   newest "$flybots"
   # The newest version of this script does the rest.
-  exec bash "$script" --updated ${install:+--install}
+  exec bash "$script" --updated ${install:+--install} ${server:+--server-engine "$server"}
 fi
-newest "$work/voxloom"
-pinned "$work/flyclaw-runtime" "$(sed -n 's/^export const BUNDLED_RUNTIME_REVISION = "\([0-9a-f]*\)"$/\1/p' scripts/lib/package-lib.ts)"
-if [ -e "$work/voxloom" ]; then pinned "$work/aerie" "$(sed -n 's/^PIN_AERIE=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")"; fi
+if [ -z "$server" ]; then
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) platform=macos; xcode-select -p >/dev/null 2>&1 || stop "run \`xcode-select --install\` first" ;;
+    Linux-x86_64) platform=linux ;;
+    *) stop "this builds on an Apple silicon Mac or on Linux x64 only (a Terminal that runs under Rosetta counts as neither)" ;;
+  esac
+fi
+{ command -v npm && node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 6) ? 0 : 1)'; } >/dev/null 2>&1 \
+  || stop "Node 22.6 or newer, with npm, is needed"
 
-# Packaging empties the folder where a Flybots Preview built here is.
+say "1/5 the four repositories"
+newest "$work/voxloom"
+runtime=$(sed -n 's/^export const BUNDLED_RUNTIME_REVISION = "\([0-9a-f]*\)"$/\1/p' scripts/lib/package-lib.ts)
+pinned "$work/flyclaw-runtime" "$runtime"
+# VoxLoom's main line can be ahead of the Runtime that Flybots names.
+needed=$(sed -n 's/^REQUIRED_RUNTIME=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")
+git -C "$work/flyclaw-runtime" merge-base --is-ancestor "$needed" "$runtime" 2>/dev/null \
+  || stop "the newest VoxLoom needs a newer Runtime than this Flybots names, so they cannot be built together yet. Nothing was built; try again once Flybots is updated."
+# VoxLoom's web input method is built from this one.
+pinned "$work/aerie" "$(sed -n 's/^PIN_AERIE=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")"
+for repo in flybots voxloom flyclaw-runtime aerie; do echo "$repo $(git -C "$work/$repo" rev-parse --short HEAD)"; done
+
+# Packaging empties the folder where a Flybots Preview of before 0.2.0 may be.
 preview=release/mac-arm64/"Flybots Preview.app"
-if [ -d "$preview" ]; then
+if [ -z "$server" ] && [ -d "$preview" ]; then
   ! pgrep -f "^$flybots/release/mac-arm64/Flybots Preview.app/Contents/" >/dev/null || stop "quit Flybots Preview first: it runs from the folder that this build uses"
   rm -rf "release/Flybots Preview.app"
   mv "$preview" "release/Flybots Preview.app"
   echo "Flybots Preview is now $flybots/release/Flybots Preview.app"
 fi
-bash scripts/build-preview.sh --release
+
+say "2/5 Bun"
+version=$(cat .bun-version)
+[ "$(sed -n 's/.*"packageManager": "bun@\([0-9.]*\)".*/\1/p' "$work/voxloom/package.json")" = "$version" ] || stop "VoxLoom and Flybots pin different Bun versions"
+tools=$work/.tools/bun-$version
+[ "$("$tools/node_modules/.bin/bun" --version 2>/dev/null)" = "$version" ] \
+  || npm install --silent --no-audit --no-fund --registry https://registry.npmjs.org --prefix "$tools" "bun@$version"
+export PATH="$tools/node_modules/.bin:$PATH"
+[ "$(bun --version)" = "$version" ] || stop "Bun $version did not install"
+echo "bun $version"
+
+say "3/5 the engine (VoxLoom)"
+(
+  cd "$work/voxloom"
+  bun install --frozen-lockfile
+  # Bun links this package's files to the Runtime checkout, which has no packages of its own. As a copy it finds VoxLoom's.
+  rm -rf node_modules/@aerie/agent-core
+  cp -R ../flyclaw-runtime/agent-core node_modules/@aerie/agent-core
+  export VOXLOOM_FEATURES=a2a,group-memory-basic,outcome-memory,personal-memory
+  servers="linux-x64-baseline linux-arm64"
+  case "$server" in
+    x64) servers=linux-x64-baseline ;;
+    arm64) servers=linux-arm64 ;;
+    *) bun run compile; [ "$platform" = macos ] || servers= ;; # a Mac's app also carries the engines it copies to Linux servers
+  esac
+  for target in $servers; do VOXLOOM_BUILD_TARGET=bun-$target bun run compile; done
+)
+[ -z "$server" ] || exit 0
+
+say "4/5 Flybots' packages"
+bun install --frozen-lockfile
+
+say "5/5 the app"
+if [ "$platform" = linux ]; then bun scripts/package.ts linux; else bun scripts/package.ts macos --zip-only; fi # no disk image: it takes time
+say "done"
+if [ "$platform" = linux ]; then ls release/Flybots-[0-9]*-linux-x64.tar.gz; else echo "$flybots/release/mac-arm64/Flybots.app"; fi
 [ -z "$install" ] || replace "$flybots/release/mac-arm64/Flybots.app"

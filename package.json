@@ -1,6 +1,6 @@
 {
   "name": "flybots",
-  "version": "0.1.15",
+  "version": "0.2.0",
   "private": true,
   "description": "Desktop app for talking to personal agents (VoxLoom sidecar, Agent API client)",
   "main": "dist/main.cjs",
@@ -42,7 +42,6 @@
     "package:linux": "bun scripts/package.ts linux",
     "publish:linux": "bun scripts/publish-linux.ts",
     "package:macos": "bun scripts/package.ts macos",
-    "package:preview": "bash scripts/build-preview.sh",
     "package:app": "bash scripts/build-app.sh",
     "smoke:package": "node scripts/package-smoke.mts"
   },

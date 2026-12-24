@@ -204,28 +204,6 @@ describe("Linux install and uninstall", () => {
     expect(readFileSync(join(pkg, "README.txt"), "utf8")).toContain("./install.sh")
   })
 
-  test("Preview has nothing that installs or updates Flybots, and logs to its own profile", () => {
-    const dir = tempDir()
-    stageLinuxFiles(join(dir, "p"), root, "0.1.0", true)
-    expect(readdirSync(join(dir, "p")).sort()).toEqual(["README.txt", "flybots"])
-    script(join(dir, "p"), "flybots-bin", "true")
-    expect(sh(join(dir, "p", "flybots"), homeEnv(dir)).status).toBe(0)
-    expect(readdirSync(join(dir, ".config"))).toEqual(["Flybots Preview"])
-  })
-
-  test("Preview shares no name, folder or port with Flybots", () => {
-    const read = (edition: string): unknown[] => JSON.parse(spawnSync(process.execPath, ["-e", `
-      const e = await import(${JSON.stringify(join(root, "src/main/edition.ts"))}), r = await import(${JSON.stringify(join(root, "src/main/remote.ts"))}), a = await import(${JSON.stringify(join(root, "src/main/autostart.ts"))})
-      const sha = "a".repeat(64), bin = r.remoteBinaryPath(sha)
-      if (!r.RESIDENT_BIN.test(bin)) throw new Error(bin)
-      console.log(JSON.stringify([e.APP_NAME, e.PORT_OFFSET, a.AUTOSTART_FILE, bin, r.REMOTE_DATA_DIR, r.RESIDENT_FILE, r.RESIDENT_LOG, r.pruneCommand(sha), r.residentStartCommand(bin, 47000)]))`],
-      { encoding: "utf8", env: { ...process.env, FLYBOTS_EDITION: edition } }).stdout) as unknown[]
-    const flybots = read(""), preview = read("preview")
-    preview.forEach((value, index) => expect(value).not.toEqual(flybots[index]))
-    expect(JSON.stringify(preview)).not.toMatch(/\.flybots\//u)
-    expect(JSON.stringify(flybots)).not.toContain("preview")
-  })
-
   test("install puts the app, the launcher link and the menu entry under the user's home, and nothing else", () => {
     const pkg = fakePackage()
     const home = join(tempDir(), "home")

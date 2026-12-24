@@ -68,7 +68,7 @@ export const serverVoxloomBinary = (root: string, target: string): string => joi
  */
 export function stageServerEngines(dir: string, engines: readonly { arch: string; path: string }[], sourceRevision: string | null): void {
   const listed = engines.map(({ arch, path }) => {
-    if (!existsSync(path)) throw new Error(`The engine for Linux ${arch} servers is not at ${path}. Build it with bash scripts/build-preview.sh, or pass --no-server-engines.`)
+    if (!existsSync(path)) throw new Error(`The engine for Linux ${arch} servers is not at ${path}. Build it with bash scripts/build-app.sh, or pass --no-server-engines.`)
     checkBinaryForPlatform(path, "linux")
     const bytes = readFileSync(path)
     // Bun keeps the program as UTF-16 when it has any character outside Latin-1.
@@ -160,17 +160,11 @@ export function stageVoxloom(dir: string, binary: string | null, options: StageO
 /**
  * The files that sit next to the Electron binary in the Linux archive: launcher, install and uninstall scripts, the
  * desktop entry template, the icon, the version the scripts read (FLYBOTS_VERSION; Electron has its own `version` file) and a README.
- * Preview runs from its own folder: nothing that installs or updates Flybots goes with it.
  */
-export function stageLinuxFiles(dir: string, root: string, version: string, preview = false): void {
+export function stageLinuxFiles(dir: string, root: string, version: string): void {
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   const from = join(root, "packaging", "linux")
-  if (preview) {
-    writeFileSync(join(dir, "flybots"), readFileSync(join(from, "flybots"), "utf8").replace("/Flybots\"", "/Flybots Preview\""), { mode: 0o755 })
-    copyFileSync(join(from, "README-preview.txt"), join(dir, "README.txt"))
-    return
-  }
   for (const name of ["flybots", "install.sh", "uninstall.sh"]) { copyFileSync(join(from, name), join(dir, name)); chmodSync(join(dir, name), 0o755) }
   for (const name of ["update.py", "install.py"]) copyFileSync(join(from, name), join(dir, name))
   copyFileSync(join(from, "flybots.desktop"), join(dir, "flybots.desktop"))
