@@ -422,6 +422,7 @@ browserTest("historical unnamed organization is excluded from the chooser while 
   await withDuties(async page => {
     await page.evaluate("window.unnamedOrganization=true;window.openAgent('profiles',{query:'同名业务群',nonce:1})")
     await page.waitForFunction("document.body.textContent.includes('部分历史连接没有已验证的组织名')")
+    await organization(page).waitFor() // drawn after the notice
     expect(await page.evaluate("Array.from(document.querySelectorAll('select')[0].options,o=>o.textContent)")).toEqual(["暂未能验证组织"])
     await page.evaluate("window.openAgent('profiles',{query:'同名业务群',profileHint:'组织名待确认',nonce:2})")
     await page.waitForFunction("document.body.textContent.includes('无法核实指定的组织')")
