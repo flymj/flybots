@@ -6,12 +6,16 @@
 // Rules:
 //  - a server is added only after a native confirmation the page cannot give: adding one makes this app sign in to
 //    that machine with the user's ssh identity and run a program there;
-//  - an engine on a server is always one this app started (it is never attached to), so it is always stopped on quit
-//    or removal: closing the ssh connection closes its stdin, and `--exit-with-parent` ends it;
+//  - an engine on an ordinary server is always one this app started (it is never attached to), so it is always stopped on
+//    quit or removal: closing the ssh connection closes its stdin, and `--exit-with-parent` ends it;
+//  - the engine of a RESIDENT server (the main computer) stays: every computer of the person attaches to the same one, so
+//    quitting and removing only disconnect, and it ends only through `stopResident`, after a native confirmation. What one
+//    Flybots keeps in step between its own engines (Agent Cards, person links) leaves it alone, because several would;
 //  - nothing is contacted when a record is loaded; `startAll()` does that, and a failure is that server's state, with
 //    its reason, never an error of the app.
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { BotView, ServerPeerPairView, ServerStatus } from "../shared/model.ts"
+import { HOME_BOT_PREFIX } from "../shared/agent-thread.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../shared/remote-host.ts"
 import { LOCAL_VOXLOOM_ID, LocalVoxloomBot, type BackendRegistry } from "./backends.ts"
 import type { A2aTransferService } from "./a2a-transfer.ts"
@@ -28,7 +32,7 @@ export interface ServersDeps {
   store: SettingsStore
   registry: BackendRegistry
   runs: Runs
-  desktop: Pick<DesktopHooks, "confirmServer" | "confirmServerPeerPair">
+  desktop: Pick<DesktopHooks, "confirmServer" | "confirmServerPeerPair" | "confirmMainComputer">
   /** The local sidecar's configuration: the same binary (setting, environment, bundled, PATH) is what gets copied to a server. */
   sidecar: SidecarConfig
   sidecarDeps?: SidecarDeps
@@ -84,14 +88,14 @@ export class ServersService {
   #create(record: ServerRecord): Entry {
     const { sidecar: config, sidecarDeps, registry, onChange } = this.#deps
     // The local data directory means nothing on the server: its engine keeps its data in its own default place there.
-    const sidecar = new SidecarManager({ ...config, dataDir: undefined, remoteHost: record.host,
+    const sidecar = new SidecarManager({ ...config, dataDir: undefined, remoteHost: record.host, ...(record.resident ? { resident: true } : {}),
       ...(record.collaborationPort === undefined ? {} : { remoteA2aPort: record.collaborationPort }) }, sidecarDeps)
     const keys = new KeyHolder({ command: (words) => sidecar.cliCommand(words), env: config.env, ...this.#deps.keys })
     const bot = new LocalVoxloomBot({ sidecar, keys, server: record })
     sidecar.onChange((view) => {
       onChange()
       this.#peers.changed()
-      if (view.state === "running") void keys.refresh().then(() => this.#scheduleSync(entry)).catch(() => undefined)
+      if (view.state === "running" || view.state === "attached") void keys.refresh().then(() => this.#scheduleSync(entry)).catch(() => undefined)
     })
     keys.onChange(() => { onChange(); this.#peers.changed() })
     const entry: Entry = { record, sidecar, keys, bot, cardsRevision: 0 }
@@ -118,30 +122,95 @@ export class ServersService {
   statuses(): Record<string, ServerStatus> | undefined {
     if (this.#entries.size === 0) return undefined
     return Object.fromEntries([...this.#entries].map(([id, { record, sidecar, keys, cardsRevision, collaborationProblem }]) => [id, {
-      sidecar: sidecar.view, login: keys.login, collaboration: record.collaborationPort !== undefined, cardsRevision,
+      sidecar: sidecar.view, login: keys.login, collaboration: record.collaborationPort !== undefined, cardsRevision, ...(record.resident ? { resident: true as const } : {}),
       // The port problem of the connection comes first: while the forwards are down the cards cannot sync, and saying why is the useful part.
       ...((sidecar.collaborationProblem ?? collaborationProblem) === undefined ? {} : { collaborationProblem: sidecar.collaborationProblem ?? collaborationProblem }),
     }]))
   }
 
-  async add(input: { host: string; name?: string }): Promise<BotView> {
+  /** Whether this server's engine is shared with the person's other computers. */
+  isResident(botId: string): boolean { return this.#entries.get(botId)?.record.resident === true }
+
+  /** The main computer, by bot id; undefined when it is this computer. */
+  get home(): string | undefined { return this.#deps.store.read().homeBotId }
+
+  /** Chooses the main computer; null is this one. A server that was not one yet becomes resident first, after a native confirmation. */
+  async setHome(botId: string | null): Promise<void> {
+    const { store, desktop, onChange } = this.#deps
+    if (botId === null) {
+      store.update((raw) => { delete raw.homeBotId })
+      onChange()
+      return
+    }
+    const entry = this.#entries.get(botId)
+    if (entry === undefined || this.isRemoving(botId)) throw new AgentApiError("not_found", "No such server.", 404)
+    if (entry.record.resident !== true) {
+      if (!(await (desktop.confirmMainComputer?.({ action: "start", host: entry.record.host }) ?? false))) throw new AgentApiError("not_granted", "The main computer was not confirmed, so nothing changed.", 0)
+      if (this.#entries.get(botId) !== entry || this.isRemoving(botId)) throw new AgentApiError("invalid_request", "The server list changed. Review it and try again.", 0)
+      botId = await this.#makeResident(entry)
+    }
+    const home = botId
+    store.update((raw) => { raw.homeBotId = home })
+    onChange()
+  }
+
+  /** What tied the engine to this Flybots alone is undone while it still answers; then it is started again as one that stays. Returns its bot id, which
+   * is a new one: it says that this engine is shared, so that its Agents keep one conversation whichever computer the person is on. */
+  async #makeResident(entry: Entry): Promise<string> {
+    const { store, registry, runs } = this.#deps
+    const { id, name, host } = entry.record
+    this.#removing.add(id)
+    try {
+      this.#deps.onRemovingPeerHost?.(id)
+      await this.#detach(entry)
+      const record: ServerRecord = { id: `${HOME_BOT_PREFIX}${crypto.randomUUID()}`, name, host, resident: true }
+      store.update((raw) => { raw.servers = store.read().servers.map((server) => server.id === id ? record : server) })
+      runs.stopBot(id)
+      await entry.sidecar.stop()
+      this.#entries.delete(id)
+      registry.remove(id)
+      entry.keys.clear()
+      void this.#create(record).sidecar.start()
+      this.#deps.groupLinks?.removed()
+      return record.id
+    } finally { this.#removing.delete(id) }
+  }
+
+  /** Ends a resident engine for every computer that uses it and forgets the server here. Its data stays there. */
+  async stopResident(botId: string): Promise<void> {
+    const entry = this.#entries.get(botId)
+    if (entry?.record.resident !== true || this.isRemoving(botId)) throw new AgentApiError("not_found", "No such main computer.", 404)
+    if (!(await (this.#deps.desktop.confirmMainComputer?.({ action: "stop", host: entry.record.host }) ?? false))) throw new AgentApiError("not_granted", "Stopping was not confirmed, so the engine keeps running.", 0)
+    if (this.#entries.get(botId) !== entry || this.isRemoving(botId)) throw new AgentApiError("not_found", "The server was removed.", 404)
+    try { await entry.sidecar.stopResident() } catch (error) {
+      void entry.sidecar.start()
+      throw new AgentApiError("unavailable", error instanceof Error ? error.message : "The engine could not be stopped.", 0)
+    }
+    await this.remove(botId)
+  }
+
+  async add(input: { host: string; name?: string; home?: boolean }): Promise<BotView> {
     const { store, desktop } = this.#deps
     const host = parseRemoteHost(input.host)
     if (host === null) throw new AgentApiError("invalid_request", REMOTE_HOST_HINT, 0)
     const servers = store.read().servers
     const existing = servers.find((server) => server.host === host)
-    if (existing?.collaborationPort !== undefined) throw new AgentApiError("invalid_request", `This server is already added as "${existing.name}".`, 0)
+    if (existing !== undefined && input.home === true) {
+      await this.setHome(existing.id)
+      return await this.#entries.get(this.home ?? existing.id)!.bot.describe()
+    }
+    if (existing?.collaborationPort !== undefined || existing?.resident === true) throw new AgentApiError("invalid_request", `This server is already added as "${existing.name}".`, 0)
     if (existing === undefined && servers.length >= MAX_SERVERS) throw new AgentApiError("invalid_request", `At most ${MAX_SERVERS} servers can be added. Remove one first.`, 0)
-    if (!(await desktop.confirmServer(host))) throw new AgentApiError("not_granted", "The server was not confirmed, so it was not added.", 0)
+    if (!(await (input.home === true ? desktop.confirmMainComputer?.({ action: "start", host }) ?? false : desktop.confirmServer(host)))) throw new AgentApiError("not_granted", "The server was not confirmed, so it was not added.", 0)
     const current = store.read().servers
     const currentServer = current.find(server => server.host === host)
-    if (currentServer?.id !== existing?.id || (currentServer && this.isRemoving(currentServer.id)) || currentServer?.collaborationPort !== undefined || (existing === undefined && current.length >= MAX_SERVERS)) {
+    if (currentServer?.id !== existing?.id || (currentServer && this.isRemoving(currentServer.id)) || currentServer?.collaborationPort !== undefined || currentServer?.resident === true || (existing === undefined && current.length >= MAX_SERVERS)) {
       throw new AgentApiError("invalid_request", "The server list changed. Review it and try again.", 0)
     }
     const collaborationPort = Array.from({ length: MAX_SERVERS }, (_, index) => SSH_A2A_PORT + index)
       .find(port => !current.some(server => server.collaborationPort === port))!
-    const record: ServerRecord = { id: existing?.id ?? `srv-${crypto.randomUUID()}`, name: existing?.name ?? (input.name?.trim() || host), host, collaborationPort }
-    store.update((raw) => { raw.servers = existing === undefined ? [...current, record] : current.map(server => server.id === record.id ? record : server) })
+    const record: ServerRecord = { id: existing?.id ?? `${input.home === true ? HOME_BOT_PREFIX : "srv-"}${crypto.randomUUID()}`, name: existing?.name ?? (input.name?.trim() || host), host, ...(input.home === true ? { resident: true as const } : { collaborationPort }) }
+    store.update((raw) => { raw.servers = existing === undefined ? [...current, record] : current.map(server => server.id === record.id ? record : server); if (input.home === true) raw.homeBotId = record.id })
     if (existing !== undefined) {
       const old = this.#entries.get(record.id)
       this.#deps.runs.stopBot(record.id)
@@ -155,7 +224,18 @@ export class ServersService {
     return await entry.bot.describe()
   }
 
-  /** Stops the engine there and forgets the server. What its bots know stays on the server and comes back if it is added again. */
+  /** Takes back what this Flybots set up between the server and its other engines, while the server can still answer. */
+  async #detach(entry: Entry): Promise<void> {
+    const { id } = entry.record
+    await this.#peers.remove(id)
+    await this.#syncs.get(entry)
+    if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
+    // Its Agents leave groups while the server's engine, account and registry entry are still available to cleanup.
+    if (entry.record.resident !== true) await this.#deps.groupLinks?.removing(id).catch(() => undefined)
+    await this.#purge(id)
+  }
+
+  /** Stops the engine there (a resident one is only disconnected) and forgets the server. What its bots know stays on the server and comes back if it is added again. */
   async remove(botId: string): Promise<void> {
     const { store, registry, runs } = this.#deps
     const entry = this.#entries.get(botId)
@@ -164,15 +244,11 @@ export class ServersService {
     this.#removing.add(botId)
     try {
       this.#deps.onRemovingPeerHost?.(botId)
-      await this.#peers.remove(botId)
-      await this.#syncs.get(entry)
-      if (entry.record.collaborationPort !== undefined) await this.#sync(entry, true).catch(() => this.#deps.collaboration?.onError?.(entry.record.name))
-      // Its Agents leave groups while the server's engine, account and registry entry are still available to cleanup.
-      await this.#deps.groupLinks?.removing(botId).catch(() => undefined)
-      await this.#purge(botId)
+      await this.#detach(entry)
       store.update(raw => {
         const current = store.read()
         if (Array.isArray(raw.servers)) raw.servers = raw.servers.filter(record => record?.id !== botId)
+        if (current.homeBotId === botId) delete raw.homeBotId
         forgetQcaPeerHost(raw, botId)
         const quick = current.quickAsk
         const conversations = Object.fromEntries(Object.entries(quick.conversations).filter(([key]) => !key.startsWith(`${botId}|`)))

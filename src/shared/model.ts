@@ -46,6 +46,8 @@ export interface AppStatus {
   versions: { app: string; sdk: string; apiMajor: number; apiRevision: number }
   /** The same facts for every server the user added, by bot id (absent: none). */
   servers?: Record<string, ServerStatus>
+  /** The server chosen as the main computer, by bot id (absent: this computer). */
+  homeBotId?: string
   /**
    * `VOXLOOM_*` variables of the user's environment the packaged engine was started without, because they wire another VoxLoom
    * install (names only, never values). Absent: none, or the engine is not the packaged one.
@@ -69,7 +71,7 @@ export interface PeerConnectionsView {
 }
 
 /** A server's engine, as `AppStatus` tells it for the one on this machine. */
-export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; collaboration?: boolean; cardsRevision?: number; collaborationProblem?: string }
+export interface ServerStatus { sidecar: SidecarView; login: "ok" | "not_logged_in" | "unknown"; collaboration?: boolean; cardsRevision?: number; collaborationProblem?: string; /** Its engine stays when Flybots closes, and other computers may be using it. */ resident?: true }
 
 /** Changes whenever any engine (this machine's or a server's) changes state or login: what a list of all bots depends on. */
 export const enginesKey = (status: AppStatus | null): string =>

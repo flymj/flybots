@@ -156,6 +156,7 @@ export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVer
   const servers = deps.servers?.statuses()
   return {
     ...(servers === undefined ? {} : { servers }),
+    ...(deps.servers?.home === undefined ? {} : { homeBotId: deps.servers.home }),
     // Optional reads: a stand-in sidecar (tests) has neither.
     ...((deps.sidecar.droppedEnv ?? []).length === 0 ? {} : { droppedEnv: deps.sidecar.droppedEnv.slice(0, 40) }),
     ...((deps.sidecar.shim ?? null) === null ? {} : { engineCommand: true }),
@@ -216,7 +217,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       const bot = registry.get(id)
       if (bot === undefined || bot.kind !== "voxloom") return "missing"
       if (id === LOCAL_VOXLOOM_ID) return sidecar.view.state === "running" || sidecar.view.state === "attached" ? "connected" : "offline"
-      return (deps.servers?.statuses() ?? {})[id]?.sidecar.state === "running" ? "connected" : "offline"
+      const state = (deps.servers?.statuses() ?? {})[id]?.sidecar.state
+      return state === "running" || state === "attached" ? "connected" : "offline"
     },
   })
   const catalog = new ModelCatalog(registry)
@@ -503,7 +505,12 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.unreadReport]: handler(CHANNELS.unreadReport, async ({ count }) => { desktop.setUnreadCount(count); return undefined }),
     [CHANNELS.fullscreenStatus]: handler(CHANNELS.fullscreenStatus, async () => desktop.fullscreenStatus()),
     [CHANNELS.fullscreenExit]: handler(CHANNELS.fullscreenExit, async () => { desktop.exitFullscreen(); return undefined }),
-    [CHANNELS.botsList]: handler(CHANNELS.botsList, ({ botId }) => registry.describeAll(botId)),
+    [CHANNELS.botsList]: handler(CHANNELS.botsList, async ({ botId }) => {
+      const bots = await registry.describeAll(botId)
+      // The main computer comes first: every page opens on the first VoxLoom it is given.
+      const home = deps.servers?.home
+      return home === undefined ? bots : [...bots.filter((bot) => bot.id === home), ...bots.filter((bot) => bot.id !== home)]
+    }),
     [CHANNELS.qcaCatalog]: handler(CHANNELS.qcaCatalog, async input => {
       const profile = qcaProfile(deps.hostEnv ?? {}, deps.botKeys, deps.store.read().bots, input?.region)
       return { ...await profile.current().catalog(), region: profile.region }
@@ -681,6 +688,16 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.serversAdd]: handler(CHANNELS.serversAdd, async (input) => {
       if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
       return await deps.servers.add(input)
+    }),
+    [CHANNELS.serversSetHome]: handler(CHANNELS.serversSetHome, async ({ botId }) => {
+      if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
+      await deps.servers.setHome(botId === LOCAL_VOXLOOM_ID ? null : botId)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.serversStopResident]: handler(CHANNELS.serversStopResident, async ({ botId }) => {
+      if (deps.servers === undefined) throw new AgentApiError("unavailable", "Servers need the desktop app.", 0)
+      await deps.servers.stopResident(botId)
+      return buildStatus(deps)
     }),
     [CHANNELS.imeAsset]: handler(CHANNELS.imeAsset, async ({ name }) => {
       if (deps.imeAssets === undefined) throw new Error("This build has no built-in input method assets.")

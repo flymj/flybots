@@ -256,7 +256,7 @@ function unavailableText(state: string, reason: string | undefined, host?: strin
       case "not_installed": return "This Flybots has no engine to copy to the server."
       case "starting": return `Connecting to ${host}…`
       case "failed": return `${host} could not be used${reason === undefined ? "." : `: ${reason}`}`
-      case "already_running_elsewhere": return `Another Flybots (or a terminal) already runs your bots on ${host}. Close it, then retry.`
+      case "already_running_elsewhere": return `Another Flybots (or a terminal) already runs your bots on ${host}. Close it, then retry; or make ${host} your main computer to use it from several.`
       default: return `Not connected to ${host}.`
     }
   }
