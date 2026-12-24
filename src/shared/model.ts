@@ -31,8 +31,8 @@ export interface SidecarView {
   ready?: ReadyInfo
   /** Set when this VoxLoom runs on a server reached over ssh: the destination the user gave. */
   remote?: string
-  /** `starting` on a server: `installing` while the engine is being copied there (the first time, or after an update). */
-  step?: "installing"
+  /** `starting`: `installing` while the engine is being copied to its server (the first time, or after an update), `backup` while it copies the data an older version left. */
+  step?: "installing" | "backup"
 }
 
 export interface AppStatus {
@@ -96,6 +96,10 @@ export interface MergedAgentView {
 }
 export interface AccountView { botId: string; origin: string; serverName: string; username: string }
 /** This computer as the one others sign in to: the public address (null: not open), and the local port its https front passes requests to. */
+/** A copy of this computer's Agents, conversations and settings from before an upgrade, or from before a restore replaced them. */
+export interface UpgradeBackupView { id: string; at: number; reason: "upgrade" | "restore"; bytes: number }
+export interface UpgradeBackupsView { backups: UpgradeBackupView[]; /** The last upgrade had no room for one. */ skipped?: { at: number; neededBytes: number } }
+
 export interface AccountHostView { origin: string | null; port: number; username?: string; /** The engine was not started by Flybots, so the person has to restart it. */ restartNeeded?: true; /** The engine runs without it: another program has the port. */ notListening?: true; /** A team code does not make an account here. */ noNewAccounts?: true }
 
 /** Choices of {@link ComputersView} that are not a computer's id. */

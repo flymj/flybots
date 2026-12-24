@@ -37,6 +37,7 @@ import { machinesOf, resolvePlacement } from "./placement.ts"
 import { ServersService } from "./servers.ts"
 import { AccountMerge } from "./account-merge.ts"
 import { AccountService, type AccountDeps } from "./account.ts"
+import { UpgradeBackups } from "./upgrade-backups.ts"
 import { AccountHost } from "./account-host.ts"
 import { computerName, ComputersService, type ComputersDeps } from "./computers.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
@@ -275,6 +276,7 @@ export function createCore(options: CoreOptions): Core {
     accepted: { get: () => store.read().friendAccepts ?? [], set: (ids) => { store.update((raw) => { if (ids.length > 0) raw.friendAccepts = [...ids]; else delete raw.friendAccepts }) } },
     onChange: () => { for (const kind of ["friends", "contacts"] as const) hint({ botId: homeBot(), kind }) },
   })
+  const upgradeBackups = new UpgradeBackups({ sidecar, desktop })
   const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
   const accountMerge = new AccountMerge({
     registry, store, computer: options.account?.name ?? computerName(hostname()), log: options.log,
@@ -410,7 +412,7 @@ export function createCore(options: CoreOptions): Core {
     botKeys: keyStore,
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
-    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, accountMerge, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
+    sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, upgradeBackups, accountMerge, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
     imeAssets: options.imeAssetsDir === undefined ? noImeAssets() : fileImeAssets(options.imeAssetsDir),
     appVersion: options.appVersion, openExternal: options.openExternal,
     ...(options.restartSidecar === undefined ? {} : { restartSidecar: options.restartSidecar }),

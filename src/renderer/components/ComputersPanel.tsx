@@ -19,6 +19,7 @@ export function computerState(sidecar: SidecarView | undefined): { tone: Tone; t
     case "attached": return { tone: "ok", text: "已连接" }
     case "starting":
       if (sidecar.step === "installing") return { tone: "busy", text: "正在安装引擎，首次需要一点时间…" }
+      if (sidecar.step === "backup") return { tone: "busy", text: "正在备份旧版本的数据，完成后自动启动…" }
       return sidecar.reason === undefined ? { tone: "busy", text: local ? "正在启动…" : "正在连接…" } : { tone: "busy", text: local ? "正在重新启动…" : "正在重新连接…", detail: sidecar.reason.replace(/^restarting after: /u, "") }
     case "failed": return { tone: "bad", text: local ? "启动失败" : "连接失败", ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }) }
     case "not_installed": return { tone: "bad", text: "这个 Flybots 没有附带引擎", detail: "请安装完整的 Flybots 安装包后重试。" }

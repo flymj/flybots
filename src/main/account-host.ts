@@ -1,11 +1,10 @@
 // This computer as the account server the person's other computers sign in to. The engine does it (`voxloom account-server`); this
 // runs that command on the engine Flybots uses, after a native confirmation, and starts the engine again so that it applies.
-import { spawn as nodeSpawn, type ChildProcess } from "node:child_process"
 import { AgentApiError } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { parseAccountServer } from "../shared/account-server.ts"
 import type { AccountHostView, SecureOpenOutcome } from "../shared/model.ts"
 import type { DesktopHooks } from "./desktop.ts"
-import { lastLine } from "./origin.ts"
+import { engineCommand } from "./engine-command.ts"
 import type { Spawn } from "./remote.ts"
 import type { SecureInput } from "./secure-input.ts"
 import type { SidecarManager } from "./sidecar.ts"
@@ -24,27 +23,10 @@ export class AccountHost {
   readonly #deps: AccountHostDeps
   constructor(deps: AccountHostDeps) { this.#deps = deps }
 
-  /** `voxloom account-server <words> --json`; `input` goes to its standard input, never to its arguments. */
+  /** `voxloom account-server <words> --json`. */
   #run(words: readonly string[], input = ""): Promise<Record<string, unknown>> {
-    const command = this.#deps.sidecar.cliCommand(["account-server", ...words, "--json"])
-    if (command === null) return Promise.reject(new AgentApiError("unavailable", "这台电脑上的引擎还没有准备好，请稍后再试。", 0))
-    return new Promise((resolve, reject) => {
-      const failed = (text: string): void => reject(new AgentApiError("unavailable", text === "" ? "引擎没有完成这个设置，请更新 Flybots 后再试。" : `引擎没有完成这个设置：${text}`, 0))
-      let child: ChildProcess
-      try { child = (this.#deps.spawn ?? nodeSpawn)(command.file, command.args, { stdio: ["pipe", "pipe", "pipe"], env: { ...this.#deps.sidecar.childEnv() } as NodeJS.ProcessEnv, windowsHide: true, shell: false }) } catch { failed(""); return }
-      let stdout = "", stderr = ""
-      const timer = setTimeout(() => child.kill("SIGKILL"), 20_000)
-      child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout = (stdout + chunk).slice(-65_536) })
-      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-4_096) })
-      child.stdin?.on("error", () => undefined)
-      child.stdin?.end(input)
-      child.once("error", () => { clearTimeout(timer); failed("") })
-      child.once("close", (code) => {
-        clearTimeout(timer)
-        if (code !== 0) { failed(lastLine(stderr)); return }
-        try { resolve(JSON.parse(stdout) as Record<string, unknown>) } catch { failed("") }
-      })
-    })
+    const { sidecar, spawn } = this.#deps
+    return engineCommand({ sidecar, failure: "引擎没有完成这个设置", ...(spawn === undefined ? {} : { spawn }) }, ["account-server", ...words], input)
   }
 
   #view(raw: Record<string, unknown>): AccountHostView {

@@ -175,6 +175,17 @@ describe("SidecarManager", () => {
     expect(m.hasChild).toBe(false)
   })
 
+  test("while it says that it copies an older version's data, it gets the time it needs", async () => {
+    const dir = tempDir()
+    const bin = script(dir, "voxloom", `for i in 1 2 3 4 5 6; do echo '{"event":"backup","bytes":1,"total":9}'; sleep 0.2; done\necho '{"event":"ready","origin":"http://127.0.0.1:9","pid":1,"executor":"connected","model":"ready","agent":null}'\nexec sleep 30`)
+    const m = manager(dir, bin, { readyTimeoutMs: 600, maxImmediateFailures: 1 })
+    const steps: Array<SidecarView["step"]> = []
+    m.onChange((view) => { if (view.step !== undefined) steps.push(view.step) })
+    expect((await m.start()).state).toBe("running")
+    expect(steps).toEqual(["backup"])
+    await m.stop()
+  })
+
   test("a ready line naming a non-loopback origin is not believed", async () => {
     const dir = tempDir()
     const bin = script(dir, "voxloom", `echo '{"event":"ready","origin":"http://evil.example:80","pid":1,"executor":"connected","model":"ready","agent":null}'\nexec sleep 30`)

@@ -51,6 +51,15 @@ After the bundled engine starts successfully, Flybots remembers its data directo
 in the desktop profile. If a later launch finds that registry missing, or finds Agent files left behind by a missing
 account registry, it stops and reports how to recover. Check the mount and selected directory before retrying.
 
+### Upgrades and going back
+
+A newer Flybots opens the data of an older one as it is; there is nothing to export. Quit the old one, replace the app and start it. Before the
+new engine opens the data for the first time it copies Agents, conversations, memory, schedules, groups, contacts and keys, and Flybots copies its own
+settings and encrypted keys to `upgrade-backups/` in the profile. *Settings → Engine → 升级备份* lists the engine's copies and puts one back; what
+that replaces is kept as another copy. To go back to an older Flybots, quit this one and start the old one: it reads the data as this version leaves
+it. Restore a backup first only when the data itself must be as it was before. Backups hold keys and deleted conversations too; *删除* removes one.
+Files that Agents made are not part of a backup and are not changed.
+
 ## What it does
 
 - **QCA workspace (default).** Open an older conversation directly from *Recent*, or use *Waiting* for decisions across

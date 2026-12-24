@@ -697,20 +697,30 @@ export class SidecarManager {
     // stdin stays open on purpose: it is the lifeline. A write error (EPIPE after exit) is not interesting.
     child.stdin?.on("error", () => undefined)
 
-    const readyTimer = this.#after(Math.min(this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS, READY_TIMEOUT_MS), () => {
+    const giveUp = (): void => {
       if (ready || generation !== this.#generation) return
       timedOut = true
       child.kill("SIGTERM")
       // A child that ignores SIGTERM must not hold the state machine hostage.
       this.#after(this.#config.killGraceMs ?? 3_000, () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL") })
-    })
+    }
+    const readyWithin = Math.min(this.#config.readyTimeoutMs ?? READY_TIMEOUT_MS, READY_TIMEOUT_MS)
+    let readyTimer = this.#after(readyWithin, giveUp)
 
     const onLine = (line: string): void => {
       const trimmed = line.trim()
       if (!trimmed.startsWith("{")) return // banners and log lines are not events
       let event: Record<string, unknown>
       try { event = JSON.parse(trimmed) as Record<string, unknown> } catch { return }
-      if (event.event !== "ready" || ready || generation !== this.#generation) return
+      if (ready || generation !== this.#generation) return
+      // It copies what an older version left before it opens it. Each of these says that it is still at it, however much there is.
+      if (event.event === "backup" && !timedOut) {
+        this.#cancel(readyTimer)
+        readyTimer = this.#after(readyWithin, giveUp)
+        if (this.#view.step !== "backup") this.#set({ state: "starting", step: "backup" })
+        return
+      }
+      if (event.event !== "ready") return
       const parsed = parseReady(event, remote?.expectOrigin)
       if (parsed === null) return
       ready = true
