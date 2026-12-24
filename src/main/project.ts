@@ -131,6 +131,9 @@ function oauthServerIdOf(raw: Record<string, unknown>): string | undefined {
   return undefined
 }
 
+/** Connections a user asks for in the conversation, whose only next step is to type the values: their secure window opens by itself. */
+const OPENS_INPUT_TOOLS: ReadonlySet<string> = new Set(["add_dingtalk_webhook_robot"])
+
 /** A Change as the card shows it: only host-written fields; the tool name and arguments never cross. */
 export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): ChangeView {
   const raw = change as unknown as Record<string, unknown>
@@ -147,6 +150,7 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
   const outcome = str(raw.outcome, 2_000)
   const oauthServerId = oauthServerIdOf(raw)
   const placement = reading.placementOf?.(raw.placement)
+  const opensInput = raw.origin === "model" && state === "pending" && fields.length > 0 && OPENS_INPUT_TOOLS.has(bareToolName(raw.tool) ?? "")
   return {
     changeId: text(raw.changeId, 128),
     affects: affectsOf(raw, reading),
@@ -164,6 +168,7 @@ export function toChangeView(change: ChangeInfo, reading: ItemReading = {}): Cha
     ...(failure === undefined ? {} : { failureCode: failure }),
     ...(oauthServerId === undefined ? {} : { oauthServerId }),
     ...(placement === undefined ? {} : { placement }),
+    ...(opensInput ? { opensInput: true as const } : {}),
   }
 }
 
