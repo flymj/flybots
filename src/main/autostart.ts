@@ -5,9 +5,10 @@
 //  - Linux: an XDG autostart entry, `$XDG_CONFIG_HOME/autostart/flybots.desktop` (default `~/.config/autostart`), that
 //    starts the installed launcher with `--hidden` (tray only).
 // Everything the system provides is injected, so both platforms are tested here without a desktop session.
+import { PREVIEW } from "./edition.ts"
 import type { LaunchAtLoginView } from "../shared/model.ts"
 
-export const AUTOSTART_FILE = "flybots.desktop"
+export const AUTOSTART_FILE = PREVIEW ? "flybots-preview.desktop" : "flybots.desktop"
 export const HIDDEN_FLAG = "--hidden"
 
 export interface AutostartFs {
