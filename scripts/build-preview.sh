@@ -3,10 +3,12 @@
 # In a new, empty folder:
 #   git clone https://github.com/flymj/flybots.git && bash flybots/scripts/build-preview.sh
 # It needs git (signed in to GitHub) and Node 22.6+ with npm; on a Mac also `xcode-select --install`. The other three repositories are cloned
-# beside this one, and the pinned Bun goes to `.tools` there.
+# beside this one, and the pinned Bun goes to `.tools` there. `--release` builds Flybots itself; scripts/build-app.sh uses that.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 flybots=$(pwd -P); work=$(dirname "$flybots"); origin=$(git remote get-url origin)
+edition=--preview name="Flybots Preview" file=Flybots-Preview
+[ "${1:-}" != --release ] || { edition=--zip-only name=Flybots file=Flybots; }
 say() { printf '\n== %s\n' "$*"; }
 stop() { echo "build-preview: $*" >&2; exit 1; }
 
@@ -64,6 +66,8 @@ say "4/5 Flybots' packages"
 bun install --frozen-lockfile
 
 say "5/5 the app"
-bun scripts/package.ts "$platform" --preview
+# --zip-only is for macOS: the .app is what is wanted here, and the disk image takes time.
+[ "$edition$platform" != --zip-onlylinux ] || edition=
+bun scripts/package.ts "$platform" $edition
 say "done"
-if [ "$platform" = macos ]; then echo "$flybots/release/mac-arm64/Flybots Preview.app"; else ls "$flybots"/release/Flybots-Preview-*-linux-x64.tar.gz; fi
+if [ "$platform" = macos ]; then echo "$flybots/release/mac-arm64/$name.app"; else ls "$flybots/release/$file"-[0-9]*-linux-x64.tar.gz; fi

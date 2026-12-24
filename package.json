@@ -42,6 +42,7 @@
     "publish:linux": "bun scripts/publish-linux.ts",
     "package:macos": "bun scripts/package.ts macos",
     "package:preview": "bash scripts/build-preview.sh",
+    "package:app": "bash scripts/build-app.sh",
     "smoke:package": "node scripts/package-smoke.mts"
   },
   "dependencies": {
