@@ -27,7 +27,7 @@ export const NO_FRIEND_PLACE = "还没有可以按用户名找人的服务器。
 export const FRIEND_REFUSALS: Readonly<Record<string, string>> = {
   user_not_found: "没有找到这个用户名。请核对拼写，并确认对方登录的是同一台服务器。",
   friend_yourself: "这是你自己的用户名。",
-  same_engine: "你们的账号共用同一台服务器上的引擎，暂时还不能互加好友。可以用 team 一起使用 bot。",
+  same_engine: "你们的账号在同一台服务器上，它的 VoxLoom 版本太旧，还不能互加好友。请管理员更新服务器后再试。",
   tries_exceeded: "发得太频繁了，请一小时后再试。",
   requests_full: "等待中的申请太多了，请先撤回一些。",
   request_not_found: "这条申请已经不在了。",

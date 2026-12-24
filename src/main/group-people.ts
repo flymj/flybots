@@ -206,7 +206,7 @@ export class GroupPeople {
     if (code === "") return { status: "empty", reason: source.mode === "clipboard" ? "The clipboard is empty. Copy the invitation code first, then press the button again." : "Paste or type the invitation code first." }
     if (!INVITATION_CODE.test(code)) throw new AgentApiError("invalid_request", INVITATION_REFUSALS.invalid_code!, 0, "invalid_code")
     const engines = await this.#engineChoices()
-    const chosen = options.botId !== undefined ? engines.find((engine) => engine.botId === options.botId) : engines.find((engine) => engine.local) ?? engines[0]
+    const chosen = options.botId !== undefined ? engines.find((engine) => engine.botId === options.botId) : engines.find((engine) => this.#o.links.machines().some((machine) => machine.botId === engine.botId && machine.account === true)) ?? engines.find((engine) => engine.local) ?? engines[0]
     if (chosen === undefined) throw new AgentApiError("unsupported", engines.length === 0 ? NO_PEOPLE_ENGINE : "That computer cannot hold a group with other people right now.", 0)
     const card = await this.#call(chosen.botId, (backend) => backend.previewGroupInvitation!(code, options.allowPrivate === true ? { allowPrivate: true } : {}))
     const handle = this.#hold({ code, botId: chosen.botId, groupId: null, engines, allowPrivate: options.allowPrivate === true, kind: "preview" })

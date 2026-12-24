@@ -86,6 +86,18 @@ describe("AccountService", () => {
     expect([again.store.read().account, again.store.read().homeBotId, again.keys.has(id), again.registry.has(id)]).toEqual([undefined, undefined, false, false])
   })
 
+  test("the server may get another address: signing in once more there keeps the account, its choices and its conversations", async () => {
+    const old = accountServer(), next = accountServer(), w = world({}, { defaultServer: old.origin }), id = `home-${SERVER}`
+    await w.account.signIn({ username: "ann" })
+    await w.answer({ password: old.state.password })
+    w.store.update((raw) => { raw.computerAccess = id })
+    old.state.valid.clear()
+    await w.account.signIn({ origin: next.origin, username: "ann" })
+    await w.answer({ password: next.state.password })
+    expect(w.account.view()).toMatchObject({ botId: id, origin: next.origin })
+    expect(w.store.read()).toMatchObject({ homeBotId: id, computerAccess: id })
+  })
+
   test("the sign-in never goes to another server at the same address, nor along a redirect", async () => {
     const s = accountServer(), w = world({}, { defaultServer: s.origin })
     await w.account.signIn({ username: "ann" })
@@ -198,7 +210,7 @@ test("opening this computer needs a confirmation, restarts the engine, and hands
   const binary = script(dir, "voxloom", [`echo "$*" >> ${log}`, `case "$*" in`, `*password*) cat > ${input}; echo '{}';;`, `*close*) echo '{"open":false,"port":47825,"publicOrigin":null,"username":"owner"}';;`, `*open*) echo '{"open":true,"port":47825,"publicOrigin":"https://bots.example.com"}'; touch ${log}.open;;`, `*) [ -e ${log}.open ] && echo '{"open":true,"port":47825,"publicOrigin":"https://bots.example.com","username":"owner","listening":false}' || echo '{"open":false,"username":"owner"}';;`, "esac"].join("\n"))
   const secure = new SecureInput({ registry: new BackendRegistry([]), shell: { show: () => undefined, close: () => undefined, ended: () => undefined }, afterModelAdded: async () => ({}) as never })
   const state = { confirm: false, asked: [] as string[], restarts: 0, child: true }
-  const host = new AccountHost({ secure, sidecar: { cliCommand: (words) => ({ file: binary, args: [...words] }), childEnv: () => ({ PATH: "/usr/bin:/bin" }), get hasChild() { return state.child } }, desktop: { confirmAccountServer: async ({ origin }) => { state.asked.push(origin); return state.confirm } }, restart: async () => { state.restarts += 1 } })
+  const host = new AccountHost({ secure, lan: () => null, sidecar: { cliCommand: (words) => ({ file: binary, args: [...words] }), childEnv: () => ({ PATH: "/usr/bin:/bin" }), get hasChild() { return state.child } }, desktop: { confirmAccountServer: async ({ origin }) => { state.asked.push(origin); return state.confirm } }, restart: async () => { state.restarts += 1 } })
   expect(await host.read()).toEqual({ origin: null, port: 47_825, username: "owner" })
   await expect(host.open("https://bots.example.com")).rejects.toMatchObject({ code: "not_granted" })
   expect(readFileSync(log, "utf8")).not.toContain("open --origin")
@@ -220,6 +232,10 @@ test("opening this computer needs a confirmation, restarts the engine, and hands
 })
 
 test("addresses and payloads", () => {
+  // Plain http is for the internal network; there an address alone is enough.
+  expect(["http://192.168.1.20:47825", "http://30.21.0.4:47825/", "http://bots.local:47825", "http://bots:8080", "192.168.1.20", "10.0.0.5:8080", "https://10.0.0.5"].map(parseAccountServer))
+    .toEqual(["http://192.168.1.20:47825", "http://30.21.0.4:47825", "http://bots.local:47825", "http://bots:8080", "http://192.168.1.20:47825", "http://10.0.0.5:8080", "https://10.0.0.5"])
+  for (const bad of ["http://8.8.8.8", "http://172.32.0.1", "http://10.example.com", "http://169.254.169.254", "http://[2001:db8::1]"]) expect(parseAccountServer(bad)).toBeNull()
   expect([" bots.example.com ", "https://bots.example.com/", "https://bots.example.com:8443", "http://127.0.0.1:47822"].map(parseAccountServer)).toEqual(["https://bots.example.com", "https://bots.example.com", "https://bots.example.com:8443", "http://127.0.0.1:47822"])
   for (const bad of ["http://bots.example.com", "https://a:b@bots.example.com", "https://bots.example.com/x", "ftp://bots.example.com", "", 3]) expect(parseAccountServer(bad)).toBeNull()
   expect(parsers[CHANNELS.accountSignIn]({ origin: "bots.example.com", username: "ann" })).toEqual({ origin: "https://bots.example.com", username: "ann" })

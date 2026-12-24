@@ -29,7 +29,7 @@ export const INVITATION_REFUSALS: Readonly<Record<string, string>> = {
   home_unreachable: "The computer that holds the group could not be reached from here. Check your connection and that its owner's Flybots is running, then try again.",
   home_key_mismatch: "The computer that answered is not the one the invitation names. Nothing was joined. Ask for a new invitation.",
   already_member: "You are already in this group.",
-  same_engine: "This group lives on this same VoxLoom: you are already part of it. Join from another account or computer.",
+  same_engine: "This group lives on the same VoxLoom as you, and that version cannot add a second person of its own yet. Ask whoever runs it to update it.",
   not_owner: "That Agent is not yours: only Agents you own or imported yourself can join. Someone else's Agent cannot be added by a person who merely can call it.",
   not_granted: "That Agent cannot join: only your own Agents, and Agents you imported yourself over A2A, can.",
   choose_agents: "Choose at least one of your Agents, or choose “Just me”.",

@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test"
 import { GroupPeople } from "../src/main/group-people.ts"
 import { setup, legacyGroup } from "./fake-links.ts"
-import { LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, notConnectedText } from "../src/shared/groups.ts"
+import { ACCOUNT_APART, LEGACY_GROUP_TEXT, NO_HOST_ADDRESS, notConnectedText } from "../src/shared/groups.ts"
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -31,6 +31,16 @@ describe("the person link", () => {
     expect(view.machines.map((m) => [m.name, m.link, m.canHost])).toEqual([["This computer", "linked", true], ["devbox-1", "linked", true], ["devbox-2", "linked", true]])
     // Names and booleans only: no engine id, key, address or pin.
     expect(JSON.stringify(view)).not.toMatch(/eng-|pk-|127\.0\.0\.1|certPin|aaaa/u)
+  })
+
+  test("the account's groups are listed, but its server, which other people use too, is not made one person with this computer", async () => {
+    const s = setup({ servers: 2, account: "srv-2" })
+    await s.links.sync()
+    expect([...s.local.signed.values()][0]!.link.accounts.map((a) => a.accountId).sort()).toEqual(["acct-local", "acct-s1"])
+    expect(s.servers[1]!.signed.size).toBe(0)
+    expect((await s.links.view()).machines.find((m) => m.botId === "srv-2")).toMatchObject({ state: "ready", canHost: false, hostReason: ACCOUNT_APART })
+    const { groupId } = await s.servers[1]!.createGroup({ name: "Weekend", agents: [] })
+    expect((await s.groups.list()).map((group) => group.groupId)).toEqual([groupId])
   })
 
   test("an engine that cannot sign is that engine's state; the others are linked without it; it is linked on the next pass", async () => {
