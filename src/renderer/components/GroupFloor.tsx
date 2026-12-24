@@ -26,7 +26,7 @@ export function GroupFlowControl({ detail, onRouting, helpOpen = false }: { deta
   // Disabled boxes say why in their title; otherwise the title is what the box means.
   const reason = view.reason === null ? null : engineWords(view.reason)
   return (
-    <div className="group-flow" role="group" aria-label="Free conversation" aria-busy={saving !== null} onKeyDown={(event) => { if (event.key === "Escape" && help.open) { event.stopPropagation(); dispatchHelp({ type: "close" }) } }}>
+    <div className="group-flow" role="group" aria-label={FREE_CONVERSATION} aria-busy={saving !== null} onKeyDown={(event) => { if (event.key === "Escape" && help.open) { event.stopPropagation(); dispatchHelp({ type: "close" }) } }}>
       <div className="group-flow-row">
         <label className="group-flow-check" title={reason ?? FREE_CONVERSATION_HELP}>
           <input type="checkbox" checked={view.on} disabled={!view.freeEnabled} onChange={(event) => { void save(toggleFree(detail, event.target.checked), event.target.checked) }} />
@@ -36,9 +36,9 @@ export function GroupFlowControl({ detail, onRouting, helpOpen = false }: { deta
           <input type="checkbox" checked={view.noLimits} disabled={!view.limitsEnabled} onChange={(event) => { void save(toggleNoLimits(event.target.checked)) }} />
           <span>{NO_LIMITS}</span>
         </label>
-        {saving !== null && <span className="muted" role="status">Saving…</span>}
+        {saving !== null && <span className="muted" role="status">正在保存…</span>}
         {reason !== null && <span className="group-flow-reason" role="status" title={reason}>{reason}</span>}
-        <button type="button" className="group-flow-more" aria-label="About free conversation" aria-expanded={help.open} aria-controls={helpId} title="About free conversation" onClick={() => dispatchHelp({ type: "toggle" })}>?</button>
+        <button type="button" className="group-flow-more" aria-label="自由聊天是什么" aria-expanded={help.open} aria-controls={helpId} title="自由聊天是什么" onClick={() => dispatchHelp({ type: "toggle" })}>?</button>
       </div>
       {help.open && <p id={helpId} className="group-flow-help" role="note">{FREE_CONVERSATION_HELP}{view.on ? ` ${NO_LIMITS_HELP}` : ""}{oneAgent && view.on ? ` ${ONE_AGENT_FLOW_NOTE}` : ""}</p>}
       {error !== null && <p className="note warn" role="alert">{engineWords(error)}</p>}
@@ -59,7 +59,7 @@ export function GroupFloorBar({ floor, nameOf, canStop, everyone, onStop }: { fl
     setBusy(true); setOutcome(null)
     try {
       const result = await onStop()
-      if (result.error !== null) setOutcome({ tone: "warn", text: `Could not stop the conversation: ${engineWords(result.error)}` })
+      if (result.error !== null) setOutcome({ tone: "warn", text: `没能停止：${engineWords(result.error)}` })
       else if (result.note !== null) setOutcome({ tone: "info", text: result.note })
     } finally { setBusy(false) }
   }
@@ -70,11 +70,11 @@ export function GroupFloorBar({ floor, nameOf, canStop, everyone, onStop }: { fl
         <div className="group-floor-row">
           <span className="group-floor-dot" aria-hidden="true" />
           <span className="group-floor-words" role="status">{words}</span>
-          {canStop && <button type="button" className="danger group-stop" disabled={busy || stopping} onClick={() => { void press() }}>{busy || stopping ? "Stopping…" : "Stop"}</button>}
-          <span className="muted group-floor-hint">{everyone ? "Press Stop, or address the Agents with @ (for example @all), to end it." : "Press Stop to end it."}</span>
+          {canStop && <button type="button" className="danger group-stop" disabled={busy || stopping} onClick={() => { void press() }}>{busy || stopping ? "正在停止…" : "停止"}</button>}
+          <span className="muted group-floor-hint">{everyone ? "按「停止」或 @ 某个 Agent 可以结束。" : "按「停止」可以结束。"}</span>
         </div>
       )}
-      {outcome !== null && <p className={`note ${outcome.tone === "warn" ? "warn" : ""} group-floor-note`} role={outcome.tone === "warn" ? "alert" : "status"}>{outcome.text} <button type="button" className="quiet" onClick={() => setOutcome(null)}>Dismiss</button></p>}
+      {outcome !== null && <p className={`note ${outcome.tone === "warn" ? "warn" : ""} group-floor-note`} role={outcome.tone === "warn" ? "alert" : "status"}>{outcome.text} <button type="button" className="quiet" onClick={() => setOutcome(null)}>知道了</button></p>}
     </div>
   )
 }

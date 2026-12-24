@@ -83,13 +83,13 @@ const NO_PLACE: GroupPlaceView = { homeBotId: null, homeName: null, viaHome: fal
 
 /** The engine's own reason for a refused or broken link, in words. */
 function linkReason(state: string | undefined, reason: string | undefined, home: string): string | null {
-  if (state === "unreachable") return `${home} cannot be reached right now. The group stays readable here; what you post waits for it.`
-  if (state === "connecting") return `Connecting to ${home}…`
-  if (state === "not_linked") return `This machine is not linked to ${home} yet. Flybots links it by itself when both are connected.`
+  if (state === "unreachable") return `现在连不上 ${home}，请确认它开着，并且和这台电脑在同一个网络里。`
+  if (state === "connecting") return `正在连接 ${home}…`
+  if (state === "not_linked") return `这台电脑还没有和 ${home} 接通，两边都连上后会自动接通。`
   if (state === "refused") {
-    if (reason === "home_moved") return "The group's home moved. This machine is being pointed at the new home."
-    if (reason === "token_refused" || reason === "removed") return `${home} no longer lets this machine read the group: none of its Agents is a member.`
-    return `${home} refused this machine${reason === undefined ? "" : ` (${reason.replace(/[\u0000-\u001f]/gu, " ").slice(0, 120)})`}.`
+    if (reason === "home_moved") return "这个群换了一台电脑存放，正在切换过去。"
+    if (reason === "token_refused" || reason === "removed") return `你已不在这个群里，${home} 不再发来新消息。`
+    return `${home} 拒绝了这台电脑的连接${reason === undefined ? "" : ` (${reason.replace(/[\u0000-\u001f]/gu, " ").slice(0, 120)})`}.`
   }
   return null
 }
@@ -545,7 +545,7 @@ export class GroupsService {
     const entry: Entry = { botId: bot, groupId, sinks: new Set(previous?.sinks ?? []), abort: new AbortController(), cursor: start, generation: this.#generationOf(bot), ended: false, state: null }
     entry.sinks.add(sink)
     this.#entries.set(groupId, entry)
-    if (entry.generation === null) { this.#state(entry, "reconnecting", { message: "The engine is not running." }); return }
+    if (entry.generation === null) { this.#state(entry, "reconnecting", { message: "VoxLoom 没有在运行。" }); return }
     void this.#run(entry, entry.abort)
   }
 
@@ -586,7 +586,7 @@ export class GroupsService {
     const desired = placement === undefined ? (this.#o.registry.has(entry.botId) ? entry.botId : undefined) : this.#routeOf(placement)
     if (desired === undefined) {
       if (!this.#o.registry.has(entry.botId)) return false
-      if (entry.generation !== null) { entry.abort.abort(); entry.generation = null; this.#state(entry, "reconnecting", { message: placement === undefined ? "The engine is not running." : notConnectedText(placement.place.homeName ?? OTHER_COMPUTER) }) }
+      if (entry.generation !== null) { entry.abort.abort(); entry.generation = null; this.#state(entry, "reconnecting", { message: placement === undefined ? "VoxLoom 没有在运行。" : notConnectedText(placement.place.homeName ?? OTHER_COMPUTER) }) }
       return true
     }
     const generation = this.#generationOf(desired)
@@ -594,7 +594,7 @@ export class GroupsService {
     entry.abort.abort()
     entry.botId = desired
     entry.generation = generation
-    if (generation === null) { this.#state(entry, "reconnecting", { message: "The engine is not running." }); return true }
+    if (generation === null) { this.#state(entry, "reconnecting", { message: "VoxLoom 没有在运行。" }); return true }
     entry.abort = new AbortController()
     void this.#run(entry, entry.abort)
     return true
@@ -665,7 +665,7 @@ export class GroupsService {
         continue
       }
       if (row === undefined || !(row.kind === "local" && row.enabled && row.access !== "imported" && row.a2aSummary === undefined)) {
-        throw new AgentApiError("not_granted", "Choose an enabled Agent you own on that machine, an enabled A2A Agent you imported, or a Qoder Cloud Agent registered on This computer.", 0)
+        throw new AgentApiError("not_granted", "Choose an enabled Agent you own on that machine, an enabled A2A Agent you imported, or a Qoder Cloud Agent registered on 这台电脑.", 0)
       }
       sources.push({ bot, agent, expectedKind: "local" })
     }
@@ -782,7 +782,7 @@ export class GroupsService {
         if (entry.ended) return
       } catch (error) {
         if (signal.aborted) return
-        if (error instanceof BehindError) this.#state(entry, "reconnecting", { message: "This copy of the group is catching up." })
+        if (error instanceof BehindError) this.#state(entry, "reconnecting", { message: "这台电脑还在同步这个群。" })
         else if (error instanceof AgentApiError && error.code === "unauthorized") await bot.refreshCredential().catch(() => false)
         else if (error instanceof AgentApiError && error.status >= 400 && error.status < 500) {
           // A final verdict of the engine (an unknown group, a cursor ahead of the log, no right to read it): it will not change by asking again.

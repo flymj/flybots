@@ -176,6 +176,9 @@ browserTest("Exit full screen button has identical coordinates on QCA and Local 
           detach: async () => ok(undefined),
         },
         a2aShell: { bots: async () => ok([]) },
+        listContacts: async () => ok({ supported: true, reason: null, homeBotId: "voxloom", yourFingerprint: null, contacts: [] }),
+        friends: async () => ok({ places: [], reason: null, requests: [] }),
+        contactGroupInvites: async () => ok({ invites: [], supported: true, reason: null }),
       }, {
         get(target, prop) {
           if (prop in target) return (target as Record<PropertyKey, unknown>)[prop]

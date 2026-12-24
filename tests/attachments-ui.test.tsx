@@ -66,10 +66,10 @@ describe("the composer's files", () => {
   })
   test("Send is possible with files and no text; problems are listed with their reasons", () => {
     const html = composer({ staging: staging({ staged: [staged(1)], problems: ["big.bin is 120 MB; the largest file a group can allow is 100 MB."] }) })
-    expect(html).toMatch(/class="primary"(?![^>]*disabled)[^>]*>Send/u)
+    expect(html).toMatch(/class="primary"(?![^>]*disabled)[^>]*>发送/u)
     expect(html).toContain("big.bin is 120 MB")
     expect(html).toContain('role="alert"')
-    expect(composer({ staging: staging() })).toMatch(/class="primary"[^>]*disabled[^>]*>Send/u)
+    expect(composer({ staging: staging() })).toMatch(/class="primary"[^>]*disabled[^>]*>发送/u)
   })
 })
 
@@ -210,7 +210,7 @@ describe("the timeline with files", () => {
     expect(html).toContain(`src="${blobUrl(H(50))}"`)
     expect(html).toContain("<progress")
     expect(html).not.toContain('class="bubble user"')
-    expect(html).toContain("Sending…")
+    expect(html).toContain("正在发送…")
     const failed = tl({ type: "post_start", post: { eventId: "e1", text: "x", mentions: [], at: 1, status: "sending", files: [staged(1)] } }, { type: "post_failed", eventId: "e1", error: { code: "payload_too_large", message: "This file is 31.2 MB; this group allows 25 MB per file." } })
     expect(render(failed, fileActions())).toContain("This file is 31.2 MB; this group allows 25 MB per file.")
   })

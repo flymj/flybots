@@ -36,11 +36,11 @@ describe("people", () => {
   const people = [person({ handle: "pme00000000000", name: "Me", you: true, role: "admin", presence: "online", agents: [{ agent: ME, name: "Mine", qca: false }] }), person({ agents: [{ agent: { ownerAccountId: "bob", agentId: "b1" }, name: "Bobs", qca: false }] })]
   test("grouped by person with role chips, presence and (you); admins get role and remove for others only", () => {
     const html = renderToStaticMarkup(<PeopleList people={people} myRole="admin" busy={false} blocked={null} onRole={noop} onRemovePerson={noop} onRemoveMine={noop} />)
-    expect(html).toContain("(you)"); expect(html).toContain("admin"); expect(html).toContain('aria-label="online"'); expect(html).toContain('aria-label="away"')
-    expect(html).toContain('aria-label="Remove Bob"'); expect(html).not.toContain('aria-label="Remove Me"'); expect(html).toContain("Make admin")
+    expect(html).toContain("（我）"); expect(html).toContain("管理员"); expect(html).toContain('aria-label="在线"'); expect(html).toContain('aria-label="离开"')
+    expect(html).toContain('aria-label="移出 Bob"'); expect(html).not.toContain('aria-label="移出 Me"'); expect(html).toContain("设为管理员")
   })
   test("a member sees no administration; a blocked admin sees why", () => {
-    expect(renderToStaticMarkup(<PeopleList people={people} myRole="member" busy={false} blocked={null} onRole={noop} onRemovePerson={noop} onRemoveMine={noop} />)).not.toContain("Remove Bob")
+    expect(renderToStaticMarkup(<PeopleList people={people} myRole="member" busy={false} blocked={null} onRole={noop} onRemovePerson={noop} onRemoveMine={noop} />)).not.toContain("移出 Bob")
     expect(renderToStaticMarkup(<PeopleList people={people} myRole="admin" busy={false} blocked="Only a copy here." onRole={noop} onRemovePerson={noop} onRemoveMine={noop} />)).toContain("Only a copy here.")
   })
 })
@@ -49,7 +49,7 @@ describe("controls, drafts, invite, words", () => {
   const state: AgentControlsState = { controls: { reply: "ask_me", muted: true, dailyRuns: 100, dailyRunsFromOthers: 40, files: "images_only" }, defaults: { reply: "automatic", muted: false, dailyRuns: 100, dailyRunsFromOthers: 40, files: "images_only" }, usedToday: { runs: 3, runsFromOthers: 1 } }
   test("controls show the five settings and the multi-person defaults", () => {
     const html = renderToStaticMarkup(<AgentControlsSection agentName="Mine" state={state} busy={false} error={null} onChange={noop} />)
-    for (const text of ["Ask me first", "Mute here", "Runs a day", "from other people", "Images only", "up to 100 runs a day", "Used today: 3"]) expect(html).toContain(text)
+    for (const text of ["先让我确认", "在这个群里静音", "每天最多次数", "由别人触发", "只读图片", "每天最多 100 次", "今天已用 3 次"]) expect(html).toContain(text)
   })
   test("the draft row shows the text with Approve and Reject", () => {
     const html = renderToStaticMarkup(<GroupDraftRow name="Mine" draft={{ agent: ME, grantSeq: 3, text: "Hello there", createdAt: 1 }} busy={false} error={null} onDecide={noop} />)
@@ -59,15 +59,15 @@ describe("controls, drafts, invite, words", () => {
     const no = renderToStaticMarkup(<InviteDialogView outcome={{ status: "no_public_origin", reason: NO_PUBLIC_ORIGIN }} invitations={[]} expiry={7} note="" busy={false} feedback={null} onExpiry={noop} onNote={noop} onCreate={noop} onCopy={noop} onRevoke={noop} onClose={noop} />)
     expect(no).toContain("Share Agents over A2A")
     const ready = renderToStaticMarkup(<InviteDialogView outcome={{ status: "ready", handle: "h", fingerprint: "aaaa:bbbb:cccc:dddd", invitationId: "i", expiresAt: 1 }} invitations={[{ invitationId: "i", state: "open", expiresAt: 1, note: null, byYou: true }]} expiry={7} note="" busy={false} feedback={null} onExpiry={noop} onNote={noop} onCreate={noop} onCopy={noop} onRevoke={noop} onClose={noop} />)
-    expect(ready).toContain("aaaa:bbbb:cccc:dddd"); expect(ready).toContain("Copy the invitation"); expect(ready).toContain("Revoke"); expect(ready).not.toContain("vxgi1")
+    expect(ready).toContain("aaaa:bbbb:cccc:dddd"); expect(ready).toContain("复制邀请码"); expect(ready).toContain("撤回"); expect(ready).not.toContain("vxgi1")
   })
   test("outcomes and waits of other people are words", () => {
-    expect(turnOutcomeText("Bobs", "unavailable", "owner_offline")).toContain("owner is offline")
-    expect(turnOutcomeText("Bobs", "unavailable", "muted")).toContain("muted")
-    expect(turnOutcomeText("Bobs", "unavailable", "budget_used_up")).toContain("daily limit")
-    expect(turnOutcomeText("Bobs", "cancelled", "draft_rejected")).toContain("did not send the drafted reply")
-    expect(waitingText("Bobs", "approval", true, "Bob")).toBe("Bobs is waiting for Bob")
-    expect(waitingText("Mine", "draft")).toContain("drafted a reply")
+    expect(turnOutcomeText("Bobs", "unavailable", "owner_offline")).toContain("主人的电脑不在线")
+    expect(turnOutcomeText("Bobs", "unavailable", "muted")).toContain("静音")
+    expect(turnOutcomeText("Bobs", "unavailable", "budget_used_up")).toContain("今日次数已用完")
+    expect(turnOutcomeText("Bobs", "cancelled", "draft_rejected")).toContain("没有发出它写的回复")
+    expect(waitingText("Bobs", "approval", true, "Bob")).toBe("Bobs 在等 Bob 处理")
+    expect(waitingText("Mine", "draft")).toContain("写好了回复")
   })
 })
 
@@ -90,7 +90,7 @@ describe("G5 follow-ups", () => {
     expect(renderToStaticMarkup(<PinProposalRow pinId="p1" agentName="Mine" text="Use tabs" sources={0} busy={false} onDecide={noop} />)).not.toMatch(/<button[^>]*disabled[^>]*>Confirm/u)
   })
   test("a group row that is not open shows a draft badge when a draft of my Agent is held", () => {
-    const row = { groupId: "G0000000000000000000000001", botId: "voxloom", name: "Crew", place: { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }, unread: 0, readSeq: 0, headSeq: 1, lastMessage: null, memberCount: 2, agentCount: 1, routing: { policy: "mention_only" }, lastActivityAt: 1 }
+    const row = { groupId: "G0000000000000000000000001", botId: "voxloom", name: "Crew", place: { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }, unread: 0, readSeq: 0, headSeq: 1, lastMessage: null, memberCount: 2, agentCount: 1, routing: { policy: "mention_only" }, lastActivityAt: 1 }
     const list = { status: "ok", rows: [row], error: null } as never
     const bots = [{ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities: { groups: true } }] as never
     expect(renderToStaticMarkup(<GroupRail bots={bots} list={list} selectedGroupId={null} onSelect={noop} onNew={noop} held={{ [row.groupId]: 1 }} />)).toContain("drafted reply waiting for you")

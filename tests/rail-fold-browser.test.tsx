@@ -46,7 +46,7 @@ const basicRailSource = `
   const agent = { ref: "o/a1", ownerAccountId: "o", agentId: "a1", name: "Builder", enabled: true, owned: true, callable: true, kind: "local" }
   const second = { ref: "o/a2", ownerAccountId: "o", agentId: "a2", name: "Reviewer", enabled: true, owned: true, callable: true, kind: "local" }
   const bot = { id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { groups: true } }
-  const place = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+  const place = { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }
   const row = { groupId: "G0000000000000000000000001", botId: "voxloom", place, name: "Crew", routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 3, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 2 }
   const members = [
     { kind: "you", name: "You", handle: "You", role: "admin", via: [], own: false },
@@ -117,23 +117,23 @@ for (const legacyNoPopover of [false, true]) browserTest(`an Agent's actions ope
 browserTest("a rail section folds, shows its count and unread, keeps + working and stays folded after a reload", async () => {
   await withBundledPage(basicRailSource, async (page) => {
     await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
-    const groups = page.getByRole("button", { name: /^Groups/u })
+    const groups = page.getByRole("button", { name: /^群聊/u })
     await page.getByRole("button", { name: "Builder" }).first().waitFor()
     await groups.click()
     expect(await page.getByRole("button", { name: "Crew" }).count()).toBe(0)
     expect(await groups.getAttribute("aria-expanded")).toBe("false")
     await page.getByLabel("2 unread").waitFor()
-    await page.getByRole("button", { name: "New group" }).waitFor()
+    await page.getByRole("button", { name: "新建群聊" }).waitFor()
     expect(JSON.parse(await page.evaluate("localStorage.getItem('flybots.rail-collapsed')") as string)).toEqual({ groups: true })
     await page.getByRole("button", { name: "Agents", exact: true }).click()
     expect(JSON.parse(await page.evaluate("localStorage.getItem('flybots.rail-collapsed')") as string)).toEqual({ groups: true, agents: true })
     expect(await page.getByRole("button", { name: "Builder" }).count()).toBe(0)
     await page.getByRole("button", { name: "Import Agent…" }).waitFor()
     await page.reload()
-    await page.getByRole("button", { name: /^Groups/u }).waitFor()
+    await page.getByRole("button", { name: /^群聊/u }).waitFor()
     expect(await page.getByRole("button", { name: "Crew" }).count()).toBe(0)
     expect(await page.getByRole("button", { name: "Builder" }).count()).toBe(0)
-    await page.getByRole("button", { name: "Groups", exact: false }).first().click()
+    await page.getByRole("button", { name: "群聊", exact: false }).first().click()
     await page.getByRole("button", { name: "Crew" }).waitFor()
   })
 }, 20000)
@@ -141,7 +141,7 @@ browserTest("a rail section folds, shows its count and unread, keeps + working a
 browserTest("the free-conversation help is hidden, opens with '?', closes with Escape or a second press, and opens once by itself on the first enabling", async () => {
   await withBundledPage(basicRailSource, async (page) => {
     await page.getByRole("button", { name: "Agents", exact: true }).waitFor()
-    const more = page.getByRole("button", { name: "About free conversation" })
+    const more = page.getByRole("button", { name: "自由聊天是什么" })
     expect(await page.locator(".group-flow-help").count()).toBe(0)
     await more.click()
     await page.locator(".group-flow-help").waitFor()
@@ -151,13 +151,13 @@ browserTest("the free-conversation help is hidden, opens with '?', closes with E
     await more.click()
     await more.click()
     expect(await page.locator(".group-flow-help").count()).toBe(0)
-    // The first time "Free conversation" is turned on the help opens by itself; closed, it stays closed the next time.
-    await page.getByRole("checkbox", { name: "Free conversation" }).click()
+    // The first time "自由聊天" is turned on the help opens by itself; closed, it stays closed the next time.
+    await page.getByRole("checkbox", { name: "自由聊天" }).click()
     await page.locator(".group-flow-help").waitFor()
     expect(await page.evaluate("window.routings.length")).toBe(1)
     await more.click()
-    await page.getByRole("checkbox", { name: "Free conversation" }).click()
-    await page.getByRole("checkbox", { name: "Free conversation" }).click()
+    await page.getByRole("checkbox", { name: "自由聊天" }).click()
+    await page.getByRole("checkbox", { name: "自由聊天" }).click()
     expect(await page.locator(".group-flow-help").count()).toBe(0)
   })
 }, 20000)
@@ -171,7 +171,7 @@ const fullAppLayoutSource = `
   import { PersonalMemoryDrawer } from "../src/renderer/components/PersonalMemoryDrawer.tsx"
   const noop = () => undefined
   const bot = { id: "voxloom", kind: "voxloom", name: "VoxLoom", removable: false, hasKey: false, capabilities: { groups: true, bundles: true } }
-  const place = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+  const place = { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }
   const agents = Array.from({ length: 30 }, (_, i) => ({
     ref: "o/a" + (i + 1), ownerAccountId: "o", agentId: "a" + (i + 1), name: "Agent " + (i + 1),
     enabled: true, owned: true, callable: true, kind: "local",
@@ -287,16 +287,16 @@ browserTest("create and invite with filtered Agent selections across searches", 
     }
     createRoot(document.getElementById('root')).render(<Form />)
   `, async page => {
-    await page.getByLabel('Name', { exact: true }).fill('Team')
-    const search = page.getByPlaceholder('Search Agents')
+    await page.getByLabel('群名', { exact: true }).fill('Team')
+    const search = page.getByPlaceholder('搜索 Agent')
     await search.fill('dev')
-    await page.getByText('Select all', { exact: true }).click()
+    await page.getByText('全选', { exact: true }).click()
     await search.fill('ops')
     await page.locator('.group-agent input').check()
-    await page.getByText('Create and invite', { exact: true }).click()
+    await page.getByText('建群并用邀请码邀请', { exact: true }).click()
     expect(JSON.parse(await page.title())).toEqual([true, ['Dev A','Dev B','Ops']])
-    await page.getByText('Clear selection', { exact: true }).click()
-    await page.getByText('Create', { exact: true }).click()
+    await page.getByText('清除', { exact: true }).click()
+    await page.getByText('建群', { exact: true }).click()
     expect(JSON.parse(await page.title())).toEqual([null, ['Dev A','Dev B']])
   })
 })
