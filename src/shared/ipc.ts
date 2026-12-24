@@ -48,7 +48,7 @@ import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, TH
 import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "./account-server.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AccountHostView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AccountHostView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, UpgradeBackupsView, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -161,6 +161,9 @@ export const CHANNELS = {
   accountSignOut: "flybots:account.signOut",
   accountMergePlan: "flybots:account.merge.plan",
   accountMerge: "flybots:account.merge",
+  backups: "flybots:backups",
+  backupsRestore: "flybots:backups.restore",
+  backupsDelete: "flybots:backups.delete",
   accountHost: "flybots:account.host",
   accountHostOpen: "flybots:account.host.open",
   accountHostClose: "flybots:account.host.close",
@@ -664,6 +667,9 @@ export interface Payloads {
   /** This computer as the one others sign in to. */
   [CHANNELS.accountMergePlan]: undefined
   [CHANNELS.accountMerge]: undefined
+  [CHANNELS.backups]: undefined
+  [CHANNELS.backupsRestore]: { id: string }
+  [CHANNELS.backupsDelete]: { id: string }
   [CHANNELS.accountHost]: undefined
   [CHANNELS.accountHostOpen]: { origin: string }
   [CHANNELS.accountHostClose]: undefined
@@ -1017,6 +1023,9 @@ export interface Responses {
   [CHANNELS.accountSignOut]: AppStatus
   [CHANNELS.accountMergePlan]: { agents: string[] }
   [CHANNELS.accountMerge]: AppStatus
+  [CHANNELS.backups]: UpgradeBackupsView
+  [CHANNELS.backupsRestore]: UpgradeBackupsView
+  [CHANNELS.backupsDelete]: UpgradeBackupsView
   [CHANNELS.accountHost]: AccountHostView
   [CHANNELS.accountHostOpen]: AccountHostView
   [CHANNELS.accountHostClose]: AccountHostView
@@ -1307,7 +1316,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.backups]: MAIN, [CHANNELS.backupsRestore]: MAIN, [CHANNELS.backupsDelete]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -2032,6 +2041,9 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.accountSignOut]: nothing,
   [CHANNELS.accountMergePlan]: nothing,
   [CHANNELS.accountMerge]: nothing,
+  [CHANNELS.backups]: nothing,
+  [CHANNELS.backupsRestore]: (raw) => ({ id: opaque(record(raw, "backups.restore", ["id"]).id, "id") }),
+  [CHANNELS.backupsDelete]: (raw) => ({ id: opaque(record(raw, "backups.delete", ["id"]).id, "id") }),
   [CHANNELS.accountHost]: nothing,
   [CHANNELS.accountHostOpen]: (raw) => ({ origin: accountOrigin(record(raw, "account.host.open", ["origin"]).origin) }),
   [CHANNELS.accountHostClose]: nothing,
@@ -3385,6 +3397,9 @@ export interface FlybotsApi {
   accountMergePlan(): Promise<Result<{ agents: string[] }>>
   /** Starts it; `AppStatus.merge` tells how it goes. */
   mergeIntoAccount(): Promise<Result<AppStatus>>
+  upgradeBackups(): Promise<Result<UpgradeBackupsView>>
+  restoreUpgradeBackup(id: string): Promise<Result<UpgradeBackupsView>>
+  deleteUpgradeBackup(id: string): Promise<Result<UpgradeBackupsView>>
   accountHost(): Promise<Result<AccountHostView>>
   openAccountHost(origin: string): Promise<Result<AccountHostView>>
   closeAccountHost(): Promise<Result<AccountHostView>>

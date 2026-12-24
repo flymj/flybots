@@ -16,7 +16,9 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
         tone: "bad", text: "VoxLoom is not installed.", retry: true,
         detail: `Install it so that \`voxloom\` is on your PATH, or set voxloomBin in settings.json (or FLYBOTS_VOXLOOM_BIN). Looked in: ${(sidecar.searched ?? []).join("; ")}.`,
       }
-    case "starting": return { tone: "busy", text: sidecar.reason === undefined ? "Starting VoxLoom…" : `Restarting VoxLoom (${sidecar.reason})…`, retry: false }
+    case "starting":
+      if (sidecar.step === "backup") return { tone: "busy", text: "正在备份旧版本的数据，完成后自动启动…", retry: false }
+      return { tone: "busy", text: sidecar.reason === undefined ? "Starting VoxLoom…" : `Restarting VoxLoom (${sidecar.reason})…`, retry: false }
     case "failed": return { tone: "bad", text: "VoxLoom did not start.", ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true }
     case "already_running_elsewhere": return { tone: "warn", text: "Another VoxLoom holds this data directory but is not reachable yet.", detail: "Wait a moment, then retry.", retry: true }
     case "stopped": return { tone: "warn", text: "VoxLoom is stopped.", retry: true }
@@ -60,6 +62,7 @@ function describeServer(status: AppStatus, host: string, options: { canAddModel?
     case "not_installed": return { tone: "bad", text: `Flybots has nothing to set ${host} up with.`, detail: "This Flybots was started without its engine. Install the packaged Flybots, then retry.", retry: true }
     case "starting":
       if (sidecar.step === "installing") return { tone: "busy", text: `Setting up ${host} (the first time takes a moment)…`, retry: false }
+      if (sidecar.step === "backup") return { tone: "busy", text: `正在备份 ${host} 上旧版本的数据，完成后自动启动…`, retry: false }
       return { tone: "busy", text: sidecar.reason === undefined ? `Connecting to ${host}…` : `Reconnecting to ${host} (${sidecar.reason})…`, retry: false }
     case "failed": return { tone: "bad", text: `${host} could not be used.`, ...(sidecar.reason === undefined ? {} : { detail: sidecar.reason }), retry: true }
     case "already_running_elsewhere": return { tone: "warn", text: `Your bots on ${host} are already in use by another Flybots.`, detail: "Close the other Flybots (or the terminal that runs them there), then retry. To use it from several computers at once, make it your main computer under 连接 → 电脑.", retry: true }

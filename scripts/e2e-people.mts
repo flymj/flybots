@@ -1,5 +1,5 @@
 // Copies of the built app on this machine, each a computer of its own with a real `voxloom up` from the sibling checkout and a scripted model.
-// Used by e2e-teams.mts and e2e-merge.mts, which run with NODE after `bun run build` (see scripts/e2e-smoke.mts).
+// Used by e2e-teams.mts, e2e-merge.mts and e2e-upgrade.mts, which run with NODE after `bun run build` (see scripts/e2e-smoke.mts).
 import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -45,15 +45,17 @@ await new Promise<void>((done) => model.listen(0, "127.0.0.1", done))
 const apps: ElectronApplication[] = []
 export const refs = async (page: Page): Promise<string[]> => await page.evaluate(async () => { const agents = await (globalThis as unknown as { flybots: FlybotsApi }).flybots.agents("voxloom"); return agents.ok ? agents.value.map((agent) => agent.ref) : [] })
 export interface Person { app: ElectronApplication; page: Page; shot(what: string): Promise<void> }
-export async function person(name: string): Promise<Person> {
+/** With `old`, the computer has the data in that file, which an earlier version left (voxloom tests/fixtures/old-data). */
+export async function person(name: string, old?: string): Promise<Person> {
   const dir = join(base, name), data = join(dir, "data")
   mkdirSync(data, { recursive: true })
   mkdirSync(join(dir, "home"))
-  {
-    const provisions = { schemaVersion: 1, revision: 1, channels: [], defaultModel: { providerId: "fixture", model: "model" }, providers: [{ providerId: "fixture", label: "Fixture", baseUrl: `http://127.0.0.1:${(model.address() as AddressInfo).port}`, apiKey: "fixture-key-0123456789", apiFormat: "openai", models: ["model"], sharedModels: ["model"] }] }
-    const made = spawnSync("bun", ["-e", `(await import(${JSON.stringify(join(engine, "src/config/provisions.ts"))})).writeProvisionsRoot(${JSON.stringify(data)}, ${JSON.stringify(provisions)})`], { encoding: "utf8" })
-    if (made.status !== 0) throw new Error(made.stderr)
-  }
+  const port = (model.address() as AddressInfo).port
+  const provisions = { schemaVersion: 1, revision: 1, channels: [], defaultModel: { providerId: "fixture", model: "model" }, providers: [{ providerId: "fixture", label: "Fixture", baseUrl: `http://127.0.0.1:${port}`, apiKey: "fixture-key-0123456789", apiFormat: "openai", models: ["model"], sharedModels: ["model"] }] }
+  const made = spawnSync("bun", ["-e", old === undefined
+    ? `(await import(${JSON.stringify(join(engine, "src/config/provisions.ts"))})).writeProvisionsRoot(${JSON.stringify(data)}, ${JSON.stringify(provisions)})`
+    : `(await import(${JSON.stringify(join(engine, "tests/helpers/old-data.ts"))})).unpackOldData(${JSON.stringify(join(engine, "tests/fixtures/old-data", old))}, ${JSON.stringify(data)}, ${port})`], { encoding: "utf8" })
+  if (made.status !== 0) throw new Error(made.stderr)
   const app = await electron.launch({ executablePath: join(root, "node_modules", "electron", "dist", process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron"), args: [root, "--no-sandbox", "--password-store=basic"],
     env: { ...process.env, FLYBOTS_USER_DATA: join(dir, "ud"), FLYBOTS_E2E: "1", HOME: join(dir, "home"), FLYBOTS_VOXLOOM_BIN: bin, FLYBOTS_VOXLOOM_DATA_DIR: data, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: "" } as Record<string, string> })
   apps.push(app)

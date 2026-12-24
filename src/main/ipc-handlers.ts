@@ -22,6 +22,7 @@ import { A2aShellService, type A2aFrameSink } from "./a2a-shell.ts"
 import { qcaProfile } from "./qca.ts"
 import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
+import type { UpgradeBackups } from "./upgrade-backups.ts"
 import type { AccountHost } from "./account-host.ts"
 import type { AccountService } from "./account.ts"
 import type { ComputersService } from "./computers.ts"
@@ -122,6 +123,7 @@ export interface HandlerDeps {
   computers?: ComputersService
   account?: AccountService
   accountHost?: AccountHost
+  upgradeBackups?: UpgradeBackups
   accountMerge?: AccountMerge
   qcaPeerAccess?: QcaPeerAccess
   /** Group chat (absent in tests that have none). */
@@ -743,6 +745,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.accountSignOut]: handler(CHANNELS.accountSignOut, async () => { await need(deps.account).signOut(); return buildStatus(deps) }),
     [CHANNELS.accountMergePlan]: handler(CHANNELS.accountMergePlan, () => need(deps.accountMerge).plan()),
     [CHANNELS.accountMerge]: handler(CHANNELS.accountMerge, async () => { need(deps.accountMerge).start(); return buildStatus(deps) }),
+    [CHANNELS.backups]: handler(CHANNELS.backups, () => need(deps.upgradeBackups).list()),
+    [CHANNELS.backupsRestore]: handler(CHANNELS.backupsRestore, ({ id }) => need(deps.upgradeBackups).restore(id)),
+    [CHANNELS.backupsDelete]: handler(CHANNELS.backupsDelete, ({ id }) => need(deps.upgradeBackups).delete(id)),
     [CHANNELS.accountHost]: handler(CHANNELS.accountHost, () => need(deps.accountHost).read()),
     [CHANNELS.accountHostOpen]: handler(CHANNELS.accountHostOpen, ({ origin }) => need(deps.accountHost).open(origin)),
     [CHANNELS.accountHostClose]: handler(CHANNELS.accountHostClose, () => need(deps.accountHost).close()),

@@ -3,6 +3,7 @@ import type { AppStatus, BotView, ReleaseUpdateView, Result, SettingsView, Stand
 import { THEME_LABELS } from "../../shared/theme.ts"
 import { AppearanceSection } from "./AppearanceSection.tsx"
 import { formatMegabytes } from "./UpdateBanner.tsx"
+import { UpgradeBackups } from "./UpgradeBackups.tsx"
 import { describeHostEnvironment } from "../state/host-env-view.ts"
 import { shortcutNote } from "../state/status-text.ts"
 import { dataDirWarning, describeEngine } from "../state/engine-view.ts"
@@ -198,6 +199,7 @@ export function SettingsPage({ status, bot = null, update = null }: { status: Ap
             </li>)}</ul>}
         </details>}
       </section>
+      <UpgradeBackups />
       <details className="settings-row" aria-label="Host environment"><summary>{hostEnv.title}</summary>
         <p>{hostEnv.summary}</p>
         {hostEnv.detail && <p className="muted">{hostEnv.detail}</p>}

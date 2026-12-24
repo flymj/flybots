@@ -47,6 +47,8 @@ export interface DesktopHooks {
   confirmServer(host: string): Promise<boolean>
   /** Before an engine is left running on another machine for good (`start`), or ended for every computer that uses it (`stop`). */
   confirmMainComputer?(input: { action: "start" | "stop"; host: string }): Promise<boolean>
+  /** Before the data on this computer is replaced by a backup, or a backup is removed. */
+  confirmBackup?(input: { action: "restore" | "delete"; at: number }): Promise<boolean>
   /** Before other computers can sign in to this one at a public address. */
   confirmAccountServer?(input: { origin: string }): Promise<boolean>
   /** Before the Agent on the main computer may run commands and use files on this one. */

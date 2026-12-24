@@ -41,6 +41,7 @@ import type { RunStreamMessage } from "../shared/model.ts"
 import { denyNavigation, secureWebPreferences } from "./secure-window.ts"
 import { DEFAULT_THEME, nativeThemeSource, themeArgument, themeBackground, type Theme, type ThemeSurface } from "../shared/theme.ts"
 import { effectiveShortcut, fileCacheIo, fileSettingsIo, readSettings, rememberA2aPort, resolveDataDir, SettingsStore } from "./settings.ts"
+import { backupAppFiles } from "./upgrade-backups.ts"
 import { ShortcutManager } from "./shortcut.ts"
 import { closeDecision, trayMenuModel, trayTooltip, unreadHint, type TrayAction } from "./tray-model.ts"
 import { withUnreadDot } from "./unread-dot.ts"
@@ -76,6 +77,10 @@ if (!singleInstance) app.quit()
 const paths = appPaths(app.getAppPath())
 const userData = app.getPath("userData")
 if (singleInstance && process.platform === "linux") console.info(`[flybots] User data: ${userData}`)
+if (singleInstance) {
+  const build = readCurrentBuildInfo()
+  backupAppFiles(userData, `${app.getVersion()} ${build?.commit ?? ""}`.trim())
+}
 let mainWindow: BrowserWindow | null = null
 let quickWindow: BrowserWindow | null = null
 let secureWindow: BrowserWindow | null = null
@@ -483,6 +488,16 @@ const desktop: DesktopHooks = {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const options = { type: "question" as const, buttons: ["允许", "取消"], defaultId: 1, cancelId: 1, title: "让 Agent 操作这台电脑", message: `允许 ${host} 上的 Agent 操作这台电脑？`,
       detail: "Agent 会以你的身份在这台电脑上执行命令，可以读写你的文件、查看和更改系统。能登录主电脑的人，也能通过它操作这台电脑。\n\n只在 Flybots 打开时有效，可以随时在“电脑”页面停止。" }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
+  async confirmBackup({ action, at }) {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const when = new Date(at).toLocaleString("zh-CN", { dateStyle: "long", timeStyle: "short" })
+    const options = action === "restore"
+      ? { type: "warning" as const, buttons: ["恢复", "取消"], defaultId: 1, cancelId: 1, title: "恢复备份", message: `把这台电脑上的 Agent、对话和记忆恢复到${when}的样子？`,
+        detail: "之后新增的对话和改动会从 Flybots 里消失；它们会先存成一个新的备份，需要时可以再恢复回来。Agent 做过的文件不受影响。\n\n引擎会重新启动，正在运行的任务会中断。" }
+      : { type: "warning" as const, buttons: ["删除", "取消"], defaultId: 1, cancelId: 1, title: "删除备份", message: `删除${when}的备份？`, detail: "删除后不能再恢复到那个时候。现在的 Agent 和对话不受影响。" }
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
