@@ -10,6 +10,7 @@ import type {
   SkillPickLocalOutcome, SkillSourceHostsOutcome,
 } from "./extensions.ts"
 import { readDutyAction, type DutyRequest, type DutyResult } from "./dingtalk-duties.ts"
+import { ROBOT_CHAT_ID, type RobotChatDetailView, type RobotView } from "./dingtalk-robots.ts"
 import { checkAcpCommand, isAcpPresetId, type AcpPresetId } from "./acp.ts"
 import { checkAccelerator } from "./accelerator.ts"
 import {
@@ -266,6 +267,9 @@ export const CHANNELS = {
   schedulesList: "flybots:schedules.list",
   schedule: "flybots:schedules.manage",
   dingTalkDuties: "flybots:dingtalk.duties",
+  dingTalkRobots: "flybots:dingtalk.robots",
+  dingTalkRobotChat: "flybots:dingtalk.robotChat",
+  dingTalkRobotChatClear: "flybots:dingtalk.robotChatClear",
   twinDraftsList: "flybots:twinDrafts.list",
   twinDraftsDecide: "flybots:twinDrafts.decide",
   watchesList: "flybots:watches.list",
@@ -789,6 +793,9 @@ export interface Payloads {
   [CHANNELS.imagegenSetDefault]: { botId: string; providerId?: string; model?: string }
   [CHANNELS.schedulesList]: { botId: string; agentId?: string }
   [CHANNELS.dingTalkDuties]: DutyRequest
+  [CHANNELS.dingTalkRobots]: { botId: string }
+  [CHANNELS.dingTalkRobotChat]: { botId: string; conversation: string }
+  [CHANNELS.dingTalkRobotChatClear]: { botId: string; conversation: string }
   [CHANNELS.twinDraftsList]: { botId: string; status?: TwinDraftStatusView }
   [CHANNELS.twinDraftsDecide]: { botId: string; draftId: string; revision: number; digest: string; decision: "approve" | "reject"; text?: string }
   [CHANNELS.schedule]: import("./model.ts").ScheduleRequest
@@ -1128,6 +1135,9 @@ export interface Responses {
   [CHANNELS.imagegenSetDefault]: ImagegenProvidersListOutcome
   [CHANNELS.schedulesList]: SchedulesListOutcome
   [CHANNELS.dingTalkDuties]: DutyResult
+  [CHANNELS.dingTalkRobots]: RobotView[]
+  [CHANNELS.dingTalkRobotChat]: RobotChatDetailView
+  [CHANNELS.dingTalkRobotChatClear]: RobotChatDetailView
   [CHANNELS.twinDraftsList]: TwinDraftsListOutcome
   [CHANNELS.twinDraftsDecide]: TwinDraftViewModel
   [CHANNELS.schedule]: import("./model.ts").ScheduleDetailView | null
@@ -1345,7 +1355,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // else; the chat and quick-ask windows have no way to read a request or to submit (a secret never goes through them).
   [CHANNELS.modelsSpec]: MAIN, [CHANNELS.modelsAdd]: MAIN, [CHANNELS.modelsList]: MAIN, [CHANNELS.modelsSetDefault]: MAIN, [CHANNELS.secureOpen]: MAIN,
   [CHANNELS.providersList]: MAIN, [CHANNELS.providersDiscover]: MAIN, [CHANNELS.providersUpdate]: MAIN, [CHANNELS.providersRotateKey]: MAIN, [CHANNELS.providersRemove]: MAIN, [CHANNELS.imagegenList]: MAIN, [CHANNELS.imagegenAdd]: MAIN, [CHANNELS.imagegenUpdate]: MAIN, [CHANNELS.imagegenRotateKey]: MAIN, [CHANNELS.imagegenRemove]: MAIN, [CHANNELS.imagegenSetDefault]: MAIN, [CHANNELS.schedulesList]: MAIN,
-  [CHANNELS.schedule]: MAIN, [CHANNELS.dingTalkDuties]: MAIN, [CHANNELS.twinDraftsList]: MAIN, [CHANNELS.twinDraftsDecide]: MAIN,
+  [CHANNELS.schedule]: MAIN, [CHANNELS.dingTalkDuties]: MAIN, [CHANNELS.dingTalkRobots]: MAIN, [CHANNELS.dingTalkRobotChat]: MAIN, [CHANNELS.dingTalkRobotChatClear]: MAIN, [CHANNELS.twinDraftsList]: MAIN, [CHANNELS.twinDraftsDecide]: MAIN,
   [CHANNELS.watchesList]: MAIN, [CHANNELS.watchesCheck]: MAIN, [CHANNELS.watchesCancel]: MAIN,
   [CHANNELS.mcpOAuthStart]: MAIN, [CHANNELS.mcpOAuthStatus]: MAIN,
   [CHANNELS.modelsDiscover]: MAIN, [CHANNELS.modelsDiscoverProvider]: MAIN, [CHANNELS.modelsUseLocal]: MAIN,
@@ -1909,6 +1919,13 @@ const grantSeq = (value: unknown): number => {
 const seqNumber = (value: unknown, field: string): number => {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new IpcValidationError(`${field} must be a non-negative integer`)
   return value
+}
+
+/** One chat of a DingTalk robot, named by its conversation id. */
+function robotChat(raw: unknown, what: string): { botId: string; conversation: string } {
+  const r = record(raw, what, ["botId", "conversation"])
+  if (typeof r.conversation !== "string" || !ROBOT_CHAT_ID.test(r.conversation)) throw new IpcValidationError("Invalid DingTalk chat.")
+  return { botId: opaque(r.botId, "botId"), conversation: r.conversation }
 }
 
 export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = {
@@ -2681,6 +2698,9 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const r = record(raw, "watches.cancel", ["botId", "watchId"])
     return { botId: opaque(r.botId, "botId"), watchId: opaque(r.watchId, "watchId") }
   },
+  [CHANNELS.dingTalkRobots]: (raw) => ({ botId: opaque(record(raw, "dingTalk.robots", ["botId"]).botId, "botId") }),
+  [CHANNELS.dingTalkRobotChat]: (raw) => robotChat(raw, "dingTalk.robotChat"),
+  [CHANNELS.dingTalkRobotChatClear]: (raw) => robotChat(raw, "dingTalk.robotChatClear"),
   [CHANNELS.dingTalkDuties]: (raw) => {
     const r = record(raw, "dingTalk.duties", ["botId", "ownerAccountId", "agentId", "action"])
     const botId = opaque(r.botId, "botId"), ownerAccountId = opaque(r.ownerAccountId, "ownerAccountId"), agentId = opaque(r.agentId, "agentId")
@@ -3536,6 +3556,11 @@ export interface FlybotsApi {
   setDefaultImagegen(botId: string, providerId?: string, model?: string): Promise<Result<ImagegenProvidersListOutcome>>
   listSchedules(botId: string, agentId?: string): Promise<Result<SchedulesListOutcome>>
   dingTalkDuties(request: DutyRequest): Promise<Result<DutyResult>>
+  /** The DingTalk conversation robots of an engine and the chats each answers. */
+  listDingTalkRobots(botId: string): Promise<Result<RobotView[]>>
+  getDingTalkRobotChat(botId: string, conversation: string): Promise<Result<RobotChatDetailView>>
+  /** The robot starts this chat over: an empty context and notebook. The page asks first; the earlier record stays. */
+  clearDingTalkRobotChat(botId: string, conversation: string): Promise<Result<RobotChatDetailView>>
   listTwinDrafts(botId: string, options?: { status?: TwinDraftStatusView }): Promise<Result<TwinDraftsListOutcome>>
   decideTwinDraft(input: { botId: string; draftId: string; revision: number; digest: string; decision: "approve" | "reject"; text?: string }): Promise<Result<TwinDraftViewModel>>
   schedule(request: import("./model.ts").ScheduleRequest): Promise<Result<import("./model.ts").ScheduleDetailView | null>>

@@ -189,6 +189,8 @@ export interface BotCapabilities {
   schedules?: boolean
   /** Owned Agent management of external DingTalk group duties. */
   dingTalkDuties?: boolean
+  /** The engine runs DingTalk conversation robots and shows their chats (`supportsDingTalkRobots`). */
+  dingTalkRobots?: boolean
   /** Owner-scoped Digital Twin pending reply draft approvals (`GET /twin-drafts`). */
   twinDrafts?: boolean
   /** The server supports generic background async monitors (`supportsWatches`). */
