@@ -39,7 +39,7 @@ async function launch(env: Record<string, string>): Promise<{ app: ElectronAppli
   const app = await electron.launch({
     executablePath: electronBinary,
     // The Chromium sandbox of the *browser* needs a setuid helper that containers lack; the renderer's own `sandbox: true` is unaffected.
-    args: [root, "--no-sandbox"],
+    args: [root, "--no-sandbox", ...(process.platform === "darwin" ? ["--use-mock-keychain"] : [])],
     env: { ...process.env, ...env, FLYBOTS_USER_DATA: join(dir, "ud"), FLYBOTS_E2E: "1", HOME: join(dir, "home"), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", VOXLOOM_DATA_DIR: "" } as Record<string, string>,
   })
   try {
