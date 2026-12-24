@@ -422,6 +422,7 @@ function reasonText(outcome: "failed" | "unavailable", reason: string | undefine
     default:
       // The engine passes on the reason of the run itself (`executor_run_failed`, `executor_disconnected`, ...): VoxLoom's executor, not the group, failed.
       if (reason !== undefined && reason.startsWith("executor_")) return "没能答完：引擎中断了这次运行。请稍后再问。"
+      if (reason !== undefined && reason.startsWith("acp_")) return "没能答完：它使用的编程 CLI 运行失败。请打开它自己的会话查看原因，再重新提问。"
       return outcome === "failed" ? "没能回答。" : "现在不可用。"
   }
 }

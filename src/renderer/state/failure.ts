@@ -93,11 +93,42 @@ function describeModelFailure(failure: Failure): FailureDescription | null {
   return null
 }
 
+const ACP_HOST = "运行这个 Agent 的电脑（引擎在远端主机时就是那台主机）"
+
+const ACP_FAILURES: Readonly<Record<string, FailureDescription>> = {
+  acp_model_not_configured: { title: "编程 CLI 没有可用的模型，任务没有开始", fix: `请在${ACP_HOST}上为该 CLI 配置模型；Aerie 可在终端运行 aerie connect。每台电脑的配置是分开的。` },
+  acp_login_required: { title: "编程 CLI 没有登录，任务没有开始", fix: `请在${ACP_HOST}上打开该 CLI 登录一次，然后重新发送。` },
+  acp_agent_busy: { title: "编程 CLI 正在启动或收尾，任务没有开始", fix: "请稍候重新发送。" },
+  acp_spawn_failed: { title: "编程 CLI 无法启动，任务没有开始", fix: `请检查该 CLI 在${ACP_HOST}上能否在终端里正常运行。` },
+  acp_process_exited: { title: "编程 CLI 意外退出", fix: "部分步骤可能已经生效，请先核对结果再重新发送；若反复出现，请更新该 CLI。" },
+  acp_stdin_error: { title: "编程 CLI 意外退出", fix: "部分步骤可能已经生效，请先核对结果再重新发送；若反复出现，请更新该 CLI。" },
+  acp_rpc_timeout: { title: "编程 CLI 启动后没有在时限内响应，任务没有开始", fix: "请稍候重新发送；若反复出现，请检查那台电脑的负载，或在终端里运行该 CLI 看它卡在哪里。" },
+  acp_session_missing_id: { title: "编程 CLI 没有返回会话，可能与当前版本不兼容", fix: "请更新该 CLI 后重试。" },
+  acp_waiting_for_person: { title: "编程 CLI 停在了一个这里无法处理的确认上", fix: "请在该 CLI 里打开这个会话处理，或重新发送并换一种做法。" },
+  acp_run_incomplete: { title: "编程 CLI 只完成了部分工作就停止了", fix: "请核对已完成的部分，再回复“继续”；更新 Aerie 后会保留已写出的内容。" },
+  acp_model_auth: { title: "编程 CLI 使用的模型服务拒绝了认证", fix: `请在${ACP_HOST}上检查该 CLI 自己的 API Key 或登录状态；这里的 ⋯ → Models 不影响它。` },
+  acp_model_rate_limited: { title: "编程 CLI 使用的模型服务触发了限流", fix: "请稍候重新发送，或在该 CLI 里换一个模型。" },
+  acp_model_unreachable: { title: "编程 CLI 使用的模型服务暂时不可用", fix: "请稍候重新发送，或检查那台电脑的网络和代理，也可以在该 CLI 里换一个模型。" },
+  acp_model_rejected: { title: "编程 CLI 使用的模型服务拒绝了请求", fix: "请在该 CLI 里检查所选模型是否存在、是否支持工具调用。" },
+  acp_failed: { title: "编程 CLI（ACP）报告了错误", fix: `请在${ACP_HOST}的终端里用该 CLI 试同一个问题查看原因：常见的是没有配置模型、API Key 失效或所选模型不可用。` },
+}
+
+/** A local coding CLI (Aerie, Qoder CLI, OpenCode, Codex) has its own models and keys: advice about this app's Models page would mislead. */
+function describeAcpFailure(failure: Failure): FailureDescription | null {
+  const code = failure.reasonCode ?? ""
+  if (!Object.hasOwn(ACP_FAILURES, code)) return null
+  const known = ACP_FAILURES[code]!
+  const line = failure.modelFailureLine?.trim().slice(0, 200)
+  return { ...known, title: `${line ? line : `${known.title}（${code}）`}。` }
+}
+
 export function describeFailure(failure: Failure, dataDir: string | null, engine: EngineKind = "system"): FailureDescription {
   if (failure.reasonCode === "workspace_busy" ||
       (failure.reasonCode === "executor_run_failed" && /\bworkspace_busy\b/.test(failure.modelFailureLine ?? ""))) {
     return { title: "工作区正被另一个运行占用。", fix: "请等占用工作区的运行结束后重试。" }
   }
+  const acpFailure = describeAcpFailure(failure)
+  if (acpFailure !== null) return acpFailure
   switch (failure.reasonCode) {
     case "permission_denied":
       return { title: "权限不足，Agent 无法执行此操作。", fix: "请改用已授权的操作。" }
@@ -105,7 +136,7 @@ export function describeFailure(failure: Failure, dataDir: string | null, engine
       return { title: "The outcome of this earlier run is unavailable." }
     case "personal_model_unavailable":
       // A terminal command would run whatever `voxloom` is on PATH; for an engine this app runs, the model is added in the app.
-      if (engine !== "system") return { title: "This Agent has no usable model yet.", fix: "Add a model provider under Models (⋯ → Models), then send again." }
+      if (engine !== "system") return { title: "This Agent has no usable model yet.", fix: "Add a model provider under Models (⋯ → Models), then send again. If this Agent uses a coding CLI such as Aerie, install that CLI on the computer that runs it." }
       return { title: "This Agent has no usable model yet.", fix: `Add one with:\n${modelFixCommand(dataDir)}\nthen restart VoxLoom (quit and reopen this app).` }
     case "executor_unavailable":
     case "personal_executor_unavailable":
