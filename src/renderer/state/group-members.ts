@@ -4,15 +4,14 @@ import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView } from "../../shared/model.ts"
 import { agentNamer } from "./groups.ts"
 
-/** Why the owner is in the group, in words: "You — added because you own Builder", or "You — group owner" when they are there in their own right. */
+/** Why the owner is in the group, in words: "我（带着 Builder）", or "我（群主）" when they are there in their own right. */
 export function youExplanation(detail: GroupDetailView): string {
   const you = detail.members.find((member): member is Extract<GroupMemberView, { kind: "you" }> => member.kind === "you")
-  if (you === undefined) return "You"
+  if (you === undefined) return "我"
   const nameOf = agentNamer(detail)
-  if (you.via.length === 0) return "You — group owner"
+  if (you.via.length === 0) return "我（群主）"
   const names = you.via.map(nameOf)
-  const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`
-  return you.own ? `You — group owner, and you own ${list}` : `You — added because you own ${list}`
+  return `我（${you.own ? "群主，" : ""}带着 ${names.join("、")}）`
 }
 
 /** A machine's VoxLoom as far as A2A members go: its name for the person, and whether it takes an Agent imported over A2A (SDK 1.4.26, `groupA2aMembers`). */
@@ -94,12 +93,17 @@ export const MEMBERS_MAX = 32
 export const atMemberLimit = (detail: GroupDetailView): boolean => detail.memberCount >= MEMBERS_MAX
 
 export const deleteWarning = (name: string): string =>
-  `Delete “${name}”? It disappears from your list and nobody can post in it. Its messages stay on VoxLoom but are not shown again here.`
+  `删除「${name}」？它会从列表里消失，谁都不能再发消息，以前的消息也不会再显示。`
 
 // ---------------------------------------------------------------- machines (phase G2)
 
 /** Management (rename, routing, members, delete, move) goes to the group's home: when the home is not connected the panel says so, with the machine's name. */
 export const managementProblem = (detail: GroupDetailView): string | null => (detail.place.viaHome ? null : notConnectedText(detail.place.homeName ?? OTHER_COMPUTER))
+
+/** The group lives on a computer of somebody else, which this app does not run: its settings are theirs, and your Agents join through your own engine. */
+export const livesWithOthers = (detail: GroupDetailView): boolean => !detail.place.viaHome && detail.place.homeBotId === null && detail.people?.multiPerson === true
+/** An ordinary member of a group with other people: its name and settings are not theirs to change, so they are not shown. */
+export const plainMember = (detail: GroupDetailView): boolean => detail.people?.multiPerson === true && detail.people.myRole !== "admin"
 
 export interface MachineAddRow extends AddableRow { machine: string; botId: string }
 
@@ -110,8 +114,11 @@ export interface MachineAddRow extends AddableRow { machine: string; botId: stri
  */
 export function addableAcross(agentsOf: (botId: string) => readonly AgentView[] | undefined, machines: readonly GroupMachineView[], detail: GroupDetailView, bots: readonly BotView[] = []): MachineAddRow[] {
   const rows: MachineAddRow[] = []
+  const elsewhere = livesWithOthers(detail)
   for (const machine of machines) {
-    const why = placementProblem(machine.botId, detail.place.homeBotId, machines, detail.place.legacy)
+    // Only the engine that holds the copy can bring its Agents into it.
+    if (elsewhere && machine.botId !== detail.botId) continue
+    const why = elsewhere ? null : placementProblem(machine.botId, detail.place.homeBotId, machines, detail.place.legacy)
     const owner: A2aEnd = { name: machine.name, supported: bots.find((bot) => bot.id === machine.botId)?.capabilities?.groupA2aMembers === true }
     for (const row of addableRows(agentsOf(machine.botId) ?? [], detail, owner)) rows.push({ ...row, machine: machine.name, botId: machine.botId, disabled: row.disabled ?? why })
   }

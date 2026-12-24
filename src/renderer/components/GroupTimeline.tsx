@@ -5,7 +5,7 @@ import type { BuiltinAgentIcon } from "../../shared/agent-icons.ts"
 import { engineWords } from "../../shared/engine-words.ts"
 import { sameAgent, turnDetailText, turnOutcomeText, waitingForText, waitingText, type GroupAuthorView, type GroupDetailView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
-import { activityOf, agentNamer, noticeText, outcomeShown, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
+import { activityOf, agentNamer, noticeText, personNamer, outcomeShown, timelineHasEarlier, type GroupTimeline as Timeline, type PendingPost } from "../state/groups.ts"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { A2aChip } from "./A2aChip.tsx"
 import { PinProposalRow, PinTrace, type PinActions } from "./GroupPins.tsx"
@@ -26,6 +26,8 @@ interface Props {
   homeName?: string | null
   /** `@all` can be written here (the engine has it): the empty-group hint says so. */
   everyone?: boolean
+  /** A private chat: who was put into it is not said. */
+  justTwo?: boolean
   /** Pin proposals in the timeline (group memory): absent for an engine without it. */
   pins?: PinActions
   /** What can be done with the files of a message (phase G4). Absent: attachments are listed but nothing can be done with them. */
@@ -47,15 +49,15 @@ function PendingBubble({ post, actions, homeName, progress }: { post: PendingPos
       {post.text !== "" && <div className="bubble user">{post.text}</div>}
       {post.files !== undefined && post.files.length > 0 && <StagedChips staged={post.files} progress={progress} locked onRemove={() => undefined} />}
       <UserTime at={post.at} />
-      {post.status === "sending" && <p className="phase group-state" role="status">Sending…</p>}
+      {post.status === "sending" && <p className="phase group-state" role="status">正在发送…</p>}
       {post.status === "queued" && (
-        <p className="phase group-state group-queued" role="status" data-queued={post.eventId}>{waitingForText(homeName)[0]!.toUpperCase()}{waitingForText(homeName).slice(1)}: it is sent when it is back.{" "}
-          {actions.withdraw !== undefined && <button className="quiet" onClick={() => actions.withdraw!(post.eventId)}>Withdraw</button>}
+        <p className="phase group-state group-queued" role="status" data-queued={post.eventId}>{waitingForText(homeName)}后自动发出。{" "}
+          {actions.withdraw !== undefined && <button className="quiet" onClick={() => actions.withdraw!(post.eventId)}>撤回</button>}
           {post.error !== undefined && <span className="note warn" role="alert"> {post.error.message}</span>}</p>
       )}
       {post.status === "failed" && (
-        <p className="note warn group-state" role="alert">Not sent: {post.error?.message ?? "VoxLoom could not be reached."}{" "}
-          <button className="quiet" onClick={() => actions.retry(post.eventId)}>Retry</button>{" "}<button className="quiet" onClick={() => actions.dismiss(post.eventId)}>Dismiss</button></p>
+        <p className="note warn group-state" role="alert">没有发出：{post.error?.message ?? "连不上 VoxLoom。"}{" "}
+          <button className="quiet" onClick={() => actions.retry(post.eventId)}>重试</button>{" "}<button className="quiet" onClick={() => actions.dismiss(post.eventId)}>不发了</button></p>
       )}
     </article>
   )
@@ -66,8 +68,9 @@ function PendingBubble({ post, actions, homeName, progress }: { post: PendingPos
  * line for a turn that ended without a message and for who joined or left, progress prose and one "X is thinking…" line while a turn is granted, and the text of a
  * reply as it is written. The same bubbles and Markdown as an Agent's own conversation; none of its approval or run controls.
  */
-export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files, everyone = false }: Props) {
+export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = null, pins, files, everyone = false, justTwo = false }: Props) {
   const nameOf = useMemo(() => agentNamer(detail), [detail])
+  const personOf = useMemo(() => personNamer(detail, timeline), [detail, timeline])
   const activity = activityOf(timeline)
   const lastPost = timeline.pending.at(-1)
   const earlierButton = useRef<HTMLButtonElement>(null)
@@ -86,7 +89,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
       if (problem) { anchor.current = null; setHistoryProblem(engineWords(problem)) }
     } catch {
       anchor.current = null
-      setHistoryProblem("Could not load earlier messages. Check your connection and try again.")
+      setHistoryProblem("没能读取更早的消息，请检查网络后重试。")
     } finally { setLoadingEarlier(false) }
   }
   useLayoutEffect(() => {
@@ -98,7 +101,7 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
   }, [timeline.lowest])
   const isQca = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "qca" && sameAgent(member.agent, agent))
   const isA2a = (agent: AgentTarget): boolean => (detail?.members ?? []).some((member) => member.kind === "agent" && member.agentKind === "a2a" && sameAgent(member.agent, agent))
-  const author = (who: GroupAuthorView): { name: string; icon: BuiltinAgentIcon | null } => who.kind === "agent" ? { name: nameOf(who.agent), icon: iconOf(who.agent) } : { name: who.kind === "you" ? "You" : who.kind === "person" ? "Someone" : "Group", icon: null }
+  const author = (who: GroupAuthorView): { name: string; icon: BuiltinAgentIcon | null } => who.kind === "agent" ? { name: nameOf(who.agent), icon: iconOf(who.agent) } : { name: who.kind === "you" ? "我" : who.kind === "person" ? personOf(who) : "群聊", icon: null }
   // Another person's Agent: the wait is its owner's, said in words.
   const ownerOf = (agent: AgentTarget): string | undefined => { const member = (detail?.members ?? []).find((item) => item.kind === "agent" && sameAgent(item.agent, agent)); return member?.kind === "agent" && member.mine === false ? member.ownerName ?? "its owner" : undefined }
   const empty = timeline.loaded && timeline.items.filter((item) => item.kind === "message").length === 0 && timeline.pending.length === 0
@@ -106,13 +109,13 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
     <MessageList group content={timeline} outgoing={lastPost?.status === "sending" ? lastPost.eventId : undefined}>
         {timelineHasEarlier(timeline) && <p className="group-earlier">
           <button ref={earlierButton} type="button" className="quiet" disabled={loadingEarlier} onClick={() => void earlier()}>
-            {loadingEarlier ? "Loading earlier messages…" : historyProblem ? "Retry loading earlier messages" : "Show earlier messages"}
+            {loadingEarlier ? "正在读取…" : historyProblem ? "重试" : "查看更早的消息"}
           </button>
           {historyProblem && <span role="alert" className="note warn">{historyProblem}</span>}
         </p>}
-        {!timeline.loaded && <p className="phase" role="status">Opening the group…</p>}
+        {!timeline.loaded && <p className="phase" role="status">正在打开…</p>}
         {timeline.items.map((item, index) => {
-          if (item.kind === "notice") return <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf)}</p>
+          if (item.kind === "notice") return justTwo && (item.notice.type === "created" || item.notice.type === "joined") ? null : <p key={item.seq} className="group-notice" role="note">{noticeText(item.notice, nameOf, personOf)}</p>
           if (item.kind === "outcome") {
             if (!outcomeShown(timeline, item)) return null
             const text = turnOutcomeText(nameOf(item.agent), item.outcome, item.reason)
@@ -154,16 +157,15 @@ export function GroupTimeline({ timeline, detail, iconOf, actions, homeName = nu
               {entry.text === ""
                 ? <>
                   {entry.monologue?.map((line, idx) => <div key={`${idx}:${line}`} className="step-note"><Markdown text={line} /></div>)}
-                  <p className="phase group-thinking" role="status">{nameOf(entry.agent)} is {entry.monologue?.length ? "working" : "thinking"}…</p>
+                  <p className="phase group-thinking" role="status">{nameOf(entry.agent)} {entry.monologue?.length ? "正在处理" : "正在思考"}…</p>
                 </>
                 : <div className="bubble agent streaming"><Markdown text={entry.text} /></div>}
             </div>
           </div>
         ))}
         {empty && activity.length === 0 && (
-          detail?.routing.policy === "open"
-            ? <p className="empty group-empty">No messages yet. This is a free conversation: write below and the Agents may answer by themselves; start a line with @ to ask one of them{everyone ? ", or @all to ask every Agent" : ""}.</p>
-            : <p className="empty group-empty">No messages yet. Write below; start a line with @ to ask one of the Agents, which answers only when it is mentioned{detail?.routing.policy === "mention_only" ? "" : " (or as the group's routing says)"}{everyone ? ". Write @all to ask every Agent" : ""}.</p>
+          <p className="empty group-empty">还没有消息。{detail?.members.some((member) => member.kind === "agent") !== true ? ""
+            : `${detail.routing.policy === "open" ? "Agent 会自己决定要不要回答" : detail.routing.policy === "mention_only" ? "@ 某个 Agent，它才会回答" : "直接写就会有 Agent 回答"}${everyone ? "，@all 可以叫上所有 Agent" : ""}。`}</p>
         )}
     </MessageList>
   )

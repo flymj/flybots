@@ -30,7 +30,7 @@ const ERRORS: Record<string, string> = {
   contacts_full: "联系人与申请数量已达上限，请先清理。",
   engine_key_mismatch: "对方的设备与名片不符，已停止连接。请通过其他渠道核对设备指纹。",
   peer_unreachable: "暂时无法连接对方。请检查网络并确认对方的 Flybots 正在运行，然后重试。",
-  peer_unsupported: "对方的 VoxLoom 暂不支持联系人，请对方更新。",
+  peer_unsupported: "对方的版本太旧。请对方更新 Flybots；如果对方登录了服务器，还要更新那台服务器。",
   private_address: "这是内网设备，请确认你认识对方再继续。",
   invalid_link: "从你这边连不到对方的电脑。请换个方向，由对方来加你：对方填你的好友地址，或者用你的名片。",
   no_public_origin: "本机还没有可供对方连接的地址。请在网络设置中启用 A2A 局域网共享或配置 P2P 中继，保存后重启 VoxLoom。你也可以使用对方的名片添加联系人。",
@@ -142,7 +142,6 @@ function Invitation({ invite, actions }: { invite: ContactGroupInviteRowView; ac
         </div>
       </div>
       {invite.note && <p className="ct-note">{invite.note}</p>}
-      <Fingerprint value={invite.contactFingerprint} />
       {incoming ? (
         <>
           {owned.length > 0 && (
@@ -524,8 +523,8 @@ function ContactDetail({ row, actions, sessions, turns }: { row: ContactRowView;
           {showGrants && <div hidden={section !== "我的授权"}><Grants contact={row} agents={localAgents ?? []} /></div>}
           {section === "连接详情" && (
             <div className="ct-stack">
-              <strong>核对设备身份</strong>
-              <p className="ct-dim">请通过电话等可信渠道互相核对设备指纹。地址发生变化时，指纹仍可用于确认设备身份。</p>
+              <strong>核对设备身份（可选）</strong>
+              <p className="ct-dim">想确认对方身份时，可以通过电话等可信渠道互相核对设备指纹。地址发生变化时，指纹仍可用于确认设备身份。</p>
               <Fingerprint value={row.fingerprint} />
               {view?.yourFingerprint && <Fingerprint mine value={view.yourFingerprint} />}
               <div className="ct-actions">
@@ -543,12 +542,13 @@ function ContactDetail({ row, actions, sessions, turns }: { row: ContactRowView;
         </>
       ) : (
         <>
-          {row.state === "pending_in" && <p>接受前，请通过其他可信渠道向对方核对设备指纹。</p>}
-          <Fingerprint value={row.fingerprint} />
+          {row.state === "pending_in" && <p className="ct-dim">接受后可以私聊，对方也可以直接拉你进群。对方不能使用你的 bot，除非你另外授权。</p>}
           {row.state === "pending_in" ? (
             <div className="ct-actions">
               <button type="button" className="primary" disabled={busy} onClick={() => onAccept(row.contactId)}>接受申请</button>
               <button type="button" disabled={busy} onClick={() => onDecline(row.contactId)}>拒绝</button>
+              <span className="ct-spacer" />
+              <details><summary>核对对方身份（可选）</summary><Fingerprint value={row.fingerprint} /></details>
             </div>
           ) : row.state === "pending_out" ? (
             <div><button type="button" disabled={busy} onClick={() => onRemove(row.contactId)}>撤回申请</button></div>
@@ -591,7 +591,7 @@ export function ContactsListView(props: ListProps) {
       [titleOf(item), item.note, "inviteId" in item ? item.contactName : ""].some((s) => s?.toLowerCase().includes(search))),
   })).filter((group) => group.entries.length)
   const current = filtered.flatMap((group) => group.entries).find((item) => keyOf(item) === selected)
-    ?? (search ? undefined : active[0] ?? filtered[0]?.entries[0])
+    ?? (search ? undefined : filtered[0]?.entries[0])
   const currentId = current && keyOf(current)
   useEffect(() => { if (currentId) setSelected(currentId) }, [currentId])
   const ready = !!view?.supported
@@ -757,7 +757,7 @@ export function AddContactDialogView({ preview, trustPrivate, busy, feedback, on
       <div className="ct-dialog ct-stack">
         {preview === null ? (
           <>
-            <p>复制对方私发的 Flybots 名片，读取后先核对身份。此时不会发送申请。</p>
+            <p>复制对方私发的 Flybots 名片，读取后确认是对方，再发送申请。</p>
             <div><button type="button" className="primary" disabled={busy} onClick={onPaste}><Icon name="copy" size={16} />从剪贴板读取</button></div>
           </>
         ) : (
@@ -766,8 +766,7 @@ export function AddContactDialogView({ preview, trustPrivate, busy, feedback, on
               <Portrait name={preview.name} />
               <div><strong>{preview.name}</strong>{preview.note && <p>{preview.note}</p>}</div>
             </div>
-            <Fingerprint value={preview.fingerprint} />
-            <p>请通过可信渠道与对方核对「我的名片」中的设备指纹，一致后再继续。</p>
+            <details><summary>核对对方身份（可选）</summary><Fingerprint value={preview.fingerprint} /><p className="ct-dim">应和对方「我的名片」里的本机指纹一致。</p></details>
             {state === "active" || state === "pending_out" ? (
               <p className="ct-note">{state === "active" ? "对方已是你的联系人。" : "已向对方发送申请，请等待对方接受。"}</p>
             ) : (
@@ -1015,6 +1014,13 @@ export function ContactsPanel({ agentsOf, onOpenGroup, onOpenNetwork, threads, t
     if (result.ok) done(result.value)
     else setFeedback(alertFor(result.error.message))
   }
+  // "申请已发给…" stops being true when somebody answers.
+  const asked = (view?.contacts ?? []).filter((row) => row.state === "pending_out").length + (friends?.requests ?? []).filter((request) => request.direction === "out").length
+  const askedBefore = useRef(asked)
+  useEffect(() => {
+    if (asked < askedBefore.current) setFeedback((shown) => shown?.tone === "ok" ? null : shown)
+    askedBefore.current = asked
+  }, [asked])
   const close = () => setDialog(null)
   return (
     <>

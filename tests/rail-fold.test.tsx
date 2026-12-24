@@ -67,7 +67,7 @@ describe("Agents section", () => {
 })
 
 describe("Groups section", () => {
-  const place = { homeBotId: "voxloom", homeName: "This computer", viaHome: true, away: false, reason: null, since: null, legacy: false }
+  const place = { homeBotId: "voxloom", homeName: "这台电脑", viaHome: true, away: false, reason: null, since: null, legacy: false }
   const row = (groupId: string, partial: Partial<GroupSummaryView> = {}): GroupSummaryView => ({ groupId, botId: "voxloom", place, name: `Crew ${groupId.slice(-1)}`, routing: { policy: "mention_only" }, memberCount: 2, agentCount: 1, headSeq: 3, lastActivityAt: 1, lastMessage: null, readSeq: 0, unread: 0, ...partial })
   const list = (rows: GroupSummaryView[], error: string | null = null): GroupListState => ({ status: error === null ? "ok" : "failed", rows, error: error === null ? null : { code: "x", message: error } })
   const rail = (saved: Record<string, boolean> | null, rows: GroupSummaryView[], selected: string | null = null, held: Record<string, number> = {}, error: string | null = null) =>
@@ -83,7 +83,7 @@ describe("Groups section", () => {
     const html = rail({ groups: true }, [row(G1, { unread: 3 }), row(G2, { unread: 4 })], null, { [G2]: 1 })
     expect(html).not.toContain("Crew 1")
     expect(html).toMatch(/class="muted rail-count">2</u)
-    expect(html).toContain('aria-label="New group"')
+    expect(html).toContain('aria-label="新建群聊"')
     expect(html).toContain('aria-label="7 unread"')
     expect(html).toContain("group-draft-badge")
     const open = rail({ groups: true }, [row(G1, { unread: 3 }), row(G2, { unread: 4 })], G2, { [G2]: 1 })

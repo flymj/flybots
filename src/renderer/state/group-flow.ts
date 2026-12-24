@@ -29,9 +29,9 @@ export function floorOf(tl: GroupTimeline | undefined): Floor {
 export function floorWords(floor: Floor, nameOf: (agent: AgentTarget) => string): string | null {
   if (floor.state === "quiet") return null
   const names = floor.holders.map(nameOf)
-  const who = names.length === 0 ? "" : names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`
-  if (floor.stopping) return who === "" ? "Stopping…" : `Stopping… waiting for ${who} to finish.`
-  return who === "" ? "Conversation running." : `Conversation running: ${who} ${names.length === 1 ? "has" : "have"} the floor.`
+  const who = names.join("、")
+  if (floor.stopping) return who === "" ? "正在停止…" : `正在停止，等 ${who} 结束…`
+  return who === "" ? "正在对话。" : `${who} 正在回答。`
 }
 
 /** What Stop answered, in words, when there is something to say beyond the stop notice the log will show. */
@@ -75,8 +75,8 @@ export function flowSwitch(detail: GroupDetailView, shown: GroupRoutingView, bus
   else if (!isAdmin(detail)) reason = NOT_ADMIN_FLOW
   else {
     const away = managementProblem(detail)
-    if (away !== null) reason = `${away}. Changes to the group's settings wait for that machine.`
-    else if (!on && agents === 0) reason = "Add an Agent to the group first: free conversation needs at least one."
+    if (away !== null) reason = `${away}，暂时不能改群设置。`
+    else if (!on && agents === 0) reason = "先把一个 Agent 加进群里。"
   }
   return { on, noLimits, freeEnabled: reason === null && !busy, limitsEnabled: reason === null && !busy && on, reason }
 }

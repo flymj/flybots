@@ -63,20 +63,20 @@ describe("the dialog with a pre-picked Agent", () => {
 
   test("the Agent shows checked once the choices are read; while they are being read nothing is called unavailable", () => {
     expect(view(dialog, choices)).toMatch(/<input type="checkbox" checked=""/u)
-    expect(view(dialog, choices)).not.toContain("no longer available")
-    expect(view(dialog, null)).not.toContain("no longer available")
-    expect(view(dialog, null)).toContain("Reading your Agents")
+    expect(view(dialog, choices)).not.toContain("已不可用")
+    expect(view(dialog, null)).not.toContain("已不可用")
+    expect(view(dialog, null)).toContain("正在读取你的 Agent…")
   })
 
-  test("an Agent that turns out not to be pickable gets the 'no longer available' note and its removal", () => {
+  test("an Agent that turns out not to be pickable gets the '已不可用' note and its removal", () => {
     const disabled = agentChoices([agent({ enabled: false })], [bot()], "voxloom")
     const html = view(dialog, disabled)
-    expect(html).toContain("A selected Agent is no longer available")
-    expect(html).toContain("Remove unavailable selections")
+    expect(html).toContain("选中的 Agent 已不可用")
+    expect(html).toContain("取消选择")
     // Removing it leaves nothing picked.
     expect(newGroupReducer(dialog, { type: "toggle", key: "o/a1", on: false }).picked).toEqual([])
     // An Agent that is not in the choices at all is the same.
-    expect(view(dialog, [])).toContain("no longer available")
+    expect(view(dialog, [])).toContain("已不可用")
   })
 
   test("changing 'Lives on' resets the pick, as before", () => {
@@ -92,7 +92,7 @@ describe("the buttons", () => {
     expect(on).not.toMatch(/aria-label="New group with Builder"[^>]*disabled/u)
     const off = renderToStaticMarkup(createElement(ConversationHeader, { agentName: "Builder", newGroup: { agentName: "Builder", disabled: "Disabled", onOpen: noop } }))
     expect(off).toMatch(/aria-label="New group with Builder" disabled="" title="Disabled"/u)
-    expect(renderToStaticMarkup(createElement(ConversationHeader, { agentName: "Builder" }))).not.toContain("New group")
+    expect(renderToStaticMarkup(createElement(ConversationHeader, { agentName: "Builder" }))).not.toContain("新建群聊")
   })
 
   test("the Agent's actions menu offers 'New group with this Agent…' and shows the reason when it cannot", () => {

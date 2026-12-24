@@ -5,7 +5,7 @@ import { engineWords } from "../../shared/engine-words.ts"
 import { A2A_LINE, agentKey, sameAgent, GROUP_PRESENCE_WORDS, LEGACY_GROUP_TEXT, LIVES_ON_LINE, NO_LIMITS, NO_LIMITS_HELP, QCA_LINE, ROUTING_LABELS, WAIT_CHOICES, isUnbounded, livesOnText, noOpenRoutingText, waitWords, type GroupDetailView, type GroupMachineView, type GroupPresenceState, type GroupRoutingView, type QcaGroupTargetView } from "../../shared/groups.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView } from "../../shared/model.ts"
-import { addableAcross, addableRows, atMemberLimit, deleteWarning, managementProblem, moveTargets, qcaAddableRows, youExplanation, type AddableRow } from "../state/group-members.ts"
+import { addableAcross, addableRows, atMemberLimit, deleteWarning, livesWithOthers, managementProblem, plainMember, moveTargets, qcaAddableRows, youExplanation, type AddableRow } from "../state/group-members.ts"
 import { agentNamer, routingWords } from "../state/groups.ts"
 import type { RoutingChoice } from "../state/group-flow.ts"
 import { A2aChip } from "./A2aChip.tsx"
@@ -71,6 +71,9 @@ export function GroupMembersPanel({ detail, agents, bots = [], qca = null, machi
   const spans = machines !== null && machines.length > 1
   const rows: Array<AddableRow & { machine?: string }> = machines !== null && agentsOf !== undefined ? addableAcross(agentsOf, machines, detail, bots) : addableRows(agents, detail)
   const blocked = managementProblem(detail)
+  const elsewhere = livesWithOthers(detail), manages = !plainMember(detail)
+  // Your own Agents join and leave through your own engine, wherever the group lives.
+  const cannotAdd = elsewhere ? null : blocked
   const [takeoverAsk, setTakeoverAsk] = useState(false)
   const qcaRows = qcaAddableRows(qca ?? [], detail, machines ?? [])
   const limit = atMemberLimit(detail)
@@ -86,26 +89,26 @@ export function GroupMembersPanel({ detail, agents, bots = [], qca = null, machi
   const chosen = agentMembers.find((member) => agentKey(member.agent) === facilitator) ?? agentMembers[0]
   const routingChanged = agentCount >= 2 && (policy !== (routing.policy === "facilitator" ? "facilitator" : routing.policy === "open" ? "open" : "mention_only") || (policy === "open" && noLimits !== isUnbounded(routing)) || (policy === "facilitator" && (chosen === undefined || routing.facilitator === undefined || !sameAgent(chosen.agent, routing.facilitator))))
   return (
-    <aside className="group-members card" aria-label="Members" onKeyDown={(event) => { if (event.key === "Escape") onClose() }}>
+    <aside className="group-members card" aria-label="群成员" onKeyDown={(event) => { if (event.key === "Escape") onClose() }}>
       <div className="group-members-head">
-        <h2>Members</h2>
-        <button className="quiet" onClick={onClose} aria-label="Close members">Close</button>
+        <h2>群成员</h2>
+        <button className="quiet" onClick={onClose} aria-label="关闭群成员">关闭</button>
       </div>
-      <p className="group-place" role="status">
-        <strong>{livesOnText(detail.place.homeName ?? "a machine this Flybots does not run")}</strong>
-        {detail.place.away && <span className="note warn group-home-away"> {detail.place.reason ?? `${detail.place.homeName ?? "Its home"} is away.`}</span>}
+      {(spans || detail.place.away) && <p className="group-place" role="status">
+        <strong>{livesOnText(detail.place.homeName ?? "建群的人的电脑")}</strong>
+        {detail.place.away && <span className="note warn group-home-away"> {detail.place.reason ?? `${detail.place.homeName ?? "建群的人的电脑"} 不在线。`}</span>}
         {!detail.place.away && spans && <span className="muted"> {LIVES_ON_LINE}</span>}
-      </p>
-      {blocked !== null && <p className="note warn" role="status">{blocked}. You can read the group and post here; changes to members and settings wait for that machine.</p>}
+      </p>}
+      {blocked !== null && !elsewhere && <p className="note warn" role="status">{blocked}。你仍然可以看消息和发消息，成员和设置要等它连上才能改。</p>}
       {detail.place.legacy && spans && <p className="note quiet" role="status">{LEGACY_GROUP_TEXT}</p>}
-      <form className="group-rename" onSubmit={(event) => { event.preventDefault(); if (name.trim() !== "" && name.trim() !== detail.name) void run(() => onRename(name)) }}>
-        <label className="field"><span>Name</span><input type="text" value={name} maxLength={120} disabled={busy || blocked !== null} onChange={(event) => setName(event.target.value)} /></label>
-        <button disabled={busy || blocked !== null || name.trim() === "" || name.trim() === detail.name}>Rename</button>
-      </form>
+      {manages && <form className="group-rename" onSubmit={(event) => { event.preventDefault(); if (name.trim() !== "" && name.trim() !== detail.name) void run(() => onRename(name)) }}>
+        <label className="field"><span>群名</span><input type="text" value={name} maxLength={120} disabled={busy || blocked !== null} onChange={(event) => setName(event.target.value)} /></label>
+        <button disabled={busy || blocked !== null || name.trim() === "" || name.trim() === detail.name}>改名</button>
+      </form>}
       {people !== undefined && detail.people?.multiPerson && <GroupPeopleSection detail={detail} supported={people.supported} onInvite={people.onInvite} onLeft={people.onLeft} />}
       {people !== undefined && !detail.people?.multiPerson && (
         <p className="group-invite-line">
-          <button type="button" className="quiet" disabled={!people.supported || blocked !== null || detail.people?.closed !== null || detail.people?.myRole === "member"} title={!people.supported ? NO_PEOPLE_ENGINE : undefined} onClick={people.onInvite}>Invite someone…</button>
+          <button type="button" className="quiet" disabled={!people.supported || blocked !== null || detail.people?.closed !== null || detail.people?.myRole === "member"} title={!people.supported ? NO_PEOPLE_ENGINE : undefined} onClick={people.onInvite}>邀请人…</button>
           {!people.supported && <span className="muted"> {engineWords(NO_PEOPLE_ENGINE)}</span>}
         </p>
       )}
@@ -113,42 +116,43 @@ export function GroupMembersPanel({ detail, agents, bots = [], qca = null, machi
         {members.map((member, index) => member.kind === "agent" ? (
           <li key={`${member.agent.ownerAccountId}/${member.agent.agentId}`} className="member-row">
             <AgentAvatar icon={iconOf(member.agent)} />
-            <span className="member-name">{member.presence !== undefined && spans && <><PresenceDot state={member.presence} />{" "}</>}{member.name}{member.machine !== undefined && spans && <> <span className="chip group-machine">{member.machine}</span></>}{member.agentKind === "qca" ? <> <span className="chip qoder-chip">Qoder</span><span className="muted"> — {QCA_LINE}</span></> : member.agentKind === "a2a" ? <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></> : <span className="muted"> — your Agent</span>}</span>
-            <button className="quiet" disabled={busy || blocked !== null} aria-label={`Remove ${member.name}`} onClick={() => void run(() => onRemove(member.agent))}>Remove</button>
+            <span className="member-name">{member.presence !== undefined && spans && <><PresenceDot state={member.presence} />{" "}</>}{member.name}{member.machine !== undefined && spans && <> <span className="chip group-machine">{member.machine}</span></>}{member.agentKind === "qca" ? <> <span className="chip qoder-chip">Qoder</span><span className="muted"> — {QCA_LINE}</span></> : member.agentKind === "a2a" ? <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></> : <span className="muted"> — 我的 Agent</span>}</span>
+            <button className="quiet" disabled={busy || blocked !== null} aria-label={`移出 ${member.name}`} onClick={() => void run(() => onRemove(member.agent))}>移出</button>
           </li>
         ) : (
           <li key={`h${index}`} className="member-row">
-            <span className="group-glyph" aria-hidden="true">{member.kind === "you" ? "You" : "·"}</span>
+            <span className="group-glyph" aria-hidden="true">{member.kind === "you" ? "我" : "·"}</span>
             <span className="member-name">{member.kind === "you" ? youExplanation(detail) : member.name}</span>
           </li>
         ))}
       </ul>
-      <h3 className="card-title">Add one of your Agents</h3>
-      {limit && <p className="note warn">This group has the most members VoxLoom allows (32).</p>}
-      {!limit && rows.length === 0 && qcaRows.length === 0 && <p className="muted">All your Agents {spans ? "on your machines" : "on this engine"} are already here.</p>}
+      <h3 className="card-title">把我的 Agent 加进来</h3>
+      {limit && <p className="note warn">群成员已达上限（32）。</p>}
+      {!limit && rows.length === 0 && qcaRows.length === 0 && <p className="muted">你的 Agent 都已经在群里了。</p>}
       <ul className="member-list">
         {rows.map((row) => (
           <li key={`${row.agent.ref}`} className="member-row">
             <AgentAvatar icon={iconOf(row.target)} />
             <span className="member-name">{row.agent.name}{row.machine !== undefined && spans && <> <span className="chip group-machine">{row.machine}</span></>}{row.agent.kind === "a2a" && <> <A2aChip /><span className="muted group-a2a-line"> — {A2A_LINE}</span></>}{row.disabled !== null && <span className="muted"> — {row.disabled}</span>}</span>
-            <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`Add ${row.agent.name}`} onClick={() => void run(() => onAdd(row.target))}>Add</button>
+            <button className="quiet" disabled={busy || limit || cannotAdd !== null || row.disabled !== null} aria-label={`加入 ${row.agent.name}`} onClick={() => void run(() => onAdd(row.target))}>加入</button>
           </li>
         ))}
       </ul>
       {qcaRows.length > 0 && (
         <>
-          <h3 className="card-title">Add a Qoder Cloud Agent</h3>
+          <h3 className="card-title">加入 Qoder Cloud Agent</h3>
           <ul className="member-list">
             {qcaRows.map((row) => (
               <li key={row.botId} className="member-row">
                 <span className="group-glyph" aria-hidden="true">Q</span>
                 <span className="member-name">{row.name} <span className="chip qoder-chip">Qoder</span><span className="muted"> — {row.line}</span>{row.disabled !== null && <span className="muted"> — {engineWords(row.disabled)}</span>}</span>
-                <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`Add ${row.name}`} onClick={() => void run(() => onAdd(row.target, "qca"))}>Add</button>
+                <button className="quiet" disabled={busy || limit || blocked !== null || row.disabled !== null} aria-label={`加入 ${row.name}`} onClick={() => void run(() => onAdd(row.target, "qca"))}>加入</button>
               </li>
             ))}
           </ul>
         </>
       )}
+      {manages && <>
       {spans && machines !== null && (
         <>
           <h3 className="card-title">Where the group lives</h3>
@@ -171,12 +175,12 @@ export function GroupMembersPanel({ detail, agents, bots = [], qca = null, machi
           )}
         </>
       )}
-      <h3 className="card-title">Who answers a message with no @mention</h3>
+      <h3 className="card-title">没有 @ 的消息谁来回答</h3>
       {agentCount < 2 ? (
         <>
-          <p className="muted">{agentCount === 0 ? "With no Agent, nobody answers." : routing.policy === "single" ? "The one Agent answers every message." : `Now: ${routingWords(routing, nameOf)}.`}</p>
+          <p className="muted">{agentCount === 0 ? "群里还没有 Agent。" : routing.policy === "single" ? "唯一的 Agent 会回答每条消息。" : `现在：${routingWords(routing, nameOf)}。`}</p>
           {agentCount === 1 && routing.policy === "mention_only" && members.some(member => member.kind === "you" && member.role === "admin") &&
-            <button type="button" disabled={busy || blocked !== null} onClick={() => void run(() => onRouting({ policy: "single" }))}>Let {agentMembers[0]!.name} answer every message</button>}
+            <button type="button" disabled={busy || blocked !== null} onClick={() => void run(() => onRouting({ policy: "single" }))}>让 {agentMembers[0]!.name} 回答每条消息</button>}
           {agentCount === 1 && <GroupFlowControl detail={detail} onRouting={onRouting} />}
         </>
       ) : (
@@ -194,12 +198,12 @@ export function GroupMembersPanel({ detail, agents, bots = [], qca = null, machi
             </label>
           )}
           {policy === "facilitator" && (
-            <select aria-label="Agent that answers" value={chosen === undefined ? "" : agentKey(chosen.agent)} onChange={(event) => setFacilitator(event.target.value)}>
-              {agentMembers.map((member) => <option key={agentKey(member.agent)} value={agentKey(member.agent)}>{member.name}</option>)}
+            <select aria-label="由谁回答" value={chosen === undefined ? "" : agentKey(chosen.agent)} onChange={(event) => setFacilitator(event.target.value)}>
+              {agentMembers.map((member) => <option key={agentKey(member.agent)} value={agentKey(member.agent)}>{nameOf(member.agent)}</option>)}
             </select>
           )}
-          <p className="muted">Now: {routingWords(routing, nameOf)}.</p>
-          <button disabled={!routingChanged || (policy === "facilitator" && chosen === undefined)} onClick={() => void run(() => onRouting(policy === "facilitator" && chosen !== undefined ? { policy, facilitator: chosen.agent } : policy === "open" ? (noLimits ? { policy: "open", unbounded: true } : { policy: "open" }) : { policy: "mention_only" }))}>Save routing</button>
+          <p className="muted">现在：{routingWords(routing, nameOf)}。</p>
+          <button disabled={!routingChanged || (policy === "facilitator" && chosen === undefined)} onClick={() => void run(() => onRouting(policy === "facilitator" && chosen !== undefined ? { policy, facilitator: chosen.agent } : policy === "open" ? (noLimits ? { policy: "open", unbounded: true } : { policy: "open" }) : { policy: "mention_only" }))}>保存</button>
         </fieldset>
       )}
       <h3 className="card-title">When an Agent needs you</h3>
@@ -213,19 +217,20 @@ export function GroupMembersPanel({ detail, agents, bots = [], qca = null, machi
       <p className="muted">A turn that needs your approval or your answer stays open this long. After that it ends and the Agent says so; you can ask again.</p>
       {memory !== undefined && <GroupMemorySection detail={detail} memory={memory} blocked={blocked} />}
       {onFiles !== undefined && <GroupFilesSection detail={detail} admin={detail.members.some((member) => member.kind === "you" && member.role === "admin")} blocked={blocked} onChange={onFiles} />}
+      </>}
       {error !== null && <p className="note warn" role="alert">{error}</p>}
-      <div className="group-delete">
-        {deletion?.status === "failed" && <p className="note warn" role="alert">Could not delete this group. {engineWords(deletion.reason)} Try deleting it again when the group is available.</p>}
-        {deleting ? <p className="muted" role="status">Deleting this group…</p> : !confirming ? <button className="danger-quiet" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>Delete group…</button> : (
-          <div role="alertdialog" aria-label="Delete group" className="note warn">
+      {manages && <div className="group-delete">
+        {deletion?.status === "failed" && <p className="note warn" role="alert">没能删除这个群。{engineWords(deletion.reason)}</p>}
+        {deleting ? <p className="muted" role="status">正在删除…</p> : !confirming ? <button className="danger-quiet" disabled={busy || blocked !== null} onClick={() => setConfirming(true)}>删除群聊…</button> : (
+          <div role="alertdialog" aria-label="删除群聊" className="note warn">
             <p>{deleteWarning(detail.name)}</p>
             <div className="choices">
-              <button className="danger" disabled={busy || blocked !== null} onClick={onDelete}>Delete group</button>
-              <button disabled={busy} onClick={() => setConfirming(false)}>Keep it</button>
+              <button className="danger" disabled={busy || blocked !== null} onClick={onDelete}>删除群聊</button>
+              <button disabled={busy} onClick={() => setConfirming(false)}>保留</button>
             </div>
           </div>
         )}
-      </div>
+      </div>}
     </aside>
   )
 }
