@@ -1,0 +1,108 @@
+#!/bin/bash
+# Builds Flybots from the newest main line on GitHub and, on an Apple silicon Mac, puts it in the place of the installed one.
+#   bash scripts/build-app.sh             update this checkout and the three beside it, then build
+#   bash scripts/build-app.sh --install   the same, then replace Flybots in Applications (macOS); the replaced app is kept as a zip
+#   bash scripts/build-app.sh --back      put the app that was replaced last back (macOS); needs no build
+# From nothing, in a new, empty folder: git clone https://github.com/flymj/flybots.git && bash flybots/scripts/build-app.sh --install
+# It needs what scripts/build-preview.sh needs, and works in the folder that one was used in. Nothing here touches Flybots' data: the new
+# version opens it as it is and makes its own backup first. Written for the bash 3.2 of macOS.
+set -euo pipefail
+script=$(cd "$(dirname "$0")" && pwd -P)/build-app.sh
+cd "$(dirname "$script")/.."
+flybots=$(pwd -P); work=$(dirname "$flybots")
+kept=${FLYBOTS_PREVIOUS_APPS:-$HOME/Flybots-previous}
+stop() { echo "build-app: $*" >&2; exit 1; }
+
+install=; back=; updated=
+for word in "$@"; do
+  case "$word" in
+    --install) install=1 ;;
+    --back) back=1 ;;
+    --updated) updated=1 ;; # from this script itself, once this checkout is up to date
+    *) stop "unknown option $word (--install or --back)" ;;
+  esac
+done
+[ -z "$install$back" ] || [ "$(uname -s)" = Darwin ] || stop "--install and --back are for macOS. On Linux build without them, unpack the archive and run its install.sh; the older version stays installed beside it."
+
+clean() { [ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ] || stop "$1 has changes. Undo them there, or start in an empty folder."; }
+# <folder>: to the newest main line. A folder that is not there yet is cloned by build-preview.sh.
+newest() {
+  [ -e "$1" ] || return 0
+  clean "$1"
+  [ "$(git -C "$1" symbolic-ref --quiet --short HEAD || true)" = main ] || stop "$1 is not on its main branch. Run \`git checkout main\` there, or start in an empty folder."
+  git -C "$1" pull --quiet --ff-only origin main || stop "$1 could not be updated"
+}
+# <folder> <commit>: to the commit that this version is built with.
+pinned() {
+  [ -e "$1" ] || return 0
+  [ "$(git -C "$1" rev-parse HEAD)" != "$(git -C "$1" rev-parse --verify --quiet "$2^{commit}" || true)" ] || return 0
+  clean "$1"
+  git -C "$1" fetch --quiet origin || stop "$1 could not be updated"
+  git -C "$1" -c advice.detachedHead=false checkout --quiet "$2" || stop "$1 does not have $2"
+}
+
+target=/Applications/Flybots.app
+if [ ! -e "$target" ] && [ -e "$HOME/Applications/Flybots.app" ]; then target=$HOME/Applications/Flybots.app; fi
+target=${FLYBOTS_APP:-$target}
+
+# <app>: takes the place of the installed one, which becomes a zip first. Whatever fails, one whole app is left in place.
+replace() {
+  local new=$1 incoming="${target%.app}.incoming.app" outgoing="${target%.app}.outgoing.app" version zip
+  [ -d "$new" ] || stop "$new is missing"
+  rm -rf "$incoming"
+  # One left by an interrupted run is the installed app itself when nothing took its place.
+  if [ -e "$outgoing" ]; then if [ -e "$target" ]; then rm -rf "$outgoing"; else mv "$outgoing" "$target"; fi; fi
+  if running; then
+    echo "Quit Flybots now: its icon in the menu bar, then Quit. (Closing the window is not enough.) Waiting…"
+    while running; do sleep 1; done
+  fi
+  ditto "$new" "$incoming" && codesign --verify --deep --strict "$incoming" || { rm -rf "$incoming"; stop "the new app could not be copied next to $target; nothing was replaced"; }
+  if [ -e "$target" ]; then
+    version=$(defaults read "$target/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown)
+    mkdir -p "$kept"
+    zip="$kept/Flybots-$version-$(date +%Y%m%d-%H%M%S).zip"
+    ditto -c -k --sequesterRsrc --keepParent "$target" "$zip.partial" && mv "$zip.partial" "$zip" || { rm -rf "$incoming" "$zip.partial"; stop "the installed app could not be kept in $kept; nothing was replaced"; }
+    echo "The replaced app is kept in $zip"
+    mv "$target" "$outgoing" || { rm -rf "$incoming"; stop "macOS did not let this Terminal replace $target. Allow it in System Settings, Privacy & Security, App Management, and run this again."; }
+  fi
+  if ! mv "$incoming" "$target"; then
+    [ ! -e "$outgoing" ] || mv "$outgoing" "$target"
+    stop "the new app could not be put in place; the old one is still there"
+  fi
+  rm -rf "$outgoing"
+  echo "Installed $target"
+  open "$target"
+}
+# The app, or the engine it started. Flybots Preview is another app.
+running() { pgrep -x Flybots >/dev/null || pgrep -f "^$target/Contents/" >/dev/null; }
+
+if [ -n "$back" ]; then
+  last=$(ls "$kept"/Flybots-*.zip 2>/dev/null | sed 's/.*-\([0-9]\{8\}-[0-9]\{6\}\)\.zip$/\1 &/' | sort | tail -1 | cut -d' ' -f2- || true)
+  [ -n "$last" ] || stop "there is no replaced app in $kept"
+  echo "Putting back $last"
+  unpacked=$(mktemp -d)
+  trap 'rm -rf "$unpacked"' EXIT
+  ditto -x -k "$last" "$unpacked"
+  replace "$unpacked/$(basename "$target")"
+  exit 0
+fi
+
+if [ -z "$updated" ]; then
+  newest "$flybots"
+  # The newest version of this script does the rest.
+  exec bash "$script" --updated ${install:+--install}
+fi
+newest "$work/voxloom"
+pinned "$work/flyclaw-runtime" "$(sed -n 's/^export const BUNDLED_RUNTIME_REVISION = "\([0-9a-f]*\)"$/\1/p' scripts/lib/package-lib.ts)"
+if [ -e "$work/voxloom" ]; then pinned "$work/aerie" "$(sed -n 's/^PIN_AERIE=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")"; fi
+
+# Packaging empties the folder where a Flybots Preview built here is.
+preview=release/mac-arm64/"Flybots Preview.app"
+if [ -d "$preview" ]; then
+  ! pgrep -f "^$flybots/release/mac-arm64/Flybots Preview.app/Contents/" >/dev/null || stop "quit Flybots Preview first: it runs from the folder that this build uses"
+  rm -rf "release/Flybots Preview.app"
+  mv "$preview" "release/Flybots Preview.app"
+  echo "Flybots Preview is now $flybots/release/Flybots Preview.app"
+fi
+bash scripts/build-preview.sh --release
+[ -z "$install" ] || replace "$flybots/release/mac-arm64/Flybots.app"

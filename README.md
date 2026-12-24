@@ -53,6 +53,16 @@ account registry, it stops and reports how to recover. Check the mount and selec
 
 ### Upgrades and going back
 
+On an Apple silicon Mac, `bash scripts/build-app.sh --install` in this checkout builds the newest main line, waits until Flybots is quit, puts the
+new app in its place in Applications and opens it. The replaced app is kept as a zip in `~/Flybots-previous`, and
+`bash scripts/build-app.sh --back` puts it back without a build. A folder where Flybots Preview was built is fine; from nothing, in an empty folder:
+
+```bash
+git clone https://github.com/flymj/flybots.git && bash flybots/scripts/build-app.sh --install
+```
+
+It needs git signed in to GitHub, Node 22.6+ with npm and `xcode-select --install`. Without `--install` it only builds, on Linux x64 too.
+
 A newer Flybots opens the data of an older one as it is; there is nothing to export. Quit the old one, replace the app and start it. Before the
 new engine opens the data for the first time it copies Agents, conversations, memory, schedules, groups, contacts and keys, and Flybots copies its own
 settings and encrypted keys to `upgrade-backups/` in the profile. *Settings → Engine → 升级备份* lists the engine's copies and puts one back; what
