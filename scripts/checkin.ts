@@ -591,6 +591,10 @@ export async function runCheckin(argv: readonly string[] = process.argv.slice(2)
     ...process.env,
     PATH: `${execDir}:${process.env.PATH ?? ""}`,
   }
+  // Hooks need the caller's index for change detection. Tests create their own repositories.
+  for (const name of Bun.spawnSync(["git", "rev-parse", "--local-env-vars"], { cwd: root }).stdout.toString().trim().split("\n")) {
+    delete childEnv[name]
+  }
   const startedAll = Date.now()
   let totalPass = 0
   let totalSkip = 0

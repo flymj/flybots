@@ -189,6 +189,9 @@ export function parseUname(stdout: string): { platform: string; arch: string } |
   return arch === undefined ? null : { platform: match[1] === "Linux" ? "linux" : "darwin", arch }
 }
 
+// macOS ships shasum instead of GNU coreutils.
+const checksum = (paths: string) => `if command -v sha256sum >/dev/null; then sha256sum ${paths}; else shasum -a 256 ${paths}; fi`
+
 /** What `sha256sum` printed: the checksum of each file. */
 const shasOf = (stdout: string): Map<string, string> => new Map([...stdout.matchAll(/^([0-9a-f]{64}) [ *](\S+)\r?$/gmu)].map((match) => [match[2]!, match[1]!]))
 
@@ -232,7 +235,7 @@ export async function prepareRemote(input: PrepareInput): Promise<Prepared> {
   const { spawn, ssh, host, env } = input
   const engines = [{ platform: input.platform, arch: input.arch, path: input.localBinary, sha256: input.sha256, packed: false }, ...(input.others ?? []).map((engine) => ({ ...engine, packed: true }))]
   // The exit status is sha256sum's (1 when a file is not there yet), so only ssh's own failure counts here.
-  const probe = await run(spawn, ssh, sshArgs(host, `uname -sm; sha256sum ${engines.map((engine) => remoteBinaryPath(engine.sha256)).join(" ")}`), { env, timeoutMs: input.probeTimeoutMs ?? 30_000 })
+  const probe = await run(spawn, ssh, sshArgs(host, `uname -sm; ${checksum(engines.map((engine) => remoteBinaryPath(engine.sha256)).join(" "))}`), { env, timeoutMs: input.probeTimeoutMs ?? 30_000 })
   if (probe.spawnError !== undefined || probe.timedOut || probe.code === SSH_FAILED) return { ok: false, reason: failed(host, "checking the server", probe) }
   const system = parseUname(probe.stdout)
   if (system === null) return { ok: false, reason: `${host} did not say what kind of machine it is, so Flybots cannot set it up. It must be a Linux or macOS machine with a standard shell.` }
@@ -248,7 +251,7 @@ export async function prepareRemote(input: PrepareInput): Promise<Prepared> {
   input.onInstall?.()
   const dir = bin.slice(0, bin.lastIndexOf("/"))
   const temp = `${bin}.${randomBytes(6).toString("hex")}.tmp`
-  const upload = await run(spawn, ssh, sshArgs(host, `mkdir -p ${dir} && chmod 700 ${dir} && ${engine.packed ? "gzip -dc" : "cat"} > ${temp} && chmod 700 ${temp} && mv -f ${temp} ${bin} && sha256sum ${bin}`), { env, timeoutMs: input.uploadTimeoutMs ?? 600_000, stdinFile: engine.path })
+  const upload = await run(spawn, ssh, sshArgs(host, `mkdir -p ${dir} && chmod 700 ${dir} && ${engine.packed ? "gzip -dc" : "cat"} > ${temp} && chmod 700 ${temp} && mv -f ${temp} ${bin} && ${checksum(bin)}`), { env, timeoutMs: input.uploadTimeoutMs ?? 600_000, stdinFile: engine.path })
   if (upload.spawnError !== undefined || upload.timedOut || upload.code !== 0) return { ok: false, reason: failed(host, "setting up the server", upload) }
   const found = shasOf(upload.stdout).get(bin)
   if (found !== sha256) return { ok: false, reason: `The copy made on ${host} does not match its checksum (expected ${sha256.slice(0, 12)}…, found ${found === undefined ? "nothing" : `${found.slice(0, 12)}…`}), so it was not started. Retry; if it happens again, check the disk space on ${host}.` }
@@ -316,7 +319,7 @@ export const residentStopCommand = (): string => [
 ].join("\n")
 
 /** Prints what names this boot of a machine (Linux, then macOS): the same answer here and over ssh means both are one computer. */
-export const BOOT_ID_COMMAND = "cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.bootsessionuuid"
+export const BOOT_ID_COMMAND = "cat /proc/sys/kernel/random/boot_id 2>/dev/null || /usr/sbin/sysctl -n kern.bootsessionuuid"
 export const parseBootId = (stdout: string): string | null => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/imu.exec(stdout.replace(/\r/gu, ""))?.[0].toLowerCase() ?? null
 
 /** The loopback port of the address the engine reported, or null when the answer is not one. */
