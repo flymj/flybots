@@ -8,6 +8,7 @@ import type { MouseEvent, PointerEvent, ReactNode } from "react"
 // when the connection itself is invalid or unreachable.
 import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { Icon } from "../shared/Icon.tsx"
+import { formatBytes, shownFiles } from "../shared/attachments.ts"
 import { useTimeline } from "../shared/use-timeline.ts"
 import { PeerActions } from "./A2aConnection.tsx"
 import type { A2aBot } from "./a2a-model.ts"
@@ -210,34 +211,50 @@ const AgentMessage = memo(function AgentMessage({ message }: { message: QcaMessa
   return <div className="msg agent"><div className="bubble-agent"><Markdown text={message.text} /><MessageImages images={message.images} label="Agent image" />{message.streaming && <span className="caret" aria-hidden="true" />}</div></div>
 })
 
-function A2aFile({ file, botId, runId, show }: {
-  file: RunArtifact; botId: string; runId: string; show: WorkspaceApi["a2aShowFile"]
+/** The files one side sent in a turn: small chips side by side, and one ZIP of them all when there are several. */
+function A2aFiles({ files, botId, runId, show, saveAll }: {
+  files: readonly RunArtifact[]; botId: string; runId: string; show: WorkspaceApi["a2aShowFile"]; saveAll: WorkspaceApi["a2aSaveFiles"]
 }) {
-  const [busy, setBusy] = useState(false)
+  /** The revision being worked on, or "all". */
+  const [busy, setBusy] = useState<string>()
   const [error, setError] = useState("")
-  const image = /^image\//i.test(file.mediaType)
-  const open = async (action: "preview" | "save") => {
-    if (!show || busy) return
-    setBusy(true)
+  const [open, setOpen] = useState(false)
+  const run = async (key: string, call: () => Promise<void>) => {
+    if (busy !== undefined) return
+    setBusy(key)
     setError("")
     try {
-      await show({ botId, runId, revisionId: file.revisionId, name: file.name, action })
+      await call()
     } catch (cause) {
       setError(cause instanceof Error && cause.message ? cause.message : "Could not open the attachment. Try again.")
     } finally {
-      setBusy(false)
+      setBusy(undefined)
     }
   }
-  return <div className="a2a-file" aria-busy={busy}>
-    <Icon name={image ? "image" : "file"} /><bdi>{file.name}</bdi>
-    {file.source?.unavailable === true ? <small>Attachment unavailable. Request a new copy.</small> : !show
-      ? <small>Open this conversation on a device that supports attachments.</small>
-      : <>
-        <small>{file.sizeBytes.toLocaleString()} B</small>
-        {image && <button type="button" disabled={busy} onClick={() => open("preview")}>Preview</button>}
-        <button type="button" disabled={busy} onClick={() => open("save")}>Save</button>
-      </>}
-    {error && <small role="alert">{error}</small>}
+  const held = files.filter(file => file.source?.unavailable !== true)
+  const shown = open ? files.length : shownFiles(files.length)
+  return <div className="a2a-files">
+    {files.slice(0, shown).map(file => {
+      const image = /^image\//i.test(file.mediaType)
+      const act = (action: "preview" | "save") => run(file.revisionId, () => show!({ botId, runId, revisionId: file.revisionId, name: file.name, action }))
+      const usable = show !== undefined && file.source?.unavailable !== true
+      return <div key={file.revisionId} className="a2a-file" aria-busy={busy === file.revisionId}>
+        <Icon name={image ? "image" : "file"} size={16} /><bdi title={file.name}>{file.name}</bdi>
+        {usable ? <>
+          <small>{formatBytes(file.sizeBytes)}</small>
+          {image && <button type="button" title="Preview" aria-label={`Preview ${file.name}`} disabled={busy !== undefined} onClick={() => act("preview")}><Icon name="zoom-in" size={16} /></button>}
+          <button type="button" title="Save" aria-label={`Save ${file.name}`} disabled={busy !== undefined} onClick={() => act("save")}><Icon name="download" size={16} /></button>
+        </> : show && <small>Unavailable</small>}
+      </div>
+    })}
+    {(shown < files.length || open) && <button type="button" className="a2a-files-button" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Show fewer" : `+${files.length - shown} more`}</button>}
+    {saveAll && held.length > 1 && <button type="button" className="a2a-files-button" title="Save all of them as one ZIP file" disabled={busy !== undefined}
+      onClick={() => run("all", () => saveAll({ botId, runId, files: held.map(({ revisionId, name }) => ({ revisionId, name })) }))}>
+      <Icon name="download" size={16} />{busy === "all" ? "Saving ZIP…" : `Save all ${held.length} (ZIP)`}
+    </button>}
+    {!show ? <small className="a2a-files-note">Open this conversation on a device that supports attachments.</small>
+      : held.length < files.length && <small className="a2a-files-note">Some attachments are unavailable. Request a new copy.</small>}
+    {error && <small className="a2a-files-note" role="alert">{error}</small>}
   </div>
 }
 
@@ -264,11 +281,12 @@ function attentionSteps(steps: readonly QcaStep[]): ReadonlySet<string> {
 
 type ProcessItem = { kind: "prose"; key: string; message: QcaMessage } | { kind: "step"; key: string; step: QcaStep }
 
-const TurnTimeline = memo(function TurnTimeline({ turn, live, complete, endAt, pending, confirming, disabled, onDecide, botName, botId, files, show }: {
+const TurnTimeline = memo(function TurnTimeline({ turn, live, complete, endAt, pending, confirming, disabled, onDecide, botName, botId, files, show, saveAll }: {
   botName: string
   botId: string
   files: NonNullable<ConversationEntry["a2aFiles"]>[string] | undefined
   show: WorkspaceApi["a2aShowFile"]
+  saveAll: WorkspaceApi["a2aSaveFiles"]
   turn: TurnActivity
   /** The turn is working now. */
   live: boolean
@@ -329,13 +347,13 @@ const TurnTimeline = memo(function TurnTimeline({ turn, live, complete, endAt, p
   )
   return <>
     {prompt && <div className="msg user"><div className="bubble-user">{prompt.text}<MessageImages images={prompt.images} label="Attached image" />
-      {files?.sent.map(file => <A2aFile key={file.revisionId} file={file} botId={botId} runId={files.runId} show={show} />)}
+      {!!files?.sent.length && <A2aFiles files={files.sent} botId={botId} runId={files.runId} show={show} saveAll={saveAll} />}
     </div></div>}
     {held ? [list, head] : [head, list]}
     {approval && <ApprovalCard tool={approval} disabled={disabled} busy={confirming === approval.toolUseId} onDecide={decision => onDecide(approval.toolUseId, decision)} />}
     {answers.map(message => <AgentMessage key={message.id} message={message} />)}
     {!!files?.received.length && <div className="msg agent"><div className="bubble-agent">
-      {files.received.map(file => <A2aFile key={file.revisionId} file={file} botId={botId} runId={files.runId} show={show} />)}
+      <A2aFiles files={files.received} botId={botId} runId={files.runId} show={show} saveAll={saveAll} />
     </div></div>}
     {live && (
       <div className="turn-live">
@@ -587,7 +605,7 @@ export function ConversationView({ dictation, loadModels, windowControl, api, bo
               const latest = index === turns.length - 1
               const ended = conversation?.turnEnds?.[turn.prompt?.id ?? ""]
               return <TurnTimeline key={turn.id} turn={turn}
-                botName={bot.name} botId={bot.id} files={entry.a2aFiles?.[turn.id]} show={api.a2aShowFile}
+                botName={bot.name} botId={bot.id} files={entry.a2aFiles?.[turn.id]} show={api.a2aShowFile} saveAll={api.a2aSaveFiles}
                 live={latest && conversation?.outcome === "running" && !entry.stale && streamFailure === undefined}
                 complete={ended?.outcome === "complete" || (latest && conversation?.outcome === "complete")} endAt={ended?.at}
                 pending={pending && (conversation?.outcome === "waiting" || pending.status === "blocked") ? pending : undefined}

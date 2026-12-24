@@ -13,8 +13,10 @@ import { createHash } from "node:crypto"
 import { basename, extname } from "node:path"
 import { readBundleFile, writeBundleFile } from "./bundle-files.ts"
 import { safeFileName, type AttachmentFiles } from "./attachments.ts"
+import { ATTACH_LIMITS, SAVE_ALL_NAME, saveAllTooLarge } from "../shared/attachments.ts"
+import { zipOf } from "../shared/zip.ts"
 import { sniffImage } from "./attachment-bytes.ts"
-import type { A2aPickedFile, A2aShowFile } from "../shared/ipc.ts"
+import type { A2aPickedFile, A2aSaveFiles, A2aShowFile } from "../shared/ipc.ts"
 import { AgentApiError, type AgentBackend, type ConversationHistory, type LoggedRunEvent, type RunView } from "../../vendor/voxloom-agent-client/src/index.ts"
 import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
 import type { A2aBotHistorySnapshot, A2aHistoryMap } from "../qca-ui/a2a-history.ts"
@@ -209,11 +211,32 @@ export class A2aShellService implements A2aGateway {
       }
       throw new AgentApiError("unsupported", "Cannot preview this image. Save it to view it locally.", 0)
     }
+    await this.#write(safeFileName(input.name), bytes, "Could not save this attachment. Choose another location.")
+  }
+
+  /** Several files of one run as one ZIP, where the save dialog says. A file that cannot be had stops it, by name. */
+  async saveFiles(input: A2aSaveFiles): Promise<void> {
+    const backend = await this.a2aBackend(input)
+    if (!backend.getRunArtifactContent) throw new AgentApiError("unsupported", "Attachment unavailable. Request a new copy.", 0)
+    const files: Array<{ name: string; bytes: Uint8Array }> = []
+    let total = 0
+    for (const { revisionId, name } of input.files) {
+      const { bytes } = await backend.getRunArtifactContent(input.runId, revisionId).catch((error: unknown) => {
+        throw error instanceof AgentApiError ? new AgentApiError(error.code, `${name}: ${error.message}`, error.status) : error
+      })
+      total += bytes.length
+      if (total > ATTACH_LIMITS.saveAllPeerBytes) throw new AgentApiError("payload_too_large", saveAllTooLarge(ATTACH_LIMITS.saveAllPeerBytes), 0)
+      files.push({ name: safeFileName(name), bytes })
+    }
+    await this.#write(SAVE_ALL_NAME, zipOf(files, new Date()), "Could not save these attachments. Choose another location.")
+  }
+
+  async #write(name: string, bytes: Uint8Array, problem: string): Promise<void> {
     try {
       if (!this.#deps.files) throw new Error()
-      const target = await this.#deps.files.chooseSave(safeFileName(input.name))
+      const target = await this.#deps.files.chooseSave(name)
       if (target) writeBundleFile(target.path, bytes, { overwrite: target.exists })
-    } catch { throw new AgentApiError("invalid_request", "Could not save this attachment. Choose another location.", 0) }
+    } catch { throw new AgentApiError("invalid_request", problem, 0) }
   }
 
   async run(input: A2aShellRunInput, owner?: object): Promise<RunView | ConversationHistory | Array<{ conversationId: string; run: RunView }>> {

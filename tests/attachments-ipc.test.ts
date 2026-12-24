@@ -12,7 +12,7 @@ const rejects = (channel: keyof typeof parsers, raw: unknown): void => { expect(
 
 describe("file channels", () => {
   test("every one is the chat window's alone: quick ask and the secure window have none", () => {
-    const channels = [CHANNELS.attachChoose, CHANNELS.attachPaste, CHANNELS.attachDrop, CHANNELS.attachRemove, CHANNELS.attachList, CHANNELS.attachPrivate, CHANNELS.attachClear, CHANNELS.attachSave, CHANNELS.attachOpen, CHANNELS.attachRemoveFile]
+    const channels = [CHANNELS.attachChoose, CHANNELS.attachPaste, CHANNELS.attachDrop, CHANNELS.attachRemove, CHANNELS.attachList, CHANNELS.attachPrivate, CHANNELS.attachClear, CHANNELS.attachSave, CHANNELS.attachSaveAll, CHANNELS.attachOpen, CHANNELS.attachRemoveFile]
     for (const channel of channels) expect(CHANNEL_SURFACES[channel]).toEqual(["main"])
     expect(EVENT_SURFACES[EVENT_ATTACH_PROGRESS]).toEqual(["main"])
     // The pre-existing channels that now carry file handles are still served to the same windows; quick ask's runs.start gets no pictures (checked in the handler).
@@ -32,6 +32,12 @@ describe("file channels", () => {
     rejects(CHANNELS.attachOpen, { handle: HANDLE, name: "x.exe" })
     expect(parse(CHANNELS.attachPrivate, { handle: HANDLE, private: true })).toEqual({ handle: HANDLE, private: true })
     rejects(CHANNELS.attachPrivate, { handle: HANDLE, private: "yes" })
+  })
+  test("saving all names 1 to 64 different handles and nothing else", () => {
+    const many = (n: number): string[] => Array.from({ length: n }, (_, i) => `${HANDLE.slice(0, 20)}${String(i).padStart(2, "0")}`)
+    expect(parse(CHANNELS.attachSaveAll, { handles: many(64) })).toEqual({ handles: many(64) })
+    for (const handles of [[], many(65), [HANDLE, HANDLE], ["/etc/passwd"], HANDLE, undefined]) rejects(CHANNELS.attachSaveAll, { handles })
+    rejects(CHANNELS.attachSaveAll, { handles: [HANDLE], path: "/tmp/x.zip" })
   })
   test("dropped paths are absolute single lines, at most ten", () => {
     expect(parse(CHANNELS.attachDrop, { scope: `group:${GROUP}`, paths: ["/home/me/a.txt", "C:\\Users\\me\\b.png", "\\\\server\\share\\c"] })).toMatchObject({ paths: ["/home/me/a.txt", "C:\\Users\\me\\b.png", "\\\\server\\share\\c"] })

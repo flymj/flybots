@@ -9,6 +9,8 @@ import type { AgentSessionModelOverride } from "../shared/agent-settings.ts"
 import type { PluginListenerHandle } from "@capacitor/core"
 import type { A2aGateway } from "../qca-ui/a2a-gateway.ts"
 import { sanitizeA2aBotHistory, sanitizeA2aHistoryMap } from "../qca-ui/a2a-history.ts"
+import { SAVE_ALL_NAME } from "../shared/attachments.ts"
+import { zipOf } from "../shared/zip.ts"
 import type { QcaGateway, QcaEventSink, QcaUnsubscribe } from "../qca-ui/gateway.ts"
 import { createMobileA2aBackend, encodeBase64 } from "./a2a-transport.ts"
 import { FlybotsQca, type MobileQcaPlugin } from "./plugin.ts"
@@ -126,6 +128,16 @@ export function mobileGateway(reportStream?: (failure: StreamFailure | undefined
       if (!backend.getRunArtifactContent) throw new Error("Update Flybots to open attachments.")
       const { bytes } = await backend.getRunArtifactContent(runId, revisionId)
       await call(FlybotsQca.a2aShowFile({ botId, name, action, contentBase64: encodeBase64(bytes) }))
+    },
+    a2aSaveFiles: async ({ botId, runId, files }) => {
+      const backend = await a2aBackend({ botId })
+      if (!backend.getRunArtifactContent) throw new Error("Update Flybots to open attachments.")
+      const packed: Array<{ name: string; bytes: Uint8Array }> = []
+      for (const { revisionId, name } of files) packed.push({ name, bytes: (await backend.getRunArtifactContent(runId, revisionId)).bytes })
+      const zip = zipOf(packed, new Date())
+      // The native sheet takes one file of at most 8 MiB.
+      if (zip.length > 8 * 1024 * 1024) throw new Error("These files are more than 8 MB together, too much for one ZIP on this device. Save them one at a time.")
+      await call(FlybotsQca.a2aShowFile({ botId, name: SAVE_ALL_NAME, action: "save", contentBase64: encodeBase64(zip) }))
     },
     attach(sessionId: string, after: string | undefined, onEvent: QcaEventSink): QcaUnsubscribe {
       let closed = false

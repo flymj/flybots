@@ -186,11 +186,11 @@ async function main(): Promise<void> {
 
     // ---- Save as, Open (with the native confirmation), Remove file
     const noteChip = chips.first()
-    await noteChip.getByRole("button", { name: "Save as…" }).click()
+    await noteChip.getByRole("button", { name: "Save notes.txt as…" }).click()
     await until("the file is saved", () => existsSync(saveTarget), 20_000)
     check(readFileSync(saveTarget, "utf8") === "Release notes\n".repeat(400), "Save as wrote the file the group holds, byte for byte, where the dialog said")
     await win.waitForSelector(".file-note:has-text('Saved saved-notes.txt')", { timeout: 10_000 })
-    await noteChip.getByRole("button", { name: "Open", exact: true }).click()
+    await noteChip.getByRole("button", { name: /^Open notes\.txt/u }).click()
     await until("the opener was called", async () => (await app.evaluate(() => (globalThis as any).__opened.length)) === 1, 20_000)
     const boxes = await app.evaluate(() => (globalThis as any).__boxes as Array<{ title: string; message: string; buttons: string[] }>)
     check(boxes.length === 1 && boxes[0]!.message.includes("notes.txt") && boxes[0]!.buttons[0] === "Open", "Open asked a native confirmation naming the file before the system opened it")

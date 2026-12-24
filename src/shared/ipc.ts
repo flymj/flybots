@@ -397,6 +397,7 @@ export const CHANNELS = {
   attachPrivate: "flybots:attach.private",
   attachClear: "flybots:attach.clear",
   attachSave: "flybots:attach.save",
+  attachSaveAll: "flybots:attach.saveAll",
   attachOpen: "flybots:attach.open",
   attachRemoveFile: "flybots:attach.removeFile",
 
@@ -442,6 +443,7 @@ export const CHANNELS = {
   a2aShellHistoryWrite: "flybots:a2aShell.historyWrite",
   a2aPickFiles: "flybots:a2a.pickFiles",
   a2aShowFile: "flybots:a2a.showFile",
+  a2aSaveFiles: "flybots:a2a.saveFiles",
 
 } as const
 export type InvokeChannel = typeof CHANNELS[keyof typeof CHANNELS]
@@ -594,6 +596,8 @@ export interface NewAgentPayload { botId: string; submission: string; name: stri
 /** One run operation of the desktop A2A shell. The page names a bot, a run, a conversation and text only. */
 export type A2aPickedFile = { handle: string; name: string; sizeBytes: number; mediaType: string }
 export type A2aShowFile = { botId: string; runId: string; revisionId: string; name: string; action: "preview" | "save" }
+/** Several files of one run, saved together as one ZIP. */
+export type A2aSaveFiles = { botId: string; runId: string; files: Array<{ revisionId: string; name: string }> }
 export type A2aShellRunInput =
   | { op: "start"; botId: string; agent: AgentTarget; input: string; conversation?: string; context?: RunContextItem[]; handles?: string[] }
   | { op: "get"; botId: string; runId: string }
@@ -922,6 +926,7 @@ export interface Payloads {
   [CHANNELS.attachPrivate]: { handle: string; private: boolean }
   [CHANNELS.attachClear]: { scope: string }
   [CHANNELS.attachSave]: { handle: string }
+  [CHANNELS.attachSaveAll]: { handles: string[] }
   [CHANNELS.attachOpen]: { handle: string }
   [CHANNELS.attachRemoveFile]: { handle: string }
 
@@ -957,6 +962,7 @@ export interface Payloads {
   [CHANNELS.a2aShellCard]: { botId: string }
   [CHANNELS.a2aPickFiles]: { botId: string }
   [CHANNELS.a2aShowFile]: A2aShowFile
+  [CHANNELS.a2aSaveFiles]: A2aSaveFiles
   [CHANNELS.a2aShellRun]: A2aShellRunInput
   /** `after`: replay from this readSeq. `detach: true`: stop this run's stream for this window (the page stopped watching). */
   [CHANNELS.a2aShellEvents]: { botId: string; runId: string; after?: number; detach?: true }
@@ -1225,6 +1231,7 @@ export interface Responses {
   [CHANNELS.attachPrivate]: StagedView
   [CHANNELS.attachClear]: null
   [CHANNELS.attachSave]: { status: "saved"; name: string } | { status: "cancelled" }
+  [CHANNELS.attachSaveAll]: { status: "saved"; name: string } | { status: "cancelled" }
   [CHANNELS.attachOpen]: { status: "opened"; name: string } | { status: "cancelled" }
   [CHANNELS.attachRemoveFile]: { state: "removed" | "pending"; note: string }
 
@@ -1260,6 +1267,7 @@ export interface Responses {
   [CHANNELS.a2aShellCard]: A2aCardView
   [CHANNELS.a2aPickFiles]: A2aPickedFile[]
   [CHANNELS.a2aShowFile]: null
+  [CHANNELS.a2aSaveFiles]: null
   [CHANNELS.a2aShellRun]: RunView | ConversationHistory | A2aRecentRun[]
   [CHANNELS.a2aShellEvents]: null
   [CHANNELS.a2aShellCancel]: RunView
@@ -1354,7 +1362,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.personalMemoryList]: MAIN, [CHANNELS.personalMemoryRemember]: MAIN, [CHANNELS.personalMemoryEdit]: MAIN, [CHANNELS.personalMemoryConfirm]: MAIN, [CHANNELS.personalMemoryForget]: MAIN, [CHANNELS.personalMemoryDream]: MAIN,
   // Files and pictures: the chat window's. Quick ask never attaches, stages, saves or opens a file.
   [CHANNELS.attachChoose]: MAIN, [CHANNELS.attachPaste]: MAIN, [CHANNELS.attachDrop]: MAIN, [CHANNELS.attachRemove]: MAIN, [CHANNELS.attachList]: MAIN, [CHANNELS.attachPrivate]: MAIN,
-  [CHANNELS.attachClear]: MAIN, [CHANNELS.attachSave]: MAIN, [CHANNELS.attachOpen]: MAIN, [CHANNELS.attachRemoveFile]: MAIN,
+  [CHANNELS.attachClear]: MAIN, [CHANNELS.attachSave]: MAIN, [CHANNELS.attachSaveAll]: MAIN, [CHANNELS.attachOpen]: MAIN, [CHANNELS.attachRemoveFile]: MAIN,
 
   // The QCA shell belongs to the main window's two pages (the QCA workspace and the local app): credentials, sessions and streams never reach the quick-ask or secure windows.
   [CHANNELS.qcaShellOpenCollaboration]: ["qca"],
@@ -1371,7 +1379,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   // The A2A shell belongs to the main window's two pages (the shared workspace and the local app): the quick-ask and
   // secure windows never import a peer, drive its runs or read its streams. The key and pin stay in the main process.
   [CHANNELS.a2aShellBots]: WORKSPACE, [CHANNELS.a2aShellPaste]: WORKSPACE, [CHANNELS.a2aShellRemove]: WORKSPACE,
-  [CHANNELS.a2aPickFiles]: WORKSPACE, [CHANNELS.a2aShowFile]: WORKSPACE,
+  [CHANNELS.a2aPickFiles]: WORKSPACE, [CHANNELS.a2aShowFile]: WORKSPACE, [CHANNELS.a2aSaveFiles]: WORKSPACE,
   [CHANNELS.a2aShellRun]: WORKSPACE, [CHANNELS.a2aShellEvents]: WORKSPACE, [CHANNELS.a2aShellCancel]: WORKSPACE, [CHANNELS.a2aShellCard]: WORKSPACE,
   [CHANNELS.a2aShellHistoryRead]: WORKSPACE, [CHANNELS.a2aShellHistoryWrite]: WORKSPACE,
 
@@ -1859,6 +1867,12 @@ function filesPatch(raw: unknown): GroupFilesPatch {
   }
 }
 const scopeOf = (value: unknown): string => pattern(value, "scope", ATTACH_SCOPE)
+/** The name of a file an A2A peer sent: a name, never a path. */
+function a2aFileName(value: unknown): string {
+  const name = text(value, "name", 512)
+  if (/[/\\\x00-\x1f]/u.test(name) || name === "." || name === "..") throw new IpcValidationError("Expected a file name")
+  return name
+}
 const attachHandle = (value: unknown): string => pattern(value, "handle", ATTACHMENT_HANDLE)
 /** A path the preload resolved from a dropped file: absolute, one line, no NUL. (The page cannot call this channel with its own words: it has no way to name a path.) */
 const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[\\/]|\\\\)[^\u0000-\u001f]*$/u
@@ -3084,6 +3098,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   },
   [CHANNELS.attachClear]: (raw) => ({ scope: scopeOf(record(raw, "attach.clear", ["scope"]).scope) }),
   [CHANNELS.attachSave]: (raw) => ({ handle: attachHandle(record(raw, "attach.save", ["handle"]).handle) }),
+  [CHANNELS.attachSaveAll]: (raw) => {
+    const handles = handleList(record(raw, "attach.saveAll", ["handles"]).handles, "handles", ATTACH_LIMITS.saveAll)
+    if (handles.length === 0) throw new IpcValidationError("handles names no file")
+    return { handles }
+  },
   [CHANNELS.attachOpen]: (raw) => ({ handle: attachHandle(record(raw, "attach.open", ["handle"]).handle) }),
   [CHANNELS.attachRemoveFile]: (raw) => ({ handle: attachHandle(record(raw, "attach.removeFile", ["handle"]).handle) }),
   [CHANNELS.groupsQcaTargets]: (raw) => { if (raw !== undefined) throw new IpcValidationError("groups.qcaTargets takes no payload"); return undefined },
@@ -3210,10 +3229,15 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.a2aPickFiles]: (raw) => ({ botId: opaque(record(raw, "a2a.pickFiles", ["botId"]).botId, "botId") }),
   [CHANNELS.a2aShowFile]: (raw) => {
     const r = record(raw, "a2a.showFile", ["botId", "runId", "revisionId", "name", "action"])
-    const name = text(r.name, "name", 512)
-    if (/[/\\\x00-\x1f]/u.test(name) || name === "." || name === "..") throw new IpcValidationError("Expected a file name")
+    const name = a2aFileName(r.name)
     if (r.action !== "preview" && r.action !== "save") throw new IpcValidationError("Expected preview or save")
     return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), revisionId: opaque(r.revisionId, "revisionId"), name, action: r.action }
+  },
+  [CHANNELS.a2aSaveFiles]: (raw) => {
+    const r = record(raw, "a2a.saveFiles", ["botId", "runId", "files"])
+    if (!Array.isArray(r.files) || r.files.length < 1 || r.files.length > ATTACH_LIMITS.saveAll) throw new IpcValidationError(`files must be a list of 1 to ${ATTACH_LIMITS.saveAll} files`)
+    const files = r.files.map((item) => { const file = record(item, "files", ["revisionId", "name"]); return { revisionId: opaque(file.revisionId, "revisionId"), name: a2aFileName(file.name) } })
+    return { botId: opaque(r.botId, "botId"), runId: opaque(r.runId, "runId"), files }
   },
   [CHANNELS.a2aShellPaste]: nothing,
   [CHANNELS.a2aShellRemove]: (raw) => ({ botId: opaque(record(raw, "a2aShell.remove", ["botId"]).botId, "botId") }),
@@ -3609,6 +3633,8 @@ export interface FlybotsApi {
   attachPrivate(handle: string, value: boolean): Promise<Result<StagedView>>
   attachClear(scope: string): Promise<Result<null>>
   saveAttachment(handle: string): Promise<Result<Responses[typeof CHANNELS.attachSave]>>
+  /** Saves several files as one ZIP the user names in a native dialog. */
+  saveAttachments(handles: string[]): Promise<Result<Responses[typeof CHANNELS.attachSaveAll]>>
   openAttachment(handle: string): Promise<Result<Responses[typeof CHANNELS.attachOpen]>>
   removeAttachment(handle: string): Promise<Result<Responses[typeof CHANNELS.attachRemoveFile]>>
   onAttachProgress(listener: (progress: UploadProgressView) => void): () => void
@@ -3657,6 +3683,7 @@ export interface FlybotsApi {
    */
   a2aPickFiles(input: { botId: string }): Promise<Result<A2aPickedFile[]>>
   a2aShowFile(input: A2aShowFile): Promise<Result<null>>
+  a2aSaveFiles(input: A2aSaveFiles): Promise<Result<null>>
   a2aShell: {
     bots(): Promise<Result<A2aBot[]>>
     paste(): Promise<Result<A2aImportResult>>

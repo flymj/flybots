@@ -1055,6 +1055,7 @@ export type WorkspaceApi = {
   pickAttachment?: (sessionId: string, source: "photos" | "files") => void
   a2aPickFiles?: (sessionId: string) => void
   a2aShowFile?: A2aGateway["a2aShowFile"]
+  a2aSaveFiles?: A2aGateway["a2aSaveFiles"]
   removeAttachment?: (sessionId: string, id: string) => void
   confirm: (sessionId: string, toolUseId: string, decision: "allow" | "deny") => void
   cancel: (sessionId: string) => void
@@ -1967,6 +1968,7 @@ export function useQcaWorkspace(gateway: WorkspaceGateway, initialWidth: number 
     ...(gateway.pickAttachment && { pickAttachment }), ...((gateway.removeAttachment || gateway.a2aPickFiles) && { removeAttachment }),
     ...(gateway.a2aPickFiles && { a2aPickFiles }),
     ...(gateway.a2aShowFile && { a2aShowFile: input => gateway.a2aShowFile!(input) }),
+    ...(gateway.a2aSaveFiles && { a2aSaveFiles: input => gateway.a2aSaveFiles!(input) }),
     connect, disconnect, registerNotifications, unregisterNotifications, reloadCredentials,
     ...((gateway.a2aScan || gateway.a2aPaste) && { a2aImport }),
     ...(gateway.a2aRemove && { a2aRemove }),

@@ -1,7 +1,7 @@
 // Task 3 (desktop A2A gateway): the A2aShellService over BotsService/A2aBot, the MAIN-window-only IPC channels,
 // and the renderer-side AgentBackend proxy. Fake backends are injected through BotsService's factory (no module mocks).
 import { afterAll, describe, expect, test } from "bun:test"
-import { readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { AgentApiError, type AgentBackend, type ConversationHistory, type LoggedRunEvent, type RunView } from "../vendor/voxloom-agent-client/src/index.ts"
 import { createA2aBackend, type A2aBackendOptions } from "../vendor/voxloom-agent-client/src/a2a.ts"
@@ -146,6 +146,16 @@ test("desktop attachments pass through proxy, IPC and SDK, then preview and save
   expect(await s.call(CHANNELS.a2aShowFile, { ...file, action: "save" })).toEqual({ ok: true, value: null })
   expect(readFileSync(destination).toString("base64")).toBe(image)
   expect((await s.call(CHANNELS.a2aShowFile, { ...file, action: "save", name: "../reply.png" })).ok).toBe(false)
+  rmSync(destination)
+  const { botId: bot, runId } = file
+  const both = run.artifacts!.map(({ revisionId, name }) => ({ revisionId, name }))
+  expect(await s.call(CHANNELS.a2aSaveFiles, { botId: bot, runId, files: both })).toEqual({ ok: true, value: null })
+  const zip = readFileSync(destination)
+  for (const part of ["PK\u0003\u0004", "note.txt", "hello", "reply.png"]) expect(zip.includes(part)).toBe(true)
+  expect(zip.includes(Buffer.from(image, "base64"))).toBe(true)
+  for (const files of [[], [{ ...both[0]!, name: "../note.txt" }], [{ ...both[0]!, path: "/x" }]]) expect((await s.call(CHANNELS.a2aSaveFiles, { botId: bot, runId, files })).ok).toBe(false)
+  const lost = await s.call(CHANNELS.a2aSaveFiles, { botId: bot, runId, files: [both[0]!, { revisionId: "gone", name: "lost.txt" }] })
+  expect(lost).toMatchObject({ ok: false, error: { message: expect.stringContaining("lost.txt: ") } })
   s.shell.dispose()
 })
 

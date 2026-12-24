@@ -321,6 +321,7 @@ const api: FlybotsApi = {
   attachPrivate: (handle, value) => call(CHANNELS.attachPrivate, { handle, private: value }),
   attachClear: (scope) => call(CHANNELS.attachClear, { scope }),
   saveAttachment: (handle) => call(CHANNELS.attachSave, { handle }),
+  saveAttachments: (handles) => call(CHANNELS.attachSaveAll, { handles }),
   openAttachment: (handle) => call(CHANNELS.attachOpen, { handle }),
   removeAttachment: (handle) => call(CHANNELS.attachRemoveFile, { handle }),
   onAttachProgress(listener) {
@@ -369,6 +370,7 @@ const api: FlybotsApi = {
   },
   a2aPickFiles: input => call(CHANNELS.a2aPickFiles, input),
   a2aShowFile: input => call(CHANNELS.a2aShowFile, input),
+  a2aSaveFiles: input => call(CHANNELS.a2aSaveFiles, input),
   a2aShell: {
     bots: () => call(CHANNELS.a2aShellBots),
     paste: () => call(CHANNELS.a2aShellPaste),

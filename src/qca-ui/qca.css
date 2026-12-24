@@ -581,10 +581,16 @@ html, body { margin: 0; height: 100%; overflow: hidden; }
 .qca-markdown :is(td, th) { padding: 4px 8px; border: 1px solid var(--qline); }
 .qca-markdown blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 3px solid var(--qline); }
 
-.a2a-file { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-block: 4px; white-space: normal; }
-.a2a-file bdi { flex: 1 1 8rem; overflow-wrap: anywhere; }
-.a2a-file button { color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 10px; padding: 6px 10px; min-height: 36px; }
-.a2a-file [role="alert"] { flex-basis: 100%; overflow-wrap: anywhere; }
+.a2a-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block: 4px; white-space: normal; }
+.a2a-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; min-height: 36px; padding-inline: 9px 2px; border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 10px; font-size: 13px; }
+.a2a-file bdi { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a2a-file small { flex: none; opacity: .75; }
+.a2a-file > small:last-child { padding-inline-end: 7px; }
+.a2a-file > svg, .a2a-files-button svg { flex: none; }
+.a2a-file button { display: inline-grid; place-items: center; flex: none; width: 34px; height: 34px; padding: 0; color: inherit; background: none; border: 0; border-radius: 8px; }
+.a2a-files-button { display: inline-flex; align-items: center; gap: 5px; min-height: 36px; padding: 0 11px; color: inherit; background: transparent; border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 10px; font-size: 13px; }
+.a2a-file button:hover:not(:disabled), .a2a-files-button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 12%, transparent); }
+.a2a-files-note { flex-basis: 100%; overflow-wrap: anywhere; }
 .composer-tools, .composer-files { display: flex; align-items: center; gap: 5px; padding-inline: 3px; }
 .composer-tools:empty { display: none; }
 .composer-tools button, .composer-files > button, .composer-file > button {

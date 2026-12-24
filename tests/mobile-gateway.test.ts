@@ -138,11 +138,16 @@ describe("the bridge is typed-only", () => {
         expect(payloadOf("a2aShowFile")).toEqual({ botId, name, action, contentBase64 })
       }
     }
+    calls.length = 0
+    await mobileGateway().a2aSaveFiles!({ botId, runId: run.taskId, files: run.artifacts!.map(({ revisionId, name }) => ({ revisionId, name })), ...smuggled })
+    const { contentBase64: zip, ...rest } = payloadOf("a2aShowFile") as { contentBase64: string }
+    expect(rest).toEqual({ botId, name: "attachments.zip", action: "save" } as never)
+    expect(Buffer.from(zip, "base64").subarray(0, 4).toString("latin1")).toBe("PK\u0003\u0004")
     expect(calls.some(call => call.method === "a2aRequest")).toBe(false)
     cache.clear()
     await expect(gateway.a2aShowFile!({ botId, runId: run.taskId, revisionId: run.artifacts![0]!.revisionId,
       name: picked.name, action: "save" })).rejects.toThrow(/expired/)
-    expect(calls.filter(call => call.method === "a2aShowFile")).toHaveLength(4)
+    expect(calls.filter(call => call.method === "a2aShowFile")).toHaveLength(1)
   })
 
   test("native attachment selection and an attachment-only send carry handles and metadata", async () => {
