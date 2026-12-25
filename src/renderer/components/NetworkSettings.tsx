@@ -1,0 +1,125 @@
+import { useId, useState, type FormEvent, type ReactNode } from "react"
+import { DEFAULT_A2A_PORT, MAX_A2A_PORT, MIN_A2A_PORT } from "../../shared/network-settings.ts"
+import type { A2aInboundModeView, A2aInboundPolicyOutcome, ProxyMode, SettingsView } from "../../shared/model.ts"
+import type { SettingsPatch } from "../../shared/ipc.ts"
+import { A2A_INBOUND_MODE_OPTIONS } from "../state/network-agents.ts"
+import { checkLan, checkProxy, checkRelay, CUSTOM_HOST, lanForm, lanState, proxyForm, relayForm, relayState, same } from "../state/network-form.ts"
+import { SaveLine, SettingsChoices, SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsKit.tsx"
+
+interface FormProps { settings: SettingsView | null; busy: boolean; /** The problem in words, or null when it was saved. */ save(patch: SettingsPatch): Promise<string | null> }
+interface Props extends FormProps {
+  policy: A2aInboundPolicyOutcome | null
+  policyBusy: boolean
+  onDefaultMode(mode: A2aInboundModeView): void
+  onOpenContacts?: (() => void) | undefined
+}
+
+/** 网络设置. Every form keeps only what was typed, so a new status read never overwrites it. */
+export function NetworkSettings({ settings, busy, save, policy, policyBusy, onDefaultMode, onOpenContacts }: Props) {
+  const form = { settings, busy, save }
+  return <>
+    <LanSettings {...form} />
+    {policy?.status !== "unsupported" && <SettingsGroup title="收到外部消息时" hint="没有单独设置过的 Agent 都这样处理，选了马上生效。">
+      <SettingsChoices label="收到外部消息时" name="inbound-default" value={policy?.policy.defaultMode ?? "context"} disabled={busy || policyBusy || policy === null}
+        options={A2A_INBOUND_MODE_OPTIONS.map((option) => ({ value: option.mode, label: option.label, detail: option.description }))} onChange={onDefaultMode} />
+    </SettingsGroup>}
+    <RelaySettings {...form} onOpenContacts={onOpenContacts} />
+    <ProxyRows {...form} />
+  </>
+}
+
+/** A draft over the saved values, checked and saved together. */
+function useForm<T extends object, P>(saved: T, check: (form: T) => { ok: true; value: P } | { ok: false; message: string }, send: (value: P) => Promise<string | null>) {
+  const [draft, setDraft] = useState<T | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const values = draft ?? saved
+  return {
+    values, problem,
+    changed: draft !== null && !same(draft, saved),
+    set: (patch: Partial<T>) => { setDraft({ ...values, ...patch }); setProblem(null) },
+    discard: () => { setDraft(null); setProblem(null) },
+    submit: (event: FormEvent) => {
+      event.preventDefault()
+      const checked = check(values)
+      if (!checked.ok) { setProblem(checked.message); return }
+      void send(checked.value).then((message) => { setProblem(message); if (message === null) setDraft(null) })
+    },
+  }
+}
+
+function Foot({ form, busy }: { form: { changed: boolean; problem: string | null; discard(): void }; busy: boolean }) {
+  return <>{form.problem !== null && <p className="settings-note note warn" role="alert">{form.problem}</p>}
+    {form.changed && <SaveLine busy={busy} onDiscard={form.discard} />}</>
+}
+
+function TextRow({ title, detail, value, placeholder, disabled, onChange }: { title: string; detail?: ReactNode; value: string; placeholder: string; disabled: boolean; onChange(value: string): void }) {
+  const id = useId()
+  return <SettingsRow title={<label htmlFor={id}>{title}</label>} detail={detail} control={
+    <input id={id} type="text" className="settings-text-input" value={value} placeholder={placeholder} disabled={disabled} autoComplete="off" spellCheck={false} onChange={(event) => onChange(event.target.value)} />} />
+}
+
+function LanSettings({ settings, busy, save }: FormProps) {
+  const form = useForm(lanForm(settings?.a2aSharing), checkLan, (a2aSharing) => save({ a2aSharing }))
+  const { values, set } = form
+  const off = busy || settings === null
+  const interfaces = settings?.a2aSharing.interfaces ?? []
+  return (
+    <form aria-label="局域网共享" noValidate onSubmit={form.submit}>
+      <SettingsGroup title="局域网共享">
+        <SettingsSwitch title="开启局域网共享" detail={<span role="status">{settings === null ? "正在读取…" : lanState(settings.a2aSharing).text}</span>} checked={values.enabled} disabled={off} onChange={(enabled) => set({ enabled })} />
+        {values.enabled && <>
+          <SettingsRow title="监听地址" detail={values.host === "" ? "电脑的地址变了也能跟上，二维码会自动更新。" : "固定地址后不再自动发现，地址变了要重新分享。"} control={
+            <select aria-label="监听地址" value={values.host} disabled={off} onChange={(event) => set({ host: event.target.value })}>
+              <option value="">自动选择</option>
+              {values.host !== "" && values.host !== CUSTOM_HOST && !interfaces.some((item) => item.address === values.host) && <option value={values.host}>{values.host}（现在没有连接）</option>}
+              {interfaces.map((item) => <option key={item.address} value={item.address}>{item.address}（{item.name}）</option>)}
+              <option value={CUSTOM_HOST}>自己填写…</option>
+            </select>} />
+          {values.host === CUSTOM_HOST && <TextRow title="自己填写的地址" value={values.custom} placeholder="10.0.0.12" disabled={off} onChange={(custom) => set({ custom })} />}
+          <SettingsRow title="端口" control={<input type="number" className="settings-number-input" aria-label="端口" min={MIN_A2A_PORT} max={MAX_A2A_PORT} value={values.port} placeholder={String(DEFAULT_A2A_PORT)} disabled={off} onChange={(event) => set({ port: event.target.value })} />} />
+        </>}
+        <Foot form={form} busy={busy} />
+      </SettingsGroup>
+    </form>
+  )
+}
+
+function RelaySettings({ settings, busy, save, onOpenContacts }: FormProps & Pick<Props, "onOpenContacts">) {
+  const form = useForm(relayForm(settings?.p2pRelay), checkRelay, (p2pRelay) => save({ p2pRelay }))
+  const { values, set } = form
+  const off = busy || settings === null
+  return (
+    <form aria-label="跨网中继" noValidate onSubmit={form.submit}>
+      <SettingsGroup title="跨网中继" hint={<>不在同一个网络时，靠中继和联系人的 Agent 通信。先在{onOpenContacts === undefined ? "联系人" : <button type="button" className="link" onClick={onOpenContacts}>联系人</button>}里加好友并授权 Agent；普通的分享链接只能直连。</>}>
+        <SettingsSwitch title="启用中继" detail={<span role="status">{settings === null ? "正在读取…" : relayState(settings.p2pRelay).text}</span>} checked={values.enabled} disabled={off} onChange={(enabled) => set({ enabled })} />
+        {(values.enabled || values.url !== "") && <>
+          <TextRow title="中继地址" value={values.url} placeholder="https://relay.example.com:47830" disabled={off} onChange={(url) => set({ url })} />
+          <TextRow title="证书指纹" detail="可以不填。中继用自签证书时，填它的 SHA-256 指纹。" value={values.pin} placeholder="64 位十六进制字符" disabled={off} onChange={(pin) => set({ pin })} />
+        </>}
+        <Foot form={form} busy={busy} />
+      </SettingsGroup>
+    </form>
+  )
+}
+
+function ProxyRows({ settings, busy, save }: FormProps) {
+  const form = useForm(proxyForm(settings?.proxy), checkProxy, (proxy) => save({ proxy }))
+  const { values, set } = form
+  const off = busy || settings === null
+  return (
+    <form aria-label="代理" noValidate onSubmit={form.submit}>
+      <SettingsGroup title="代理">
+        <SettingsRow title="访问外网时" detail="模型、技能市场等请求都走这里。" control={
+          <select aria-label="代理方式" value={values.mode} disabled={off} onChange={(event) => set({ mode: event.target.value as ProxyMode })}>
+            <option value="system">跟随系统设置</option><option value="direct">不用代理</option><option value="manual">自己填写</option>
+          </select>} />
+        {values.mode === "manual" && <>
+          <TextRow title="HTTP 代理" value={values.http} placeholder="http://127.0.0.1:7890" disabled={off} onChange={(http) => set({ http })} />
+          <TextRow title="HTTPS 代理" value={values.https} placeholder="http://127.0.0.1:7890" disabled={off} onChange={(https) => set({ https })} />
+          <TextRow title="不走代理的地址" detail="用逗号隔开。" value={values.bypass} placeholder="localhost,127.0.0.1" disabled={off} onChange={(bypass) => set({ bypass })} />
+        </>}
+        <Foot form={form} busy={busy} />
+      </SettingsGroup>
+    </form>
+  )
+}

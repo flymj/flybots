@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import type { BotView, PeerConnectionsView, Result } from "../../shared/model.ts"
+import { SettingsGroup, SettingsRow } from "./SettingsKit.tsx"
 
 export function PeerConnections({ bots }: { bots: readonly BotView[] }) {
   const [view, setView] = useState<PeerConnectionsView | null>(null)
@@ -16,7 +17,7 @@ export function PeerConnections({ bots }: { bots: readonly BotView[] }) {
       if (result.ok) { setView(result.value); setReadError("") }
       else setReadError(result.error.message)
     } catch {
-      if (generation.current === id) setReadError("Could not read collaboration connections. Refresh to try again.")
+      if (generation.current === id) setReadError("没有读取到协作连接，请刷新重试。")
     }
   }, [])
   const servers = bots.filter(bot => bot.server !== undefined)
@@ -42,7 +43,7 @@ export function PeerConnections({ bots }: { bots: readonly BotView[] }) {
       if (!result.ok) setActionError(result.error.message)
       await reload()
     } catch {
-      setActionError("Could not change the connection. Refresh to check its current state and try again.")
+      setActionError("连接没有改成功。刷新后看看现在的状态，再试一次。")
     } finally {
       pending.current = false
       setBusy(false)
@@ -50,40 +51,31 @@ export function PeerConnections({ bots }: { bots: readonly BotView[] }) {
   }
   const name = (id: string) => {
     const bot = bots.find(row => row.id === id)
-    if (!bot) return "Unavailable connection"
+    if (!bot) return "不可用的连接"
     return bot.server && bot.name !== bot.server ? `${bot.name} (${bot.server})` : bot.name
   }
   if (!readError && !(view?.serverPairs.length || view?.qca.length)) return null
-  return <section className="card form" aria-label="Agent collaboration">
-    <h3 className="card-title">Agent collaboration</h3>
-    {readError && <p className="note warn" role="alert">{readError}</p>}
-    {actionError && <p className="note warn" role="alert">{actionError}</p>}
+  return <SettingsGroup title="Agent 协作" hint="让不同主机上的 Agent 互相委托任务。" action={<button type="button" onClick={() => void reload()}>刷新</button>}>
+    {readError && <p className="settings-note note warn" role="alert">{readError}</p>}
+    {actionError && <p className="settings-note note warn" role="alert">{actionError}</p>}
     {view?.serverPairs.map(pair => {
       const label = `${name(pair.firstBotId)} ↔ ${name(pair.secondBotId)}`
-      const state = { off: "Disconnected", connecting: "Connecting", ready: "Ready", failed: "Needs attention" }[pair.state]
-      return <div className="field" key={pair.firstBotId + "|" + pair.secondBotId}>
-        <strong>{label}</strong>
-        <span role="status">{state}{pair.reason && ` · ${pair.reason}`}</span>
-        <button type="button" disabled={busy} aria-label={`${pair.enabled ? "Disconnect" : "Connect"} ${label}`}
+      const state = { off: "没有连接", connecting: "正在连接…", ready: "已连接", failed: "需要处理" }[pair.state]
+      return <SettingsRow key={pair.firstBotId + "|" + pair.secondBotId} title={label} detail={<span role="status">{state}{pair.reason && ` · ${pair.reason}`}</span>} control={
+        <button type="button" disabled={busy} aria-label={`${pair.enabled ? "断开" : "连接"} ${label}`}
           onClick={() => void change(() => window.flybots.setServerPeerPair({ firstBotId: pair.firstBotId, secondBotId: pair.secondBotId, enabled: !pair.enabled }))}>
-          {pair.enabled ? "Disconnect" : "Connect servers…"}
-        </button>
-      </div>
+          {pair.enabled ? "断开" : "连接…"}
+        </button>} />
     })}
     {view?.qca.map(row => {
-      const label = row.label
       const selectHost = (id: string | null) => change(() => window.flybots.setQcaPeerHost({ botId: row.botId, serverId: id }))
-      return <div className="field" key={row.botId}>
-        <label>{label} · Private collaboration machine
-          <select value={row.serverId ?? ""} disabled={busy} onChange={e => void selectHost(e.target.value || null)}>
-            <option value="">This computer</option>
-            {servers.map(server => <option key={server.id} value={server.id}>{name(server.id)}</option>)}
-          </select>
-        </label>
-        {row.serverId !== null && <span role="status">{row.ready ? "Ready for two-way delegation" : row.reason ?? "Waiting for the server to register this Qoder connection."}</span>}
-        {row.serverId !== null && !row.ready && <button type="button" disabled={busy} onClick={() => void selectHost(row.serverId)}>Review connection…</button>}
-      </div>
+      return <SettingsRow key={row.botId} title={row.label} detail={row.serverId === null ? "协作时用的电脑" : <span role="status">{row.ready ? "已就绪，可以互相委托任务" : row.reason ?? "正在等主机登记这个 Qoder 连接"}</span>} control={<>
+        <select aria-label={`${row.label} 协作时用的电脑`} value={row.serverId ?? ""} disabled={busy} onChange={e => void selectHost(e.target.value || null)}>
+          <option value="">这台电脑</option>
+          {servers.map(server => <option key={server.id} value={server.id}>{name(server.id)}</option>)}
+        </select>
+        {row.serverId !== null && !row.ready && <button type="button" disabled={busy} onClick={() => void selectHost(row.serverId)}>检查连接…</button>}
+      </>} />
     })}
-    <div><button type="button" className="quiet" onClick={() => void reload()}>Refresh connections</button></div>
-  </section>
+  </SettingsGroup>
 }

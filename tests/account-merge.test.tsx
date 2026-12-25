@@ -185,7 +185,8 @@ const merge = (over: Partial<AccountMergeView>): AccountMergeView => ({ botId: H
 
 test("the page offers it where there is something to bring over, and says what goes and what stays", () => {
   const html = page(status())
-  expect(html).toContain("这台电脑上有 2 个 Agent：日报、代码审查")
+  expect(html).toContain("这台电脑上有 2 个 Agent")
+  expect(html).toContain("日报、代码审查")
   expect(html).toContain("一键并入账号")
   expect(html).toContain("不会搬的")
   expect(page(status(), [])).toBe("")

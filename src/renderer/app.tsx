@@ -50,6 +50,7 @@ import { ModelsPage } from "./components/ModelsPage.tsx"
 import { ExtensionsPage } from "./components/ExtensionsPage.tsx"
 import { ContactsPanel, ContactThreads } from "./components/ContactsPanel.tsx"
 import { PeopleTabs, TeamsPanel } from "./components/TeamsPanel.tsx"
+import { ComputersPage } from "./components/ComputersPanel.tsx"
 import { NetworkPage } from "./components/NetworkPage.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
 import { SettingsMenu } from "./components/SettingsMenu.tsx"
@@ -1158,7 +1159,8 @@ export function App() {
           tabs={<PeopleTabs teams={false} onSwitch={setShowsTeams} />}
           onOpenNetwork={() => showNetworkSettings()}
           onOpenGroup={(targetBotId, groupId) => { void groups.readList(); openGroup(targetBotId, groupId) }} />}
-        {(state.view === "network" || state.view === "computers") && <NetworkPage key={state.view} computers={state.view === "computers"} initialSection={networkSettings ? "settings" : "mine"}
+        {state.view === "computers" && <ComputersPage status={state.status} bots={state.bots} readBots={readBots} />}
+        {state.view === "network" && <NetworkPage initialSection={networkSettings ? "settings" : "mine"}
           status={state.status} bots={state.bots} agents={localAgents}
           invitesRefreshKey={invitesRefreshKey} readBots={readBots}
           onAgentsChanged={() => { void readAgentGroup("voxloom") }}

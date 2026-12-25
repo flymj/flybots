@@ -309,12 +309,12 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
           : <p className="settings-note">正在读取…</p>)}
         {models !== null && !canPick && unsupported === null && <p className="settings-note">还没有模型。添加一个服务商，它的模型会列在这里。</p>}
         {providersUnsupported !== null && <p className="settings-note" role="status">{providersUnsupported}</p>}
-        {models !== null && shown !== undefined && <div className="model-split">
-          <nav className="model-sources" aria-label="服务商">
+        {models !== null && shown !== undefined && <div className="settings-split">
+          <nav className="settings-sources" aria-label="服务商">
             {sources.length > 0 && <><h3>对话</h3>{sourceButtons(sources)}</>}
             {imageSources.length > 0 && <><h3>生图</h3>{sourceButtons(imageSources)}</>}
           </nav>
-          <div className="model-pane">{shown.pane}</div>
+          <div className="settings-pane">{shown.pane}</div>
         </div>}
         {imagegenUnsupported === null && imagegenProviders !== null && (images.length === 0 || (imagegenCanManage && onAddImagegen !== undefined)) && <SettingsRow title="生图服务商" detail="添加 OpenAI、阿里云百炼或 Google Gemini 后，Agent 可以直接在对话里画图。"
           control={imagegenCanManage && onAddImagegen !== undefined ? <button type="button" onClick={onAddImagegen}>添加…</button> : undefined} />}

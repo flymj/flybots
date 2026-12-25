@@ -29,7 +29,7 @@ await play(async () => {
   await field.fill(first.toLowerCase())
   await laptop.shot("type-code")
   await laptop.page.getByRole("button", { name: "登录", exact: true }).click()
-  await laptop.page.locator(".chip", { hasText: "已登录" }).waitFor({ timeout: 40_000 })
+  await laptop.page.locator(".pill", { hasText: "已登录" }).waitFor({ timeout: 40_000 })
   check(true, "the second computer is signed in with the code alone")
   await study.page.getByText(/”已登录。/u).waitFor({ timeout: 15_000 })
   await study.shot("used")

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { A2aInviteView, AgentView } from "../src/shared/model.ts"
 import { buildNetworkAgents, inviteStatus, sortA2aInvites } from "../src/renderer/state/network-agents.ts"
+import { checkLan, checkProxy, checkRelay, CUSTOM_HOST, lanState, relayState } from "../src/renderer/state/network-form.ts"
 import { NetworkPage } from "../src/renderer/components/NetworkPage.tsx"
 
 const NOW = 1_700_000_000_000
@@ -71,33 +72,22 @@ describe("NetworkPage — agent grouping, invite sorting and navigation", () => 
     expect(buildNetworkAgents([], [], NOW)).toEqual([])
   })
 
-  test("opens sharing first and keeps configuration out of the way", () => {
+  test("opens on the Agents to share, with the network settings one tab away", () => {
     const html = renderToStaticMarkup(
-      <NetworkPage
-        status={null}
-        bots={[]}
-        agents={[agent("sla", "SLA大屎"), agent("code", "代码大屎")]}
-        readBots={async () => ({ ok: true, value: [] })}
-        onOpenContacts={() => undefined} onShareAgent={() => undefined}
-      />,
+      <NetworkPage status={null} bots={[]} agents={[agent("sla", "SLA大屎"), agent("code", "代码大屎")]}
+        readBots={async () => ({ ok: true, value: [] })} onOpenContacts={() => undefined} onShareAgent={() => undefined} />,
     )
-    expect(html).toContain("network-page")
-    expect(html).toContain("network-global")
-    expect(html).toContain("A2A LAN 共享")
-    expect(html).toContain("出站代理（Proxy）")
-    expect(html).toContain("network-split")
-    expect(html).toContain("本地 Agents")
-    expect(html).toContain("SLA大屎")
-    expect(html).toContain("代码大屎")
-    for (const label of ["联系人", "我的分享", "已添加", "网络设置", "搜索本地 Agent"]) expect(html).toContain(label)
-    expect(html).toMatch(/class="network-global"[^>]+hidden/)
+    for (const text of ["SLA大屎", "代码大屎", "我的分享", "已添加", "网络设置", "分享…", "收到外部消息时", "默认（Agent 下次对话时能看到）", "只记在“外部消息”里", "马上进入主对话"]) expect(html).toContain(text)
+    // The forms are there but not shown, so a half-typed one survives a look at another tab.
+    expect(html).toMatch(/<div hidden="">.*局域网共享.*跨网中继.*代理/u)
     expect(html).not.toContain("acct-1/sla")
-    expect(html).toContain("分享 A2A…")
-    expect(html).toContain("外部消息汇入主对话")
-    expect(html).toContain("仅记录在「外部消息」")
-    expect(html).toContain("自动加入上下文（默认）")
-    expect(html).toContain("直接进入主对话")
-    expect(html).toContain("全局默认汇入")
+  })
+
+  test("without an Agent there is a way to make one or to add someone else's", () => {
+    const html = renderToStaticMarkup(<NetworkPage status={null} bots={[]} readBots={async () => ({ ok: true, value: [] })} onCreateAgent={() => undefined} />)
+    expect(html).toContain("分享你的第一个 Agent")
+    expect(html).toContain("新建 Agent")
+    expect(html).toContain("添加别人的 Agent")
   })
 })
 
@@ -106,11 +96,37 @@ test("Saved connections distinguish direct Bots from imported Agents and keep ma
     bots={[{ id: "direct", kind: "a2a", name: "Direct", capabilities: null, removable: true, hasKey: true }]}
     agents={[agent("remote", "Imported", { kind: "a2a" })]} onOpenBot={() => {}} onImport={() => {}}
     readBots={async () => ({ ok: true, value: [] })} />)
-  expect(html).toContain("Direct")
-  expect(html).toContain("Imported")
-  expect(html).toContain("已保存 · A2A")
-  expect(html).toContain("粘贴直连链接")
+  for (const text of ["Direct", "Imported", "已添加 2", "直连", "粘贴直连链接", "手动添加连接"]) expect(html).toContain(text)
   expect(html.match(/打开会话/g)).toHaveLength(2)
-  expect(html).toContain('class="card advanced"')
-  expect(html).not.toMatch(/<details[^>]+open/)
+  expect(html).not.toContain('aria-expanded="true"')
+  expect(html).not.toContain('type="password"')
+})
+
+describe("the network forms check what is typed before it is sent", () => {
+  const lan = { enabled: true, host: "", custom: "", port: "" }
+  test("an address picked from the list, a typed one and an empty one", () => {
+    expect(checkLan(lan)).toEqual({ ok: true, value: { enabled: true, host: null, port: null } })
+    expect(checkLan({ ...lan, host: "192.168.1.20", port: "47900" })).toEqual({ ok: true, value: { enabled: true, host: "192.168.1.20", port: 47900 } })
+    expect(checkLan({ ...lan, host: CUSTOM_HOST, custom: " 10.0.0.12 " })).toMatchObject({ value: { host: "10.0.0.12" } })
+    expect(checkLan({ ...lan, host: CUSTOM_HOST })).toMatchObject({ ok: false })
+    expect(checkLan({ ...lan, host: CUSTOM_HOST, custom: "http://10.0.0.12" })).toMatchObject({ ok: false })
+    for (const port of ["80", "4.5", "x", "70000"]) expect(checkLan({ ...lan, port })).toMatchObject({ ok: false, message: expect.stringContaining("端口") })
+  })
+  test("only a manual proxy sends addresses, and a relay needs one", () => {
+    expect(checkProxy({ mode: "direct", http: "junk", https: "", bypass: "" })).toEqual({ ok: true, value: { mode: "direct" } })
+    expect(checkProxy({ mode: "manual", http: "http://127.0.0.1:7890", https: "", bypass: "" })).toEqual({ ok: true, value: { mode: "manual", httpProxy: "http://127.0.0.1:7890" } })
+    expect(checkProxy({ mode: "manual", http: "http://a:b@host", https: "", bypass: "" })).toMatchObject({ ok: false })
+    expect(checkRelay({ enabled: true, url: "", pin: "" })).toMatchObject({ ok: false, message: expect.stringContaining("中继地址") })
+    expect(checkRelay({ enabled: false, url: "", pin: "" })).toEqual({ ok: true, value: { enabled: false, url: null, certPin: null } })
+    expect(checkRelay({ enabled: true, url: "https://relay.example.com", pin: "abc" })).toMatchObject({ ok: false, message: expect.stringContaining("指纹") })
+  })
+  test("says when the engine still runs on the settings from before", () => {
+    const view = { enabled: true, host: null, port: null, activePort: null, interfaces: [] }
+    expect(lanState(view)).toMatchObject({ restart: true })
+    expect(lanState({ ...view, activePort: 47822 })).toEqual({ text: "已开启，端口 47822", restart: false })
+    expect(lanState({ ...view, enabled: false, activePort: 47822 })).toMatchObject({ restart: true })
+    expect(lanState({ ...view, enabled: false })).toEqual({ text: "未开启", restart: false })
+    expect(relayState({ enabled: true, url: null, certPin: null, configured: false, connected: false })).toMatchObject({ restart: true })
+    expect(relayState({ enabled: true, url: null, certPin: null, configured: true, connected: true })).toMatchObject({ restart: false })
+  })
 })

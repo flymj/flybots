@@ -1,5 +1,5 @@
-import { useRef, useState } from "react"
-import { statusFor, type AppStatus, type BotView, type ComputersView, type DesktopToolsView, type Result, type SidecarView } from "../../shared/model.ts"
+import { useEffect, useRef, useState } from "react"
+import { enginesKey, statusFor, type AppStatus, type BotView, type ComputersView, type DesktopToolsView, type Result, type SidecarView } from "../../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { Icon } from "../../shared/Icon.tsx"
 import { accountLost } from "../../shared/account-away.ts"
@@ -7,6 +7,7 @@ import { AccountBackupSection } from "./AccountAway.tsx"
 import { AccountMergeSection } from "./AccountMerge.tsx"
 import { AccountHostSection, CodeSignInForm, SignInCode, SignInForm } from "./AccountPanel.tsx"
 import { PeerConnections } from "./PeerConnections.tsx"
+import { Pill, SettingsDetails, SettingsFrame, SettingsGroup, SettingsRow } from "./SettingsKit.tsx"
 
 /** The id of the VoxLoom of the computer Flybots runs on. */
 const THIS_COMPUTER = "voxloom"
@@ -63,6 +64,21 @@ export function attachedState(computer: Attached, now = Date.now()): { tone: Ton
 
 interface Props { status: AppStatus | null; bots: readonly BotView[]; onChanged(): Promise<void> }
 
+/** The page “我的电脑”: the panel, and the list read again when an engine comes or goes. */
+export function ComputersPage({ status, bots, readBots }: { status: AppStatus | null; bots: readonly BotView[]; readBots(): Promise<Result<BotView[]>> }) {
+  const [problem, setProblem] = useState<string | null>(null)
+  const refresh = async (): Promise<void> => {
+    const result = await readBots()
+    setProblem(result.ok ? null : result.error.message)
+  }
+  const engines = enginesKey(status)
+  useEffect(() => { void refresh() }, [engines])
+  return <SettingsFrame title="我的电脑" intro="你的 Agent、对话和记忆保存在主电脑上。每台电脑都登录到同一台主电脑，看到的就是同一套内容。">
+    {problem !== null && <p className="settings-banner warn" role="alert">{problem} <button type="button" onClick={() => void refresh()}>重试</button></p>}
+    <ComputersPanel status={status} bots={bots} onChanged={refresh} />
+  </SettingsFrame>
+}
+
 /** The computers of this person: which one is the main one (account, conversations and memory live there), and the others Flybots can use. */
 export function ComputersPanel({ status, bots, onChanged }: Props) {
   const [host, setHost] = useState("")
@@ -113,7 +129,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
       <li className={`computer-row${main ? " is-main" : ""}`} key={id} data-computer={id}>
         <span className="computer-icon"><Icon name="monitor" size={20} /></span>
         <div className="computer-body">
-          <p className="computer-name">{name}{main && <span className="computer-main">主电脑</span>}{signedIn ? <span className="chip">已登录</span> : server?.resident === true && <span className="chip">常驻</span>}</p>
+          <p className="computer-name">{name}{main && <Pill tone="accent">主电脑</Pill>}{signedIn ? <Pill>已登录</Pill> : server?.resident === true && <Pill>常驻</Pill>}</p>
           <p className="computer-meta"><span className={`computer-dot is-${state.tone}`} aria-hidden="true" /><span role="status">{state.text}</span><span aria-hidden="true">·</span><span>{address}</span></p>
           {state.detail !== undefined && <p className="computer-detail">{state.detail}</p>}
           {extra === undefined && access !== null && <>
@@ -148,16 +164,17 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
   }
 
   return (
-    <div className="network-detail-stack computers">
-      <section aria-label="我的电脑">
-        <p className="muted">你的 Agent、对话和记忆保存在主电脑上。每台电脑都登录到同一台主电脑，看到的就是同一套内容。</p>
+    <>
+      <SettingsGroup label="我的电脑">
         <ul className="computer-list">
           {row(THIS_COMPUTER, "这台电脑", "Flybots 正在这里运行")}
           {servers.map((bot) => row(bot.id, bot.name, account?.botId === bot.id ? `${account.username} · ${bot.server!}` : bot.server!, bot))}
         </ul>
-        {others.length > 0 && <>
-          <h3 id="attached-title">其他登录过的电脑</h3>
-          <ul className="computer-list" aria-labelledby="attached-title">
+        {home !== undefined && account?.botId !== home.id && <p className="settings-note">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，用 SSH 登录 <code>{home.server}</code>。在 {home.name} 本机上也这样做。</p>}
+      </SettingsGroup>
+      {message !== null && <p className="settings-banner warn" role="alert">{message}</p>}
+      {others.length > 0 && <SettingsGroup title="其他登录过的电脑" hint="在对话顶部可以选择现在用哪台电脑，Agent 会在那台电脑上读写文件和执行命令。">
+          <ul className="computer-list" aria-label="其他登录过的电脑">
             {others.map((computer) => {
               const state = attachedState(computer)
               return <li className={`computer-row${computer.connected ? "" : " is-offline"}`} key={computer.id} data-attached={computer.id}>
@@ -174,52 +191,36 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
               </li>
             })}
           </ul>
-          <p className="muted">在对话顶部可以选择现在用哪台电脑，Agent 会在那台电脑上读写文件和执行命令。</p>
-        </>}
-        {home !== undefined && account?.botId !== home.id && <p className="muted">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，用 SSH 登录 <code>{home.server}</code>。在 {home.name} 本机上也这样做。</p>}
-      </section>
-
-      {message !== null && <p className="note warn" role="alert">{message}</p>}
-      {account !== undefined && account.botId === home?.id && !lost && <section aria-labelledby="sign-in-code-title">
-        <h2 id="sign-in-code-title">登录手机或其他电脑</h2>
-        <p className="muted">在手机或另一台电脑上登录 {account.username} 这个账号，用的是同一份 Agent、对话和记忆。</p>
+      </SettingsGroup>}
+      {account !== undefined && account.botId === home?.id && !lost && <SettingsGroup title="登录手机或其他电脑" hint={`在手机或另一台电脑上登录 ${account.username} 这个账号，用的是同一份 Agent、对话和记忆。`}>
         <SignInCode busy={busy} act={act} />
-      </section>}
+      </SettingsGroup>}
       {home === undefined && engineSeen.current && <AccountHostSection busy={busy} act={act} onProblem={setMessage} />}
-      {(home === undefined || lost) && <CodeSignInForm status={status} busy={busy} act={act} />}
-      {(home === undefined || lost) && <details className="computer-more" open={lost || status?.defaultAccountServer !== undefined}><summary>其他登录方式</summary>
-      <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />
-      {home === undefined && <form className="computer-add" data-ime-anchor="" aria-label="用 SSH 登录" onSubmit={(event) => { event.preventDefault(); void add(host, true) }}>
-        <h3>用 SSH 登录自己的主机</h3>
-        <p className="muted">填写你平时 <code>ssh</code> 登录它用的地址，需要免密登录。Flybots 会在那里装好并一直运行服务，你的 Agent 和对话都放在那台主机上。</p>
-        <div className="computer-add-line">
-          <input type="text" aria-label="SSH 地址" value={host} placeholder="devbox 或 me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setHost(event.target.value)} />
-          <button type="submit" className="primary" disabled={busy || host.trim() === ""}>登录…</button>
-        </div>
-      </form>}
-      </details>}
-      {tools !== undefined && toolsState !== null && <section aria-labelledby="desktop-tools-title">
-        <h2 id="desktop-tools-title">操作应用和浏览器</h2>
-        <p className="muted">让 Agent 在这台电脑上点击、输入，并使用一个单独的浏览器。只对这台电脑有效，其他电脑在它自己的 Flybots 里开启。</p>
-        <ul className="computer-list">
-          <li className="computer-row" data-desktop-tools={tools.state}>
-            <div className="computer-body">
-              <p className="computer-meta"><span className={`computer-dot is-${toolsState.tone}`} aria-hidden="true" /><span role="status">{toolsState.text}</span></p>
-              {toolsState.detail !== undefined && <p className="computer-detail">{toolsState.detail}</p>}
+      {(home === undefined || lost) && <CodeSignInForm status={status} busy={busy} act={act}>
+        <SettingsDetails key={String(lost)} title="其他登录方式" detail={home === undefined ? "填服务器地址，或用 SSH 登录自己的主机" : "填服务器地址"} initiallyOpen={lost || status?.defaultAccountServer !== undefined}>
+          <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />
+          {home === undefined && <form className="settings-form" data-ime-anchor="" aria-label="用 SSH 登录" onSubmit={(event) => { event.preventDefault(); void add(host, true) }}>
+            <h3>用 SSH 登录自己的主机</h3>
+            <p className="settings-item-detail">填写你平时 <code>ssh</code> 登录它用的地址，需要免密登录。Flybots 会在那里装好并一直运行服务，你的 Agent 和对话都放在那台主机上。</p>
+            <div className="settings-inline">
+              <input type="text" aria-label="SSH 地址" value={host} placeholder="devbox 或 me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setHost(event.target.value)} />
+              <button type="submit" className="primary" disabled={busy || host.trim() === ""}>登录…</button>
             </div>
-            <div className="computer-actions">
-              {tools.state === "off" && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>开启…</button>}
-              {tools.needsPermission === true && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>重新授权</button>}
-              {tools.state === "on" && <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(false))}>关闭</button>}
-            </div>
-          </li>
-        </ul>
-      </section>}
+          </form>}
+        </SettingsDetails>
+      </CodeSignInForm>}
+      {tools !== undefined && toolsState !== null && <SettingsGroup title="操作应用和浏览器" hint="让 Agent 在这台电脑上点击、输入，并使用一个单独的浏览器。只对这台电脑有效，其他电脑在它自己的 Flybots 里开启。">
+        <div data-desktop-tools={tools.state}><SettingsRow title={<span className="computer-meta"><span className={`computer-dot is-${toolsState.tone}`} aria-hidden="true" /><span role="status">{toolsState.text}</span></span>} detail={toolsState.detail} control={tools.state === "missing" ? undefined : <>
+          {tools.state === "off" && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>开启…</button>}
+          {tools.needsPermission === true && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>重新授权</button>}
+          {tools.state === "on" && <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(false))}>关闭</button>}
+        </>} /></div>
+      </SettingsGroup>}
 
       {account !== undefined && status !== null && <AccountBackupSection status={status} busy={busy} act={act} />}
       {account !== undefined && status !== null && <AccountMergeSection status={status} busy={busy} act={act} />}
 
       {servers.length > 0 && <PeerConnections bots={bots} />}
-    </div>
+    </>
   )
 }

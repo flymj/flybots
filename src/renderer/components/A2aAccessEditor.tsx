@@ -58,7 +58,7 @@ export function A2aAccessView({ draft, servers, changed, tools, agentRef, busy, 
       <p className="muted">默认就能对话、联网查询、查这个 Agent 的知识库，以及使用它的只读 MCP 工具。会改动内容的工具需要在这里勾选。</p>
       <fieldset disabled={busy}>
         <legend>勾选的工具会直接执行，不再问你</legend>
-        {rows.length === 0 && <p className="muted">还没有 MCP 服务。先在「扩展」里添加，例如代码评审服务。</p>}
+        {rows.length === 0 && <p className="muted">还没有 MCP 服务。先在“技能与工具”里添加，例如代码评审服务。</p>}
         {rows.map((row) => {
           const picked = draft.servers[row.serverId] ?? {}
           const count = Object.keys(picked).length

@@ -5,26 +5,22 @@ export type InviteStatus = "active" | "expired" | "revoked"
 export const A2A_INBOUND_MODE_OPTIONS: ReadonlyArray<{
   mode: A2aInboundModeView
   label: string
-  shortLabel: string
   description: string
 }> = [
   {
     mode: "inbox_only",
-    label: "仅记录在「外部消息」",
-    shortLabel: "仅动态",
-    description: "完全隔离，不进入主对话，也不会触发自动唤醒",
+    label: "只记在“外部消息”里",
+    description: "Agent 看不到，也不会被唤醒。",
   },
   {
     mode: "context",
-    label: "自动加入上下文",
-    shortLabel: "入上下文",
-    description: "不打扰、不额外消耗模型，下次对话时 Agent 自动可见",
+    label: "Agent 下次对话时能看到",
+    description: "不打扰你，也不额外消耗模型。",
   },
   {
     mode: "thread",
-    label: "直接进入主对话",
-    shortLabel: "直入对话",
-    description: "收到外部消息后立即进入主对话并由 Agent 自动汇报",
+    label: "马上进入主对话",
+    description: "Agent 收到后立刻处理，并在主对话里告诉你。",
   },
 ]
 

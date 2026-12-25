@@ -1,7 +1,8 @@
 import { useState } from "react"
 import type { ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
 import { CONTEXT_WINDOW_PRESETS, contextWindowSourceTitle, draftOf, formatContextWindow, hostOf, INPUTS, inputsLabel, inputsOf, inputsPatch, isChanged, modelOf, withCapability, withManualModel, type ModelInputs, type ProviderDraft } from "../state/model-config.ts"
-import { ModelTable, ReasoningCell } from "./ModelTable.tsx"
+import { ReasoningCell } from "./ModelTable.tsx"
+import { PagedTable } from "./PagedTable.tsx"
 import { Pill, RemoveButton, Segments } from "./SettingsKit.tsx"
 
 const FORMATS: ReadonlyArray<[ProviderView["apiFormat"], string]> = [["openai", "OpenAI Chat"], ["openai-responses", "OpenAI Responses"], ["anthropic", "Anthropic"]]
@@ -37,14 +38,14 @@ export function ModelProviderPane({ provider: p, models, edited, busy, onEdit, o
 
   return (
     <>
-      <div className="model-pane-head">
+      <div className="settings-pane-head">
         <div className="settings-item-text"><h3>{p.label}</h3><span className="settings-item-detail">{[hostOf(p.baseUrl), p.apiKeyConfigured ? "" : "没有密钥"].filter(Boolean).join(" · ")}</span></div>
         <Segments<"models" | "connection"> label={`${p.label} 的设置`} value={part} onChange={setPart} options={[{ value: "models", label: "模型" }, { value: "connection", label: "连接" }]} />
       </div>
 
       {part === "models" && <>
         {discovered !== null && discovered.status !== "listed" && <p className="note warn" role="status">{discovered.message}</p>}
-        <ModelTable label={`${p.label} 的模型`} ids={candidates} columns={COLUMNS} empty="还没有模型。获取模型列表，或在下面填写模型 ID。" foot={
+        <PagedTable noun="模型" label={`${p.label} 的模型`} ids={candidates} columns={COLUMNS} empty="还没有模型。获取模型列表，或在下面填写模型 ID。" foot={
           <form className="settings-inline" onSubmit={(event) => { event.preventDefault(); edit({ models: withManualModel(draft.models, manual).models }); setManual("") }}>
             <button type="button" disabled={busy} onClick={() => { void onDiscover().then((outcome) => { if (outcome !== null) setDiscovered(outcome) }) }}>{busy ? "请稍等…" : "获取模型列表"}</button>
             <input type="text" aria-label="模型 ID" value={manual} disabled={busy} placeholder="或填写模型 ID" autoComplete="off" spellCheck={false} onChange={(event) => setManual(event.target.value)} />
@@ -81,7 +82,7 @@ export function ModelProviderPane({ provider: p, models, edited, busy, onEdit, o
               </select></td>
             </tr>
           }}
-        </ModelTable>
+        </PagedTable>
       </>}
 
       {part === "connection" && <div className="settings-form">
@@ -96,7 +97,7 @@ export function ModelProviderPane({ provider: p, models, edited, busy, onEdit, o
         <div className="settings-actions is-start"><RemoveButton label="删除服务商" confirm="确认删除" asking={asking} busy={busy} onAsk={setAsking} onRemove={() => { setAsking(false); onRemove() }} /></div>
       </div>}
 
-      {changed && <div className="model-pane-save">
+      {changed && <div className="settings-save">
         <span className={draft.models.length === 0 ? "note warn" : "muted"}>{draft.models.length === 0 ? "至少留一个模型才能保存。" : "有改动还没保存"}</span>
         <button type="button" disabled={busy} onClick={() => onEdit(null)}>放弃更改</button>
         <button type="button" className="primary" disabled={busy || draft.models.length === 0 || draft.baseUrl.trim() === ""} onClick={() => { void onSave(draft).then((saved) => { if (saved) onEdit(null) }) }}>保存</button>
