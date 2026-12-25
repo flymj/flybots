@@ -17,6 +17,9 @@ npmRebuild: false
 extraResources:
   - from: .package/voxloom
     to: voxloom
+  # What Agents operate this computer with (scripts/lib/desktop-tools.ts).
+  - from: .package/desktop-tools
+    to: desktop-tools
   # The input method's licences and source directions, readable without opening the asar.
   - from: assets/ime
     to: licenses/ime

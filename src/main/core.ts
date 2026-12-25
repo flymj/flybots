@@ -42,6 +42,7 @@ import { AccountService, type AccountDeps } from "./account.ts"
 import { UpgradeBackups } from "./upgrade-backups.ts"
 import { AccountHost } from "./account-host.ts"
 import { computerName, ComputersService, type ComputersDeps } from "./computers.ts"
+import { DesktopToolsService, type DesktopToolsOptions } from "./desktop-tools.ts"
 import { BundleService, noBundleFiles, type BundleFiles, type BundleServiceOptions } from "./bundles.ts"
 import { noDesktop, type ClipboardLike, type DesktopHooks } from "./desktop.ts"
 import { createHandlers, buildStatus, type Handlers } from "./ipc-handlers.ts"
@@ -96,6 +97,8 @@ export interface CoreOptions {
   a2aCacheDir?: string
   /** Where this computer's id, as one the main computer can work on, is kept. */
   computerDir?: string
+  /** The programs Agents operate this computer with; absent where there is no desktop app. */
+  desktopTools?: DesktopToolsOptions
   /** Timings of the computers service (tests). */
   computers?: Pick<ComputersDeps, "pollMs" | "retryMs" | "name">
   /** The account server this build or the environment names, and its timings (tests). */
@@ -320,6 +323,7 @@ export function createCore(options: CoreOptions): Core {
     dataDir: computerDir, env: options.sidecar.env ?? {}, onChange: () => emit(),
     ...(options.sidecarDeps?.spawn === undefined ? {} : { spawn: options.sidecarDeps.spawn }), ...options.computers,
   })
+  const desktopTools = options.desktopTools === undefined ? undefined : new DesktopToolsService({ ...options.desktopTools, store, desktop, onChange: () => emit(), ...(options.log === undefined ? {} : { log: options.log }) })
   runs.beforeStart = (botId, conversation) => computers.beforeRun(botId, conversation)
   models = new ModelSetup({ registry, secure, sidecar, sidecarOf: (botId) => servers.engine(botId)?.sidecar })
   const cloudOutbound = desktop.confirmCloud ? new QcaOutboundWorker({
@@ -430,6 +434,7 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     refreshPlazaNotices: refreshPlaza,
     botKeys: keyStore,
+    ...(desktopTools === undefined ? {} : { desktopTools }),
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
     sidecar, keys, registry, runs, bots, servers, computers, account, accountHost, upgradeBackups, accountMerge, accountBackup, groups, groupMemory, personalMemory, extensions, groupPeople, contacts, teams, friends, attachments, qcaTargets, bundles, a2aTransfer, settings, store, desktop, secure, models, clipboard, qcaShell, a2aShell, qcaPeerAccess,
@@ -512,7 +517,7 @@ export function createCore(options: CoreOptions): Core {
     onA2aApproval(listener) { a2aApprovalListeners.add(listener); return () => { a2aApprovalListeners.delete(listener) } },
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
-    async start() { servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); accountBackup.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
+    async start() { desktopTools?.start(); servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); accountBackup.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
     async stop() { computers.stop(); accountBackup.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }

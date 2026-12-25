@@ -318,8 +318,14 @@ Agents run where the account is and work on its files. To let them work on the c
 computer's own row (a system dialog asks first). From then on a message you send from there works on that computer: its files, commands and system, as
 your user. The *当前电脑* menu at the top of a chat picks another computer; a choice applies from your next message and is kept by that Flybots. You can
 also ask the Agent to work on another one by name, or to copy a file from one to another. *停止操作* ends the access at once, and so does quitting
-Flybots. Whoever can sign in to your account can run commands on every computer that allows it. Commands have no screen, so an Agent cannot click through
-windows. Chats with groups, scheduled tasks of other chats and other people never reach your computers.
+Flybots. Whoever can sign in to your account can run commands on every computer that allows it. Chats with groups, scheduled tasks of other chats and other people never reach your computers.
+
+*操作应用和浏览器* on the same page lets Agents use the apps and a browser of that computer, not only its commands. It is off until you turn it on, and each
+computer has its own switch. Two programs that come with the package do the work: [agent-desktop](https://github.com/vercel-labs/agent-desktop) reads and
+operates windows through the system's accessibility information, and [playwright-cli](https://github.com/microsoft/playwright-cli) drives an installed Chrome
+or Edge with a profile of its own, so your everyday browser and its sign-ins are not used. An app that gives the system no accessibility information (many
+games, some self-drawn windows) cannot be operated. macOS also asks you to allow Flybots under *系统设置 → 隐私与安全性 → 辅助功能*, and may ask again after an update.
+The switch adds or removes the two commands; it is not a sandbox, and an Agent that may run commands here has your user's rights either way.
 
 The page lists every computer that signed in and greys the ones that are offline. *移除* signs a computer out from any other one. The password is typed in a
 separate window and not kept; each computer keeps its own sign-in in the system's secure storage, sends it only to the server it was made at, and

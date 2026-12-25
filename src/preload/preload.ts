@@ -77,6 +77,7 @@ const api: FlybotsApi = {
   setMainComputer: (botId) => call(CHANNELS.serversSetHome, { botId }),
   stopResidentEngine: (botId) => call(CHANNELS.serversStopResident, { botId }),
   setComputerAccess: (allowed) => call(CHANNELS.computersAccess, { allowed }),
+  setDesktopTools: (on) => call(CHANNELS.desktopToolsSet, { on }),
   chooseComputer: (choice) => call(CHANNELS.computersChoose, { choice }),
   forgetComputer: (id) => call(CHANNELS.computersForget, { id }),
   accountSignIn: (input) => call(CHANNELS.accountSignIn, input),

@@ -1,7 +1,7 @@
 // Electron entry point. Everything that needs the `electron` module lives here; the logic it wires together is plain
 // TypeScript under src/main and src/shared (tested without Electron): settings, keys, bots, shortcut rules, tray model.
 import "./runtime-crypto.ts"
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron"
 import { NoticeBatch } from "./notice-batch.ts"
 import { DEFAULT_VIVARIUM_SOURCE } from "./marketplace.ts"
 import { accessSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
@@ -25,6 +25,7 @@ import { createElectronImageCodec } from "./electron-image-codec.ts"
 import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
 import type { BundleFiles } from "./bundles.ts"
 import { bundledChecker, readServerEngines } from "./bundled-voxloom.ts"
+import { withDesktopTools } from "./desktop-tools.ts"
 import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { linuxUpdateAction, runPackageUpdate } from "./linux-update.ts"
@@ -126,8 +127,10 @@ let restarting: Promise<void> | undefined
 const lanPublisher = new A2aLanPublisher()
 let sshA2aIdentity: ReturnType<typeof prepareA2aIdentity> = null
 let resolvedBaseEnv: Record<string, string | undefined> = buildFallbackHostEnv(process.env)
+/** On the engine's PATH from the start; the commands are in it only while the person has them on. */
+const desktopToolsBin = join(userData, "desktop-tools", "bin")
 const sidecarEnv: Record<string, string | undefined> = {
-  ...mergeProxyEnv(resolvedBaseEnv, settings.proxy),
+  ...withDesktopTools(mergeProxyEnv(resolvedBaseEnv, settings.proxy), desktopToolsBin),
   VOXLOOM_NO_WEB_UI: "1",
   VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
   ...(settings.p2pRelay?.enabled && settings.p2pRelay.url ? {
@@ -138,7 +141,7 @@ const sidecarEnv: Record<string, string | undefined> = {
 
 function syncNetworkIntoSidecarEnv(proxy: ProxySettings | undefined, p2pRelay: P2pRelaySettings | undefined): void {
   const next: Record<string, string | undefined> = {
-    ...mergeProxyEnv(resolvedBaseEnv, proxy),
+    ...withDesktopTools(mergeProxyEnv(resolvedBaseEnv, proxy), desktopToolsBin),
     VOXLOOM_NO_WEB_UI: "1",
     VOXLOOM_VIVARIUM_SOURCE: resolvedBaseEnv.FLYBOTS_VIVARIUM_SOURCE || DEFAULT_VIVARIUM_SOURCE,
   }
@@ -492,6 +495,13 @@ const desktop: DesktopHooks = {
     const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
     return answer.response === 0
   },
+  async confirmDesktopTools() {
+    const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
+    const options = { type: "question" as const, buttons: ["开启", "取消"], defaultId: 1, cancelId: 1, title: "操作应用和浏览器", message: "允许 Agent 操作这台电脑上的应用和浏览器？",
+      detail: `能在这台电脑上执行命令的 Agent，可以查看应用窗口里的内容、点击、输入，并使用一个单独的浏览器。你在那个浏览器里登录的账号，Agent 也能使用。${process.platform === "darwin" ? "\n\nmacOS 会再请你在“系统设置 → 隐私与安全性 → 辅助功能”里允许 Flybots。" : ""}\n\n可以随时在“电脑”页面关闭。` }
+    const answer = parent === undefined ? await dialog.showMessageBox(options) : await dialog.showMessageBox(parent, options)
+    return answer.response === 0
+  },
   async confirmBackup({ action, at }) {
     const parent = mainWindow !== null && !mainWindow.isDestroyed() ? mainWindow : undefined
     const when = new Date(at).toLocaleString("zh-CN", { dateStyle: "long", timeStyle: "short" })
@@ -587,6 +597,12 @@ const desktop: DesktopHooks = {
 
 const core: Core = createCore({
   computerDir: join(userData, "computer"),
+  desktopTools: {
+    // From source, what `bun scripts/package.ts` staged last.
+    resources: app.isPackaged ? join(process.resourcesPath, "desktop-tools") : join(app.getAppPath(), ".package", "desktop-tools"),
+    binDir: desktopToolsBin, outputDir: join(userData, "desktop-tools", "output"), profileDir: join(userData, "desktop-tools", "browser"), execPath: process.execPath,
+    ...(process.platform === "darwin" ? { accessibility: (ask: boolean) => systemPreferences.isTrustedAccessibilityClient(ask) } : {}),
+  },
   sidecar: { binSetting: settings.voxloomBin, dwsBinSetting: settings.dwsBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, serverEngines: () => readServerEngines(join(process.resourcesPath, "voxloom")), env: sidecarEnv },
   sidecarDeps: { engineDataGuard: new EngineDataGuard({
     file: join(userData, LAST_ENGINE_DIRECTORY_FILE),

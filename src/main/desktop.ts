@@ -53,6 +53,8 @@ export interface DesktopHooks {
   confirmAccountServer?(input: { origin: string }): Promise<boolean>
   /** Before the Agent on the main computer may run commands and use files on this one. */
   confirmComputerAccess?(input: { host: string }): Promise<boolean>
+  /** Before Agents may operate the apps and the browser of this computer. */
+  confirmDesktopTools?(): Promise<boolean>
   /** The native confirmation before a group is taken over by a machine while its home cannot be reached: it can lose posts the old home had logged and not replicated. */
   confirmTakeover?(input: { group: string; machine: string; cost: string }): Promise<boolean>
   /** The native confirmation before the entries of an Agent's memory that came from a group are removed with "Forget what it learnt here": irreversible, and the page cannot click it. */
