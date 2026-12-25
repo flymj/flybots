@@ -8,6 +8,7 @@ afterAll(cleanup)
 const scripts = join(import.meta.dir, "..", "scripts")
 const deploy = (runtime: string, aerie: string): string => `REQUIRED_RUNTIME="\${R:-${runtime}}"\nPIN_AERIE="\${A:-${aerie}}"\n`
 const PIN = "export const BUNDLED_RUNTIME_REVISION = "
+const pins = (runtime: string, voxloom: string) => `${PIN}"${runtime}"\nexport const BUNDLED_VOXLOOM_REVISION = "${voxloom}"\n`
 
 // scripts/build-app.sh against repositories of its own, with stand-ins for the build and for the tools that only macOS has.
 let home: string, origin: string, work: string, tools: string, apps: string, revisions: Record<string, string>
@@ -45,7 +46,8 @@ beforeEach(() => {
   const newRuntime = commit("flyclaw-runtime", { a: "2" }), newAerie = commit("aerie", { a: "2" })
   commit("flyclaw-runtime", { a: "3" })
   const voxloom = commit("voxloom", { "scripts/deploy-remote.sh": deploy(newRuntime, newAerie) })
-  const flybots = commit("flybots", { "scripts/lib/package-lib.ts": `${PIN}"${newRuntime}"\n` })
+  const flybots = commit("flybots", { "scripts/lib/package-lib.ts": pins(newRuntime, voxloom) })
+  commit("voxloom", { newer: "not pinned" })
   revisions = { flybots, voxloom, "flyclaw-runtime": newRuntime, aerie: newAerie }
 
   script(tools, "uname", '[ "$1" = -m ] && echo arm64 || echo Darwin\n')
@@ -105,10 +107,12 @@ describe("scripts/build-app.sh", () => {
   })
   test("a VoxLoom that needs a newer Runtime is not built, one that needs an older one is", () => {
     app(join(apps, "Flybots.app"), "old")
-    commit("voxloom", { "scripts/deploy-remote.sh": deploy(git(join(origin, "flyclaw-runtime"), "rev-parse", "HEAD"), revisions.aerie!) })
+    const newer = commit("voxloom", { "scripts/deploy-remote.sh": deploy(git(join(origin, "flyclaw-runtime"), "rev-parse", "HEAD"), revisions.aerie!) })
+    commit("flybots", { "scripts/lib/package-lib.ts": pins(revisions["flyclaw-runtime"]!, newer) })
     expect(run(["--install"])).toMatchObject({ code: 1, out: expect.stringContaining("cannot be built together yet") })
     expect(installed()).toBe("old")
-    commit("voxloom", { "scripts/deploy-remote.sh": deploy(git(join(origin, "flyclaw-runtime"), "rev-parse", "HEAD~2"), revisions.aerie!) })
+    const older = commit("voxloom", { "scripts/deploy-remote.sh": deploy(git(join(origin, "flyclaw-runtime"), "rev-parse", "HEAD~2"), revisions.aerie!) })
+    commit("flybots", { "scripts/lib/package-lib.ts": pins(revisions["flyclaw-runtime"]!, older) })
     expect(run().code).toBe(0)
   })
   test("in an empty folder it clones the repositories beside this one", () => {

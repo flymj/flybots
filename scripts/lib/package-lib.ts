@@ -47,7 +47,8 @@ export function readVersion(binary: string, timeoutMs = 10_000): string | null {
  * default build leaves out. The package's default VoxLoom is the build with it: VoxLoom's main line plus `a2a`.
  */
 export const BUNDLE_FEATURES = ["a2a", "group-memory-basic", "outcome-memory", "personal-memory"] as const
-/** flyclaw-runtime synced across github/main, origin/main and alibaba/master, used by the default VoxLoom bundle. */
+/** Exact source revisions for this channel's default bundle. */
+export const BUNDLED_VOXLOOM_REVISION = "4c196cef6acf578485c6f3e5ddbe552d73fd5d5f"
 export const BUNDLED_RUNTIME_REVISION = "c38cb38441407f89deb0f26535f1476147fadec3"
 /** How to build it, in VoxLoom's checkout. */
 export const BUNDLE_COMPILE_COMMAND = `VOXLOOM_FEATURES=${BUNDLE_FEATURES.join(",")} bun run compile`
@@ -137,11 +138,14 @@ export function stageVoxloom(dir: string, binary: string | null, options: StageO
     ? readBuildReport(target)
     : null
   if (options.requiredRuntimeRevision !== undefined) {
-    let report: { runtimeRevision?: unknown; runtimeDirty?: unknown } | null = null
+    let report: { runtimeRevision?: unknown; runtimeDirty?: unknown; sourceRevision?: unknown; sourceDirty?: unknown } | null = null
     try { report = JSON.parse(output ?? "null") } catch { /* Invalid build report. */ }
     const revision = typeof report?.runtimeRevision === "string" ? report.runtimeRevision : "unknown"
     if (revision !== options.requiredRuntimeRevision || report?.runtimeDirty !== false) {
       throw new Error(`${binary} reports Runtime ${revision} (clean source: ${report?.runtimeDirty === false}). Expected clean flyclaw-runtime ${options.requiredRuntimeRevision}. Check out that revision and refresh VoxLoom's Runtime dependency before compiling. ${buildHint}`)
+    }
+    if (report.sourceRevision !== BUNDLED_VOXLOOM_REVISION || report.sourceDirty !== false) {
+      throw new Error(`${binary} reports VoxLoom ${report.sourceRevision ?? "unknown"} (clean source: ${report.sourceDirty === false}). Expected clean VoxLoom ${BUNDLED_VOXLOOM_REVISION}. Rebuild from that revision. ${buildHint}`)
     }
   }
   if (requiredFeatures.length > 0) {

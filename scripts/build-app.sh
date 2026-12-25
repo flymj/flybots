@@ -34,8 +34,10 @@ clean() { [ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ] || sto
 newest() {
   if [ ! -e "$1" ]; then git clone --quiet "${origin/flybots/$(basename "$1")}" "$1"; return; fi
   clean "$1"
-  [ "$(git -C "$1" symbolic-ref --quiet --short HEAD || true)" = main ] || stop "$1 is not on its main branch. Run \`git checkout main\` there, or start in an empty folder."
-  git -C "$1" pull --quiet --ff-only origin main || stop "$1 could not be updated"
+  local branch
+  branch=$(git -C "$1" symbolic-ref --quiet --short HEAD || true)
+  case "$branch" in main|master) ;; *) stop "$1 is not on its main branch. Start in an empty folder." ;; esac
+  git -C "$1" pull --quiet --ff-only origin "$branch" || stop "$1 could not be updated"
 }
 # <folder> <commit>: to the commit that this version is built with, cloned when it is not there.
 pinned() {
@@ -107,13 +109,18 @@ fi
   || stop "Node 22.6 or newer, with npm, is needed"
 
 say "1/5 the four repositories"
-newest "$work/voxloom"
+case "$(git -C "$work/voxloom" symbolic-ref --quiet --short HEAD 2>/dev/null || true)" in
+  main|master|'') ;;
+  *) stop "$work/voxloom is not on its main branch. Start in an empty folder." ;;
+esac
+voxloom=$(sed -n 's/^export const BUNDLED_VOXLOOM_REVISION = "\([0-9a-f]*\)"$/\1/p' scripts/lib/package-lib.ts)
+pinned "$work/voxloom" "$voxloom"
 runtime=$(sed -n 's/^export const BUNDLED_RUNTIME_REVISION = "\([0-9a-f]*\)"$/\1/p' scripts/lib/package-lib.ts)
 pinned "$work/flyclaw-runtime" "$runtime"
-# VoxLoom's main line can be ahead of the Runtime that Flybots names.
+# Check the Runtime requirement of the pinned engine.
 needed=$(sed -n 's/^REQUIRED_RUNTIME=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")
 git -C "$work/flyclaw-runtime" merge-base --is-ancestor "$needed" "$runtime" 2>/dev/null \
-  || stop "the newest VoxLoom needs a newer Runtime than this Flybots names, so they cannot be built together yet. Nothing was built; try again once Flybots is updated."
+  || stop "the pinned VoxLoom needs a newer Runtime than this Flybots names, so they cannot be built together yet. Nothing was built; try again once Flybots is updated."
 # VoxLoom's web input method is built from this one.
 pinned "$work/aerie" "$(sed -n 's/^PIN_AERIE=.*:-\([0-9a-f]*\)}"$/\1/p' "$work/voxloom/scripts/deploy-remote.sh")"
 for repo in flybots voxloom flyclaw-runtime aerie; do echo "$repo $(git -C "$work/$repo" rev-parse --short HEAD)"; done

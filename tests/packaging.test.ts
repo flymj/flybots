@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { appPng, APP_ICON_SIZES, icns, ICONS, png } from "../scripts/make-tray-icons.ts"
-import { BUNDLED_RUNTIME_REVISION, defaultVoxloomBinary, executableKind, parseFeaturesOutput, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
+import { BUNDLED_RUNTIME_REVISION, BUNDLED_VOXLOOM_REVISION, defaultVoxloomBinary, executableKind, parseFeaturesOutput, parseVersionOutput, stageLinuxFiles, stageVoxloom } from "../scripts/lib/package-lib.ts"
 import { checkBundled } from "../src/main/bundled-voxloom.ts"
 import { desktopEntry } from "../src/main/autostart.ts"
 import { appPaths, linuxUserData } from "../src/main/paths.ts"
@@ -100,7 +100,11 @@ describe("staging the VoxLoom binary", () => {
     const dir = tempDir()
     const pinned = { ...options, requiredRuntimeRevision: BUNDLED_RUNTIME_REVISION }
     const report = (name: string, fields: object) => script(dir, name, `echo '${JSON.stringify(fields)}'`)
-    const matching = report("matching", { runtimeRevision: BUNDLED_RUNTIME_REVISION, runtimeDirty: false })
+    const clean = { runtimeRevision: BUNDLED_RUNTIME_REVISION, runtimeDirty: false, sourceRevision: BUNDLED_VOXLOOM_REVISION, sourceDirty: false }
+    const matching = report("matching", clean)
+    for (const binary of [report("old-engine", { ...clean, sourceRevision: "old" }), report("dirty-engine", { ...clean, sourceDirty: true })]) {
+      expect(() => stageVoxloom(join(dir, "wrong-engine"), binary, pinned)).toThrow(`Expected clean VoxLoom ${BUNDLED_VOXLOOM_REVISION}`)
+    }
     const old = report("old", { runtimeRevision: "old", runtimeDirty: false })
     const dirty = report("dirty", { runtimeRevision: BUNDLED_RUNTIME_REVISION, runtimeDirty: true })
     const missing = report("missing", { features: [] })
