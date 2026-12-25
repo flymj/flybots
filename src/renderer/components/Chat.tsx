@@ -222,7 +222,9 @@ export function Chat({ readOnly, onQueuedAction, peers, chat, agentName, agentIc
                 {" "}<button type="button" className="quiet" onClick={() => onQueuedAction(item.id, "remove")}>Remove from queue</button>
               </>}
             </p>
-          ) : <p className="phase" role="status">{item.status === "sending" ? "Sending…" : chat.queued?.[0]?.status === "failed" ? "Waiting for the paused queue." : "Queued until the Agent is ready."}</p>}
+          ) : <p className="phase" role="status">{item.status === "sending" && item.attempts === undefined ? "Sending…" : chat.queued?.[0]?.status === "failed" ? "Waiting for the paused queue." : "Queued until the Agent is ready."}
+            {(item.status !== "sending" || item.attempts !== undefined) && onQueuedAction && <>{" "}<button type="button" className="quiet" disabled={item.status === "sending"} onClick={() => onQueuedAction(item.id, "remove")}>Remove from queue</button></>}
+          </p>}
         </article>
       ))}
       {chat.historyError && (

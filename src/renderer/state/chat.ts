@@ -79,7 +79,12 @@ export interface ChatState {
 }
 
 /** A message the page holds while an approval is open; it goes out through the normal send path once the run resumes. */
-export interface QueuedMessage { id: string; input: string; at: number; status?: "waiting" | "sending" | "failed" }
+/**
+ * `hold` says what a message the engine did not take waits for: `end` the end of the run, `retry` that or a moment to offer it again, `busy` only that
+ * moment (the page knows of no run, but the engine still has one). `attempts` counts how often it was offered.
+ */
+export interface QueuedMessage { id: string; input: string; at: number; status?: "waiting" | "sending" | "failed"; hold?: QueueHold; attempts?: number }
+export type QueueHold = "end" | "retry" | "busy"
 
 export const emptyChat: ChatState = { turns: [], notice: null }
 
@@ -114,8 +119,10 @@ export type ChatAction =
   | { type: "superseded"; runId: string }
   /** The engine later gave the final state of a run this page had stopped waiting on. */
   | { type: "settled"; runId: string; run: RunViewModel }
-  /** A message typed while an approval is open: held here until the run works again. */
-  | { type: "queued"; id: string; input: string; at: number }
+  /** A message that cannot go now: held here until it can. One that is already in the queue keeps its place. */
+  | { type: "queued"; id: string; input: string; at: number; hold?: QueueHold }
+  /** A held message may be offered again. */
+  | { type: "queue_due"; id: string }
   /** A failed handoff pauses this queue until the user chooses to retry or remove it. */
   | { type: "queue_status"; id: string; status: "waiting" | "sending" | "failed" }
   /** The held message was accepted or removed by the user. */
@@ -412,7 +419,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...clean, superseded: true, phase: null, question: null, streamEnded: true, answer: { ...turn.answer, pending: [] } }
     })
     case "settled": return mapTurn(state, (turn) => turn.runId === action.runId, (turn) => settleSuperseded(turn, action.run))
-    case "queued": return { ...state, notice: null, queued: [...(state.queued ?? []).filter(item => item.id !== action.id), { id: action.id, input: action.input, at: action.at }] }
+    case "queued": {
+      const queue = state.queued ?? []
+      const known = queue.find(item => item.id === action.id)
+      const next: QueuedMessage = { id: action.id, input: action.input, at: action.at, ...(action.hold === undefined ? {} : { hold: action.hold, attempts: (known?.attempts ?? 0) + 1 }) }
+      return { ...state, notice: null, queued: known === undefined ? [...queue, next] : queue.map(item => item.id === action.id ? next : item) }
+    }
+    case "queue_due": {
+      if (!state.queued?.some(item => item.id === action.id && item.hold !== undefined)) return state
+      return { ...state, queued: state.queued.map(item => { if (item.id !== action.id) return item; const { hold: _hold, ...due } = item; return due }) }
+    }
     case "queue_status": {
       const [head, ...rest] = state.queued ?? []
       if (head === undefined || head.id !== action.id) return state
@@ -457,12 +473,18 @@ export const runsToFollow = (state: ChatState): string[] => state.turns.flatMap(
 /** Runs of turns the page stopped waiting on whose final state the engine has not given yet: keep asking until it settles. */
 export const runsAwaitingOutcome = (state: ChatState): string[] => state.turns.flatMap((turn) => (turn.runId !== null && turn.superseded === true ? [turn.runId] : []))
 
+/** How long to wait before a message the engine did not take is offered again. */
+export const retryDelay = (attempts: number): number => Math.min(30_000, 1_000 * 2 ** Math.max(0, attempts - 1))
+/** An engine takes at most 128 inputs for one run, and older ones count refused attempts: from here on, wait for the run to end. */
+export const MAX_QUEUE_ATTEMPTS = 60
+
 /** The oldest held message, when it can go now: no interactive turn is in the way, or the run is working (a steer can take it). */
 export function nextQueued(state: ChatState): QueuedMessage | null {
   const first = state.queued?.[0]
   if (first === undefined || first.status === "sending" || first.status === "failed") return null
   const active = activeTurn(state)
-  return active === null || active.status === "running" ? first : null
+  if (active === null) return first.hold === "busy" ? null : first
+  return active.status === "running" && first.hold === undefined ? first : null
 }
 
 export interface ComposerGate { enabled: boolean; reason: string | null; canCancel: boolean; cancelling?: boolean }
