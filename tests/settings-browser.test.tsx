@@ -80,12 +80,12 @@ const models = `
   import { ModelsPage } from "../src/renderer/components/ModelsPage.tsx"
   const ok = (value) => Promise.resolve({ ok: true, value })
   let providers = [
-    { providerId: "one", label: "One", baseUrl: "https://one.example/v1", apiFormat: "openai", apiKeyConfigured: true, models: ["a"], sharedModels: [] },
+    { providerId: "one", label: "One", baseUrl: "https://one.example/v1", apiFormat: "openai", apiKeyConfigured: true, models: Array.from({ length: 12 }, (_, i) => "a" + (i + 1)), sharedModels: [] },
     { providerId: "two", label: "Two", baseUrl: "https://two.example/v1", apiFormat: "openai", apiKeyConfigured: true, models: ["b"], sharedModels: [] },
   ]
   window.updates = []
   window.flybots = {
-    listModels: () => ok({ status: "listed", models: providers.flatMap((p) => p.models.map((id) => ({ id: p.providerId + "." + id, label: id, isDefault: id === "a" }))) }),
+    listModels: () => ok({ status: "listed", models: providers.flatMap((p) => p.models.map((id) => ({ id: p.providerId + "." + id, label: id, isDefault: id === "a1" }))) }),
     listProviders: () => ok({ status: "ok", revision: 7, providers }),
     listImagegenProviders: () => ok({ status: "unsupported", reason: "none" }),
     updateProvider: (update) => { window.updates.push(update); providers = providers.map((p) => p.providerId === update.providerId ? { ...p, ...update } : p); return ok({ status: "ok", revision: 8, providers }) },
@@ -95,23 +95,35 @@ const models = `
   createRoot(document.getElementById("root")).render(<div style={{ display: "flex", height: "100vh" }}><ModelsPage bot={bot} status={{ sidecar: { state: "running" } }} onAddModel={noop} onConnectTOne={noop} onAddImagegen={noop} onModelChanged={noop} /></div>)
 `
 
-browserTest("a provider opens in place, and its models are changed and saved there", async () => {
+browserTest("providers stand left of a paged model table, and changes wait while another provider is looked at", async () => {
   await withPage(models, async (page) => {
-    const row = page.getByRole("button", { name: /^One/ })
-    await row.click()
-    expect(await row.getAttribute("aria-expanded")).toBe("true")
-    const id = page.getByRole("textbox", { name: "模型 ID" })
-    await id.fill("new-model")
-    const add = page.getByRole("button", { name: "添加", exact: true })
-    // The button beside the box is inside the card, not pushed out of it.
-    const [button, card] = [await add.boundingBox(), await page.locator(".settings-fold.is-open").boundingBox()]
-    expect(button!.x + button!.width).toBeLessThanOrEqual(card!.x + card!.width)
-    await add.click()
+    await page.setViewportSize({ width: 1000, height: 700 })
+    const sources = page.getByRole("navigation", { name: "服务商" })
+    const one = sources.getByRole("button", { name: /^One/ })
+    const table = page.getByRole("table", { name: "One 的模型" })
+    await table.waitFor()
+    expect(await one.getAttribute("aria-current")).toBe("true")
+    const [left, right] = [await sources.boundingBox(), await table.boundingBox()]
+    expect(left!.x + left!.width).toBeLessThanOrEqual(right!.x)
+    expect(await table.locator("tbody tr").count()).toBe(10)
+    await page.getByRole("button", { name: "下一页" }).click()
+    expect(await table.locator("tbody tr").count()).toBe(2)
+    await page.getByRole("combobox", { name: "a12 的多模态" }).selectOption("image")
+    await page.getByRole("textbox", { name: "模型 ID" }).fill("new-model")
+    await page.keyboard.press("Enter")
     await page.getByRole("checkbox", { name: "new-model" }).waitFor()
+    await sources.getByRole("button", { name: /^Two/ }).click()
+    await page.getByRole("table", { name: "Two 的模型" }).waitFor()
+    await sources.getByRole("button", { name: "One 未保存" }).click()
     await page.getByRole("button", { name: "保存", exact: true }).click()
     await page.waitForFunction(() => (window as any).updates.length === 1)
-    expect(await page.evaluate(() => (window as any).updates[0])).toMatchObject({ providerId: "one", models: ["a", "new-model"], revision: 7 })
-    await page.getByRole("button", { name: /^One.*2 个模型/ }).waitFor()
+    const update = await page.evaluate(() => (window as any).updates[0])
+    expect(update).toMatchObject({ providerId: "one", revision: 7, modelCapabilities: { a12: { imageInput: true, pdfInput: false } } })
+    expect(update.models).toHaveLength(13)
+    await sources.getByRole("button", { name: "One 13" }).waitFor()
+    // A small window puts the providers above the table; nothing is cut off sideways.
+    await page.setViewportSize({ width: 540, height: 700 })
     expect(await page.locator(".settings-page").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    expect(await page.locator(".model-pane").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
   })
 })

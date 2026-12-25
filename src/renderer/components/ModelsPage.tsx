@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react"
 import { MODEL_LOADING_DETAIL, MODEL_LOADING_TEXT, modelsLoading } from "../state/models-loading.ts"
-import { formatContextWindow, keptCapabilities, modelOf, modelsWithoutProvider, type ProviderDraft } from "../state/model-config.ts"
+import { isChanged, keptCapabilities, modelOf, modelsWithoutProvider, type ProviderDraft } from "../state/model-config.ts"
 import type { AppStatus, BotView, ImagegenDefaultView, ImagegenProviderView, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
-import { ImagegenProviderRow, type ImagegenDraft } from "./ImagegenProviderRow.tsx"
-import { ModelProviderRow } from "./ModelProviderRow.tsx"
+import { imagegenChanged, ImagegenProviderPane, type ImagegenDraft } from "./ImagegenProviderPane.tsx"
+import { ModelProviderPane } from "./ModelProviderPane.tsx"
+import { OtherModels } from "./ModelTable.tsx"
 import { FeedbackLine, Pill, SettingsFrame, SettingsGroup, SettingsRow, type Feedback } from "./SettingsKit.tsx"
 
 const serviceLabels = { ollama: "Ollama", "lm-studio": "LM Studio" } as const
@@ -19,8 +20,8 @@ interface Props {
 }
 
 /**
- * The models of the selected VoxLoom: which one is the default, then every provider with its own models under it, for chat and for pictures,
- * and what runs on this computer. A provider and its models are one thing here and are edited in one place.
+ * The models of the selected VoxLoom: which one is the default, then the providers on the left and a table of the chosen one's models
+ * on the right, for chat and for pictures, and what runs on this computer. A provider and its models are edited in one place.
  */
 export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImagegen, onConnectTOne, onModelChanged }: Props) {
   const [models, setModels] = useState<ModelChoiceView[] | null>(null)
@@ -33,8 +34,11 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
   const [providers, setProviders] = useState<ProviderView[] | null>(null)
   const [providersRevision, setProvidersRevision] = useState<number | undefined>(undefined)
   const [providersUnsupported, setProvidersUnsupported] = useState<string | null>(null)
-  /** The provider that is open: one at a time. */
-  const [open, setOpen] = useState<string | null>(null)
+  /** The provider whose models are shown; the first one until another is picked. */
+  const [picked, setPicked] = useState<string | null>(null)
+  /** What was changed and not saved, by provider. */
+  const [drafts, setDrafts] = useState<Record<string, ProviderDraft | null>>({})
+  const [imagegenDrafts, setImagegenDrafts] = useState<Record<string, ImagegenDraft | null>>({})
   /** The engine says its executor has not read the current model configuration yet. */
   const [executorLoading, setExecutorLoading] = useState(false)
   const [providerBusyId, setProviderBusyId] = useState<string | null>(null)
@@ -51,7 +55,6 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
 
   const warn = (error: { message: string; code: string }): void => setFeedback({ tone: "warn", text: `${error.message} (${error.code})` })
   const say = (text: string): void => setFeedback({ tone: "ok", text })
-  const toggle = (id: string): void => setOpen((current) => current === id ? null : id)
 
   const refresh = useCallback(async (): Promise<ModelChoiceView[] | null> => {
     if (botId === null) return null
@@ -183,7 +186,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
     if (r.value.status === "unsupported") { setFeedback({ tone: "warn", text: r.value.reason }); return }
     setProviders(r.value.providers)
     setProvidersRevision(r.value.revision)
-    setOpen(null)
+    setPicked(null)
     say("已删除。")
     await refresh()
     onModelChanged()
@@ -246,7 +249,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
     setImagegenProviders(r.value.providers)
     setImagegenDefault(r.value.defaultImagegen)
     setImagegenRevision(r.value.revision)
-    setOpen(null)
+    setPicked(null)
     say("已删除。")
   }
 
@@ -262,9 +265,22 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
   const defaultModel = list.find((model) => model.isDefault)
   const canPick = known.length > 0 || chatModels.length > 0
   const images = imagegenProviders ?? []
+  const sources = [
+    ...known.map((p) => ({ key: `chat:${p.providerId}`, label: p.label, count: p.models.length, changed: drafts[p.providerId] != null && isChanged(p, drafts[p.providerId]!), pane: <ModelProviderPane key={`chat:${p.providerId}`} provider={p} models={list} edited={drafts[p.providerId] ?? null} busy={providerBusyId === p.providerId}
+      onEdit={(draft) => setDrafts((current) => ({ ...current, [p.providerId]: draft }))} onDiscover={() => discover(p)} onSave={(draft) => saveProvider(p, draft)}
+      onRotateKey={() => { void rotateKey(p) }} onRemove={() => { void deleteProvider(p.providerId) }} /> })),
+    ...(chatModels.length === 0 ? [] : [{ key: "other", label: known.length === 0 ? "全部模型" : "其他", count: chatModels.length, changed: false, pane: <OtherModels key="other" models={chatModels} /> }]),
+  ]
+  const imageSources = images.map((p) => ({ key: `image:${p.providerId}`, label: p.label, count: p.models.length, changed: imagegenChanged(p, imagegenDrafts[p.providerId] ?? null), pane: <ImagegenProviderPane key={`image:${p.providerId}`} provider={p} current={imagegenDefault} canManage={imagegenCanManage} edited={imagegenDrafts[p.providerId] ?? null} busy={imagegenBusyId === p.providerId}
+    onEdit={(draft) => setImagegenDrafts((current) => ({ ...current, [p.providerId]: draft }))} onSave={(draft) => saveImagegenProvider(p, draft)}
+    onRotateKey={() => { void rotateImagegenKey(p) }} onRemove={() => { void deleteImagegenProvider(p.providerId) }} /> }))
+  const shown = [...sources, ...imageSources].find((source) => source.key === picked) ?? sources[0] ?? imageSources[0]
+  const sourceButtons = (rows: typeof sources) => rows.map((source) => <button key={source.key} type="button" aria-current={source.key === shown?.key ? "true" : undefined} onClick={() => setPicked(source.key)}>
+    <span>{source.label}</span>{source.changed ? <Pill tone="warn">未保存</Pill> : <small>{source.count}</small>}
+  </button>)
 
   return (
-    <SettingsFrame title="模型" intro={`${bot.name} 的 Agent 能用的模型。`} action={<>
+    <SettingsFrame wide title="模型" intro={`${bot.name} 的 Agent 能用的模型。`} action={<>
       {onConnectTOne !== undefined && <button type="button" onClick={onConnectTOne}>连接 T-One…</button>}
       {onAddModel !== undefined && <button type="button" className="primary" onClick={onAddModel}>添加服务商…</button>}
     </>}>
@@ -287,26 +303,23 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
           </select>} />}
       </SettingsGroup>}
 
-      <SettingsGroup title="对话模型">
+      <SettingsGroup label="服务商和模型">
         {models === null && (feedback?.tone === "warn"
           ? <SettingsRow title="没有读取到模型" control={<button type="button" onClick={() => { setFeedback(null); void refresh() }}>重试</button>} />
           : <p className="settings-note">正在读取…</p>)}
         {models !== null && !canPick && unsupported === null && <p className="settings-note">还没有模型。添加一个服务商，它的模型会列在这里。</p>}
-        {known.map((p) => <ModelProviderRow key={p.providerId} provider={p} models={list} open={open === `chat:${p.providerId}`} busy={providerBusyId === p.providerId} settingDefault={busyId}
-          onToggle={() => toggle(`chat:${p.providerId}`)} onDefault={(id) => { void setDefault(id) }} onDiscover={() => discover(p)} onSave={(draft) => saveProvider(p, draft)}
-          onRotateKey={() => { void rotateKey(p) }} onRemove={() => { void deleteProvider(p.providerId) }} />)}
-        {chatModels.map((model) => <SettingsRow key={model.id} title={<>{model.label}{model.isDefault && <Pill tone="accent">默认</Pill>}</>}
-          detail={[model.id, model.contextWindow === undefined ? "" : `上下文 ${formatContextWindow(model.contextWindow)}`].filter(Boolean).join(" · ")} />)}
         {providersUnsupported !== null && <p className="settings-note" role="status">{providersUnsupported}</p>}
+        {models !== null && shown !== undefined && <div className="model-split">
+          <nav className="model-sources" aria-label="服务商">
+            {sources.length > 0 && <><h3>对话</h3>{sourceButtons(sources)}</>}
+            {imageSources.length > 0 && <><h3>生图</h3>{sourceButtons(imageSources)}</>}
+          </nav>
+          <div className="model-pane">{shown.pane}</div>
+        </div>}
+        {imagegenUnsupported === null && imagegenProviders !== null && (images.length === 0 || (imagegenCanManage && onAddImagegen !== undefined)) && <SettingsRow title="生图服务商" detail="添加 OpenAI、阿里云百炼或 Google Gemini 后，Agent 可以直接在对话里画图。"
+          control={imagegenCanManage && onAddImagegen !== undefined ? <button type="button" onClick={onAddImagegen}>添加…</button> : undefined} />}
+        {imagegenUnsupported !== null && <SettingsRow title="生图服务商" detail={<span role="status">{imagegenUnsupported}</span>} />}
       </SettingsGroup>
-
-      {imagegenUnsupported === null && imagegenProviders !== null && <SettingsGroup title="生图模型" action={imagegenCanManage && onAddImagegen !== undefined ? <button type="button" onClick={onAddImagegen}>添加…</button> : undefined}>
-        {images.length === 0 && <p className="settings-note">还没有。添加 OpenAI、阿里云百炼或 Google Gemini 后，Agent 可以直接在对话里画图。</p>}
-        {images.map((p) => <ImagegenProviderRow key={p.providerId} provider={p} current={imagegenDefault} canManage={imagegenCanManage} open={open === `image:${p.providerId}`} busy={imagegenBusyId === p.providerId}
-          onToggle={() => toggle(`image:${p.providerId}`)} onDefault={(model) => { void makeDefaultImagegen(p, model) }} onSave={(draft) => saveImagegenProvider(p, draft)}
-          onRotateKey={() => { void rotateImagegenKey(p) }} onRemove={() => { void deleteImagegenProvider(p.providerId) }} />)}
-      </SettingsGroup>}
-      {imagegenUnsupported !== null && <SettingsGroup title="生图模型"><p className="settings-note" role="status">{imagegenUnsupported}</p></SettingsGroup>}
 
       {(canDiscoverLocal || commandLine.length > 0) && <SettingsGroup title="这台电脑上的">
         {canDiscoverLocal && <SettingsRow title="Ollama 和 LM Studio" detail={localModels === null ? "查找正在这台电脑上运行的模型。" : localModels.length === 0 ? "没有找到。先在 Ollama 或 LM Studio 里载入一个模型，再查找一次。" : `找到 ${localModels.length} 个。`}

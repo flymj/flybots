@@ -5,9 +5,9 @@ import { Icon } from "../../shared/Icon.tsx"
  * The one shape of every settings page: a title, then groups from top to bottom; a group is a list of rows; a row has its
  * name and explanation on the left and one control on the right. What takes more room opens under its own row.
  */
-export function SettingsFrame({ title, intro, action, children }: { title: string; intro?: ReactNode; action?: ReactNode; children: ReactNode }) {
+export function SettingsFrame({ title, intro, action, wide = false, children }: { title: string; /** Room for a table. */ wide?: boolean; intro?: ReactNode; action?: ReactNode; children: ReactNode }) {
   return (
-    <div className="settings-page">
+    <div className={`settings-page${wide ? " is-wide" : ""}`}>
       <header className="settings-head">
         <h1>{title}</h1>
         {action !== undefined && <div className="settings-actions">{action}</div>}

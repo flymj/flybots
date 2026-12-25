@@ -1,5 +1,5 @@
 // The words and small rules of the models page: one provider with its models, edited in one place.
-import type { DeclaredModelCapabilities, ModelChoiceView, ModelContextWindowSource, ProviderView } from "../../shared/model.ts"
+import type { DeclaredModelCapabilities, ModelChoiceView, ModelContextWindowSource, ModelReasoningView, ProviderView } from "../../shared/model.ts"
 
 export const CONTEXT_WINDOW_PRESETS = [32_000, 64_000, 128_000, 200_000, 256_000, 272_000, 400_000, 512_000, 1_000_000, 2_000_000] as const
 
@@ -73,3 +73,36 @@ export function hostOf(url: string | undefined): string {
   if (url === undefined || url === "") return ""
   try { return new URL(url).host } catch { return url }
 }
+
+export const MODELS_PER_PAGE = 10
+/** One page of the models that match; a page that no longer exists becomes the last one. */
+export function pageOf(ids: readonly string[], filter: string, wanted: number): { shown: string[]; page: number; pages: number; total: number } {
+  const query = filter.trim().toLowerCase()
+  const matching = ids.filter((id) => id.toLowerCase().includes(query))
+  const pages = Math.max(1, Math.ceil(matching.length / MODELS_PER_PAGE))
+  const page = Math.min(Math.max(0, wanted), pages - 1)
+  return { shown: matching.slice(page * MODELS_PER_PAGE, (page + 1) * MODELS_PER_PAGE), page, pages, total: matching.length }
+}
+
+const LEVELS: Record<string, string> = { none: "关", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极限" }
+const levelName = (level: string): string => LEVELS[level] ?? level
+const offered = (reasoning: ModelReasoningView): string[] => reasoning.levels.filter((level) => level !== "none" || reasoning.offAllowed !== false)
+/** How deep a model can think, from its lowest level to its deepest. */
+export function reasoningLabel(reasoning: ModelReasoningView | undefined): string {
+  const levels = reasoning === undefined ? [] : offered(reasoning)
+  if (levels.length === 0) return "—"
+  return levels.length === 1 ? levelName(levels[0]!) : `${levelName(levels[0]!)} – ${levelName(levels.at(-1)!)}`
+}
+export function reasoningTitle(reasoning: ModelReasoningView | undefined): string {
+  if (reasoning === undefined || offered(reasoning).length === 0) return "没有可以调的思考深度"
+  return `可选：${offered(reasoning).map(levelName).join("、")}${reasoning.default === undefined ? "" : `；默认：${levelName(reasoning.default)}`}`
+}
+
+/** What a model takes besides text, as one choice. */
+export type ModelInputs = "text" | "image" | "pdf" | "image-pdf"
+export const INPUTS: ReadonlyArray<[ModelInputs, string]> = [["text", "仅文字"], ["image", "图片"], ["pdf", "PDF"], ["image-pdf", "图片、PDF"]]
+export const inputsOf = (cap: { imageInput?: boolean; pdfInput?: boolean }): ModelInputs => cap.imageInput === true ? cap.pdfInput === true ? "image-pdf" : "image" : cap.pdfInput === true ? "pdf" : "text"
+export const inputsLabel = (cap: { imageInput?: boolean; pdfInput?: boolean }): string => INPUTS.find(([value]) => value === inputsOf(cap))![1]
+/** The two overrides one choice stands for; "" hands both back to the engine. */
+export const inputsPatch = (value: ModelInputs | ""): { imageInput: boolean | undefined; pdfInput: boolean | undefined } =>
+  value === "" ? { imageInput: undefined, pdfInput: undefined } : { imageInput: value.startsWith("image"), pdfInput: value.endsWith("pdf") }
