@@ -95,13 +95,6 @@ enum AccountServer {
 
 // MARK: - the sign-in
 
-/// What AccountSession keeps secrets in: the Keychain, or memory in a test.
-protocol SecretStore {
-    func string(for account: String) throws -> String?
-    func set(_ value: String, for account: String) throws
-    func remove(_ account: String) throws
-}
-
 @MainActor
 final class AccountSession {
     /// The botId that names this account on the shared request and stream calls.

@@ -6,6 +6,13 @@
 import Foundation
 import Security
 
+/// What AccountSession keeps secrets in: the Keychain, or memory in a test.
+protocol SecretStore {
+    func string(for account: String) throws -> String?
+    func set(_ value: String, for account: String) throws
+    func remove(_ account: String) throws
+}
+
 final class KeychainStore: SecretStore {
     static let shared = KeychainStore()
 
