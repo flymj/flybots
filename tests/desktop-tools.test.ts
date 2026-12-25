@@ -5,16 +5,16 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, st
 import { dirname, join } from "node:path"
 import { AGENT_DESKTOP_FILES, DAEMON_FILE, stageDesktopTools } from "../scripts/lib/desktop-tools.ts"
 import { executableKind } from "../scripts/lib/package-lib.ts"
-import { DesktopToolsService, withDesktopTools } from "../src/main/desktop-tools.ts"
+import { DesktopToolsService, macAccessibility, parsePermission, withDesktopTools } from "../src/main/desktop-tools.ts"
 import { memorySettingsIo, parseSettings, SettingsStore } from "../src/main/settings.ts"
 import { AGENT_DESKTOP_FILE, DESKTOP_TOOLS_MAX, DESKTOP_TOOLS_NOTE, PLAYWRIGHT_CLI_FILE } from "../src/shared/desktop-tools.ts"
 import { CHANNELS, parsers } from "../src/shared/ipc.ts"
-import { cleanup, tempDir } from "./helpers.ts"
+import { cleanup, tempDir, waitFor } from "./helpers.ts"
 
 afterAll(cleanup)
 const modules = join(import.meta.dir, "..", "node_modules")
 
-function world(over: { confirm?: boolean; bundled?: boolean; trusted?: boolean } = {}) {
+function world(over: { confirm?: boolean; bundled?: boolean; trusted?: boolean; pollForMs?: number } = {}) {
   const dir = join(tempDir(), "it's here") // an app and a home may be anywhere
   const resources = join(dir, "resources"), binDir = join(dir, "bin")
   mkdirSync(dir)
@@ -26,11 +26,11 @@ function world(over: { confirm?: boolean; bundled?: boolean; trusted?: boolean }
   const execPath = join(dir, "electron")
   writeFileSync(execPath, '#!/bin/sh\necho "$ELECTRON_RUN_AS_NODE|$NO_UPDATE_NOTIFIER|$PLAYWRIGHT_MCP_OUTPUT_DIR|$PLAYWRIGHT_MCP_USER_DATA_DIR|$1|$2"\n')
   chmodSync(execPath, 0o755)
-  const state = { asked: 0, requests: [] as boolean[], changes: 0, trusted: over.trusted ?? true }
+  const state = { asked: 0, requests: 0, changes: 0, trusted: over.trusted ?? true }
   const store = new SettingsStore(memorySettingsIo("{}"))
   const service = new DesktopToolsService({ resources, binDir, outputDir: join(dir, "out"), profileDir: join(dir, "browser"), execPath, store, onChange: () => { state.changes += 1 },
     desktop: { confirmDesktopTools: async () => { state.asked += 1; return over.confirm !== false } },
-    accessibility: (ask) => { state.requests.push(ask); return state.trusted } })
+    accessibility: { granted: async () => state.trusted, request: async () => { state.requests += 1 } }, pollMs: 10, pollForMs: over.pollForMs ?? 2_000 })
   const run = (name: string, ...args: string[]) => spawnSync(name, args, { encoding: "utf8", env: withDesktopTools({ PATH: "/usr/bin:/bin" }, binDir) as NodeJS.ProcessEnv })
   return { dir, resources, binDir, state, store, service, run }
 }
@@ -42,7 +42,8 @@ describe("the switch", () => {
     expect(w.service.view()).toEqual({ state: "off" })
     expect(w.run("agent-desktop").error).toBeDefined()
     await w.service.set(true)
-    expect(w.state).toMatchObject({ asked: 1, changes: 1 })
+    expect(w.state).toMatchObject({ asked: 1, requests: 0 })
+    expect(w.state.changes).toBeGreaterThan(0)
     expect(w.service.view()).toEqual({ state: "on" })
     expect(readdirSync(w.binDir).sort()).toEqual(["agent-desktop", "playwright-cli"])
     expect(w.run("agent-desktop", "a b", "$c").stdout).toBe("desktop:a b:$c\n")
@@ -74,16 +75,30 @@ describe("the switch", () => {
     await expect(w.service.set(true)).rejects.toMatchObject({ code: "unavailable" })
     expect(w.state.asked).toBe(0)
   })
-  test("macOS: the system is asked when it is turned on, and a missing permission shows", async () => {
+  test("macOS: a missing permission is asked for, and the state follows by itself once it is given", async () => {
     const w = world({ trusted: false })
+    await w.service.recheck()
     expect(w.service.view()).toEqual({ state: "off" })
-    expect(w.state.requests).toEqual([])
     await w.service.set(true)
-    expect(w.state.requests).toEqual([true])
+    expect(w.state.requests).toBe(1)
     expect(w.service.view()).toEqual({ state: "on", needsPermission: true })
-    await w.service.set(true) // "check again": no second confirmation by Flybots
-    expect(w.state.asked).toBe(1)
+    await w.service.set(true) // "authorize again": no second confirmation by Flybots
+    expect(w.state).toMatchObject({ asked: 1, requests: 2 })
+    const before = w.state.changes
     w.state.trusted = true
+    await waitFor(() => w.service.view().needsPermission === undefined, 2_000, "the new permission to show")
+    expect(w.state.changes).toBe(before + 1)
+    await w.service.set(true) // a permission that works is never reset
+    expect(w.state.requests).toBe(2)
+    w.service.stop()
+  })
+  test("macOS: after the waiting time it looks again when the person comes back", async () => {
+    const w = world({ trusted: false, pollForMs: -1 })
+    await w.service.set(true)
+    w.state.trusted = true
+    await Bun.sleep(60)
+    expect(w.service.view().needsPermission).toBe(true)
+    await w.service.recheck()
     expect(w.service.view()).toEqual({ state: "on" })
   })
   test("a data directory that cannot be written is an error in words, and it stays off", async () => {
@@ -91,6 +106,34 @@ describe("the switch", () => {
     writeFileSync(w.binDir, "a file is in the way")
     await expect(w.service.set(true)).rejects.toMatchObject({ code: "unavailable", message: expect.stringContaining("数据目录") })
     expect(w.service.view()).toEqual({ state: "off" })
+  })
+})
+
+describe("macOS's permission", () => {
+  const answer = (state: string) => JSON.stringify({ ok: true, data: { accessibility: { state } } })
+  const mac = (reply: () => string, over: { trusted?: boolean; bundleId?: string | null } = {}) => {
+    const calls: string[] = []
+    const accessibility = macAccessibility({ program: "/x/agent-desktop", bundleId: over.bundleId === undefined ? "family.fly.flybots" : over.bundleId,
+      trusted: (ask) => { calls.push(`trusted ${ask}`); return over.trusted === true }, exec: async (file, args) => { calls.push([file, ...args].join(" ")); return reply() } })
+    return { accessibility, calls }
+  }
+  test("the program that does the work is believed over the running app, which answers only when the program cannot", async () => {
+    expect(await mac(() => answer("granted")).accessibility.granted()).toBe(true)
+    expect(await mac(() => answer("denied"), { trusted: true }).accessibility.granted()).toBe(false)
+    expect(await mac(() => "not json", { trusted: true }).accessibility.granted()).toBe(true)
+    expect(await mac(() => { throw new Error("gone") }).accessibility.granted()).toBe(false)
+  })
+  test("asking again first removes the entry of an older build, for Flybots only; from source nothing is removed", async () => {
+    const packaged = mac(() => { throw new Error("no entry") })
+    await packaged.accessibility.request()
+    expect(packaged.calls).toEqual(["/usr/bin/tccutil reset Accessibility family.fly.flybots", "trusted true"])
+    const source = mac(() => "", { bundleId: null })
+    await source.accessibility.request()
+    expect(source.calls).toEqual(["trusted true"])
+  })
+  test("the packaged program answers in the form that is read", () => {
+    const program = join(modules, "agent-desktop", "bin", `agent-desktop-${process.platform}-${process.arch}`)
+    expect(typeof parsePermission(spawnSync(program, ["permissions"], { encoding: "utf8" }).stdout)).toBe("boolean")
   })
 })
 

@@ -162,6 +162,8 @@ export interface Core {
   status(): AppStatus
   /** The status changed outside the sidecar (the shortcut was registered or refused): tell the listeners. */
   refreshStatus(): void
+  /** The person came back to a window: the system's permission for the desktop tools may have changed. */
+  recheckDesktopTools(): void
   /** A bot's account changed (an Agent, the model list, a Change): which list to read again, nothing else. Fed by the engines' account event streams. */
   onAccountChange(listener: (hint: AccountHint) => void): () => void
   /** Called in the main process when a background Watch triggers, expires or fails (for unfocused desktop notifications). */
@@ -511,6 +513,7 @@ export function createCore(options: CoreOptions): Core {
     handlers: createHandlers(deps),
     status,
     refreshStatus: emit,
+    recheckDesktopTools() { void desktopTools?.recheck() },
     onAccountChange(listener) { hintListeners.add(listener); return () => { hintListeners.delete(listener) } },
     onWatchTriggered(listener) { watchTriggeredListeners.add(listener); return () => { watchTriggeredListeners.delete(listener) } },
     onWakeStarted(listener) { wakeStartedListeners.add(listener); return () => { wakeStartedListeners.delete(listener) } },
@@ -518,7 +521,7 @@ export function createCore(options: CoreOptions): Core {
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
     async start() { desktopTools?.start(); servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); accountBackup.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { computers.stop(); accountBackup.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { desktopTools?.stop(); computers.stop(); accountBackup.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }
