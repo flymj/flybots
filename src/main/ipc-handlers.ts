@@ -777,6 +777,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
         return keyHolder() === owner && owner.current()?.account.accountId === ref.ownerAccountId ? receipts : []
       })
       if (!Array.isArray(rows)) return []
+      const words = (value: unknown, max: number) => typeof value === "string" && value !== "" ? value.slice(0, max) : null
       return rows.slice(0, 60).flatMap((row) => {
         if (row === null || typeof row !== "object" || typeof row.id !== "string" || row.id.length > 128 ||
           typeof row.peerRef !== "string" || row.peerRef.length > 256 ||
@@ -785,7 +786,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
           !Number.isSafeInteger(row.count) || row.count < 1) return []
         return [{ id: row.id, peerRef: row.peerRef, peerName: typeof row.peerName === "string" ? row.peerName.slice(0, 128) : null,
           direction: row.direction, conversationId: typeof row.conversationId === "string" && /^[A-Za-z0-9._-]{1,64}$/u.test(row.conversationId) ? row.conversationId : null,
-          firstAt: row.firstAt, lastAt: row.lastAt, count: row.count, state: typeof row.state === "string" ? row.state.slice(0, 32) : "unknown" }]
+          firstAt: row.firstAt, lastAt: row.lastAt, count: row.count, state: typeof row.state === "string" ? row.state.slice(0, 32) : "unknown",
+          request: words(row.request, 4_096), result: words(row.result, 8_192), question: words(row.question, 4_096),
+          childRunId: typeof row.childRunId === "string" && /^[A-Za-z0-9._-]{1,128}$/u.test(row.childRunId) ? row.childRunId : null }]
       })
     }),
     [CHANNELS.a2aImport]: handler(CHANNELS.a2aImport, async () => {

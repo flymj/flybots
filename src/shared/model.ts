@@ -685,6 +685,11 @@ export interface AgentExchangeView {
   lastAt: number
   count: number
   state: string
+  /** Incoming, newest ones: what this Agent was asked, what it answered or asked back, and its own run (`runActivity`). Null on an older engine. */
+  request: string | null
+  result: string | null
+  question: string | null
+  childRunId: string | null
 }
 
 // ---------------------------------------------------------------- run activity (what a run did)
