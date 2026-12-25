@@ -35,7 +35,8 @@ const computers = async ({ page }: Person): Promise<void> => {
 /** Signs in with the form, as a person does; `code` makes a new account. */
 async function signIn(who: Person, address: string, username: string, code?: string, shot?: string): Promise<void> {
   await computers(who)
-  const form = who.page.getByRole("form", { name: "登录账号" })
+  const form = who.page.locator('form[aria-label="登录账号"]')
+  if (!(await form.isVisible())) await who.page.getByText("其他登录方式").click()
   await form.getByLabel("服务器地址").fill(address)
   await form.getByLabel("用户名").fill(username)
   if (code !== undefined) await form.getByRole("checkbox").check()

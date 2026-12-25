@@ -58,7 +58,7 @@ actor A2aArtifactCache {
 }
 
 @MainActor
-final class A2aFiles: NSObject, UIDocumentPickerDelegate, QLPreviewControllerDataSource, @MainActor QLPreviewControllerDelegate {
+final class A2aFiles: NSObject, UIDocumentPickerDelegate, QLPreviewControllerDataSource, @preconcurrency QLPreviewControllerDelegate {
     let cache = A2aArtifactCache()
     private var selection: CheckedContinuation<[URL], Never>?
     private var preview: NSURL?

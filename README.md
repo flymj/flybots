@@ -84,12 +84,12 @@ There is one Flybots. Older versions get no more updates, and the separate *Flyb
 touch Preview's data (`Flybots Preview` beside the `Flybots` profile). To bring the Agents made there into Flybots, with their skills, memory and
 conversations:
 
-1. In Flybots, open **Local agents → 连接 → 电脑**, enter `http://127.0.0.1:47825` under *让其他电脑登录这台电脑*, press *开放登录…*,
+1. In Flybots, open **设置 → 我的电脑**, enter `http://127.0.0.1:47825` under *地址、密码和停止开放*, press *开放登录…*,
    confirm, and set a password. The page shows your username.
 2. Quit Flybots Preview, then open its data with the new Flybots. On a Mac, in Terminal:
    `open -n -a Flybots --env FLYBOTS_USER_DATA="$HOME/Library/Application Support/Flybots Preview"`; on Linux:
    `FLYBOTS_USER_DATA="$HOME/.config/Flybots Preview" flybots`.
-3. In the window that opens, sign in to `http://127.0.0.1:47825` with that username under *填地址登录* on the same page,
+3. In the window that opens, sign in to `http://127.0.0.1:47825` with that username under *其他登录方式* on the same page,
    and press *一键并入账号*. Then quit that second Flybots.
 
 Schedules, groups, model keys and files stay in Preview's folder. Once nothing there is needed, the app and that folder can be deleted.
@@ -277,7 +277,17 @@ FlyBots encrypts the binding and recovery code with the system keyring. VoxLoom 
 ## One set of Agents on several computers
 
 By default everything lives on the computer Flybots runs on. To have the same Agents, conversations and memory on several computers, sign in on
-each of them, in **Local agents → 连接 → 电脑**. There are two ways:
+each of them, in **设置 → 我的电脑**. The short way is a sign-in code:
+
+1. On the computer that has your Agents, or on any one that is signed in, press *显示登录码*. The first time on a computer that keeps the account itself,
+   confirm that others may sign in; its engine starts again.
+2. On another computer, type the code on the same page. On a phone, press *Sign in* and *Scan code*.
+
+The code says where to sign in and as whom, so there is no address, port, username or password to enter. It works once and for ten minutes, and whoever
+has it gets in. The other device must be able to reach the computer that keeps the account, for example on the same Wi-Fi. When that computer's address in the
+network changes, its page says so and takes the new one with a click; the others then sign in once more with a new code.
+
+Under *其他登录方式* there are two more ways:
 
 - **填地址登录**: the address of a server that somebody runs, a username and a password. A new account needs an invitation code. In the internal
   network the address can be just its IP (`192.168.1.20`); anywhere else it is `https://…`.
@@ -345,8 +355,8 @@ loses it when you sign out.
 
 ### Without a server
 
-A computer that stays on can keep the account itself: under *让其他电脑登录这台电脑* on the same page, check the address, confirm, and set a password. The
-others sign in at that address. Its Flybots has to stay open.
+A computer that stays on can keep the account itself: press *显示登录码* on it. Its Flybots has to stay open. Another address than the one it finds, a password
+for signing in without a code, and *停止开放* are under *地址、密码和停止开放*.
 
 **Agents that were on a computer before it signed in** stay there, next to the account's. *把这台电脑的 Agent 并入账号* on the same page brings
 them into the account in one click: skills, memory, conversations and the files in them. Nothing in the account is replaced (a name that is taken

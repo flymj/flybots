@@ -26,6 +26,7 @@ import type { BotKeyStore } from "./key-store.ts"
 import type { ServersService } from "./servers.ts"
 import type { UpgradeBackups } from "./upgrade-backups.ts"
 import type { AccountHost } from "./account-host.ts"
+import type { SignInCodes } from "./sign-in-code.ts"
 import type { AccountService } from "./account.ts"
 import type { ComputersService } from "./computers.ts"
 import type { DesktopToolsService } from "./desktop-tools.ts"
@@ -130,6 +131,7 @@ export interface HandlerDeps {
   desktopTools?: DesktopToolsService
   account?: AccountService
   accountHost?: AccountHost
+  signInCodes?: SignInCodes
   upgradeBackups?: UpgradeBackups
   accountMerge?: AccountMerge
   /** Keeps the account's Agents on this computer too. */
@@ -762,6 +764,9 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       return buildStatus(deps)
     }),
     [CHANNELS.accountSignIn]: handler(CHANNELS.accountSignIn, (input) => need(deps.account).signIn(input)),
+    [CHANNELS.accountCodeSignIn]: handler(CHANNELS.accountCodeSignIn, async ({ code }) => { await need(deps.account).signInWithCode(code); return buildStatus(deps) }),
+    [CHANNELS.accountCode]: handler(CHANNELS.accountCode, () => need(deps.signInCodes).create()),
+    [CHANNELS.accountCodeState]: handler(CHANNELS.accountCodeState, () => need(deps.signInCodes).state()),
     [CHANNELS.accountSignOut]: handler(CHANNELS.accountSignOut, async () => { await need(deps.account).signOut(); return buildStatus(deps) }),
     [CHANNELS.accountMergePlan]: handler(CHANNELS.accountMergePlan, () => need(deps.accountMerge).plan()),
     [CHANNELS.accountMerge]: handler(CHANNELS.accountMerge, async () => { need(deps.accountMerge).start(); return buildStatus(deps) }),

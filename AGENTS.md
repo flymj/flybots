@@ -34,6 +34,10 @@ model, the IPC surface or how credentials are held.
   local binary, is always one this app started (never attached to) and always stopped with it. The destination passes
   `shared/remote-host.ts`; nothing else typed in the page reaches ssh's arguments or the remote shell, and a server is added
   only after a native confirmation.
+- Sign-in codes (`src/main/sign-in-code.ts`, `docs/account-server.md` in VoxLoom) are the one credential the chat window shows and takes, because a person has to
+  read or type it: one use, ten minutes. The page keeps it no longer than it is on screen; it is never logged or stored. What it is exchanged for (this
+  computer's own sign-in) follows the first rule. The first code of a computer that keeps the account needs `confirmAccountServer`. The desktop and the phone
+  read the same two forms, checked against one vector in `tests/account.test.ts`, `tests/account-native.test.ts` and VoxLoom's `tests/account-server.test.ts`.
 - Group links (`src/main/group-links.ts`): the person link is signed by each engine for its own account and stored on each; the token a home mints for a
   member engine passes through main-process memory only (never logged, never returned to the page, never in settings); the page sees machine names, booleans and
   sentences, never an engine id, key, origin or certificate pin. A forced takeover of a group's home needs the native confirmation (`confirmTakeover`), which the page cannot give.
@@ -97,8 +101,8 @@ model, the IPC surface or how credentials are held.
   natively; it never reaches JavaScript. The native client mirrors the desktop
   origin/path/redirect/stream rules and folds history into session summaries.
 - The Flybots account on the phone (`ios/App/App/AccountSession.swift`,
-  `src/mobile/account.ts`) is the desktop's: address, username and password are
-  typed in a native sheet, the sign-in lives in the Keychain and goes only to
+  `src/mobile/account.ts`) is the desktop's: a sign-in code is scanned or typed, or
+  address, username and password are typed, in a native sheet, the sign-in lives in the Keychain and goes only to
   the origin it was made at, after that origin proved to be the same server.
   JavaScript runs the vendored Agent API client under the reserved bot id
   `account` and sees names only. `AccountServer.permits` is the allowlist of

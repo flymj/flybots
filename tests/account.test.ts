@@ -8,10 +8,11 @@ import { BackendRegistry } from "../src/main/backends.ts"
 import { ComputersService } from "../src/main/computers.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
 import { SecureInput } from "../src/main/secure-input.ts"
+import { addressMoved, parseSignInCode, SignInCodes } from "../src/main/sign-in-code.ts"
 import { memorySettingsIo, SettingsStore } from "../src/main/settings.ts"
 import { parseAccountServer } from "../src/shared/account-server.ts"
 import { CHANNELS, parsers } from "../src/shared/ipc.ts"
-import type { SecureEndedView } from "../src/shared/model.ts"
+import type { AccountHostView, SecureEndedView } from "../src/shared/model.ts"
 import { cleanup, script, tempDir, waitFor } from "./helpers.ts"
 
 afterAll(cleanup)
@@ -22,20 +23,27 @@ const tokenOf = (n: number): string => `vlu_${String(n).padStart(43, "a")}`
 
 /** The part of an account server the app talks to. */
 function accountServer() {
-  const state = { serverId: SERVER, registration: "closed", password: "right-password", valid: new Set<string>(), made: 0, days: 14, seen: [] as string[], bodies: [] as Record<string, unknown>[], redirect: null as string | null }
+  const state = { serverId: SERVER, registration: "closed", codes: true, code: "04106105", used: null as string | null, password: "right-password", valid: new Set<string>(), made: 0, days: 14, seen: [] as string[], bodies: [] as Record<string, unknown>[], redirect: null as string | null }
   const issue = () => { const token = tokenOf(state.made += 1); state.valid.add(token); return { token, expiresAt: Date.now() + state.days * DAY } }
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
+  const server: ReturnType<typeof Bun.serve> = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
     const path = new URL(request.url).pathname, token = request.headers.get("authorization")?.slice(7) ?? null
     state.seen.push(`${request.method} ${path}${token === null ? "" : " +token"}`)
     if (state.redirect !== null) return Response.redirect(state.redirect, 307)
-    if (path === "/api/auth/v1/server") return Response.json({ serverId: state.serverId, name: "Studio", registration: state.registration })
+    if (path === "/api/auth/v1/server") return Response.json({ serverId: state.serverId, name: "Studio", registration: state.registration, ...(state.codes ? { codes: true } : {}) })
+    if (path.startsWith("/api/auth/v1/codes/")) return Response.json(state.used === null ? { state: "open" } : { state: "used", computer: state.used })
     if (path === "/api/auth/v1/devices") {
       const body = await request.json() as Record<string, unknown>
       state.bodies.push(body)
+      if (body.code !== undefined) {
+        if (body.code !== state.code) return Response.json({ code: "code_invalid", message: "no" }, { status: 403 })
+        state.used = (body.computer as { name: string }).name
+        return Response.json({ user: { userId: "user-ann", username: "ann" }, computerId: (body.computer as { id: string }).id, ...issue() })
+      }
       if (body.password !== state.password) return Response.json({ code: "unauthorized", message: "no" }, { status: 401 })
       return Response.json({ user: { userId: `user-${body.username}`, username: body.username }, computerId: (body.computer as { id: string }).id, ...issue() })
     }
     if (token === null || !state.valid.has(token)) return Response.json({ code: "unauthorized", message: "no" }, { status: 401 })
+    if (path === "/api/auth/v1/codes") return Response.json({ id: SERVER, code: `http://127.0.0.1:${server.port}/#0410-6105`, expiresAt: Date.now() + 600_000 }, { status: 201 })
     if (path === "/api/auth/v1/devices/renew") { state.days = 14; return Response.json(issue()) }
     if (path === "/api/auth/v1/devices/current") { if (request.method === "PATCH") { state.bodies.push(await request.json() as Record<string, unknown>); return Response.json({}) } state.valid.delete(token); return new Response(null, { status: 204 }) }
     if (path === "/api/agent/v1/meta") return Response.json({ apiMajor: 1, revision: 4, capabilities: {} })
@@ -229,6 +237,66 @@ test("opening this computer needs a confirmation, restarts the engine, and hands
   expect(state.restarts).toBe(1)
   writeFileSync(binary, "#!/bin/sh\necho 'unknown command' >&2; exit 2\n")
   await expect(host.read()).rejects.toThrow("unknown command")
+})
+
+test("a code signs a computer in without an address, a name or a password, and the one that shows it learns who came", async () => {
+  const s = accountServer(), laptop = world(), office = world()
+  const code = `${s.origin}/#0410-6105`
+  await expect(laptop.account.signInWithCode(`${s.origin}/#0000-0000`)).rejects.toThrow("已过期")
+  await expect(laptop.account.signInWithCode("R2M0-2501")).rejects.toThrow("不完整")
+  expect(laptop.account.view()).toBeUndefined()
+  await laptop.account.signInWithCode(code)
+  expect(laptop.account.view()).toMatchObject({ origin: s.origin, serverName: "Studio", username: "ann" })
+  expect(laptop.store.read().homeBotId).toBe(laptop.account.view()!.botId)
+  expect(Object.keys(s.state.bodies.at(-1)!).sort()).toEqual(["code", "computer"])
+  expect(laptop.io.read()).not.toContain("vlu_")
+  // The signed-in one shows the next code.
+  s.state.used = null
+  const host = { read: async () => { throw new Error("not asked") }, open: async () => { throw new Error("not asked") }, newCode: async () => { throw new Error("not asked") } }
+  const codes = new SignInCodes({ account: laptop.account, host })
+  expect(await codes.state()).toEqual({ state: "ended" })
+  const shown = await codes.create()
+  expect(shown.code).toBe(code)
+  expect(shown.qrPixels!.data.length).toBe(shown.qrPixels!.size ** 2 * 4)
+  expect(Object.keys(shown).sort()).toEqual(["code", "expiresAt", "qrPixels"])
+  expect(await codes.state()).toEqual({ state: "open" })
+  await office.account.signInWithCode(shown.code)
+  expect(await codes.state()).toEqual({ state: "used", computer: "Laptop" })
+  // A server from before there were codes is named as what it is, and is sent nothing.
+  s.state.codes = false
+  const sent = s.state.bodies.length
+  await expect(world().account.signInWithCode(code)).rejects.toThrow("还不支持登录码")
+  await expect(codes.create()).rejects.toThrow("还不支持登录码")
+  expect(s.state.bodies.length).toBe(sent)
+})
+
+test("the computer that keeps the account opens the sign-in when its first code is asked for", async () => {
+  const calls: string[] = [], code = "R2M0-2501-081G-819F", id = SERVER, expiresAt = 1
+  let view: AccountHostView = { origin: null, port: 47_825 }
+  const codes = new SignInCodes({ account: { current: undefined, newCode: async () => ({}) }, host: {
+    read: async () => view, newCode: async () => { calls.push("code"); return { id, code, expiresAt } },
+    open: async (origin) => { calls.push(`open ${origin}`); return view = { origin, port: 47_825 } },
+  } })
+  await expect(codes.create()).rejects.toThrow("局域网")
+  view = { ...view, suggested: "http://192.168.1.20:47825" }
+  expect(await codes.create()).toMatchObject({ code, expiresAt })
+  expect(await codes.create()).toMatchObject({ code })
+  expect(calls).toEqual(["open http://192.168.1.20:47825", "code", "code"])
+  view = { ...view, notListening: true }
+  await expect(codes.create()).rejects.toThrow("47825")
+  expect(addressMoved("http://192.168.1.20:47825", ["192.168.1.20"])).toBe(false)
+  expect(addressMoved("http://192.168.1.20:47825", ["192.168.1.31"])).toBe(true)
+  for (const origin of ["http://mac.local:47825", "https://bots.example.com"]) expect(addressMoved(origin, [])).toBe(false)
+})
+
+test("a code is read however it is typed, and one with a wrong character is refused before anything is sent", () => {
+  // The vector that voxloom and the phone check too.
+  const lan = { origin: "http://192.168.1.20:47825", secret: "04106105" }
+  expect(["R2M0-2501-081G-819F", " r2mo 25oi o8lg 819f\n", "R2M02501081G819F"].map(parseSignInCode)).toEqual([lan, lan, lan])
+  expect(parseSignInCode("https://bots.example.com/#0410-6105")).toEqual({ origin: "https://bots.example.com", secret: "04106105" })
+  for (const bad of ["", "R2M0-2501-081G-819G", "R2M0-2501-081G", "R2M0-2501-081G-819U", "http://8.8.8.8/#0410-6105", "https://x.com/#0410", "https://x.com/path#0410-6105", "https://x.com"]) expect([bad, parseSignInCode(bad)]).toEqual([bad, null])
+  expect(parsers[CHANNELS.accountCodeSignIn]({ code: "x" })).toEqual({ code: "x" })
+  for (const bad of [{}, { code: " " }, { code: "x".repeat(401) }, { code: "x", origin: "https://x.com" }]) expect(() => parsers[CHANNELS.accountCodeSignIn](bad)).toThrow()
 })
 
 test("addresses and payloads", () => {

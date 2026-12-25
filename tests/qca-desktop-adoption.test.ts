@@ -45,7 +45,7 @@ describe("the QCA workspace page", () => {
     for (const channel of [
       CHANNELS.botsAdd, CHANNELS.botsRemove, CHANNELS.settingsUpdate, CHANNELS.changesDecide,
       CHANNELS.modelsAdd, CHANNELS.secureOpen, CHANNELS.secureSubmit, CHANNELS.runsStart,
-      CHANNELS.quickLoad, CHANNELS.bundlesExport, CHANNELS.serversAdd, CHANNELS.serversSetHome, CHANNELS.serversStopResident, CHANNELS.computersAccess, CHANNELS.desktopToolsSet, CHANNELS.computersChoose, CHANNELS.computersForget, CHANNELS.accountSignIn, CHANNELS.accountSignOut, CHANNELS.accountMergePlan, CHANNELS.accountMerge, CHANNELS.backups, CHANNELS.backupsRestore, CHANNELS.backupsDelete, CHANNELS.accountHost, CHANNELS.accountHostOpen, CHANNELS.accountHostClose, CHANNELS.accountHostPassword, CHANNELS.agentsCreate,
+      CHANNELS.quickLoad, CHANNELS.bundlesExport, CHANNELS.serversAdd, CHANNELS.serversSetHome, CHANNELS.serversStopResident, CHANNELS.computersAccess, CHANNELS.desktopToolsSet, CHANNELS.computersChoose, CHANNELS.computersForget, CHANNELS.accountSignIn, CHANNELS.accountCodeSignIn, CHANNELS.accountCode, CHANNELS.accountCodeState, CHANNELS.accountSignOut, CHANNELS.accountMergePlan, CHANNELS.accountMerge, CHANNELS.backups, CHANNELS.backupsRestore, CHANNELS.backupsDelete, CHANNELS.accountHost, CHANNELS.accountHostOpen, CHANNELS.accountHostClose, CHANNELS.accountHostPassword, CHANNELS.agentsCreate,
     ]) {
       expect(CHANNEL_SURFACES[channel]).not.toContain("qca")
     }

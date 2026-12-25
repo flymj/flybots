@@ -50,7 +50,7 @@ import { CHANGE_STATES, CONTEXT_WINDOW_MAX_TOKENS, CONTEXT_WINDOW_MIN_TOKENS, TH
 import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "./account-server.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "./remote-host.ts"
 
-import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, AccountHostView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, UpgradeBackupsView, WatchesListOutcome, WatchViewModel } from "./model.ts"
+import type { A2aImportConfirmOutcome, A2aImportPreviewOutcome, A2aImportSourcePayload, A2aInboundModeView, A2aInboundPolicyOutcome, A2aInboundPolicyPatchView, A2aInboundPolicyView, A2aInboxExchangeView, A2aInboxListOutcome, A2aInvitePatchView, A2aInvitesOutcome, A2aInviteView, A2aMigrateOutcome, A2aPublishOutcome, A2aShareSaveOutcome, AgentEffortOutcome, AgentModelOutcome, AgentView, SignInCodeState, SignInCodeView, AccountHostView, AppStatus, ApprovalDecision, BotTestResult, BotView, BundleConfirmOutcome, BundleExportOutcome, BundleKnowledgeChoice, BundleMemoryChoice, BundlePreviewOutcome, ChangeActionOutcome, ChangeStateName, ChangeView, ConversationView, DefaultModelOutcome, ImagegenAdapterKind, ImagegenKeyOutcome, ImagegenProvidersListOutcome, ImagegenQuality, ImeAssetView, IpcError, LocalModelChoice , McpOAuthStartOutcome, McpOAuthStatusOutcome, ModelAddedView, ModelAddOutcome, ModelAddValues, ModelListOutcome, ModelSpecOutcome, NewAgentOutcome, OnboardingState, OpenTarget, ProviderDiscoveryOutcome, ProviderRotateKeyOutcome, ProvidersListOutcome, QuickPrefs, ReleaseUpdateView, Result, RunActivityView, RunStartView, RunViewModel, SchedulesListOutcome, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome, SettingsView, SkillsListOutcome, StandingListOutcome, TurnView, TwinDraftsListOutcome, TwinDraftStatusView, TwinDraftViewModel, UpgradeBackupsView, WatchesListOutcome, WatchViewModel } from "./model.ts"
 
 import type { QcaEnvironmentCreate, QcaEnvironmentView } from "./qca-environment.ts"
 import type { QcaBot, QcaBotCreate, QcaCatalogView, QcaCredentialState, QcaHistory, QcaNotificationState, QcaSession } from "../qca-ui/model.ts"
@@ -161,6 +161,9 @@ export const CHANNELS = {
   computersChoose: "flybots:computers.choose",
   computersForget: "flybots:computers.forget",
   accountSignIn: "flybots:account.signIn",
+  accountCodeSignIn: "flybots:account.code.signIn",
+  accountCode: "flybots:account.code",
+  accountCodeState: "flybots:account.code.state",
   accountSignOut: "flybots:account.signOut",
   accountMergePlan: "flybots:account.merge.plan",
   accountMerge: "flybots:account.merge",
@@ -678,6 +681,9 @@ export interface Payloads {
   [CHANNELS.computersForget]: { id: string }
   /** The password is asked for in the secure window. Without `origin`, the server this build names. */
   [CHANNELS.accountSignIn]: { origin?: string; username: string; register?: true }
+  [CHANNELS.accountCodeSignIn]: { code: string }
+  [CHANNELS.accountCode]: undefined
+  [CHANNELS.accountCodeState]: undefined
   [CHANNELS.accountSignOut]: undefined
   /** This computer as the one others sign in to. */
   [CHANNELS.accountMergePlan]: undefined
@@ -1046,6 +1052,9 @@ export interface Responses {
   [CHANNELS.computersChoose]: AppStatus
   [CHANNELS.computersForget]: AppStatus
   [CHANNELS.accountSignIn]: SecureOpenOutcome
+  [CHANNELS.accountCodeSignIn]: AppStatus
+  [CHANNELS.accountCode]: SignInCodeView
+  [CHANNELS.accountCodeState]: SignInCodeState
   [CHANNELS.accountSignOut]: AppStatus
   [CHANNELS.accountMergePlan]: { agents: string[] }
   [CHANNELS.accountMerge]: AppStatus
@@ -1352,7 +1361,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.desktopToolsSet]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.accountBackup]: MAIN, [CHANNELS.accountBackupNow]: MAIN, [CHANNELS.accountBringBack]: MAIN, [CHANNELS.backups]: MAIN, [CHANNELS.backupsRestore]: MAIN, [CHANNELS.backupsDelete]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.desktopToolsSet]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountCodeSignIn]: MAIN, [CHANNELS.accountCode]: MAIN, [CHANNELS.accountCodeState]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.accountBackup]: MAIN, [CHANNELS.accountBackupNow]: MAIN, [CHANNELS.accountBringBack]: MAIN, [CHANNELS.backups]: MAIN, [CHANNELS.backupsRestore]: MAIN, [CHANNELS.backupsDelete]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -2086,6 +2095,13 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     if (r.register !== undefined && r.register !== true) throw new IpcValidationError("register must be true when given.")
     return { ...(r.origin === undefined ? {} : { origin: accountOrigin(r.origin) }), username, ...(r.register === true ? { register: true as const } : {}) }
   },
+  [CHANNELS.accountCodeSignIn]: (raw) => {
+    const { code } = record(raw, "account.code.signIn", ["code"])
+    if (typeof code !== "string" || code.trim() === "" || code.length > 400) throw new IpcValidationError("请输入登录码。")
+    return { code }
+  },
+  [CHANNELS.accountCode]: nothing,
+  [CHANNELS.accountCodeState]: nothing,
   [CHANNELS.accountSignOut]: nothing,
   [CHANNELS.accountMergePlan]: nothing,
   [CHANNELS.accountMerge]: nothing,
@@ -3495,6 +3511,12 @@ export interface FlybotsApi {
   chooseComputer(choice: string): Promise<Result<AppStatus>>
   forgetComputer(id: string): Promise<Result<AppStatus>>
   accountSignIn(input: { origin?: string; username: string; register?: true }): Promise<Result<SecureOpenOutcome>>
+  /** Signs in with the code another computer of the account shows. */
+  accountSignInWithCode(code: string): Promise<Result<AppStatus>>
+  /** A code that signs one more computer or phone in. On a computer that others cannot sign in to yet, a native confirmation opens that first. */
+  newSignInCode(): Promise<Result<SignInCodeView>>
+  /** Whether the code shown last was used, and by which computer. */
+  signInCodeState(): Promise<Result<SignInCodeState>>
   accountSignOut(): Promise<Result<AppStatus>>
   /** The names of this computer's Agents that a merge would bring into the account. */
   accountMergePlan(): Promise<Result<{ agents: string[] }>>
