@@ -121,3 +121,16 @@ test("without an account there is a form for one, with the server this build nam
   const open = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "https://bots.example.com", port: 47825, username: "owner", restartNeeded: true, notListening: true }} />)
   for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它", "登录服务没有启动"]) expect(open).toContain(text)
 })
+
+test("operating apps and the browser has its own switch, with the missing permission and the missing programs in words", () => {
+  const tools = (desktopTools: AppStatus["desktopTools"]): string => render(status(desktopTools === undefined ? {} : { desktopTools }), [])
+  expect(tools(undefined)).not.toContain("操作应用和浏览器")
+  expect(tools({ state: "off" })).toContain("开启…")
+  expect(tools({ state: "on" })).toContain("关闭</button>")
+  expect(tools({ state: "on" })).not.toContain("重新检查")
+  expect(tools({ state: "on", needsPermission: true })).toContain("辅助功能")
+  expect(tools({ state: "on", needsPermission: true })).toContain("重新检查</button>")
+  const missing = tools({ state: "missing" })
+  expect(missing).toContain("没有附带所需的组件")
+  expect(missing.split("data-desktop-tools")[1]!.split("</li>")[0]).not.toContain("<button")
+})

@@ -156,6 +156,7 @@ export const CHANNELS = {
   serversSetHome: "flybots:servers.setHome",
   serversStopResident: "flybots:servers.stopResident",
   computersAccess: "flybots:computers.access",
+  desktopToolsSet: "flybots:desktopTools.set",
   computersChoose: "flybots:computers.choose",
   computersForget: "flybots:computers.forget",
   accountSignIn: "flybots:account.signIn",
@@ -666,6 +667,8 @@ export interface Payloads {
   [CHANNELS.serversStopResident]: { botId: string }
   /** Whether the main computer may work on this one (confirmed natively). */
   [CHANNELS.computersAccess]: { allowed: boolean }
+  /** Whether Agents may operate this computer's apps and browser (confirmed natively). */
+  [CHANNELS.desktopToolsSet]: { on: boolean }
   /** The computer the person is on: `self`, `main` or a computer's id. */
   [CHANNELS.computersChoose]: { choice: string }
   /** Takes a computer that is not connected off the main computer's list. */
@@ -1034,6 +1037,7 @@ export interface Responses {
   [CHANNELS.serversSetHome]: AppStatus
   [CHANNELS.serversStopResident]: AppStatus
   [CHANNELS.computersAccess]: AppStatus
+  [CHANNELS.desktopToolsSet]: AppStatus
   [CHANNELS.computersChoose]: AppStatus
   [CHANNELS.computersForget]: AppStatus
   [CHANNELS.accountSignIn]: SecureOpenOutcome
@@ -1341,7 +1345,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.accountBackup]: MAIN, [CHANNELS.accountBackupNow]: MAIN, [CHANNELS.accountBringBack]: MAIN, [CHANNELS.backups]: MAIN, [CHANNELS.backupsRestore]: MAIN, [CHANNELS.backupsDelete]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.desktopToolsSet]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.accountBackup]: MAIN, [CHANNELS.accountBackupNow]: MAIN, [CHANNELS.accountBringBack]: MAIN, [CHANNELS.backups]: MAIN, [CHANNELS.backupsRestore]: MAIN, [CHANNELS.backupsDelete]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -2060,6 +2064,11 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
     const { allowed } = record(raw, "computers.access", ["allowed"])
     if (typeof allowed !== "boolean") throw new IpcValidationError("allowed must be true or false.")
     return { allowed }
+  },
+  [CHANNELS.desktopToolsSet]: (raw) => {
+    const { on } = record(raw, "desktopTools.set", ["on"])
+    if (typeof on !== "boolean") throw new IpcValidationError("on must be true or false.")
+    return { on }
   },
   [CHANNELS.computersChoose]: (raw) => ({ choice: opaque(record(raw, "computers.choose", ["choice"]).choice, "choice") }),
   [CHANNELS.computersForget]: (raw) => ({ id: opaque(record(raw, "computers.forget", ["id"]).id, "id") }),
@@ -3438,6 +3447,7 @@ export interface FlybotsApi {
   setMainComputer(botId: string): Promise<Result<AppStatus>>
   stopResidentEngine(botId: string): Promise<Result<AppStatus>>
   setComputerAccess(allowed: boolean): Promise<Result<AppStatus>>
+  setDesktopTools(on: boolean): Promise<Result<AppStatus>>
   chooseComputer(choice: string): Promise<Result<AppStatus>>
   forgetComputer(id: string): Promise<Result<AppStatus>>
   accountSignIn(input: { origin?: string; username: string; register?: true }): Promise<Result<SecureOpenOutcome>>

@@ -15,6 +15,7 @@ import sdkPackage from "../../vendor/voxloom-agent-client/package.json"
 import { CHANNELS, CHANNEL_SURFACES, CONTEXT_ITEM_LIMIT, LIMITS, parsers, type InvokeChannel, type Payloads, type Responses, type Surface } from "../shared/ipc.ts"
 import { ONBOARDING_NOTE, ONBOARDING_NOTE_LABEL } from "../shared/onboarding.ts"
 import { HOUSE_RULES_LABEL, HOUSE_RULES_NOTE, MACHINES_LABEL, machinesNote, type MachineNoteInput } from "../shared/house-rules.ts"
+import { DESKTOP_TOOLS_LABEL, DESKTOP_TOOLS_NOTE } from "../shared/desktop-tools.ts"
 import type { AppStatus, ChangeActionOutcome, ChangeView, Result, RunStartView, RunViewModel, SettingsView, StandingApprovalView, StandingListOutcome, StandingScopeView, StandingSetOutcome } from "../shared/model.ts"
 import { standingViewOf } from "../shared/model.ts"
 import { engineKind, engineWords } from "../shared/engine-words.ts"
@@ -27,6 +28,7 @@ import type { UpgradeBackups } from "./upgrade-backups.ts"
 import type { AccountHost } from "./account-host.ts"
 import type { AccountService } from "./account.ts"
 import type { ComputersService } from "./computers.ts"
+import type { DesktopToolsService } from "./desktop-tools.ts"
 import type { GroupSink, GroupsService } from "./groups.ts"
 import type { GroupMemoryService } from "./group-memory.ts"
 import { PersonalMemoryService } from "./personal-memory.ts"
@@ -123,6 +125,8 @@ export interface HandlerDeps {
   /** Absent in tests that have no servers. */
   servers?: ServersService
   computers?: ComputersService
+  /** Absent where there is no desktop app. */
+  desktopTools?: DesktopToolsService
   account?: AccountService
   accountHost?: AccountHost
   upgradeBackups?: UpgradeBackups
@@ -170,7 +174,7 @@ export interface HandlerDeps {
   log?: (message: string, error: unknown) => void
 }
 
-export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "account" | "accountMerge" | "accountBackup">): AppStatus {
+export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVersion" | "desktop" | "servers" | "computers" | "desktopTools" | "account" | "accountMerge" | "accountBackup">): AppStatus {
   const computers = deps.computers?.view()
   const servers = deps.servers?.statuses()
   const account = deps.account?.view()
@@ -180,6 +184,7 @@ export function buildStatus(deps: Pick<HandlerDeps, "sidecar" | "keys" | "appVer
     ...(servers === undefined ? {} : { servers }),
     ...(deps.servers?.home === undefined ? {} : { homeBotId: deps.servers.home }),
     ...(computers === undefined ? {} : { computers }),
+    ...(deps.desktopTools === undefined ? {} : { desktopTools: deps.desktopTools.view() }),
     ...(account === undefined ? {} : { account }),
     ...(merge === undefined ? {} : { merge }),
     ...(backup === undefined ? {} : { accountBackup: backup }),
@@ -614,6 +619,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
       // The engine this run is on says whether `propose_create_agent` takes a `placement`; only then is the model told it may name a machine.
       const machines = botKind === "voxloom" ? machinesNote({ ...machinesFor(botId), placement: features?.placement === true }) : null
       if (machines !== null) house.push({ kind: "note", label: MACHINES_LABEL, text: machines })
+      if (botKind === "voxloom" && deps.desktopTools !== undefined) house.push({ kind: "note", label: DESKTOP_TOOLS_LABEL, text: DESKTOP_TOOLS_NOTE })
       const sent = [...context, ...(attached ? note : []), ...house]
       // Staged pictures (the chat window only): main reads them, takes location and camera data off, and sends them as the run's `images`. The page gets
       // back a preview handle per picture for the bubble; the engine returns none later.
@@ -736,6 +742,11 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.computersAccess]: handler(CHANNELS.computersAccess, async ({ allowed }) => {
       if (deps.computers === undefined) throw new AgentApiError("unavailable", "Computers need the desktop app.", 0)
       await deps.computers.setAccess(allowed)
+      return buildStatus(deps)
+    }),
+    [CHANNELS.desktopToolsSet]: handler(CHANNELS.desktopToolsSet, async ({ on }) => {
+      if (deps.desktopTools === undefined) throw new AgentApiError("unavailable", "Desktop tools need the desktop app.", 0)
+      await deps.desktopTools.set(on)
       return buildStatus(deps)
     }),
     [CHANNELS.computersForget]: handler(CHANNELS.computersForget, async ({ id }) => {

@@ -53,6 +53,7 @@ describe("electron-builder configuration", () => {
       expect(config.files).toEqual(expect.arrayContaining(["dist/**", "package.json", "assets/**", "!**/node_modules/**"]))
       expect(config.extraResources).toEqual([
         { from: ".package/voxloom", to: "voxloom" },
+        { from: ".package/desktop-tools", to: "desktop-tools" },
         { from: "assets/ime", to: "licenses/ime", filter: ["LICENSE*", "NOTICE*", "SOURCE*", "dict.manifest.json"] },
       ])
     }

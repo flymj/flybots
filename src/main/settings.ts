@@ -92,6 +92,8 @@ export interface Settings {
   homeBotId?: string
   /** The main computer (by bot id) that may work on this one; it stops counting when another is chosen or the server is removed. */
   computerAccess?: string
+  /** Agents may operate this computer's apps and browser (src/main/desktop-tools.ts). */
+  desktopTools?: true
   /** The computer the person said they are on: `main` or a computer's id. Absent: the one Flybots runs on. */
   currentComputer?: string
   sshAgentCards: Record<string, SshAgentCard>
@@ -387,6 +389,7 @@ export function parseSettings(text: string | null): Settings {
   if (visit !== undefined) out.visit = visit
   if ((account !== undefined && account.id === record.homeBotId) || servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string
   if (out.homeBotId !== undefined && record.computerAccess === out.homeBotId) out.computerAccess = out.homeBotId
+  if (record.desktopTools === true) out.desktopTools = true
   if (typeof record.currentComputer === "string" && /^(?:main|pc-[a-z0-9]{8,40})$/u.test(record.currentComputer)) out.currentComputer = record.currentComputer
   if (Array.isArray(record.qcaPeerGrants)) {
     const grants: QcaPeerGrant[] = []
