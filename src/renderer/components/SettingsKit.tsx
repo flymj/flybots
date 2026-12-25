@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react"
+import { useId, useState, type ReactNode } from "react"
 import { Icon } from "../../shared/Icon.tsx"
 
 /**
@@ -68,7 +68,33 @@ export function SettingsFold({ title, detail, open, onToggle, children }: { titl
   )
 }
 
-export function Pill({ children, tone }: { children: ReactNode; tone?: "accent" | "warn" }) {
+/** A fold that keeps its own state. What is typed inside is dropped when it closes. */
+export function SettingsDetails({ title, detail, initiallyOpen = false, children }: { title: ReactNode; detail?: ReactNode; initiallyOpen?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(initiallyOpen)
+  return <SettingsFold title={title} detail={detail} open={open} onToggle={() => setOpen(!open)}>{children}</SettingsFold>
+}
+
+/** One of several, from top to bottom, each with a line on what it does. */
+export function SettingsChoices<T extends string>({ label, name, value, options, disabled = false, onChange }: { label: string; name: string; value: T; options: ReadonlyArray<{ value: T; label: string; detail?: string }>; disabled?: boolean; onChange(value: T): void }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="settings-choices">
+      {options.map((option) => <label key={option.value} className="settings-choice">
+        <input type="radio" name={name} aria-label={option.label} checked={value === option.value} disabled={disabled} onChange={() => onChange(option.value)} />
+        <span className="settings-item-text">{option.label}{option.detail !== undefined && <span className="settings-item-detail">{option.detail}</span>}</span>
+      </label>)}
+    </div>
+  )
+}
+
+/** Under a form with changes: what is waiting, drop it, keep it. A submit button, so Enter in a field saves too. */
+export function SaveLine({ busy, blocked = false, note = "有改动还没保存", onDiscard }: { busy: boolean; blocked?: boolean; note?: string; onDiscard(): void }) {
+  return <div className="settings-item"><div className="settings-item-line">
+    <span className="settings-item-text muted">{note}</span>
+    <div className="settings-actions"><button type="button" disabled={busy} onClick={onDiscard}>放弃更改</button><button type="submit" className="primary" disabled={busy || blocked}>保存</button></div>
+  </div></div>
+}
+
+export function Pill({ children, tone }: { children: ReactNode; tone?: "accent" | "warn" | undefined }) {
   return <span className={`pill${tone === undefined ? "" : ` is-${tone}`}`}>{children}</span>
 }
 

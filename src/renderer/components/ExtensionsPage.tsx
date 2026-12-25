@@ -5,6 +5,7 @@
 //   - Never displays callable MCP origins; shows host/path or command summaries only.
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { MarketplaceSkills } from "../../agent-settings/MarketplaceSkills.tsx"
+import { MARKETPLACE_WORDS } from "../state/marketplace-words.ts"
 import {
   parseMcpServersJson,
   type AgentSkillsDetailView,
@@ -788,7 +789,7 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
             </label>}
             {replaceToggle}
           </>}
-          {installMode === "market" && botId !== null && hasMarket && <MarketplaceSkills
+          {installMode === "market" && botId !== null && hasMarket && <MarketplaceSkills words={MARKETPLACE_WORDS}
             key={JSON.stringify([botId, installTarget])}
             market={{
               search: (query, doRefresh) => unwrap(window.flybots.marketplaceSearch({ target: { botId, ref: installTarget }, query, refresh: doRefresh })),

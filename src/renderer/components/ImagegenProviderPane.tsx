@@ -1,7 +1,7 @@
 import { useState } from "react"
 import type { ImagegenDefaultView, ImagegenProviderView, ImagegenQuality } from "../../shared/model.ts"
 import { hostOf, withManualModel } from "../state/model-config.ts"
-import { ModelTable } from "./ModelTable.tsx"
+import { PagedTable } from "./PagedTable.tsx"
 import { Pill, RemoveButton, Segments } from "./SettingsKit.tsx"
 
 export interface ImagegenDraft { label: string; baseUrl: string; models: string[]; defaultModel: string; size: string; quality: ImagegenQuality }
@@ -33,11 +33,11 @@ export function ImagegenProviderPane({ provider: p, current, canManage, edited, 
   const locked = busy || !canManage
   return (
     <>
-      <div className="model-pane-head">
+      <div className="settings-pane-head">
         <div className="settings-item-text"><h3>{p.label}</h3><span className="settings-item-detail">{[hostOf(p.baseUrl), p.apiKeyConfigured ? "" : "没有密钥"].filter(Boolean).join(" · ")}</span></div>
         <Segments<"models" | "connection"> label={`${p.label} 的设置`} value={part} onChange={setPart} options={[{ value: "models", label: "模型" }, { value: "connection", label: "图片和连接" }]} />
       </div>
-      {part === "models" && <ModelTable label={`${p.label} 的模型`} ids={[...new Set([...p.models, ...draft.models])]} columns={[{ name: "模型" }]} empty="还没有模型。" foot={canManage
+      {part === "models" && <PagedTable noun="模型" label={`${p.label} 的模型`} ids={[...new Set([...p.models, ...draft.models])]} columns={[{ name: "模型" }]} empty="还没有模型。" foot={canManage
         ? <form className="settings-inline" onSubmit={(event) => { event.preventDefault(); edit({ models: withManualModel(draft.models, manual).models }); setManual("") }}>
             <input type="text" aria-label="生图模型 ID" value={manual} disabled={busy} placeholder="填写模型 ID，比如 gpt-image-1" autoComplete="off" spellCheck={false} onChange={(event) => setManual(event.target.value)} />
             {manual.trim() !== "" && <button type="submit" disabled={busy}>添加</button>}
@@ -52,7 +52,7 @@ export function ImagegenProviderPane({ provider: p, current, canManage, edited, 
             }} /><span>{id}</span>{current?.providerId === p.providerId && current.model === id && <Pill tone="accent">默认</Pill>}
           </label></th></tr>
         }}
-      </ModelTable>}
+      </PagedTable>}
       {part === "connection" && <div className="settings-form">
         <label className="field"><span>默认尺寸</span><select value={draft.size} disabled={locked} onChange={(event) => edit({ size: event.target.value })}>{[...new Set([draft.size, ...SIZES])].map((size) => <option key={size} value={size}>{size === "auto" ? "自动" : size}</option>)}</select></label>
         <label className="field"><span>默认画质</span><select value={draft.quality} disabled={locked} onChange={(event) => edit({ quality: event.target.value as ImagegenQuality })}>{QUALITIES.map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
@@ -61,7 +61,7 @@ export function ImagegenProviderPane({ provider: p, current, canManage, edited, 
         <div className="settings-foot"><span>API 密钥 <span className="muted">{p.apiKeyConfigured ? "已保存" : "还没有"}</span></span>{canManage && <button type="button" disabled={busy} onClick={onRotateKey}>{p.apiKeyConfigured ? "更换密钥…" : "填写密钥…"}</button>}</div>
         {canManage && <div className="settings-actions is-start"><RemoveButton label="删除服务商" confirm="确认删除" asking={asking} busy={busy} onAsk={setAsking} onRemove={() => { setAsking(false); onRemove() }} /></div>}
       </div>}
-      {imagegenChanged(p, edited) && <div className="model-pane-save">
+      {imagegenChanged(p, edited) && <div className="settings-save">
         <span className="muted">有改动还没保存</span>
         <button type="button" disabled={busy} onClick={() => onEdit(null)}>放弃更改</button>
         <button type="button" className="primary" disabled={busy} onClick={() => { void onSave(draft).then((saved) => { if (saved) onEdit(null) }) }}>保存</button>

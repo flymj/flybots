@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { awayNotice } from "../../shared/account-away.ts"
 import type { AppStatus, Result } from "../../shared/model.ts"
+import { SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsKit.tsx"
 
 const time = (at: number): string => new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
 
@@ -59,17 +60,15 @@ export function AccountBackupSection({ status, busy, act }: SectionProps) {
   if (backup === undefined) return null
   const count = backup.copies.length
   return (
-    <section className="computer-add" aria-labelledby="account-backup-title">
-      <h2 id="account-backup-title">在这台电脑上保留账号的备份</h2>
-      <p className="muted">账号里的 Agent 会连同技能、记忆和对话自动备份到这台电脑。服务器连不上时，可以先用备份接着聊，连上后再把新的对话带回账号。能打开这台电脑的人也能看到这些内容。</p>
-      <p className="muted">不会备份的：模型密钥、工具的登录、知识库内容、工作目录里的文件、定时任务和群聊。在账号里删掉的记忆，备份里可能还在。</p>
-      {backup.on && <p role="status">{backup.running ? "正在备份…" : backup.at !== undefined ? `已备份 ${count} 个 Agent，最近一次：${time(backup.at)}。` : "还没有备份过。连上账号后会自动开始。"}</p>}
-      {!backup.on && <p role="status">已关闭，不再更新。{count > 0 && "之前备份的 Agent 还留在这台电脑上，不需要时可以在会话列表里删除。"}</p>}
-      {backup.problem !== undefined && <p className="note warn" role="alert">{backup.problem}</p>}
-      <div className="choices">
-        {backup.on && <button type="button" disabled={busy || backup.running} onClick={() => void act(() => window.flybots.backUpAccount())}>立即备份</button>}
-        <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setAccountBackup(!backup.on))}>{backup.on ? "关闭备份" : "打开备份"}</button>
-      </div>
-    </section>
+    <SettingsGroup title="离线备份">
+      <SettingsSwitch title="在这台电脑上保留账号的备份" detail="账号里的 Agent 会连同技能、记忆和对话自动备份到这台电脑。服务器连不上时，可以先用备份接着聊，连上后再把新的对话带回账号。能打开这台电脑的人也能看到这些内容。"
+        checked={backup.on} disabled={busy} onChange={(on) => void act(() => window.flybots.setAccountBackup(on))} />
+      {backup.on
+        ? <SettingsRow title={<span role="status">{backup.running ? "正在备份…" : backup.at !== undefined ? `已备份 ${count} 个 Agent` : "还没有备份过"}</span>} detail={backup.running ? undefined : backup.at !== undefined ? `最近一次：${time(backup.at)}` : "连上账号后会自动开始。"}
+          control={<button type="button" disabled={busy || backup.running} onClick={() => void act(() => window.flybots.backUpAccount())}>立即备份</button>} />
+        : count > 0 && <p className="settings-note" role="status">之前备份的 {count} 个 Agent 还留在这台电脑上，不再更新。不需要时可以在会话列表里删除。</p>}
+      {backup.problem !== undefined && <p className="settings-note note warn" role="alert">{backup.problem}</p>}
+      {backup.on && <p className="settings-note">不会备份的：模型密钥、工具的登录、知识库内容、工作目录里的文件、定时任务和群聊。在账号里删掉的记忆，备份里可能还在。</p>}
+    </SettingsGroup>
   )
 }

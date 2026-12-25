@@ -242,8 +242,7 @@ describe("Flybots Contacts DM + C2 + C3 + C4 UI", () => {
         readBots={async () => ({ ok: true, value: [] })}
       />,
     )
-    expect(html).toContain("P2P 中继（NAT 穿透）")
-    expect(html).toContain("启用 P2P 中继")
-    expect(html).toContain("保存中继")
+    expect(html).toContain("跨网中继")
+    expect(html).toContain("启用中继")
   })
 })

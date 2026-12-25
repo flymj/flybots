@@ -124,7 +124,132 @@ browserTest("providers stand left of a paged model table, and changes wait while
     // A small window puts the providers above the table; nothing is cut off sideways.
     await page.setViewportSize({ width: 540, height: 700 })
     expect(await page.locator(".settings-page").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
-    expect(await page.locator(".model-pane").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    expect(await page.locator(".settings-pane").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  })
+})
+
+const network = `
+  import { createRoot } from "react-dom/client"
+  import { NetworkPage } from "../src/renderer/components/NetworkPage.tsx"
+  const ok = (value) => Promise.resolve({ ok: true, value })
+  const later = Date.now() + 86_400_000
+  const invite = (tokenId, label, extra) => ({ tokenId, agentRef: "u/a", agentName: "Ada", label, wakeOnInbound: false, createdAt: later - 172_800_000, expiresAt: later, lastUsedAt: null, revokedAt: null, ...extra })
+  let invites = [invite("t1", "Laptop"), invite("t2", null), invite("t3", "Old", { expiresAt: 1 })]
+  let settings = { keyStorage: "available", proxy: { mode: "system" }, p2pRelay: { enabled: false, url: null, certPin: null, configured: false, connected: false },
+    a2aSharing: { enabled: true, host: null, port: null, activePort: 47822, discovery: "active", interfaces: [{ name: "en0", address: "192.168.1.20" }] } }
+  window.calls = []
+  const call = (name, value) => (...args) => { window.calls.push([name, ...args]); return ok(typeof value === "function" ? value(...args) : value) }
+  window.setDiscovery = (discovery) => { settings = { ...settings, a2aSharing: { ...settings.a2aSharing, discovery } }; document.dispatchEvent(new Event("visibilitychange")) }
+  window.flybots = {
+    getSettings: () => ok(settings),
+    updateSettings: call("settings", (patch) => settings = { ...settings, ...patch }),
+    restartSidecar: call("restart", null),
+    listA2aInvites: () => ok({ status: "ok", invites }),
+    getA2aInboundPolicy: () => ok({ status: "ok", policy: { defaultMode: "context", overrides: {} } }),
+    setA2aInboundPolicy: call("policy", (_bot, patch) => ({ defaultMode: patch.defaultMode ?? "context", overrides: patch.agentId ? { [patch.agentId]: patch.mode } : {} })),
+    updateA2aInvite: call("invite", (_bot, id, patch) => ({ ...invites.find((item) => item.tokenId === id), ...patch })),
+    revokeA2aInvite: call("revoke", null),
+    listA2aGrants: () => ok({ status: "ok", grants: [] }), listMcpServers: () => ok({ status: "ok", servers: [] }),
+  }
+  const agents = [["b", "Bob"], ["a", "Ada"]].map(([id, name]) => ({ ref: "u/" + id, ownerAccountId: "u", agentId: id, name, enabled: true, owned: true, kind: "local", callable: true }))
+  createRoot(document.getElementById("root")).render(<div style={{ display: "flex", height: "100vh" }}><NetworkPage status={null} bots={[]} agents={agents} readBots={() => ok([])} onShareAgent={() => {}} /></div>)
+`
+
+browserTest("an Agent's invitations are managed in its table", async () => {
+  await withPage(network, async (page) => {
+    await page.setViewportSize({ width: 1000, height: 800 })
+    const table = page.getByRole("table", { name: "Ada 的邀请" })
+    await table.waitFor()
+    expect(await table.locator("tbody tr").count()).toBe(2)
+    await page.getByRole("button", { name: "显示 1 个失效的邀请" }).click()
+    expect(await table.locator("tbody tr").count()).toBe(3)
+    await page.getByRole("checkbox", { name: "Laptop 发来消息时唤醒 Agent" }).check()
+    await page.getByRole("button", { name: "管理 没有备注" }).click()
+    await page.getByRole("textbox", { name: "备注" }).fill("Phone")
+    await page.keyboard.press("Enter")
+    await table.getByRole("rowheader", { name: "Phone" }).waitFor()
+    // Revoking asks once more, and the row then counts as an ended one.
+    await page.getByRole("button", { name: "撤销邀请" }).click()
+    expect(await page.evaluate(() => (window as any).calls.some(([name]: string[]) => name === "revoke"))).toBe(false)
+    await page.getByRole("button", { name: "确认撤销" }).click()
+    await table.getByText("已撤销").waitFor()
+    await page.getByRole("combobox", { name: "Ada 收到外部消息时" }).selectOption("thread")
+    // With every message waking the Agent, there is nothing left to choose per caller.
+    await table.getByRole("columnheader", { name: "唤醒 Agent" }).waitFor({ state: "detached" })
+    expect(await page.evaluate(() => (window as any).calls)).toEqual([
+      ["invite", "voxloom", "t1", { wakeOnInbound: true }], ["invite", "voxloom", "t2", { label: "Phone" }], ["revoke", "voxloom", "t2"], ["policy", "voxloom", { agentId: "a", mode: "thread" }],
+    ])
+    await page.setViewportSize({ width: 540, height: 700 })
+    expect(await page.locator(".settings-page").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  })
+})
+
+browserTest("a half-typed network form survives a new status and another tab, and is saved on its own", async () => {
+  await withPage(network, async (page) => {
+    const tab = (name: string) => page.getByRole("group", { name: "分享与网络" }).getByRole("button", { name, exact: true }).click()
+    await tab("网络设置")
+    const lan = page.getByRole("form", { name: "局域网共享" })
+    await lan.getByRole("spinbutton", { name: "端口" }).fill("80")
+    await page.evaluate(() => (window as any).setDiscovery("offline"))
+    await lan.getByText("等待连接局域网").waitFor()
+    await tab("我的分享")
+    await tab("网络设置")
+    expect(await lan.getByRole("spinbutton", { name: "端口" }).inputValue()).toBe("80")
+    await lan.getByRole("button", { name: "保存", exact: true }).click()
+    await lan.getByRole("alert").filter({ hasText: "端口要填" }).waitFor()
+    await lan.getByRole("spinbutton", { name: "端口" }).fill("47900")
+    const proxy = page.getByRole("form", { name: "代理" })
+    await proxy.getByRole("combobox", { name: "代理方式" }).selectOption("manual")
+    await proxy.getByLabel("HTTP 代理", { exact: true }).fill("http://127.0.0.1:7890")
+    await lan.getByRole("button", { name: "保存", exact: true }).click()
+    await lan.getByRole("button", { name: "保存", exact: true }).waitFor({ state: "detached" })
+    // Saving one form leaves the other as it was typed.
+    expect(await proxy.getByLabel("HTTP 代理", { exact: true }).inputValue()).toBe("http://127.0.0.1:7890")
+    await proxy.getByRole("button", { name: "放弃更改" }).click()
+    expect(await proxy.getByRole("combobox", { name: "代理方式" }).inputValue()).toBe("system")
+    await page.getByRole("button", { name: "重启", exact: true }).click()
+    await page.getByText("VoxLoom 已重启").waitFor()
+    expect(await page.evaluate(() => (window as any).calls)).toEqual([["settings", { a2aSharing: { enabled: true, host: null, port: 47900 } }], ["restart"]])
+  })
+})
+
+browserTest("adding a provider: models are read from the endpoint and ticked", async () => {
+  await withPage(`
+    import { useEffect } from "react"
+    import { createRoot } from "react-dom/client"
+    import { AddModelDialogView } from "../src/renderer/components/AddModelDialog.tsx"
+    import { useAddModel } from "../src/renderer/hooks/use-add-model.ts"
+    const ok = (value) => Promise.resolve({ ok: true, value })
+    const field = (name, kind, required, extra) => ({ name, label: name, kind, required, description: "", ...extra })
+    window.calls = []
+    window.flybots = {
+      modelSpec: () => ok({ status: "ready", secretLabel: "API key", fields: [field("providerId", "text", true), field("label", "text", true), field("baseUrl", "text", true), field("apiFormat", "choice", false, { choices: ["openai", "anthropic"] }), field("models", "list", true)] }),
+      discoverProviderModels: (...args) => { window.calls.push(args); return ok({ status: "listed", models: Array.from({ length: 40 }, (_, i) => "m" + i) }) },
+      addModel: (_bot, values) => { window.calls.push(values); return ok({ status: "awaiting_key", changeId: "c" }) },
+    }
+    function App() {
+      const state = useAddModel({ onAdded() {} })
+      useEffect(() => { void state.open("voxloom", "status") }, [])
+      return <AddModelDialogView state={state} />
+    }
+    createRoot(document.getElementById("root")).render(<App />)
+  `, async (page) => {
+    await page.getByLabel("名称").fill("Gateway")
+    await page.getByLabel("编号").fill("gateway")
+    await page.getByLabel("接口地址").fill("https://gateway.example/v1")
+    const next = page.getByRole("button", { name: "下一步：输入密钥…" })
+    expect(await next.isDisabled()).toBe(true)
+    await page.getByLabel("从接口获取模型").fill("sk-list")
+    await page.getByRole("button", { name: "获取模型", exact: true }).click()
+    await page.getByText("模型（已选 32，最多 32）").waitFor()
+    expect(await page.getByRole("checkbox", { name: "m39" }).isDisabled()).toBe(true)
+    await page.getByRole("button", { name: "清空" }).click()
+    await page.getByRole("checkbox", { name: "m39" }).check()
+    await next.click()
+    await page.getByText("请在弹出的安全窗口里输入密钥").waitFor()
+    // The key typed to read the list is used for that alone.
+    expect(await page.evaluate(() => (window as any).calls)).toEqual([["https://gateway.example/v1", "openai", "sk-list"],
+      { providerId: "gateway", label: "Gateway", baseUrl: "https://gateway.example/v1", apiFormat: "openai", models: ["m39"] }])
   })
 })
 

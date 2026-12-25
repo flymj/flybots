@@ -4,30 +4,21 @@ import { THEME_LABELS } from "../../shared/theme.ts"
 import { AppearanceSection } from "./AppearanceSection.tsx"
 import { formatMegabytes } from "./UpdateBanner.tsx"
 import { SettingsGroup, SettingsRow, SettingsSwitch } from "./SettingsKit.tsx"
-import { UpgradeBackups } from "./UpgradeBackups.tsx"
-import { describeHostEnvironment } from "../state/host-env-view.ts"
+import { EngineSettings } from "./EngineSettings.tsx"
+import { InputSettings } from "./InputSettings.tsx"
 import type { SettingsTab } from "../state/navigation.ts"
 import { shortcutNote } from "../state/status-text.ts"
-import { dataDirWarning, describeEngine } from "../state/engine-view.ts"
-import {
-  readBuiltinImePreference,
-  resolveBuiltinImeEnabled,
-  writeBuiltinImePreference,
-  type BuiltinImePreference,
-} from "../ime/enabled-storage.ts"
+
+/** Saves a part of the settings and says `done`; false when it was refused (the page says why). */
+export type SaveSettings = (patch: Parameters<typeof window.flybots.updateSettings>[0], done: string) => Promise<boolean>
 
 const titles: Record<SettingsTab, string> = { general: "通用", input: "输入与快捷键", engine: "引擎与备份" }
 
 /** The right column for the settings Flybots itself owns; `tab` comes from the menu on the left. Every page stays mounted, so a half-typed field survives a look at another one. */
 export function SettingsPage({ status, tab, bot = null, update = null }: { status: AppStatus | null; tab: SettingsTab; bot?: BotView | null; update?: ReleaseUpdateView | null }) {
   const [view, setView] = useState<SettingsView | null>(null)
-  const [shortcut, setShortcut] = useState("")
-  const [bin, setBin] = useState("")
-  const [dataDir, setDataDir] = useState("")
-  const [dwsBin, setDwsBin] = useState("")
   const [message, setMessage] = useState<{ tone: "ok" | "warn"; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [imePreference, setImePreference] = useState<BuiltinImePreference>(() => readBuiltinImePreference())
 
   async function load() {
     setMessage(null)
@@ -35,27 +26,20 @@ export function SettingsPage({ status, tab, bot = null, update = null }: { statu
       const result = await window.flybots.getSettings()
       if (!result.ok) { setMessage({ tone: "warn", text: result.error.message }); return }
       setView(result.value)
-      setShortcut(result.value.shortcut.accelerator)
-      setBin(result.value.voxloomBin ?? "")
-      setDataDir(result.value.dataDir ?? "")
-      setDwsBin(result.value.dwsBin ?? "")
     } catch { setMessage({ tone: "warn", text: "设置没有读取成功，请重试。" }) }
   }
   useEffect(() => { void load() }, [])
 
-  async function save(patch: Parameters<typeof window.flybots.updateSettings>[0], done: string) {
+  const save: SaveSettings = async (patch, done) => {
     setBusy(true)
     setMessage(null)
     try {
       const result = await window.flybots.updateSettings(patch)
-      if (!result.ok) { setMessage({ tone: "warn", text: result.error.message }); return }
+      if (!result.ok) { setMessage({ tone: "warn", text: result.error.message }); return false }
       setView(result.value)
-      if ("shortcut" in patch) setShortcut(result.value.shortcut.accelerator)
-      if ("voxloomBin" in patch) setBin(result.value.voxloomBin ?? "")
-      if ("dataDir" in patch) setDataDir(result.value.dataDir ?? "")
-      if ("dwsBin" in patch) setDwsBin(result.value.dwsBin ?? "")
       setMessage({ tone: "ok", text: done })
-    } catch { setMessage({ tone: "warn", text: "设置没有保存成功，请重试。" }) }
+      return true
+    } catch { setMessage({ tone: "warn", text: "设置没有保存成功，请重试。" }); return false }
     finally { setBusy(false) }
   }
 
@@ -67,10 +51,6 @@ export function SettingsPage({ status, tab, bot = null, update = null }: { statu
   </div>
 
   const note = shortcutNote(status)
-  const hostEnv = describeHostEnvironment(bot)
-  const engine = describeEngine(status, bot)
-  const packaged = status?.sidecar.bundled !== undefined && status.sidecar.remote === undefined
-  const dirWarning = dataDirWarning(dataDir, packaged)
   const updateBusy = update?.state === "checking" || update?.state === "downloading" || update?.state === "installing"
   const updatePct = update !== null && update.sizeBytes !== null && update.sizeBytes > 0
     ? Math.min(100, Math.round((update.downloadedBytes / update.sizeBytes) * 100))
@@ -87,7 +67,7 @@ export function SettingsPage({ status, tab, bot = null, update = null }: { statu
           {view.launchAtLogin.supported && view.launchAtLogin.note && <p className="note warn">{view.launchAtLogin.note}</p>}
         </SettingsSwitch>
         <section aria-label="应用更新">
-          <SettingsRow title="应用更新" detail={`当前版本：${update ? `v${update.currentVersion}` : "—"}${update?.currentCommit ? ` (${update.currentCommit.slice(0, 7)})` : ""}`} control={<>
+          <SettingsRow title="应用更新" detail={`当前版本：${update ? `v${update.currentVersion}` : "—"}${update?.currentCommit ? `（${update.currentCommit.slice(0, 7)}）` : ""}${update?.state === "current" ? "，已是最新" : ""}`} control={<>
           <button type="button" disabled={busy || updateBusy} onClick={async () => {
             setMessage(null)
             try {
@@ -120,9 +100,6 @@ export function SettingsPage({ status, tab, bot = null, update = null }: { statu
                 {update.notes ? ` · ${update.notes}` : ""}
               </p>
             )}
-            {update?.state === "current" && (
-              <p className="settings-note">当前已是最新版本{update.latestVersion ? ` (v${update.latestVersion})` : ""}。</p>
-            )}
             {update?.state === "checking" && <p className="settings-note">正在检查发布页更新…</p>}
             {update?.state === "downloading" && (
               <p className="settings-note">
@@ -146,78 +123,14 @@ export function SettingsPage({ status, tab, bot = null, update = null }: { statu
       </SettingsGroup>
       {bot?.kind === "voxloom" && <StandingApprovals key={bot.id} botId={bot.id} />}
     </>,
-    input: <>
-      <form className="settings-row" aria-label="快速提问快捷键" onSubmit={e => {
-        e.preventDefault()
-        void save({ shortcut: shortcut.trim() }, shortcut.trim() ? "快捷键已生效。" : "快捷键已关闭。")
-      }}>
-        <h3>快速提问快捷键</h3>
-        <p className="muted">在任何应用里按下它，就能弹出一个小窗口向 Agent 提问。</p>
-        <label className="settings-field"><span>快捷键</span><input type="text" value={shortcut} disabled={busy} placeholder={view.defaultShortcut}
-          autoComplete="off" spellCheck={false} onChange={e => setShortcut(e.target.value)} /></label>
-        <p className="muted">{view.shortcut.state === "registered" ? `正在使用 ${view.shortcut.accelerator}。` : "现在没有启用。"}留空并保存就是关闭。</p>
-        <div className="choices"><button type="submit" className="primary" disabled={busy}>保存快捷键</button>
-          <button type="button" disabled={busy} onClick={() => setShortcut(view.defaultShortcut)}>用默认的</button></div>
-      </form>
-      <section className="settings-row" aria-label="输入法">
-        <h3>内置输入法</h3>
-        <div className="settings-rows" role="radiogroup" aria-label="内置输入法">
-          {(["auto", "on", "off"] as const).map(preference => <label key={preference} className="settings-choice">
-            <input type="radio" name="builtin-ime" checked={imePreference === preference} onChange={() => {
-              writeBuiltinImePreference(preference); setImePreference(preference)
-            }} /><span>{preference === "auto" ? "自动" : preference === "on" ? "一直开启" : "关闭"}</span>
-          </label>)}
-        </div>
-        <p className="muted">拼音和五笔现在是{resolveBuiltinImeEnabled() ? "开启" : "关闭"}的。选“自动”时，在 macOS 上用系统输入法。</p>
-        <p className="muted">拼音词库：rime-ice（GPL-3.0），来源 github.com/iDvel/rime-ice。</p>
-        <details><summary>切换按键</summary><p>Ctrl+] 切换拼音和五笔，Shift 切换中文和英文。</p></details>
-      </section>
-    </>,
-    engine: <>
-      <section className="settings-row" aria-label="引擎">
-        <h3>{engine.title}</h3>
-        <p>{engine.summary}</p>
-        {engine.warnings.map(line => <p className="note warn" key={line}>{line}</p>)}
-        {(engine.lines.length > 0 || engine.features !== null) && <details><summary>引擎详情</summary>
-          {engine.lines.map(line => <p className="muted" key={line}>{line}</p>)}
-          {engine.features !== null && <ul className="engine-features">{engine.features.map(feature =>
-            <li key={feature.label} className={feature.available ? undefined : "engine-feature-missing"}>
-              <span aria-hidden="true">{feature.available ? "✓" : "–"}</span> {feature.label}{feature.available ? "" : "（不可用）"}
-            </li>)}</ul>}
-        </details>}
-      </section>
-      <UpgradeBackups />
-      <details className="settings-row" aria-label="本机命令行工具"><summary>{hostEnv.title}</summary>
-        <p>{hostEnv.summary}</p>
-        {hostEnv.detail && <p className="muted">{hostEnv.detail}</p>}
-        {hostEnv.tools.length > 0 && <ul className="host-tools">{hostEnv.tools.map(tool =>
-          <li key={`${tool.id}:${tool.binary}`}><strong>{tool.cli}</strong> <code>{tool.binary}</code></li>)}</ul>}
-      </details>
-      <details className="settings-row"><summary>自定义路径</summary>
-        <form aria-label="VoxLoom" onSubmit={e => {
-          e.preventDefault()
-          void save({ voxloomBin: bin.trim() || null, dataDir: dataDir.trim() || null, dwsBin: dwsBin.trim() || null }, "已保存。重启 Flybots 后生效。")
-        }}>
-          {packaged && <p className="muted">一般不用填。前两项留空时，用自带的引擎和它自己的数据目录。</p>}
-          <label className="settings-field"><span>voxloom 程序</span><input type="text" value={bin} disabled={busy} placeholder={packaged ? "自带的 VoxLoom" : "PATH 里的 voxloom"}
-            autoComplete="off" spellCheck={false} onChange={e => setBin(e.target.value)} /></label>
-          <label className="settings-field"><span>数据目录</span><input type="text" value={dataDir} disabled={busy} placeholder={packaged ? "Flybots 自己的数据目录" : "VoxLoom 默认目录"}
-            autoComplete="off" spellCheck={false} onChange={e => setDataDir(e.target.value)} /></label>
-          <label className="settings-field"><span>dws 程序</span><input type="text" value={dwsBin} disabled={busy} placeholder="自动查找 PATH 里的 dws"
-            autoComplete="off" spellCheck={false} onChange={e => setDwsBin(e.target.value)} /></label>
-          {packaged && bin.trim() !== "" && <p className="note warn">换成别的程序后，Flybots 可能会连到电脑上已有的 VoxLoom。</p>}
-          {dirWarning && <p className="note warn">{dirWarning}</p>}
-          <p className="muted">数据目录和 dws 程序要填绝对路径，dws 可以是程序或带 #! 的可执行脚本。换程序时会再确认一次，重启后生效。留空时也会读取环境变量 FLYBOTS_VOXLOOM_BIN、FLYBOTS_VOXLOOM_DATA_DIR 和 FLYBOTS_DWS_BIN。</p>
-          <button type="submit" className="primary" disabled={busy}>保存</button>
-        </form>
-      </details>
-    </>,
+    input: <InputSettings view={view} busy={busy} save={save} />,
+    engine: <EngineSettings status={status} bot={bot} view={view} busy={busy} save={save} />,
   }
 
   return <div className="app-settings">
     {(Object.keys(titles) as SettingsTab[]).map(name => <section key={name} aria-label={titles[name]} className="app-settings-panel" hidden={tab !== name}>
       <h1>{titles[name]}</h1>
-      {note && name === "input" && <p className="note warn" role="alert">{note}</p>}
+      {note && name === "input" && <p className="settings-banner warn" role="alert">{note}</p>}
       {tab === name && message && <p className={`settings-banner ${message.tone}`} role={message.tone === "warn" ? "alert" : "status"}>{message.text}</p>}
       {sections[name]}
     </section>)}
@@ -265,8 +178,8 @@ function StandingApprovals({ botId }: { botId: string }) {
       {state.status === "ready" && state.approvals.map((row) => {
         const agent = row.agentName ?? row.agentId
         const revoked = row.revokedAt !== null
-        return <SettingsRow key={row.approvalId} title={<>{agent}<code>{row.toolClass}</code></>}
-          detail={`${row.label} · ${day(row.createdAt)} 批准 · ${row.revokedAt !== null ? `${day(row.revokedAt)} 已收回` : row.expiresAt === null ? "一直有效" : `有效到 ${day(row.expiresAt)}`}`}
+        return <SettingsRow key={row.approvalId} title={row.label}
+          detail={`${agent} · ${day(row.createdAt)} 批准 · ${row.revokedAt !== null ? `${day(row.revokedAt)} 已收回` : row.expiresAt === null ? "一直有效" : `有效到 ${day(row.expiresAt)}`}`}
           control={revoked ? undefined : <>
             <select aria-label={`${agent} 的 ${row.toolClass} 有效期`} value="" disabled={busyId !== null}
               onChange={(event) => { const choice = TTL_CHOICES.find((c) => String(c.value) === event.target.value); if (choice !== undefined) void act(row.approvalId, () => window.flybots.setStandingApprovalTtl(botId, row.approvalId, choice.value), "有效期已更新。") }}>

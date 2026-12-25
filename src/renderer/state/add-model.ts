@@ -35,9 +35,9 @@ export type AddModelAction =
   | { type: "secure_ended"; ended: SecureEndedView }
   | { type: "close" }
 
-export const SECURE_HINT = "Next, a separate window opens for the key. The key is never typed in this window and is not kept by Flybots."
+export const SECURE_HINT = "密钥在下一步的安全窗口里输入，Flybots 不保存。"
 
-const errorText = (error: IpcError): string => `${error.message} (${error.code})`
+const errorText = (error: IpcError): string => `${error.message}（${error.code}）`
 
 /** The entries of a list typed as text: commas or line breaks separate them. */
 export const listEntries = (text: string): string[] => text.split(/[\n,]+/u).map((entry) => entry.trim()).filter((entry) => entry !== "")
@@ -72,7 +72,7 @@ export function addModelReducer(state: AddModelState, action: AddModelAction): A
       if (state.phase !== "creating") return state
       const { outcome } = action
       if (outcome.status === "invalid") return { ...state, phase: "form", serverError: outcome.message }
-      if (outcome.status === "busy") return { ...state, phase: "form", notice: `${outcome.message} The change was made and waits in 待确认.`, changeId: outcome.changeId }
+      if (outcome.status === "busy") return { ...state, phase: "form", notice: `${outcome.message}这次改动已经放进“待确认”。`, changeId: outcome.changeId }
       return { ...state, phase: "awaiting_key", changeId: outcome.changeId, notice: null }
     }
     // The secure window ended for this dialog's Change (and only for it).
@@ -80,9 +80,9 @@ export function addModelReducer(state: AddModelState, action: AddModelAction): A
       if (state.changeId === null || action.ended.changeId !== state.changeId) return state
       const { ended } = action
       if (ended.status === "applied") return { ...state, phase: "done", model: ended.model ?? null, notice: ended.message }
-      return { ...state, phase: "form", changeId: null, notice: ended.status === "cancelled" ? "No key was entered, so no model was added. The earlier request stays in 待确认 until it expires. Press Add model to try again." : ended.message }
+      return { ...state, phase: "form", changeId: null, notice: ended.status === "cancelled" ? "没有输入密钥，所以还没有添加。可以再试一次；刚才的改动会留在“待确认”里，直到过期。" : ended.message }
     }
   }
 }
 
-export const DONE_TEXT = "The model was added. Agents can use it now."
+export const DONE_TEXT = "模型已添加，Agent 现在就能用。"

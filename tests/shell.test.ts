@@ -460,15 +460,15 @@ describe("bots view helpers", () => {
 
   test("capabilities are described from the flags, never promised from the kind", () => {
     const a2a = { id: "a", kind: "a2a" as const, name: "P", capabilities: { conversations: false, approvals: false, streaming: false, taskGrouping: true, bundles: false, management: false, changes: false, hostApprovals: false, librarySkills: false, changeFields: false, activity: false, models: false }, removable: true, hasKey: false }
-    expect(describeCapabilities(a2a)).toBe("Answers arrive as whole messages · no approvals in Flybots · does not keep conversation history.")
-    expect(describeCapabilities({ ...a2a, capabilities: null })).toContain("unknown")
-    expect(describeCapabilities({ ...a2a, kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false } })).toBe("Answers stream as they are written · approvals can be decided here · keeps conversations.")
+    expect(describeCapabilities(a2a)).toBe("写完后一次显示回答，不支持在 Flybots 里审批，不保存对话历史。")
+    expect(describeCapabilities({ ...a2a, capabilities: null })).toContain("才知道")
+    expect(describeCapabilities({ ...a2a, kind: "voxloom", capabilities: { conversations: true, approvals: true, streaming: true, taskGrouping: true, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: false, models: false } })).toBe("边写边显示回答，可以在这里审批，保存对话。")
   })
 
   test("test results read as plain sentences", () => {
-    expect(describeTest({ ok: true, name: "Peer", description: "Helps", streaming: true, keyVerified: true }).text).toContain("Reached \"Peer\"")
-    expect(describeTest({ ok: false, code: "unauthorized", message: "The bot refused this key." })).toEqual({ tone: "bad", text: "The bot refused this key. (unauthorized)" })
-    expect(describeTest({ ok: false, code: "timeout", message: "did not answer" }).text).toBe("did not answer")
+    expect(describeTest({ ok: true, name: "Peer", description: "Helps", streaming: true, keyVerified: true }).text).toContain("已连上“Peer”")
+    expect(describeTest({ ok: false, code: "unauthorized", message: "The bot refused this key." })).toEqual({ tone: "bad", text: "没有连上：The bot refused this key.（unauthorized）" })
+    expect(describeTest({ ok: false, code: "timeout", message: "did not answer" }).text).toBe("没有连上：did not answer")
   })
 })
 

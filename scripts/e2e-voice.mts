@@ -59,12 +59,12 @@ async function run(qwen: boolean): Promise<void> {
 
     // An Agent to talk to.
     await openPage(page, "分享与网络")
-    await page.click(".network-sections button:has-text('已添加')")
-    await page.click("details.advanced > summary")
-    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('名称') input", "小助手")
-    await page.fill("form[aria-label='Add an A2A Agent'] label:has-text('Agent 地址') input", agent.url)
-    await page.click("form[aria-label='Add an A2A Agent'] button:has-text('添加连接')")
-    await page.waitForSelector(".bot-list .card:has-text('小助手')")
+    await page.click("[aria-label='分享与网络'] button:has-text('已添加')")
+    await page.getByRole("button", { name: /^手动添加连接/ }).click()
+    await page.fill("form[aria-label='手动添加连接'] label:has-text('名称') input", "小助手")
+    await page.fill("form[aria-label='手动添加连接'] label:has-text('Agent 地址') input", agent.url)
+    await page.click("form[aria-label='手动添加连接'] button:has-text('添加连接')")
+    await page.getByRole("button", { name: "管理 小助手" }).waitFor()
 
     // The provider and its key.
     await openPage(page, "模型")

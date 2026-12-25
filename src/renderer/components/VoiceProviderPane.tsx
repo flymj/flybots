@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { VOICE_PRESETS, type VoiceDefault, type VoiceProviderView } from "../../shared/voice.ts"
 import { hostOf, withManualModel } from "../state/model-config.ts"
-import { ModelTable } from "./ModelTable.tsx"
+import { PagedTable } from "./PagedTable.tsx"
 import { Pill, RemoveButton, Segments } from "./SettingsKit.tsx"
 
 export interface VoiceDraft { label: string; url: string; models: string[]; voice: string }
@@ -30,11 +30,11 @@ export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, 
   const complete = draft.label.trim() !== "" && draft.url.trim() !== "" && draft.voice.trim() !== ""
   return (
     <>
-      <div className="model-pane-head">
+      <div className="settings-pane-head">
         <div className="settings-item-text"><h3>{p.label}</h3><span className="settings-item-detail">{[hostOf(p.url), p.hasKey ? "" : "没有密钥"].filter(Boolean).join(" · ")}</span></div>
         <Segments<"models" | "connection"> label={`${p.label} 的设置`} value={part} onChange={setPart} options={[{ value: "models", label: "模型" }, { value: "connection", label: "声音和连接" }]} />
       </div>
-      {part === "models" && <ModelTable label={`${p.label} 的模型`} ids={[...new Set([...p.models, ...preset.models, ...draft.models])]} columns={[{ name: "模型" }]} empty="还没有模型。" foot={
+      {part === "models" && <PagedTable noun="模型" label={`${p.label} 的模型`} ids={[...new Set([...p.models, ...preset.models, ...draft.models])]} columns={[{ name: "模型" }]} empty="还没有模型。" foot={
         <form className="settings-inline" onSubmit={(event) => { event.preventDefault(); edit({ models: withManualModel(draft.models, manual).models }); setManual("") }}>
           <input type="text" aria-label="语音模型 ID" value={manual} disabled={busy} placeholder={`填写模型 ID，比如 ${preset.models[0]}`} autoComplete="off" spellCheck={false} onChange={(event) => setManual(event.target.value)} />
           {manual.trim() !== "" && <button type="submit" disabled={busy}>添加</button>}
@@ -46,7 +46,7 @@ export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, 
             <span>{id}</span>{current?.id === p.id && current.model === id && <Pill tone="accent">默认</Pill>}
           </label></th></tr>
         }}
-      </ModelTable>}
+      </PagedTable>}
       {part === "connection" && <div className="settings-form">
         <VoiceField voice={draft.voice} voices={preset.voices} disabled={busy} onChange={(voice) => edit({ voice })} />
         <label className="field"><span>名称</span><input type="text" value={draft.label} disabled={busy} maxLength={80} onChange={(event) => edit({ label: event.target.value })} /></label>
@@ -54,7 +54,7 @@ export function VoiceProviderPane({ provider: p, current, edited, busy, onEdit, 
         <div className="settings-foot"><span>API 密钥 <span className="muted">{p.hasKey ? "已保存" : "还没有"}</span></span><button type="button" disabled={busy} onClick={onRotateKey}>{p.hasKey ? "更换密钥…" : "输入密钥…"}</button></div>
         <div className="settings-actions is-start"><RemoveButton label="删除服务商" confirm="确认删除" asking={asking} busy={busy} onAsk={setAsking} onRemove={() => { setAsking(false); onRemove() }} /></div>
       </div>}
-      {voiceChanged(p, edited) && <div className="model-pane-save">
+      {voiceChanged(p, edited) && <div className="settings-save">
         <span className="muted">有改动还没保存</span>
         <button type="button" disabled={busy} onClick={() => onEdit(null)}>放弃更改</button>
         <button type="button" className="primary" disabled={busy || !complete} onClick={() => { void onSave(draft).then((saved) => { if (saved) onEdit(null) }) }}>保存</button>

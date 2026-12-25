@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "../../shared/account-server.ts"
 import type { AccountHostView, AppStatus, Result, SignInCodeState, SignInCodeView } from "../../shared/model.ts"
 import { paintShareQr } from "../state/a2a-share-qr.ts"
+import { SettingsDetails, SettingsGroup, SettingsRow } from "./SettingsKit.tsx"
 
 interface FormProps { status: AppStatus | null; busy: boolean; act(call: () => Promise<Result<unknown>>): Promise<boolean>; onProblem(text: string): void }
 
@@ -12,20 +13,21 @@ const beside = <T,>(result: Result<T>, say: (text: string | null) => void): Resu
 }
 
 /** Signs this computer in with the code that another computer of the account shows. The code says where, and as whom. */
-export function CodeSignInForm({ status, busy, act }: Omit<FormProps, "onProblem">) {
+export function CodeSignInForm({ status, busy, act, children }: Omit<FormProps, "onProblem"> & { /** The other ways, in the same card. */ children?: ReactNode }) {
   const [code, setCode] = useState("")
   const [problem, setProblem] = useState<string | null>(null)
   const signIn = (): void => { void act(async () => beside(await window.flybots.accountSignInWithCode(code), setProblem)) }
   return (
-    <form className="computer-add" data-ime-anchor="" aria-label="用登录码登录" onSubmit={(event) => { event.preventDefault(); signIn() }}>
-      <h2>{status?.account === undefined ? "在这台电脑上登录已有的账号" : "重新登录"}</h2>
-      <p className="muted">在已经用着的那台电脑上打开 Flybots 的“我的电脑”，点“显示登录码”，把登录码输入到这里。登录后，两台电脑是同一份 Agent、对话和记忆。</p>
-      <div className="computer-add-line">
-        <input type="text" className="sign-in-code-input" data-web-wubi="off" aria-label="登录码" value={code} placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={400} onChange={(event) => { setCode(event.target.value); setProblem(null) }} />
-        <button type="submit" className="primary" disabled={busy || code.trim() === ""}>登录</button>
-      </div>
-      {problem !== null && <p className="note warn" role="alert">{problem}</p>}
-    </form>
+    <SettingsGroup title={status?.account === undefined ? "在这台电脑上登录已有的账号" : "重新登录"} hint="在已经用着的那台电脑上打开 Flybots 的“我的电脑”，点“显示登录码”，把登录码输入到这里。登录后，两台电脑是同一份 Agent、对话和记忆。">
+      <form className="settings-pad" data-ime-anchor="" aria-label="用登录码登录" onSubmit={(event) => { event.preventDefault(); signIn() }}>
+        <div className="settings-inline">
+          <input type="text" className="sign-in-code-input" data-web-wubi="off" aria-label="登录码" value={code} placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={400} onChange={(event) => { setCode(event.target.value); setProblem(null) }} />
+          <button type="submit" className="primary" disabled={busy || code.trim() === ""}>登录</button>
+        </div>
+        {problem !== null && <p className="note warn" role="alert">{problem}</p>}
+      </form>
+      {children}
+    </SettingsGroup>
   )
 }
 
@@ -64,16 +66,12 @@ export function SignInCode({ busy, act, onShown, initial = null, initialState = 
     })
   }
   const refused = problem !== null && <p className="note warn" role="alert">{problem}</p>
-  if (view === null) return <><div className="choices"><button type="button" className="primary" disabled={busy} onClick={show}>显示登录码</button></div>{refused}</>
+  if (view === null) return <SettingsRow title="登录码" detail="手机扫二维码，电脑输入登录码。" control={<button type="button" className="primary" disabled={busy} onClick={show}>显示登录码</button>}>{refused}</SettingsRow>
   if (state.state !== "open") return (
-    <div className="sign-in-done">
-      <p role="status">{state.state === "used" ? `“${state.computer || "新设备"}”已登录。` : "这个登录码已失效。"}</p>
-      <div className="choices">
-        <button type="button" disabled={busy} onClick={show}>{state.state === "used" ? "再登录一台" : "换一个登录码"}</button>
-        <button type="button" onClick={() => setView(null)}>完成</button>
-      </div>
-      {refused}
-    </div>
+    <SettingsRow title={<span role="status">{state.state === "used" ? `“${state.computer || "新设备"}”已登录。` : "这个登录码已失效。"}</span>} control={<>
+      <button type="button" disabled={busy} onClick={show}>{state.state === "used" ? "再登录一台" : "换一个登录码"}</button>
+      <button type="button" onClick={() => setView(null)}>完成</button>
+    </>}>{refused}</SettingsRow>
   )
   return (
     <div className="sign-in-code">
@@ -103,18 +101,16 @@ export function SignInForm({ status, busy, act, onProblem }: FormProps) {
     void act(() => window.flybots.accountSignIn({ origin, username: username.trim(), ...(register ? { register: true as const } : {}) }))
   }
   return (
-    <form className="computer-add" data-ime-anchor="" aria-label="登录账号" onSubmit={(event) => { event.preventDefault(); signIn() }}>
+    <form className="settings-form" data-ime-anchor="" aria-label="登录账号" onSubmit={(event) => { event.preventDefault(); signIn() }}>
       <h3>填地址登录</h3>
-      <p className="muted">{again && "服务器换了地址时，在这里填新地址登录同一个账号，内容都不变。"}在每台电脑上登录同一个账号，看到的就是同一份 Agent、对话和记忆。下一步会打开单独的窗口输入密码。</p>
-      <div className="computer-add-line">
-        <input type="text" aria-label="服务器地址" value={address} placeholder="192.168.1.20 或 https://bots.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setServer(event.target.value)} />
-        <input type="text" aria-label="用户名" value={username} placeholder="用户名" autoComplete="off" spellCheck={false} onChange={(event) => setUsername(event.target.value)} />
+      <p className="settings-item-detail">{again && "服务器换了地址时，在这里填新地址登录同一个账号，内容都不变。"}下一步会打开单独的窗口输入密码。</p>
+      <label className="field"><span>服务器地址</span><input type="text" value={address} placeholder="192.168.1.20 或 https://bots.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setServer(event.target.value)} /></label>
+      <label className="field"><span>用户名</span><input type="text" value={username} autoComplete="off" spellCheck={false} onChange={(event) => setUsername(event.target.value)} /></label>
+      <div className="settings-foot">
+        <label className="toggle"><input type="checkbox" checked={register} onChange={(event) => setRegister(event.target.checked)} />
+          <span>注册新账号<small>需要服务器管理员或 team 给你的邀请码。</small></span></label>
         <button type="submit" className="primary" disabled={busy || address.trim() === "" || username.trim() === ""}>{register ? "注册…" : "登录…"}</button>
       </div>
-      <label className="computer-add-main">
-        <input type="checkbox" checked={register} onChange={(event) => setRegister(event.target.checked)} />
-        <span>注册新账号<small>需要服务器管理员或 team 给你的邀请码。</small></span>
-      </label>
     </form>
   )
 }
@@ -143,32 +139,24 @@ export function AccountHostSection({ busy, act, onProblem, initial = null }: Omi
     if (origin === null) { onProblem(ACCOUNT_SERVER_HINT); return }
     change(() => window.flybots.openAccountHost(origin))
   }
-  return <section aria-labelledby="sign-in-code-title">
-    <h2 id="sign-in-code-title">登录手机或其他电脑</h2>
-    <p className="muted">手机和其他电脑登录后，用的就是这台电脑上的 Agent、对话和记忆。这台电脑的 Flybots 需要保持打开，它们要能连到这台电脑的网络。</p>
-    {host.moved === true && host.suggested !== undefined && <div className="note warn" role="alert">
-      <p>这台电脑的网络地址变了，用旧地址 <code>{host.origin}</code> 登录的设备连不上。换成新地址后，它们要用新的登录码重新登录一次。</p>
-      <div className="choices"><button type="button" disabled={busy} onClick={() => change(() => window.flybots.openAccountHost(host.suggested!))}>换成 {host.suggested}…</button></div>
-    </div>}
+  return <SettingsGroup title="登录手机或其他电脑" hint="手机和其他电脑登录后，用的就是这台电脑上的 Agent、对话和记忆。这台电脑的 Flybots 需要保持打开，它们要能连到这台电脑的网络。">
+    {host.moved === true && host.suggested !== undefined && <div role="alert"><SettingsRow title="这台电脑的网络地址变了"
+      detail={<>用旧地址 <code>{host.origin}</code> 登录的设备连不上。换成新地址后，它们要用新的登录码重新登录一次。</>}
+      control={<button type="button" disabled={busy} onClick={() => change(() => window.flybots.openAccountHost(host.suggested!))}>换成 {host.suggested}…</button>} /></div>}
     <SignInCode busy={busy} act={act} onShown={read} />
-    {host.notListening === true && <p className="note warn" role="alert">登录服务没有启动，其他电脑现在登录不了：本机的 {host.port} 端口被别的程序占用了。关掉那个程序，再重新打开 Flybots。</p>}
-    {host.restartNeeded === true && <p className="note warn" role="alert">当前引擎不是由 Flybots 启动的，请重新启动它，设置才会生效。</p>}
-    <details className="computer-more"><summary>地址、密码和停止开放</summary>
-    <form className="computer-add" data-ime-anchor="" aria-label="让其他电脑登录这台电脑" onSubmit={(event) => { event.preventDefault(); open() }}>
-      {host.origin === null ? <>
-        <p className="muted">这台电脑保存账号、Agent 和对话，其他电脑登录后使用。下面填这台电脑在局域网里的地址；有 https 地址时填那个，并把它转到本机的 <code>127.0.0.1:{host.port}</code>。</p>
-        <div className="computer-add-line">
-          <input type="text" aria-label="对外地址" value={address} placeholder="http://192.168.1.20:47825" autoComplete="off" spellCheck={false} onChange={(event) => setAddress(event.target.value)} />
-          <button type="submit" className="primary" disabled={busy || address.trim() === ""}>开放登录…</button>
-        </div>
-      </> : <>
-        <p className="muted">其他电脑在 Flybots 里登录 <code>{host.origin}</code>{host.username === undefined ? "" : <>，用户名是 <code>{host.username}</code></>}。{host.origin.startsWith("http:") ? "" : <>这个地址要转到本机的 <code>127.0.0.1:{host.port}</code>。</>}这台电脑的 Flybots 需要保持打开。</p>
-        <div className="choices">
-          <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setAccountHostPassword())}>设置登录密码…</button>
-          <button type="button" disabled={busy} onClick={() => change(() => window.flybots.closeAccountHost())}>停止开放</button>
-        </div>
-      </>}
-    </form>
-    </details>
-  </section>
+    {host.notListening === true && <p className="settings-note note warn" role="alert">登录服务没有启动，其他电脑现在登录不了：本机的 {host.port} 端口被别的程序占用了。关掉那个程序，再重新打开 Flybots。</p>}
+    {host.restartNeeded === true && <p className="settings-note note warn" role="alert">当前引擎不是由 Flybots 启动的，请重新启动它，设置才会生效。</p>}
+    {host.origin === null
+      ? <SettingsDetails title="用地址和密码登录" detail="还没有开放">
+        <form className="settings-form" data-ime-anchor="" aria-label="让其他电脑登录这台电脑" onSubmit={(event) => { event.preventDefault(); open() }}>
+          <p className="settings-item-detail">填这台电脑在局域网里的地址；有 https 地址时填那个，并把它转到本机的 <code>127.0.0.1:{host.port}</code>。</p>
+          <label className="field"><span>对外地址</span><input type="text" value={address} placeholder="http://192.168.1.20:47825" autoComplete="off" spellCheck={false} onChange={(event) => setAddress(event.target.value)} /></label>
+          <div className="settings-actions"><button type="submit" className="primary" disabled={busy || address.trim() === ""}>开放登录…</button></div>
+        </form>
+      </SettingsDetails>
+      : <SettingsRow title="用地址和密码登录" detail={<>地址 <code>{host.origin}</code>{host.username === undefined ? "" : <>，用户名 <code>{host.username}</code></>}。{host.origin.startsWith("http:") ? "" : <>这个地址要转到本机的 <code>127.0.0.1:{host.port}</code>。</>}</>} control={<>
+        <button type="button" disabled={busy} onClick={() => change(() => window.flybots.closeAccountHost())}>停止开放</button>
+        <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setAccountHostPassword())}>设置登录密码…</button>
+      </>} />}
+  </SettingsGroup>
 }
