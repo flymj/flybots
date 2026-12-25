@@ -85,7 +85,7 @@ import { agentChoices, createPayload, defaultGroupHost, machinesFrom, newGroupDi
 import { useGroupLinks } from "./hooks/use-group-links.ts"
 import { groupKey } from "./state/groups.ts"
 import { agentThreadId, createTopicThreadId } from "../shared/agent-thread.ts"
-import { activeTurn, chatGate, chatReducer, emptyChat, nextQueued, visibleTurns, type ChatAction } from "./state/chat.ts"
+import { activeTurn, chatGate, chatReducer, emptyChat, MAX_QUEUE_ATTEMPTS, nextQueued, retryDelay, visibleTurns, type ChatAction, type QueuedMessage, type QueueHold } from "./state/chat.ts"
 import { resolveRejectedSteer } from "./state/run-input.ts"
 import { changeToOpen, entryFor, pendingCount, type ChangesAction } from "./state/changes.ts"
 import { canStartSetup, newAgentListChanges, setupHint } from "./state/onboarding.ts"
@@ -104,6 +104,8 @@ const AGENTS_REREAD_MS = 2_000
 
 async function unwrap<T>(result: Promise<Result<T>>): Promise<{ ok: true; value: T } | { ok: false; error: IpcError }> { return await result }
 
+/** What became of a message: with the Agent, kept in the queue until it can go, or not taken (the reason is a notice). */
+type Delivery = boolean | "held"
 const draftKey = (id: string | null, ref: string | undefined, thread: string | null) => JSON.stringify([id, ref, thread])
 
 export function App() {
@@ -709,7 +711,10 @@ export function App() {
     reload: () => { if (conversationId !== null) void loadHistory(conversationId) },
   })
 
-  const startMessage = async (text: string, target: OpenTarget, staged: readonly StagedView[] = []): Promise<boolean> => {
+  /** Where each conversation's held messages go: its queue keeps moving while the person looks at another Agent. */
+  const queueTargets = useRef(new Map<string, OpenTarget>())
+  /** `onBusy` takes a message the engine refused because it still answers an earlier one. */
+  const startMessage = async (text: string, target: OpenTarget, staged: readonly StagedView[] = [], onBusy?: () => Delivery): Promise<Delivery> => {
     const { botId, conversationId, agent } = target
     const key = `local:${counter.current += 1}`
     const imageItems = staged.filter((item) => item.kind === "image")
@@ -729,9 +734,9 @@ export function App() {
     if (!r.ok) {
       dispatch({ type: "chat", conversationId, action: { type: "send_failed", key, error: r.error } })
       if (r.error.code === "conversation_busy" && activeTurn(latest.current.chats[conversationId] ?? emptyChat) === null) {
-        void loadHistory(conversationId)
+        void readHistory(botId, conversationId)
       }
-      return false
+      return r.error.code === "conversation_busy" && onBusy !== undefined ? onBusy() : false
     }
     dispatch({ type: "chat", conversationId, action: { type: "started", key, run: r.value } })
     if (botId === state.selectedBotId) void refreshConversations()
@@ -774,21 +779,35 @@ export function App() {
     if (active === null) {
       const request = bot?.kind === "voxloom" && botId === "voxloom" && agent.kind !== "a2a" && images.length === 0 ? qoderSetupRequest(text) : null
       if (request !== null) { setQoderError(null); setQoderRequest(request); return true }
-      return startMessage(text, { botId, conversationId, agent }, images)
-    }
-    if (images.length > 0) {
+    } else if (images.length > 0) {
       chatDispatch({ type: "notice", error: { code: "run_busy", message: "Pictures can only go with a new message. Wait for the Agent to finish, or take the pictures off this one." } })
       return false
     }
-    if (active.status === "waiting_input") return actions.reply(active, text)
-    if (active.status === "waiting_approval") {
-      chatDispatch({ type: "queued", id: crypto.randomUUID(), input: text, at: Date.now() })
-      return true
+    if (active?.status === "waiting_input") return actions.reply(active, text)
+    return await deliver(text, { botId, conversationId, agent }, images) !== false
+  }
+
+  /** Gives a message to the Agent: into the run that is working, else as a new run. One that cannot go yet is held in the queue, never handed back. */
+  const deliver = async (text: string, target: OpenTarget, images: readonly StagedView[] = [], queued: QueuedMessage | null = null): Promise<Delivery> => {
+    const { botId, conversationId, agent } = target
+    const chatDispatch = (action: ChatAction) => dispatch({ type: "chat", conversationId, action })
+    const current = latest.current.chats[conversationId] ?? emptyChat
+    const active = activeTurn(current)
+    const hold = (reason?: QueueHold): Delivery => {
+      const id = queued?.id ?? crypto.randomUUID()
+      const attempts = (queued?.attempts ?? 0) + 1
+      const until = reason === "retry" && attempts >= MAX_QUEUE_ATTEMPTS ? "end" : reason
+      if (until === "busy" && attempts >= MAX_QUEUE_ATTEMPTS) return false
+      queueTargets.current.set(conversationId, target)
+      chatDispatch({ type: "queued", id, input: text, at: queued?.at ?? Date.now(), ...(until === undefined ? {} : { hold: until }) })
+      if (until === "retry" || until === "busy") setTimeout(() => chatDispatch({ type: "queue_due", id }), retryDelay(attempts))
+      return "held"
     }
-    if (active.runId === null) {
-      chatDispatch({ type: "notice", error: { code: "run_not_ready", message: "The Agent is starting. Send again once it is ready." } })
-      return false
-    }
+    const begin = () => startMessage(text, target, images, images.length > 0 ? undefined : () => hold("busy"))
+    // What was typed first goes first.
+    if (queued === null && images.length === 0 && current.queued?.[0] !== undefined && current.queued[0].status !== "failed") return hold()
+    if (active === null) return begin()
+    if (active.status !== "running" || active.runId === null) return hold()
     const inputId = crypto.randomUUID()
     const { runId } = active
     const result = await window.flybots.steer(botId, runId, { inputId, message: text })
@@ -797,6 +816,8 @@ export function App() {
       void refreshConversations()
       return true
     }
+    // Not taken now: queue it at once so the person can go on typing. The queue looks into why, and offers it again.
+    if (queued === null && result.ok && (result.value === "deferred" || result.value === "unsupported")) return hold("retry")
     if (!result.ok || result.value !== "accepted") {
       const outcome = await resolveRejectedSteer(
         result,
@@ -807,7 +828,8 @@ export function App() {
         const current = latest.current.chats[conversationId] ?? emptyChat
         const reconciled = { type: "reconciled", run: outcome.run } as const
         chatDispatch(reconciled)
-        if (activeTurn(chatReducer(current, reconciled)) === null) return startMessage(text, { botId, conversationId, agent })
+        if (activeTurn(chatReducer(current, reconciled)) === null) return begin()
+        return hold("retry")
       }
       if (outcome.kind === "superseded_started") {
         // The replacement run actually started: step the old turn aside and attach the newly started turn.
@@ -819,19 +841,14 @@ export function App() {
         return true
       }
       if (outcome.kind === "still_busy") {
-        // The engine still holds this conversation busy on the active turn: keep it active so Stop stays usable.
-        const message = outcome.reason === "unsupported"
-          ? "当前 Agent 暂不支持在回答中途插入消息。你可以点击右侧「Stop」停止当前回答，或等它完成后再发送；草稿已保留。"
-          : "上一条回复仍在运行，暂时无法插入新消息。你可以点击右侧「Stop」停止当前回答，或稍后再试；草稿已保留。"
-        chatDispatch({ type: "notice", error: { code: "steer_not_accepted", message } })
-        return false
+        // The engine still holds this conversation busy on the active turn: keep it active so Stop stays usable, and send the message when it can go.
+        return hold(outcome.reason === "unsupported" ? "end" : "retry")
       }
       if (outcome.kind === "start_failed") {
         chatDispatch({ type: "notice", error: outcome.error })
         return false
       }
       const message = !result.ok ? "Could not confirm delivery to this run. Check the conversation before sending again."
-        : result.value === "unsupported" ? "当前 Agent 暂不支持在回答中途插入消息。你可以点击右侧「Stop」停止当前回答，或等它完成后再发送；草稿已保留。"
         : "This run is closing or not ready for input. Your draft is still here."
       chatDispatch({ type: "notice", error: { code: "steer_not_accepted", message } })
       return false
@@ -840,25 +857,31 @@ export function App() {
     return true
   }
 
-  // Each queue owns its handoff. A delayed failure can neither overwrite a
+  // Each queue owns its handoff, also while another conversation is open. A delayed failure can neither overwrite a
   // newer draft nor put a private message into another Agent's composer.
   const flushing = useRef(new Set<string>())
   useEffect(() => {
-    if (conversationId === null || !ready || !agent || flushing.current.has(conversationId)) return
-    const queued = nextQueued(latest.current.chats[conversationId] ?? emptyChat)
-    if (queued === null) return
-    flushing.current.add(conversationId)
-    chatDispatch({ type: "queue_status", id: queued.id, status: "sending" })
-    void (async () => {
-      let accepted = false
-      try { accepted = await send(queued.input) }
-      catch { chatDispatch({ type: "notice", error: { code: "queued_not_sent", message: "Could not confirm delivery. Check the conversation before sending again." } }) }
-      finally {
-        flushing.current.delete(conversationId)
-        chatDispatch(accepted ? { type: "dequeued", id: queued.id } : { type: "queue_status", id: queued.id, status: "failed" })
-      }
-    })()
-  }, [chat, conversationId, ready, agent, send, chatDispatch])
+    for (const [id, waiting] of Object.entries(state.chats)) {
+      const target = queueTargets.current.get(id)
+      const kind = state.bots.find((candidate) => candidate.id === target?.botId)?.kind
+      if (target === undefined || kind === undefined || (kind === "voxloom" && !sidecarReady) || flushing.current.has(id)) continue
+      const queued = nextQueued(waiting)
+      if (queued === null) continue
+      const queueDispatch = (action: ChatAction) => dispatch({ type: "chat", conversationId: id, action })
+      flushing.current.add(id)
+      queueDispatch({ type: "queue_status", id: queued.id, status: "sending" })
+      void (async () => {
+        let delivery: Delivery = false
+        try { delivery = await deliver(queued.input, target, [], queued) }
+        catch { queueDispatch({ type: "notice", error: { code: "queued_not_sent", message: "Could not confirm delivery. Check the conversation before sending again." } }) }
+        finally {
+          flushing.current.delete(id)
+          // A held message is back in its place in the queue already.
+          if (delivery !== "held") queueDispatch(delivery ? { type: "dequeued", id: queued.id } : { type: "queue_status", id: queued.id, status: "failed" })
+        }
+      })()
+    }
+  }, [state.chats, state.bots, sidecarReady, deliver])
 
   // Another Agent that answers in its own voice in this chat: its icon and Qoder origin, from the Agent lists the app already holds (else the app's default look for it).
   const peerLook: PeerLookup = (target) => {
