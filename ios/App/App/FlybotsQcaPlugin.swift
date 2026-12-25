@@ -40,6 +40,9 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
             CAPPluginMethod(name: "notificationState", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "registerNotifications", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "unregisterNotifications", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "accountState", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "accountSignIn", returnType: CAPPluginReturnPromise),
+            CAPPluginMethod(name: "accountSignOut", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aBots", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aScan", returnType: CAPPluginReturnPromise),
             CAPPluginMethod(name: "a2aPaste", returnType: CAPPluginReturnPromise),
@@ -63,7 +66,8 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     private let a2aFiles = A2aFiles()
     private let a2aHistory = A2aHistoryStore()
     private lazy var a2aImport = A2aImportService(store: a2aStore)
-    private lazy var a2aTransport = A2aTransport(store: a2aStore)
+    private lazy var account = AccountSession(keys: KeychainStore.shared, deviceName: UIDevice.current.name)
+    private lazy var a2aTransport = A2aTransport(store: a2aStore, account: account)
 
     func installImagePreviews(_ previews: QcaImagePreviews) { service.imagePreviews = previews }
 
@@ -93,7 +97,7 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private static let forbiddenKeys: Set<String> = [
         "pat", "token", "authorization", "origin", "url", "baseurl", "endpoint", "headers", "header", "cookie",
-        "key", "pin", "agenturl",
+        "password", "secret", "server", "key", "pin", "agenturl",
     ]
 
     /// Refuses any call smuggling credential/transport fields; rejects once when false.
@@ -442,6 +446,56 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         run(call) { await NotificationCoordinator.shared.unregister() }
     }
 
+    // MARK: Flybots account
+    // The address, username and password are typed in AccountSignInView. The
+    // page learns the server's name, the username and whether it still counts;
+    // it then calls the Agent API through a2aRequest / a2aStream as "account".
+
+    @objc func accountState(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) { self.account.view }
+    }
+
+    @objc func accountSignIn(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        Task { @MainActor in
+            guard let presenter = self.bridge?.viewController, presenter.presentedViewController == nil else {
+                call.reject("Another sheet is already open. Close it, then sign in again.", "unavailable")
+                return
+            }
+            let known = self.account.record
+            let shown: Bool = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let view = AccountSignInView(
+                    address: known?.origin ?? "", username: known?.username ?? "",
+                    onSubmit: { address, username, password in
+                        try await self.account.signIn(address: address, username: username, password: password)
+                        self.a2aTransport.cancelStreams(botId: AccountSession.botId)
+                    },
+                    onFinish: { presenter.dismiss(animated: true) { continuation.resume(returning: true) } }
+                )
+                let host = UIHostingController(rootView: view)
+                host.modalPresentationStyle = .formSheet
+                host.isModalInPresentation = true // Cancel and Sign in are the only ways out, as in the Qoder sheet
+                presenter.present(host, animated: true)
+                if host.presentingViewController == nil { continuation.resume(returning: false) }
+            }
+            guard shown else {
+                call.reject("The sign-in sheet could not be opened. Reopen the workspace and retry.", "unavailable")
+                return
+            }
+            call.resolve(self.account.view)
+        }
+    }
+
+    @objc func accountSignOut(_ call: CAPPluginCall) {
+        guard guardTyped(call) else { return }
+        run(call) {
+            self.a2aTransport.cancelStreams(botId: AccountSession.botId)
+            try await self.account.signOut()
+            return self.account.view
+        }
+    }
+
     // MARK: A2A agents (Task 2)
     // The key and certificate pin are attached natively (A2aTransport); these
     // calls carry typed references and request bodies only. SSE frames arrive
@@ -574,7 +628,8 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func a2aShowFile(_ call: CAPPluginCall) {
         guard guardTyped(call) else { return }
         run(call) {
-            _ = try self.fileBot(call)
+            // The account's files come over its own API and are not cached here.
+            if self.account.record == nil || call.getString("botId") != AccountSession.botId { _ = try self.fileBot(call) }
             try self.a2aFiles.show(self.bridge?.viewController, name: call.getString("name") ?? "",
                 action: call.getString("action") ?? "", content: call.getString("contentBase64") ?? "")
             return [:]
@@ -601,9 +656,11 @@ public class FlybotsQcaPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let body = call.getString("body")
         let contentType = call.getString("contentType")
+        let lastEventId = call.getString("lastEventId")
         run(call) {
             do {
-                try await self.a2aTransport.stream(botId: botId, path: path, method: method, body: body, contentType: contentType, streamId: streamId)
+                try await self.a2aTransport.stream(botId: botId, path: path, method: method, body: body, contentType: contentType, streamId: streamId,
+                                                   lastEventId: lastEventId)
             } catch let failure as KeychainStore.KeychainFailure {
                 throw QcaFailure(code: "secure_storage", message: failure.message, status: 0)
             } catch is CancellationError {

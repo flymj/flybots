@@ -101,6 +101,43 @@ function notificationText(api: WorkspaceApi): string {
   }
 }
 
+/** The account that the person's computers and this device share. Address and password are typed in the platform's own sheet. */
+function FlybotsAccount({ api }: { api: WorkspaceApi }) {
+  const held = api.state.a2a?.account
+  const view = held?.view
+  const [leaving, setLeaving] = useState(false)
+  const signedIn = view?.state === "signed_in"
+  const text = view === undefined ? (held?.load === "error" ? "The account could not be read." : "Checking…")
+    : view.state === "signed_out" ? "Sign in to see the agents and chats on your computer."
+    : view.state === "expired" ? `${view.username} · your sign-in on this device has ended`
+    : `${view.username} · ${view.server}`
+  const problem = held?.error ?? view?.problem
+  return <>
+    <div className="account-row">
+      <span className={signedIn && !problem ? "qdot ok" : view?.state === "expired" || problem ? "qdot bad" : "qdot"} aria-hidden="true" />
+      <div className="account-body">
+        <div className="account-name">Flybots</div>
+        <div className="account-state">{text}</div>
+        {problem && <div className="account-state" role="alert">{problem}</div>}
+      </div>
+      {view && !signedIn && <button type="button" className="qbtn primary" disabled={held?.busy} onClick={api.accountSignIn}>
+        {held?.busy ? "Opening…" : view.state === "expired" ? "Sign in again" : "Sign in"}</button>}
+      {!view && held?.load === "error" && <button type="button" className="qbtn" onClick={api.accountRefresh}>Retry</button>}
+      {view && view.state !== "signed_out" && <button type="button" className="qbtn" disabled={held?.busy} onClick={() => setLeaving(true)}>
+        {held?.busy ? "Working…" : "Sign out"}</button>}
+    </div>
+    <hr className="account-divider" />
+    {leaving && <QcaModal label="Sign out of Flybots" onClose={() => setLeaving(false)}>
+      <h2>Sign out of Flybots?</h2>
+      <p className="qdialog-sub">This device forgets the sign-in, the account’s chats and unsent drafts for them. Everything stays on the server.</p>
+      <div className="qdialog-actions">
+        <button type="button" className="qbtn" onClick={() => setLeaving(false)}>Cancel</button>
+        <button type="button" className="qbtn danger" onClick={() => { setLeaving(false); api.accountSignOut?.() }}>Sign out</button>
+      </div>
+    </QcaModal>}
+  </>
+}
+
 export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: WorkspaceApi; gateway: QcaGateway; secureRevision: number; onClose: () => void }) {
   const { state, dispatch } = api
   const [pending, setPending] = useState<{ action: "disconnect" | "switch"; region: QcaRegion; name: string }>()
@@ -114,9 +151,10 @@ export function AccountPanel({ api, gateway, secureRevision, onClose }: { api: W
   const notificationBusy = state.notificationBusy || notifications?.state === "registering"
   return (
     <>
-    <QcaModal label="QCA account" onClose={onClose}>
-      <h2>QCA account</h2>
-      <p className="qdialog-sub">Choose the region where you created your bots. Your device stores the token securely.</p>
+    <QcaModal label={api.accountSignIn ? "Accounts" : "QCA account"} onClose={onClose}>
+      <h2>{api.accountSignIn ? "Accounts" : "QCA account"}</h2>
+      {api.accountSignIn && <FlybotsAccount api={api} />}
+      <p className="qdialog-sub">{api.accountSignIn && <strong>Qoder cloud bots. </strong>}Choose the region where you created your bots. Your device stores the token securely.</p>
       {REGIONS.map(({ region, name }) => {
         const text = credentialText(api, region)
         const credential = state.credentials[region]

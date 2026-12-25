@@ -25,6 +25,9 @@ CAP_PLUGIN(FlybotsQcaPlugin, "FlybotsQca",
     CAP_PLUGIN_METHOD(notificationState, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(registerNotifications, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(unregisterNotifications, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(accountState, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(accountSignIn, CAPPluginReturnPromise);
+    CAP_PLUGIN_METHOD(accountSignOut, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aBots, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aScan, CAPPluginReturnPromise);
     CAP_PLUGIN_METHOD(a2aPaste, CAPPluginReturnPromise);

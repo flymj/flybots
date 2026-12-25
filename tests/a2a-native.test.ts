@@ -646,7 +646,7 @@ describe("the native Swift logic behaves as specified", () => {
       const vectors = { rsa: pinVector(dir, "rsa"), ec: pinVector(dir, "ec") }
       const app = fileURLToPath(appRoot)
       // QcaClient supplies QcaFailure/QcaIds; QcaAttachment is its dependency.
-      const sources = ["QcaClient.swift", "KeychainStore.swift", "QcaAttachment.swift", "A2aImport.swift", "A2aTransport.swift", "A2aLanRoute.swift"]
+      const sources = ["QcaClient.swift", "KeychainStore.swift", "QcaAttachment.swift", "A2aImport.swift", "A2aTransport.swift", "A2aLanRoute.swift", "AccountSession.swift"]
         .map(file => join(app, file))
       const cache = ["-module-cache-path", join(dir, "modules")]
       const typecheck = Bun.spawnSync(["swiftc", "-typecheck", ...cache, ...sources], { stdout: "pipe", stderr: "pipe" })

@@ -9,6 +9,7 @@
 // FLYBOTS_VOXLOOM_BINARY names another one. Whichever it is must say it was compiled with A2A (`version --json`), or the
 // app's Share… would not work: `--allow-no-a2a` packages one without. It is copied to resources/voxloom/voxloom with a
 // manifest (sha256, size, version) that the app checks before it ever starts it. `--no-voxloom` packages none, and says so.
+// Both packages carry agent-desktop and playwright-cli from node_modules (scripts/lib/desktop-tools.ts).
 // The macOS package also carries VoxLoom for Linux x64 and arm64 (`serverVoxloomBinary`), which Flybots copies to an ssh server of that kind.
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -17,6 +18,7 @@ import { join, resolve } from "node:path"
 import { build } from "./build.ts"
 import { createInterface } from "node:readline/promises"
 import { BUNDLED_RUNTIME_REVISION, BUNDLE_COMPILE_COMMAND, BUNDLE_FEATURES, defaultVoxloomBinary, readFeatures, readSourceRevision, SERVER_TARGETS, serverVoxloomBinary, stageLinuxFiles, stageServerEngines, stageVoxloom, type TargetPlatform } from "./lib/package-lib.ts"
+import { stageDesktopTools } from "./lib/desktop-tools.ts"
 
 const root = resolve(import.meta.dir, "..")
 const stage = join(root, ".package")
@@ -103,7 +105,10 @@ if (manifest === null) console.log("package: NO VoxLoom is bundled (--no-voxloom
 else if (allowNoA2a) console.log(`package: A2A was not required (--allow-no-a2a); the bundled VoxLoom's features: ${readFeatures(join(stage, "voxloom", "voxloom"))?.join(", ") ?? "unknown"}`)
 if (manifest !== null) console.log(`package: bundled VoxLoom ${manifest.version ?? "(version unknown: --version printed nothing usable)"} sha256 ${manifest.sha256} (${manifest.size} bytes)`)
 
-// 3. electron-builder.
+// 3. What Agents operate this computer with.
+try { stageDesktopTools(join(stage, "desktop-tools"), join(root, "node_modules"), platform) } catch (error) { fail(error instanceof Error ? error.message : String(error)) }
+
+// 4. electron-builder.
 const builder = join(root, "node_modules", ".bin", "electron-builder")
 if (!existsSync(builder)) fail("electron-builder is not installed; run `bun install`")
 const electronDist = join(root, "node_modules", "electron", "dist")

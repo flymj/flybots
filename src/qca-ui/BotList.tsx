@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import { Icon } from "../shared/Icon.tsx"
 import { hasConversationDraft, matchingChats, type ChatRow, type DirectoryTab } from "./directory.ts"
 import type { QcaBot, QcaOutcome } from "./model.ts"
-import { peerStatus } from "./a2a-model.ts"
+import { peerKind, peerStatus } from "./a2a-model.ts"
 import { accentStyle } from "./accent.ts"
 import { isoTime, relativeTime, type WorkspaceBotRow, type WorkspaceState } from "./useQcaWorkspace.ts"
 
@@ -186,7 +186,7 @@ export function ChatLink({ row, selected, onOpen }: {
       </span>
       <span className="bot-row-preview">
         {draft && <strong className="draft-indicator">Draft · </strong>}
-        {owner.bot.name}{owner.a2a && " · A2A"}
+        {owner.bot.name}{owner.a2a && ` · ${peerKind(owner.a2a)}`}
         {session.preview && session.title && ` · ${session.preview}`}
       </span>
     </span>
@@ -195,7 +195,7 @@ export function ChatLink({ row, selected, onOpen }: {
   </button>
 }
 
-export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats = [], onOpenChat, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal, onImportA2a, onDeleteA2a, onRefreshA2a }: {
+export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats = [], onOpenChat, onSelect, onSearch, onNewBot, onAccount, onRetry, onOpenLocal, onImportA2a, onDeleteA2a, onRefreshA2a, onSignIn }: {
   windowControl?: ReactNode
   state: WorkspaceState
   rows: WorkspaceBotRow[]
@@ -209,6 +209,8 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   onAccount: () => void
   onRetry: () => void
   onRefreshA2a?: () => void
+  /** Present when the platform can sign in to a Flybots account. */
+  onSignIn?: () => void
   /** Desktop only: opens the complete local VoxLoom app. Absent on mobile, where there is no local page. */
   onOpenLocal?: () => void
   /** Present when the platform offers A2A import (QR scan / paste). */
@@ -228,11 +230,15 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
   const peersOnly = tab === "a2a"
   const tabs: DirectoryTab[] = ["bots", "recent", "waiting"]
   if (state.a2a) tabs.push("a2a")
-  const botRows = peersOnly ? rows.filter(row => row.a2a) : rows
-  const results = matchingChats(peersOnly ? chats.filter(row => row.owner.a2a) : tab === "waiting" ? waiting : chats, state.search)
+  const botRows = peersOnly ? rows.filter(row => row.a2a?.kind === "a2a") : rows
+  const results = matchingChats(peersOnly ? chats.filter(row => row.owner.a2a?.kind === "a2a") : tab === "waiting" ? waiting : chats, state.search)
   const showBots = tab === "bots" || peersOnly
   const showChats = !!onOpenChat && (!showBots || searching)
   const showSetup = disconnected && empty
+  const account = state.a2a?.account
+  const accountView = account?.view
+  const signedIn = accountView?.state === "signed_in"
+  const signInAgain = accountView?.state === "expired"
   const refreshing = peersOnly ? state.a2a?.load === "loading" : state.catalog.load === "loading"
   const failedLists = peersOnly ? [] : view?.bots.filter(bot => !!state.sessionsByBot[bot.id]?.error) ?? []
   const pendingLists = !peersOnly && view?.bots.some(bot => !state.sessionsByBot[bot.id] || state.sessionsByBot[bot.id]?.load === "loading")
@@ -306,17 +312,30 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
         }}
       >
         {showSetup && <li className="botlist-empty setup">
-          <Icon name="cloud" size={34} />
-          <h2>{credentialLabel(state)}</h2>
-          <p>{credential.detail ?? "Choose your region and connect to use your cloud bots."}</p>
-          <button type="button" className="qbtn primary" onClick={onAccount}>Choose account</button>
+          <Icon name={onSignIn ? "monitor" : "cloud"} size={34} />
+          {onSignIn
+            ? signedIn
+              ? <><h2>No agents yet</h2><p>{accountView.problem ?? `${accountView.server} has no agent for this account. Create one in Flybots on a computer.`}</p>
+                <button type="button" className="qbtn" onClick={onRetry}>Refresh</button></>
+              : <><h2>{signInAgain ? "Sign in again" : "Welcome to Flybots"}</h2>
+                <p>{account?.error ?? "Sign in to the account you made on your computer to see its agents and chats here."}</p>
+                <button type="button" className="qbtn primary" disabled={account?.busy} onClick={onSignIn}>{account?.busy ? "Opening…" : "Sign in to Flybots"}</button></>
+            : <><h2>{credentialLabel(state)}</h2>
+              <p>{credential.detail ?? "Choose your region and connect to use your cloud bots."}</p></>}
+          <button type="button" className={onSignIn ? "qbtn" : "qbtn primary"} onClick={onAccount}>{onSignIn ? "Connect Qoder" : "Choose account"}</button>
           {onImportA2a && <button type="button" className="qbtn" onClick={onImportA2a}>Import an A2A agent</button>}
         </li>}
         {peersOnly && <li className="peer-directory">
           <span>Shared agents</span>
           {onImportA2a && <button type="button" className="qbtn quiet" onClick={onImportA2a}><Icon name="plus" size={15} />Import</button>}
         </li>}
-        {!peersOnly && !showSetup && disconnected && <li className="botlist-note">
+        {!peersOnly && !showSetup && onSignIn && (signInAgain || accountView?.problem || account?.error) && <li className="botlist-note">
+          <div className="qnotice warn" role="alert">
+            <div className="qnotice-body">{signInAgain ? "Your Flybots sign-in on this device has ended." : account?.error ?? accountView?.problem}</div>
+            <button type="button" className="qbtn" disabled={account?.busy || account?.load === "loading"} onClick={signInAgain ? onSignIn : onRetry}>{signInAgain ? "Sign in" : "Retry"}</button>
+          </div>
+        </li>}
+        {!peersOnly && !showSetup && !signedIn && disconnected && <li className="botlist-note">
           <button type="button" className="qbtn" onClick={onAccount}>{credentialLabel(state)} · {region}</button>
         </li>}
         {!peersOnly && !disconnected && state.catalog.error !== undefined && (
@@ -366,8 +385,8 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
               <span className="bot-row-body">
                 <span className="bot-row-top">
                   <span className="bot-name">{row.bot.name}</span>
-                  {row.a2a && <span className="bot-kind approval-kind">A2A</span>}
-                  {row.latest && <time {...(isoTime(row.latest.updatedAt) !== undefined ? { dateTime: isoTime(row.latest.updatedAt) } : {})}>{relativeTime(row.latest.updatedAt)}</time>}
+                  {row.a2a && <span className="bot-kind approval-kind">{peerKind(row.a2a)}</span>}
+                  {row.latest && row.latest.updatedAt > 0 && <time {...(isoTime(row.latest.updatedAt) !== undefined ? { dateTime: isoTime(row.latest.updatedAt) } : {})}>{relativeTime(row.latest.updatedAt)}</time>}
                 </span>
                 <span className="bot-row-preview">{!!hasDraft && <strong className="draft-indicator">Draft · </strong>}{row.a2a && row.a2a.state !== "ready"
                   ? peerStatus(row.a2a)
@@ -380,7 +399,7 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
           )
           return (
             <li key={row.bot.id}>
-              {row.a2a && onDeleteA2a
+              {row.a2a?.kind === "a2a" && onDeleteA2a
                 ? (
                   <SwipeDeleteRow
                     botId={row.bot.id} name={row.bot.name} open={openSwipeId === row.bot.id}
@@ -404,9 +423,12 @@ export function BotList({ windowControl, state, rows, tab = "bots", onTab, chats
             <Icon name="chevron-right" size={15} />
           </button>
         )}
-        <button type="button" className="account-chip" onClick={onAccount} aria-label="QCA account">
-          <span className={credentialDotClass(state)} aria-hidden="true" />
-          <span className="account-label">Qoder · {region} · {credentialLabel(state)}</span>
+        <button type="button" className="account-chip" onClick={onAccount} aria-label={onSignIn ? "Accounts" : "QCA account"}>
+          {onSignIn && accountView && accountView.state !== "signed_out"
+            ? <><span className={signInAgain ? "qdot bad" : accountView.problem ? "qdot warn" : "qdot ok"} aria-hidden="true" />
+              <span className="account-label">{accountView.username} · {accountView.server}</span></>
+            : <><span className={credentialDotClass(state)} aria-hidden="true" />
+              <span className="account-label">Qoder · {region} · {credentialLabel(state)}</span></>}
           <Icon name="chevron-right" size={15} />
         </button>
       </footer>

@@ -60,6 +60,8 @@ export interface AppStatus {
   defaultAccountServer?: string
   /** Once the main computer (this one or another) answered. */
   computers?: ComputersView
+  /** The programs an Agent operates this computer's apps and browser with. */
+  desktopTools?: DesktopToolsView
   /**
    * `VOXLOOM_*` variables of the user's environment the packaged engine was started without, because they wire another VoxLoom
    * install (names only, never values). Absent: none, or the engine is not the packaged one.
@@ -132,6 +134,9 @@ export interface ComputersView {
   /** Where the next message works: an id, or null for the main computer. */
   current: string | null
 }
+
+/** `missing`: this build of Flybots carries none. `needsPermission`: on, but macOS does not let Flybots operate other apps yet. */
+export interface DesktopToolsView { state: "on" | "off" | "missing"; needsPermission?: true }
 
 export interface ServerPeerPairView {
   firstBotId: string

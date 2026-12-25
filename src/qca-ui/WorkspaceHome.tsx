@@ -25,6 +25,7 @@ export function WorkspaceHome({ api, chats, onOpenChat, onOpenLocal, onShowPeers
   const shown = new Set([...waiting, ...recent].map(row => row.owner.bot.id))
   const shortcuts = [...peers.filter(bot => bot.state !== "ready"),
     ...peers.filter(bot => bot.state === "ready" && !shown.has(bot.id))].slice(0, 3)
+  const account = state.a2a?.account?.view
   const hasBots = !!state.catalog.view?.bots.length || !!state.a2a?.bots.length
   const hasChats = chats.length > 0
   const heading = hasChats ? "Your conversations" : hasBots ? "Start a conversation" : "Welcome to Flybots"
@@ -39,8 +40,8 @@ export function WorkspaceHome({ api, chats, onOpenChat, onOpenLocal, onShowPeers
         </section>
       ))}
       {shortcuts.length > 0 && <section className="home-section">
-        <h3><Icon name="network" size={16} />Shared agents · A2A
-          {onShowPeers && peers.length > shortcuts.length && <button type="button" className="qbtn quiet" onClick={onShowPeers}>Show all ({peers.length})</button>}
+        <h3><Icon name="network" size={16} />Shared agents{peers.some(peer => peer.kind === "a2a") && " · A2A"}
+          {onShowPeers && peers.some(peer => peer.kind === "a2a") && peers.length > shortcuts.length && <button type="button" className="qbtn quiet" onClick={onShowPeers}>Show all ({peers.length})</button>}
         </h3>
         <div className="peer-shortcuts">
           {shortcuts.map(peer => <button key={peer.id} type="button"
@@ -61,6 +62,10 @@ export function WorkspaceHome({ api, chats, onOpenChat, onOpenLocal, onShowPeers
       <div className="home-actions">
         {onOpenLocal && <button type="button" onClick={onOpenLocal}>
           <Icon name="monitor" /><span>Local agents{!hasChats && <small>Open your agents, groups and servers.</small>}</span><Icon name="chevron-right" size={16} />
+        </button>}
+        {api.accountSignIn && account && account.state !== "signed_in" && <button type="button" disabled={state.a2a?.account?.busy} onClick={api.accountSignIn}>
+          <Icon name="monitor" /><span>{account.state === "expired" ? "Sign in to Flybots again" : "Sign in to Flybots"}
+            {!hasChats && <small>Chat with the agents on your computer.</small>}</span><Icon name="chevron-right" size={16} />
         </button>}
         {!loading && (!connected || state.catalog.view) && <button type="button"
           onClick={() => dispatch({ type: connected ? "newBot" : "account", open: true })}>

@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { statusFor, type AppStatus, type BotView, type ComputersView, type Result, type SidecarView } from "../../shared/model.ts"
+import { statusFor, type AppStatus, type BotView, type ComputersView, type DesktopToolsView, type Result, type SidecarView } from "../../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { Icon } from "../../shared/Icon.tsx"
 import { accountLost } from "../../shared/account-away.ts"
@@ -44,6 +44,13 @@ export function accessState(view: ComputersView): { tone: Tone; text: string; de
   }
 }
 
+/** Whether Agents may operate this computer's apps and browser, in words. */
+export function desktopToolsState(view: DesktopToolsView): { tone: Tone; text: string; detail?: string } {
+  if (view.state === "missing") return { tone: "off", text: "这个 Flybots 没有附带所需的组件", detail: "请安装完整的 Flybots 安装包后重试。" }
+  if (view.state === "off") return { tone: "off", text: "未开启" }
+  return view.needsPermission === true ? { tone: "bad", text: "已开启，还不能操作应用", detail: "请在 macOS 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Flybots，再回来重新检查。更新 Flybots 后可能需要重新允许。浏览器不受影响。" } : { tone: "ok", text: "已开启" }
+}
+
 type Attached = ComputersView["computers"][number]
 /** One of the account's computers in a few words. Only `connected` can be worked on now. */
 export function attachedState(computer: Attached, now = Date.now()): { tone: Tone; text: string } {
@@ -86,6 +93,8 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
   const computers = status?.computers
   // On the main computer itself there is nothing to allow.
   const access = computers === undefined || home === undefined ? null : accessState(computers)
+  const tools = status?.desktopTools
+  const toolsState = tools === undefined ? null : desktopToolsState(tools)
   const account = status?.account
   // Signed in, but the server does not answer or does not know this computer any more: its address may be another one now.
   const lost = accountLost(status) !== null
@@ -166,6 +175,24 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
         </>}
         {home !== undefined && account?.botId !== home.id && <p className="muted">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，用 SSH 登录 <code>{home.server}</code>。在 {home.name} 本机上也这样做。</p>}
       </section>
+
+      {tools !== undefined && toolsState !== null && <section aria-labelledby="desktop-tools-title">
+        <h2 id="desktop-tools-title">操作应用和浏览器</h2>
+        <p className="muted">让 Agent 在这台电脑上点击、输入，并使用一个单独的浏览器。只对这台电脑有效，其他电脑在它自己的 Flybots 里开启。</p>
+        <ul className="computer-list">
+          <li className="computer-row" data-desktop-tools={tools.state}>
+            <div className="computer-body">
+              <p className="computer-meta"><span className={`computer-dot is-${toolsState.tone}`} aria-hidden="true" /><span role="status">{toolsState.text}</span></p>
+              {toolsState.detail !== undefined && <p className="computer-detail">{toolsState.detail}</p>}
+            </div>
+            <div className="computer-actions">
+              {tools.state === "off" && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>开启…</button>}
+              {tools.needsPermission === true && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>重新检查</button>}
+              {tools.state === "on" && <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(false))}>关闭</button>}
+            </div>
+          </li>
+        </ul>
+      </section>}
 
       {message !== null && <p className="note warn" role="alert">{message}</p>}
 

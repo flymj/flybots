@@ -96,6 +96,15 @@ model, the IPC surface or how credentials are held.
   a native SwiftUI sheet, stored in the Keychain and attached by URLSession
   natively; it never reaches JavaScript. The native client mirrors the desktop
   origin/path/redirect/stream rules and folds history into session summaries.
+- The Flybots account on the phone (`ios/App/App/AccountSession.swift`,
+  `src/mobile/account.ts`) is the desktop's: address, username and password are
+  typed in a native sheet, the sign-in lives in the Keychain and goes only to
+  the origin it was made at, after that origin proved to be the same server.
+  JavaScript runs the vendored Agent API client under the reserved bot id
+  `account` and sees names only. `AccountServer.permits` is the allowlist of
+  Agent API routes; a new call from the page needs a line there. Conversation
+  ids follow `src/shared/agent-thread.ts`, so both sides write to one chat; the
+  server keeps the history and nothing of it is saved on the device.
 - A2A agents (desktop `src/main/a2a-shell.ts` over `src/main/a2a-bots.ts`,
   mobile `ios/App/App/A2aTransport.swift`): the key and certificate pin live
   only in the OS keyring / device Keychain and main-process memory; neither
