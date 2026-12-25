@@ -6,7 +6,7 @@ import { BotRail } from "../src/renderer/components/BotRail.tsx"
 import { applyCommit, applyDelta, applyReset, displayBlocks, emptyAnswer, finalText, hasAnswer, type AnswerState } from "../src/renderer/state/answer-stream.ts"
 import { appReducer, conversationRows, initialState, unreadAgentsOf, viewingEarlier, viewingTopic, type AppAction, type AppState } from "../src/renderer/state/app-state.ts"
 import { agentThreadId, createTopicThreadId, isAgentThread, isInteractiveThread, isTopicThread } from "../src/shared/agent-thread.ts"
-import { activeTurn, cancellableTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
+import { activeTurn, cancellableTurn, chatGate, chatReducer, composerGate, emptyChat, nextQueued, retryDelay, runsToFollow, visibleTurns, type ChatAction, type ChatState } from "../src/renderer/state/chat.ts"
 import { shouldSend } from "../src/renderer/state/composer.ts"
 import { describeFailure, modelFixCommand } from "../src/renderer/state/failure.ts"
 import { renderMarkdown } from "../src/renderer/state/markdown.ts"
@@ -239,6 +239,35 @@ describe("chat reducer", () => {
     }))
     expect(html).toContain("also check the tests")
     expect(html).toContain("data-queued")
+  })
+
+  test("a message the engine did not take keeps its place and is offered again, without a Stop", () => {
+    let s = run([
+      { type: "queued", id: "q1", input: "first", at: 10, hold: "retry" },
+      { type: "queued", id: "q2", input: "second", at: 11 },
+    ], started())
+    // Not offered in a loop while the run works, and the later message does not overtake it.
+    expect(nextQueued(s)).toBeNull()
+    s = chatReducer(s, { type: "queue_due", id: "q1" })
+    expect(nextQueued(s)?.id).toBe("q1")
+    // Refused once more: same place, one more attempt, a longer pause.
+    s = run([{ type: "queue_status", id: "q1", status: "sending" }, { type: "queued", id: "q1", input: "first", at: 10, hold: "retry" }], s)
+    expect(s.queued).toEqual([{ id: "q1", input: "first", at: 10, hold: "retry", attempts: 2 }, { id: "q2", input: "second", at: 11 }])
+    expect([1, 2, 3, 9].map(retryDelay)).toEqual([1_000, 2_000, 4_000, 30_000])
+    // The run ends first: it goes at once as the next message.
+    s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
+    expect(nextQueued(s)?.id).toBe("q1")
+  })
+
+  test("a backend without mid-turn input gets the message when the turn ends; an engine still closing the last run gets it after a pause", () => {
+    let s = chatReducer(started(), { type: "queued", id: "q1", input: "next", at: 10, hold: "end" })
+    expect(nextQueued(s)).toBeNull()
+    s = chatReducer(s, { type: "event", runId: "r1", event: ev(1, { kind: "terminal", code: "completed" }) })
+    expect(nextQueued(s)?.id).toBe("q1")
+    s = chatReducer(s, { type: "queued", id: "q1", input: "next", at: 10, hold: "busy" })
+    expect(nextQueued(s)).toBeNull()
+    expect(nextQueued(chatReducer(s, { type: "queue_due", id: "q1" }))?.id).toBe("q1")
+    expect(chatReducer(s, { type: "queue_due", id: "gone" })).toBe(s)
   })
 
   test("steering: a refused message on a run that never settles stops blocking the next one", () => {
