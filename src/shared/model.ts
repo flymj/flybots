@@ -52,6 +52,8 @@ export interface AppStatus {
   account?: AccountView
   /** The latest merge of this computer's Agents into the account, since Flybots was opened. */
   merge?: AccountMergeView
+  /** What of the account is kept on this computer; absent without an account. */
+  accountBackup?: AccountBackupView
   /** The Agents of this computer that are in the account too, by their ids here. */
   mergedAgents?: string[]
   /** The account server this build or the environment names. */
@@ -82,6 +84,18 @@ export interface AccountMergeView {
   agents: MergedAgentView[]
   /** Why it stopped before the end. */
   problem?: string
+}
+/** The account's Agents that this computer can go on with while the account's server is away. */
+export interface AccountBackupView {
+  on: boolean
+  running: boolean
+  /** When everything was last here. */
+  at?: number
+  problem?: string
+  /** By their ids in the account and here. `copy`: the one here was made for this; otherwise it is this computer's own, which was merged into the account. */
+  copies: { there: string; here: string; copy: boolean }[]
+  /** The ones here (by their ids here) that were used while the account was away, and hold turns it does not have yet. */
+  away: string[]
 }
 export interface MergedAgentView {
   name: string

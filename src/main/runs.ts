@@ -71,6 +71,10 @@ export class Runs {
   /** Runs before each start, with the conversation it belongs to; a refusal stops the start. */
   beforeStart?: (botId: string, conversation: string) => Promise<void>
 
+  /** A turn started, or the stream of one ended (with the Agent for the former only). */
+  onStarted?: (botId: string, agent: AgentRef) => void
+  onEnded?: (botId: string) => void
+
   constructor(registry: BackendRegistry, options: RunsOptions = {}) {
     this.#registry = registry
     this.#maxRetained = options.maxRetainedEvents ?? 20_000
@@ -85,6 +89,7 @@ export class Runs {
   async start(botId: string, input: { agent: AgentRef; input: string; conversation: string; context?: RunContextItem[]; images?: RunImage[]; files?: RunFile[]; fileRefs?: RunFileRef[] }): Promise<RunViewModel> {
     await this.beforeStart?.(botId, input.conversation)
     const run = await this.#registry.call(botId, (backend) => backend.startRun({ ...input, idempotencyKey: crypto.randomUUID() }))
+    this.onStarted?.(botId, input.agent)
     const stream = this.#open(botId, run.taskId, true)
     stream.graceTimer = setTimeout(() => { if (stream.sinks.size === 0) this.#close(stream) }, this.#attachGraceMs)
     return await this.#view(botId, run)
@@ -194,6 +199,7 @@ export class Runs {
     }
     if (stream.abort.signal.aborted) return
     stream.ended = end
+    this.onEnded?.(stream.botId)
     this.#broadcast(stream, end)
     this.#finish(stream)
   }

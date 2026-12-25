@@ -3,9 +3,10 @@
 // The two engines never talk to each other: this app reads from the one here and writes to the account's (SDK `transfer`). Nothing here is
 // changed, and nothing in the account is replaced. The account's engine recognises everything by where it came from, so a merge that was cut
 // off, or is asked for again, goes on where it stopped and makes nothing twice. The page learns names and counts, never what was said.
-import { AgentApiError, supportsTransfer, type AgentBackend, type AgentInfo, type TransferredAgent, type TransferRun, type TransferSource } from "../../vendor/voxloom-agent-client/src/index.ts"
+import { AgentApiError, supportsTransfer, type AgentBackend, type AgentInfo, type TransferredAgent, type TransferSource } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { agentIconKey } from "../shared/agent-icons.ts"
 import type { AccountMergeView, MergedAgentView } from "../shared/model.ts"
+import { bundleOf, carryRun, untouched, type Caller } from "./agent-carry.ts"
 import { LOCAL_VOXLOOM_ID, type BackendRegistry } from "./backends.ts"
 import type { SettingsStore } from "./settings.ts"
 
@@ -18,6 +19,10 @@ export interface AccountMergeDeps {
   localAccount(): string | null
   /** This computer's name, put behind an Agent's name that the account already uses. */
   computer: string
+  /** An Agent here that is only a copy of the account's (account-backup.ts): it goes back when it was used, and is not one of this computer's own. */
+  isCopy?: (agentId: string) => boolean
+  /** Everything that was said to this Agent here is in the account. */
+  onBrought?: (agentId: string) => void
   onChange(): void
   /** The account's Agents and conversations are not what the page last read. */
   onMerged(botId: string): void
@@ -29,8 +34,6 @@ export interface AccountMergeDeps {
 /** A lost connection is tried again after each of these. */
 const RETRY_MS = [1_000, 3_000, 10_000, 20_000]
 const PROGRESS_MS = 400
-/** The Agent `voxloom up` makes in an account that has none (voxloom src/personal/up.ts). */
-const STARTER_NAME = "Assistant"
 /** Turns refused in a row before the rest of an Agent's are left for another time. */
 const MAX_REFUSED = 5
 
@@ -62,14 +65,16 @@ export class AccountMerge {
   /** What a merge would bring over, or why it cannot. */
   async plan(): Promise<{ agents: string[] }> { return { agents: (await this.#candidates(this.#ends())).map(agent => agent.name) } }
 
-  /** Starts it, unless it already runs; {@link view} tells how it goes. */
-  start(): void {
+  get running(): boolean { return this.#work !== null }
+
+  /** Starts it, unless it already runs; {@link view} tells how it goes. With `only`, for these Agents here, copies of the account's included. */
+  start(only?: readonly string[]): void {
     if (this.#work !== null) return
     const ends = this.#ends()
     this.#quit = false
     this.#view = { botId: ends.botId, state: "running", startedAt: this.#now(), total: null, turns: 0, agents: [] }
     this.#show(true)
-    this.#work = this.#merge(ends).catch((error: unknown) => {
+    this.#work = this.#merge(ends, only).catch((error: unknown) => {
       if (!(error instanceof Stopped)) this.#deps.log?.("account merge failed", error)
       this.#change({ problem: error instanceof Error ? error.message : "合并没有完成，请再试一次。" })
     }).finally(() => {
@@ -118,7 +123,7 @@ export class AccountMerge {
   }
 
   /** The person's own Agents here, without the one that every new installation starts with, as long as nobody used it. */
-  async #candidates(ends: { botId: string; accountId: string }): Promise<AgentInfo[]> {
+  async #candidates(ends: { botId: string; accountId: string }, only?: readonly string[]): Promise<AgentInfo[]> {
     const here = <T>(fn: (backend: AgentBackend) => Promise<T>): Promise<T> => this.#deps.registry.call(LOCAL_VOXLOOM_ID, fn)
     if (!supportsTransfer(await here(backend => backend.meta()))) throw new AgentApiError("unsupported", OLD_HERE, 0)
     if (!supportsTransfer(await this.#deps.registry.call(ends.botId, backend => backend.meta()))) throw new AgentApiError("unsupported", OLD_THERE, 0)
@@ -129,14 +134,14 @@ export class AccountMerge {
     const out: AgentInfo[] = []
     for (const agent of agents) {
       if (agent.kind === "a2a" || agent.ownerAccountId !== own) continue
-      if (agent.name === STARTER_NAME && agent.revision === 1 && await here(backend => unused(backend, agent))) continue
+      if (only !== undefined ? !only.includes(agent.agentId) : this.#deps.isCopy?.(agent.agentId) === true || await untouched(here, agent)) continue
       out.push(agent)
     }
     return out
   }
 
-  async #merge(ends: { botId: string; accountId: string }): Promise<void> {
-    const agents = await this.#candidates(ends)
+  async #merge(ends: { botId: string; accountId: string }, only?: readonly string[]): Promise<void> {
+    const agents = await this.#candidates(ends, only)
     this.#change({ total: agents.length })
     for (const agent of agents) {
       this.#change({ current: agent.name })
@@ -154,11 +159,8 @@ export class AccountMerge {
     const here = <T>(fn: (backend: AgentBackend) => Promise<T>): Promise<T> => this.#call(LOCAL_VOXLOOM_ID, ends, fn)
     const there = <T>(fn: (backend: AgentBackend) => Promise<T>): Promise<T> => this.#call(ends.botId, ends, fn)
     const from: TransferSource = { accountId: agent.ownerAccountId, agentId: agent.agentId }
-    const file = await here(backend => backend.exportBundle!(agent, { memory: "agent+person", knowledge: "describe" }).catch((error: unknown) => {
-      if (error instanceof AgentApiError && error.toolCode === "memory_disabled") return backend.exportBundle!(agent, { memory: "none", knowledge: "describe" })
-      throw error
-    }))
-    const moved = await there(backend => backend.transferAgent!(file.bytes, { ...from, computer: this.#deps.computer }))
+    const bytes = await bundleOf(here, agent)
+    const moved = await there(backend => backend.transferAgent!(bytes, { ...from, computer: this.#deps.computer }))
     if (moved.agent.name !== agent.name) result.nameThere = moved.agent.name
     result.notes.push(...notesOf(moved))
 
@@ -170,7 +172,7 @@ export class AccountMerge {
       for (const run of page.runs) {
         if (!missing.has(run.runId)) continue
         try {
-          await this.#bringRun(here, there, from, run)
+          await carryRun(here, there, from, run)
           refused = 0
           result.turns += 1
           this.#change({ turns: this.#view!.turns + 1 })
@@ -185,6 +187,8 @@ export class AccountMerge {
       after = page.next
     }
     if (unfinished > 0) result.notes.push(`${unfinished} 轮对话还在进行，结束后再点一次就会补上`)
+    else if (result.lost === undefined) this.#deps.onBrought?.(agent.agentId)
+    if (this.#deps.isCopy?.(agent.agentId) === true) return
     this.#deps.store.update((raw) => {
       const { mergedAgents: before, agentIcons } = this.#deps.store.read()
       const icon = agentIcons[agentIconKey(LOCAL_VOXLOOM_ID, agent.ref)]
@@ -192,27 +196,6 @@ export class AccountMerge {
       raw.mergedAgents = { botId: ends.botId, agentIds: [...new Set([...(before?.botId === ends.botId ? before.agentIds : []), agent.agentId])] }
     })
   }
-
-  async #bringRun(here: Caller, there: Caller, from: TransferSource, run: TransferRun): Promise<void> {
-    const upload = async (item: { name: string; mediaType: string; sizeBytes: number }, read: (backend: AgentBackend) => Promise<Uint8Array>): Promise<string> => {
-      if (item.sizeBytes === 0) return ""
-      const bytes = await here(read)
-      return (await there(backend => backend.uploadFile!({ name: item.name, mediaType: item.mediaType, bytes }))).uploadId
-    }
-    const files: string[] = [], artifacts: string[] = []
-    for (const [index, item] of run.files.entries()) files.push(await upload({ name: item.filename, mediaType: item.mime, sizeBytes: item.sizeBytes }, backend => backend.transferRunFile!(run.runId, index)))
-    for (const item of run.artifacts) artifacts.push(await upload(item, async backend => (await backend.getRunArtifactContent!(run.runId, item.revisionId)).bytes))
-    await there(backend => backend.transferRun!(from, run, { files, artifacts }))
-  }
-}
-type Caller = <T>(fn: (backend: AgentBackend) => Promise<T>) => Promise<T>
-
-async function unused(backend: AgentBackend, agent: AgentInfo): Promise<boolean> {
-  const { runs, next, skipped } = await backend.transferRuns!(agent.agentId)
-  if (runs.length > 0 || next !== null || skipped.unfinished > 0 || skipped.silent > 0) return false
-  // An engine that cannot say what it remembers: rather one Agent too many.
-  const memory = await backend.listPersonalMemories?.(agent, { status: "all" }).catch(() => undefined)
-  return memory !== undefined && memory.agent.length === 0 && memory.person.length === 0
 }
 
 /** What the person has to know or do about an Agent that arrived. */

@@ -3,6 +3,7 @@ import type { AgentExchangeView, AgentView, AppStatus, BotView, ChangeView, Conv
 import { activeTurn, chatReducer, emptyChat, type ChatAction, type ChatState } from "./chat.ts"
 import { changesReducer, initialChanges, type ChangesAction, type ChangesState } from "./changes.ts"
 import { agentThreadId, isAgentThread, isHomeBot, isInteractiveThread, isTopicThread } from "../../shared/agent-thread.ts"
+import { hiddenCopies } from "../../shared/account-away.ts"
 import type { GroupDetailView, GroupSummaryView } from "../../shared/groups.ts"
 import { groupKey, groupsReducer, initialGroups, type GroupsAction, type GroupsState, type GroupTimeline } from "./groups.ts"
 
@@ -173,7 +174,10 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!selected) return { ...state, railGroups }
       if (!result.ok) return { ...state, railGroups, agentsError: error }
       const keep = state.selectedAgentRef !== null && agents.some(agent => agent.ref === state.selectedAgentRef)
-      const ref = keep ? state.selectedAgentRef : (agents.find(agent => agent.callable) ?? agents[0])?.ref ?? null
+      // A copy of an Agent of the account is not where the person starts while the account can be used.
+      const hidden = botId === "voxloom" ? hiddenCopies(state.status) : null
+      const offered = agents.filter(agent => hidden?.has(agent.agentId) !== true)
+      const ref = keep ? state.selectedAgentRef : (offered.find(agent => agent.callable) ?? offered[0])?.ref ?? null
       const next = {
         ...state, railGroups, agents, agentsError: null, selectedAgentRef: ref,
         selectedConversation: ref === state.selectedAgentRef ? state.selectedConversation : null,

@@ -336,6 +336,14 @@ gets the computer's name behind it), the originals stay, and pressing it again b
 goes on with what was said before. What does not go along: model keys, sign-ins of tools, the content of knowledge bases, files in working
 folders, schedules and groups. Both computers need an engine of this version.
 
+**When the server cannot be reached**, a banner says so, and *用本机继续* goes on with a copy of the same Agent on this computer. Every signed-in
+computer keeps such copies by itself: skills, memory and conversations, brought up to date shortly after each turn and every ten minutes. They are out of sight
+while the server answers. Once it is back, *带回账号* puts what was said meanwhile into the account's own conversation; nothing arrives twice. An Agent that was
+merged from this computer gets the account's turns itself instead of a second copy. The computer needs a model of its own, because model keys stay
+where they are; so do the sign-ins of tools, the content of knowledge bases, files in working folders, schedules and groups. A memory that was deleted in the
+account may still be in a copy. The copies can be read by whoever can use the computer: *关闭备份* under **连接 → 电脑** stops them, and signing out leaves
+what is there. Both engines need this version (`capabilities.transferLinks`).
+
 Publishers name their server with `FLYBOTS_DEFAULT_SERVER=https://bots.example.com bun run build`; `FLYBOTS_SERVER` does the same when
 Flybots starts. Either only fills in the form: a person can type another address.
 

@@ -76,12 +76,17 @@ export const peerCardKey = (card: ServerPeerCard): string => JSON.stringify([car
 /** The account this computer is signed in to (src/main/account.ts). The sign-in itself is in the key store. */
 export interface AccountRecord { id: string; serverId: string; origin: string; name: string; username: string; computerId: string }
 
+/** `accountId`: whose copies these are; absent until the first pass. `away`: Agents here that were used while the account could not be. */
+export interface AccountBackupRecord { botId: string; accountId?: string; off?: true; at?: number; copies: { there: string; here: string; copy: boolean }[]; away: string[] }
+
 export interface Settings {
   account?: AccountRecord
   /** The same for a server whose teams this person uses, beside their own account. */
   visit?: AccountRecord
   /** This computer's Agents that were brought into the account (by its bot id), by their ids here. */
   mergedAgents?: { botId: string; agentIds: string[] }
+  /** The account's Agents that are kept on this computer too (src/main/account-backup.ts). */
+  accountBackup?: AccountBackupRecord
   servers: ServerRecord[]
   /** The server that is the person's main computer: account, conversations and memory live there. Absent: this computer. Always a resident server or the account. */
   homeBotId?: string
@@ -145,6 +150,16 @@ export const MAX_RUN_IMAGE_RUNS = 300
 export const emptyQuickPrefs = (): QuickPrefs => ({ selection: null, conversations: {} })
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+
+function parseBackup(value: unknown, botId: string): AccountBackupRecord | undefined {
+  if (!isRecord(value) || value.botId !== botId) return undefined
+  const id = (item: unknown): item is string => typeof item === "string" && OPAQUE_ID.test(item)
+  return {
+    botId, ...(id(value.accountId) ? { accountId: value.accountId } : {}), ...(value.off === true ? { off: true as const } : {}), ...(typeof value.at === "number" && Number.isFinite(value.at) ? { at: value.at } : {}),
+    copies: Array.isArray(value.copies) ? value.copies.flatMap((item) => isRecord(item) && id(item.there) && id(item.here) ? [{ there: item.there, here: item.here, copy: item.copy === true }] : []).slice(0, 2_000) : [],
+    away: Array.isArray(value.away) ? value.away.filter(id).slice(0, 2_000) : [],
+  }
+}
 
 function parseAcpBots(value: unknown, takenIds: ReadonlySet<string>): AcpBotRecord[] {
   if (!Array.isArray(value)) return []
@@ -366,6 +381,8 @@ export function parseSettings(text: string | null): Settings {
   if (account !== undefined) out.account = account
   const merged = record.mergedAgents
   if (account !== undefined && isRecord(merged) && merged.botId === account.id && Array.isArray(merged.agentIds)) out.mergedAgents = { botId: account.id, agentIds: merged.agentIds.filter((id): id is string => typeof id === "string" && OPAQUE_ID.test(id)).slice(0, 2_000) }
+  const backup = account === undefined ? undefined : parseBackup(record.accountBackup, account.id)
+  if (backup !== undefined) out.accountBackup = backup
   const visit = parseAccount(record.visit, VISIT_BOT_PREFIX)
   if (visit !== undefined) out.visit = visit
   if ((account !== undefined && account.id === record.homeBotId) || servers.some((server) => server.id === record.homeBotId && server.resident)) out.homeBotId = record.homeBotId as string

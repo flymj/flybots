@@ -162,6 +162,9 @@ export const CHANNELS = {
   accountSignOut: "flybots:account.signOut",
   accountMergePlan: "flybots:account.merge.plan",
   accountMerge: "flybots:account.merge",
+  accountBackup: "flybots:account.backup",
+  accountBackupNow: "flybots:account.backup.now",
+  accountBringBack: "flybots:account.backup.bringBack",
   backups: "flybots:backups",
   backupsRestore: "flybots:backups.restore",
   backupsDelete: "flybots:backups.delete",
@@ -673,6 +676,9 @@ export interface Payloads {
   /** This computer as the one others sign in to. */
   [CHANNELS.accountMergePlan]: undefined
   [CHANNELS.accountMerge]: undefined
+  [CHANNELS.accountBackup]: { on: boolean }
+  [CHANNELS.accountBackupNow]: undefined
+  [CHANNELS.accountBringBack]: undefined
   [CHANNELS.backups]: undefined
   [CHANNELS.backupsRestore]: { id: string }
   [CHANNELS.backupsDelete]: { id: string }
@@ -1034,6 +1040,9 @@ export interface Responses {
   [CHANNELS.accountSignOut]: AppStatus
   [CHANNELS.accountMergePlan]: { agents: string[] }
   [CHANNELS.accountMerge]: AppStatus
+  [CHANNELS.accountBackup]: AppStatus
+  [CHANNELS.accountBackupNow]: AppStatus
+  [CHANNELS.accountBringBack]: AppStatus
   [CHANNELS.backups]: UpgradeBackupsView
   [CHANNELS.backupsRestore]: UpgradeBackupsView
   [CHANNELS.backupsDelete]: UpgradeBackupsView
@@ -1332,7 +1341,7 @@ export const CHANNEL_SURFACES: { [C in InvokeChannel]: readonly Surface[] } = {
   [CHANNELS.runsCancel]: BOTH, [CHANNELS.openExternal]: BOTH, [CHANNELS.sidecarRetry]: MAIN, [CHANNELS.sidecarRestart]: MAIN,
   [CHANNELS.qcaCatalog]: MAIN, [CHANNELS.qcaSetup]: MAIN, [CHANNELS.qcaCredential]: MAIN,
   [CHANNELS.peersList]: MAIN, [CHANNELS.peersSetPair]: MAIN, [CHANNELS.peersSetQcaHost]: MAIN,
-  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.backups]: MAIN, [CHANNELS.backupsRestore]: MAIN, [CHANNELS.backupsDelete]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
+  [CHANNELS.botsAdd]: MAIN, [CHANNELS.botsRemove]: MAIN, [CHANNELS.botsRevokeCollab]: MAIN, [CHANNELS.serversAdd]: MAIN, [CHANNELS.serversSetHome]: MAIN, [CHANNELS.serversStopResident]: MAIN, [CHANNELS.computersAccess]: MAIN, [CHANNELS.computersChoose]: MAIN, [CHANNELS.computersForget]: MAIN, [CHANNELS.accountSignIn]: MAIN, [CHANNELS.accountSignOut]: MAIN, [CHANNELS.accountMergePlan]: MAIN, [CHANNELS.accountMerge]: MAIN, [CHANNELS.accountBackup]: MAIN, [CHANNELS.accountBackupNow]: MAIN, [CHANNELS.accountBringBack]: MAIN, [CHANNELS.backups]: MAIN, [CHANNELS.backupsRestore]: MAIN, [CHANNELS.backupsDelete]: MAIN, [CHANNELS.accountHost]: MAIN, [CHANNELS.accountHostOpen]: MAIN, [CHANNELS.accountHostClose]: MAIN, [CHANNELS.accountHostPassword]: MAIN, [CHANNELS.botsTest]: MAIN, [CHANNELS.settingsGet]: MAIN, [CHANNELS.settingsUpdate]: MAIN,
   [CHANNELS.checkForUpdates]: MAIN,
   [CHANNELS.updatesStatus]: MAIN,
   [CHANNELS.updatesCheck]: MAIN,
@@ -2064,6 +2073,13 @@ export const parsers: { [C in InvokeChannel]: (raw: unknown) => Payloads[C] } = 
   [CHANNELS.accountSignOut]: nothing,
   [CHANNELS.accountMergePlan]: nothing,
   [CHANNELS.accountMerge]: nothing,
+  [CHANNELS.accountBackup]: (raw) => {
+    const { on } = record(raw, "account.backup", ["on"])
+    if (typeof on !== "boolean") throw new IpcValidationError("on must be true or false.")
+    return { on }
+  },
+  [CHANNELS.accountBackupNow]: nothing,
+  [CHANNELS.accountBringBack]: nothing,
   [CHANNELS.backups]: nothing,
   [CHANNELS.backupsRestore]: (raw) => ({ id: opaque(record(raw, "backups.restore", ["id"]).id, "id") }),
   [CHANNELS.backupsDelete]: (raw) => ({ id: opaque(record(raw, "backups.delete", ["id"]).id, "id") }),
@@ -3430,6 +3446,12 @@ export interface FlybotsApi {
   accountMergePlan(): Promise<Result<{ agents: string[] }>>
   /** Starts it; `AppStatus.merge` tells how it goes. */
   mergeIntoAccount(): Promise<Result<AppStatus>>
+  /** Whether the account's Agents are kept on this computer too. */
+  setAccountBackup(on: boolean): Promise<Result<AppStatus>>
+  /** Brings the copies here up to date; answers when that is over. */
+  backUpAccount(): Promise<Result<AppStatus>>
+  /** Brings what was said here while the account was away into the account; answers when that is over. */
+  bringBackFromAway(): Promise<Result<AppStatus>>
   upgradeBackups(): Promise<Result<UpgradeBackupsView>>
   restoreUpgradeBackup(id: string): Promise<Result<UpgradeBackupsView>>
   deleteUpgradeBackup(id: string): Promise<Result<UpgradeBackupsView>>

@@ -18,6 +18,8 @@ import { Chat, type PeerLookup } from "./components/Chat.tsx"
 import { isQoderApiHost } from "../shared/agent-url.ts"
 import { ApprovalDock } from "./components/ApprovalDock.tsx"
 import { A2aApprovalBanner, upsertA2aApproval, type A2aApprovalItem } from "./components/A2aApprovalBanner.tsx"
+import { hiddenCopies, newsWithoutCopies, withoutCopies } from "../shared/account-away.ts"
+import { AccountAwayBanner } from "./components/AccountAway.tsx"
 import { UpdateBanner } from "./components/UpdateBanner.tsx"
 import { WatchDock } from "./components/WatchDock.tsx"
 import { Watches, emptyWatchScope } from "./state/watches.ts"
@@ -168,6 +170,9 @@ export function App() {
   const readHistory = useConversationHistory(dispatchConversationChat, hasHistoryTurns)
   const bot = selectedBot(state)
   const botId = state.selectedBotId
+  // The account's Agents without their copies here, unless those are what there is now.
+  const shownGroups = useMemo(() => withoutCopies(state.railGroups, hiddenCopies(state.status), state.selectedAgentRef), [state.railGroups, state.status, state.selectedAgentRef])
+  const news = useMemo(() => newsWithoutCopies(state.unreadByBot, state.status), [state.unreadByBot, state.status])
   // What every part below reads is the selected bot's engine: the one on this machine, or the server the bot runs on.
   const status = statusFor(state.status, botId)
   // Update and sign-in hints are worded for the engine behind the selected bot (shared/engine-words.ts).
@@ -184,7 +189,7 @@ export function App() {
   const readingGroup = !state.settingsOpen && showsGroup(state)
   const visibleGroupId = readingGroup ? state.groups.selected : null
   const groups = useGroups({ state, status: state.status, dispatch, watching: readingGroup })
-  useUnreadReport(unreadTotal({ unreadByBot: state.unreadByBot, groups: state.groups.list.rows, selectedGroupId: visibleGroupId, held: heldDrafts, pendingTwinDrafts: pendingTwinDrafts.length }))
+  useUnreadReport(unreadTotal({ unreadByBot: news, groups: state.groups.list.rows, selectedGroupId: visibleGroupId, held: heldDrafts, pendingTwinDrafts: pendingTwinDrafts.length }))
   const [newGroup, setNewGroup] = useState<NewGroupDialog | null>(null)
   const [inviteGroup, setInviteGroup] = useState<{ botId: string; groupId: string } | null>(null)
   const [joining, setJoining] = useState(false)
@@ -196,8 +201,8 @@ export function App() {
   const hostMachines = machinesFrom(state.bots, groupLinks)
   const newGroupChoices = (dialog: NewGroupDialog): AgentChoice[] => {
     return [
-      ...agentChoices(state.railGroups[dialog.botId]?.agents ?? [], state.bots, dialog.botId, qcaTargets ?? [], hostMachines),
-      ...remoteAgentChoices((id) => state.railGroups[id]?.agents, hostMachines, dialog.botId, state.bots),
+      ...agentChoices(shownGroups[dialog.botId]?.agents ?? [], state.bots, dialog.botId, qcaTargets ?? [], hostMachines),
+      ...remoteAgentChoices((id) => shownGroups[id]?.agents, hostMachines, dialog.botId, state.bots),
     ]
   }
   /** Opens New group on `host` (this computer by default); every connected machine's Agents are read so they can be picked. `picked`: Agent keys chosen beforehand. */
@@ -950,15 +955,15 @@ export function App() {
   }
   const settingsBot = bot?.kind === "voxloom" ? bot : (state.bots.find((candidate) => candidate.id === "voxloom") ?? state.bots.find((candidate) => candidate.kind === "voxloom") ?? null)
   const unreadByBotWithDrafts = (() => {
-    if (botId === null || pendingTwinDrafts.length === 0) return state.unreadByBot
+    if (botId === null || pendingTwinDrafts.length === 0) return news
     const pendingAgentIds = new Set(pendingTwinDrafts.map((d) => d.agentId))
-    const current = new Set(state.unreadByBot[botId] ?? [])
+    const current = new Set(news[botId] ?? [])
     for (const candidate of state.agents) {
       if (candidate.owned && pendingAgentIds.has(candidate.agentId) && !viewingAgentThread(state, botId, candidate)) {
         current.add(candidate.ref)
       }
     }
-    return { ...state.unreadByBot, [botId]: [...current] }
+    return { ...news, [botId]: [...current] }
   })()
   const agentTwinDrafts = agent !== null && agent.owned
     ? pendingTwinDrafts.filter((draft) => draft.agentId === agent.agentId)
@@ -1056,7 +1061,7 @@ export function App() {
   }, [floatingDetails, closeDetails])
   const pages = navigationPages(bot)
   const localHost = state.bots.find(entry => entry.id === "voxloom")
-  const localAgents = state.railGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
+  const localAgents = shownGroups.voxloom?.agents ?? (botId === "voxloom" ? state.agents : [])
   const openContacts = () => { setShowsTeams(false); show("contacts") }
   const publishAgent = (target: AgentView) => {
     if (sharingInProgress.current) return
@@ -1081,7 +1086,7 @@ export function App() {
           </button>
         </div>
         <QuickSwitch onPick={openDestination} source={{
-          bots: state.bots, agents: state.railGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
+          bots: state.bots, agents: shownGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
           unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
         }} />
         <nav className="workspace-sections" aria-label="工作区">
@@ -1094,7 +1099,7 @@ export function App() {
             </button>
           ))}
         </nav>
-        <BotRail hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={state.railGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
+        <BotRail hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
           onSelectBot={id => openAgent(id, undefined)} onReadGroup={readAgentGroup} onReadThreads={readConversations}
           onSelect={openAgent}
           onExport={(target) => { if (botId !== null) bundles.openExport(botId, { ownerAccountId: target.ownerAccountId, agentId: target.agentId, name: target.name }) }} onImport={importAgent}
@@ -1129,6 +1134,13 @@ export function App() {
         {!showingComposer && dropNotice}
         {workspaceError && <div role="alert" className="note warn">{workspaceError} <button onClick={() => setWorkspaceError(null)}>Dismiss</button></div>}
         {qoderError && <div role="alert" className="note warn">{qoderError} <button onClick={() => setQoderError(null)}>Dismiss</button></div>}
+        <AccountAwayBanner status={state.status} selected={{ botId: state.view === "chat" ? botId : null, agentId: state.view === "chat" && state.groups.selected === null ? agent?.agentId ?? null : null }}
+          onOpen={(where, agentId) => {
+            const id = where === "here" ? "voxloom" : accountBotId
+            const ref = id === undefined ? undefined : latest.current.railGroups[id]?.agents.find((candidate) => candidate.agentId === agentId)?.ref
+            if (id !== undefined && ref !== undefined) openAgent(id, ref)
+          }}
+          onChanged={refreshStatus} />
         <UpdateBanner
           update={releaseUpdate}
           dismissedKey={dismissedUpdateKey}
