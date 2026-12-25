@@ -67,8 +67,18 @@ A newer Flybots opens the data of an older one as it is; there is nothing to exp
 new engine opens the data for the first time it copies Agents, conversations, memory, schedules, groups, contacts and keys, and Flybots copies its own
 settings and encrypted keys to `upgrade-backups/` in the profile. *设置 → 引擎与备份 → 升级备份* lists the engine's copies and puts one back; what
 that replaces is kept as another copy. To go back to an older Flybots, quit this one and start the old one: it reads the data as this version leaves
-it. Restore a backup first only when the data itself must be as it was before. Backups hold keys and deleted conversations too; *删除* removes one.
+it, except what is packed or stored in pieces (below). Restore a backup first only when the data itself must be as it was before. Backups hold
+keys and deleted conversations too; *删除* removes one.
 Files that Agents made are not part of a backup and are not changed.
+
+The files of Runs that finished more than 7 days ago are packed, and since 0.2.1 the engine also stores its Run records in pieces. An engine of
+before cannot read those, so an old conversation may not go on there. `--back` (of `build-app.sh` and of `linux-server.sh`) does not convert them. Before
+going back, let running tasks finish (one that began in the newer version cannot go on in the older one), quit Flybots, start it once as below, and
+leave it open. After a minute it makes whole files again, about ten Runs a second.
+
+- Mac: `open -a Flybots --env AERIE_ARCHIVE_DAYS=restore`. Linux: `AERIE_ARCHIVE_DAYS=restore flybots`.
+- A server with systemd: `systemctl --user set-environment AERIE_ARCHIVE_DAYS=restore && systemctl --user restart flybots-server`; after `--back`,
+  `systemctl --user unset-environment AERIE_ARCHIVE_DAYS && systemctl --user restart flybots-server`.
 
 There is one Flybots. Older versions get no more updates, and the separate *Flybots Preview* of December 2026 is not built any more. An upgrade does not
 touch Preview's data (`Flybots Preview` beside the `Flybots` profile). To bring the Agents made there into Flybots, with their skills, memory and
