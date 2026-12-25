@@ -8,7 +8,7 @@ import { ModelCatalog } from "../src/main/model-catalog.ts"
 import { discoverStoredProvider } from "../src/main/provider-admin.ts"
 import { StatusLine } from "../src/renderer/components/StatusLine.tsx"
 import { describeFailure } from "../src/renderer/state/failure.ts"
-import { contextWindowSourceTitle, formatContextWindow, withManualModel } from "../src/renderer/components/ModelsPage.tsx"
+import { contextWindowSourceTitle, formatContextWindow, withManualModel } from "../src/renderer/state/model-config.ts"
 import { MODEL_LOADING_TEXT, MODEL_PENDING_CODE, MODEL_PENDING_FIX, MODEL_PENDING_TEXT, modelsLoading } from "../src/renderer/state/models-loading.ts"
 import { readsForHint } from "../src/renderer/state/account-refresh.ts"
 import { turnOutcomeText } from "../src/shared/groups.ts"
@@ -93,8 +93,8 @@ describe("what the page says", () => {
     expect(formatContextWindow(272_000)).toBe("272k")
     expect(formatContextWindow(1_000_000)).toBe("1M")
     expect(formatContextWindow(1_048_576)).toBe("1M")
-    expect(contextWindowSourceTitle(272_000, "explicit")).toContain("272,000 tokens (configured override)")
-    expect(contextWindowSourceTitle(128_000, "fallback")).toContain("fallback estimate")
+    expect(contextWindowSourceTitle(272_000, "explicit")).toContain("272,000 tokens（你设置的）")
+    expect(contextWindowSourceTitle(128_000, "fallback")).toContain("估计值")
 
     const parsed = parsers[CHANNELS.providersUpdate]({
       botId: "voxloom",

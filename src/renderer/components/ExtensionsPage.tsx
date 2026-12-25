@@ -14,10 +14,12 @@ import {
   type McpTestOutcome,
   type ParsedMcpJsonDraft,
   type SkillInstallTarget,
+  type SkillLevel,
 } from "../../shared/extensions.ts"
 import type { AgentView, BotView, ChangeView, LibrarySkillView, Result } from "../../shared/model.ts"
 import type { McpOAuthEntry } from "../hooks/use-mcp-oauth.ts"
 import { Modal } from "./BundleDialogs.tsx"
+import { FeedbackLine, Pill, RemoveButton, Segments, SettingsFold, SettingsFrame, SettingsGroup, SettingsRow, SettingsSwitch, type Feedback } from "./SettingsKit.tsx"
 
 async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
   const result = await call
@@ -25,18 +27,10 @@ async function unwrap<T>(call: Promise<Result<T>>): Promise<T> {
   return result.value
 }
 
-const LEVEL_BADGE: Record<string, { label: string; warn?: boolean }> = {
-  read: { label: "Read-only" },
-  write: { label: "Write", warn: true },
-  high: { label: "High risk", warn: true },
-}
+const LEVEL_TEXT: Record<SkillLevel, string> = { read: "只读", write: "可写入", high: "高风险" }
+const LevelPill = ({ level }: { level: string }) => <Pill {...(level === "read" ? {} : { tone: "warn" as const })}>{LEVEL_TEXT[level as SkillLevel] ?? level}</Pill>
 
-const AUTH_LABEL: Record<McpServerView["authKind"], string> = {
-  none: "No auth",
-  bearer: "Bearer token",
-  headers: "Secret headers",
-  oauth: "OAuth",
-}
+const AUTH_LABEL: Record<McpServerView["authKind"], string> = { none: "不需要登录", bearer: "API 密钥", headers: "自定义请求头", oauth: "OAuth 登录" }
 
 function parseLinesToMap(raw: string): Record<string, string> {
   const out: Record<string, string> = {}
@@ -80,15 +74,8 @@ export interface McpServerControlsProps {
 export function McpServerControls({ server, busy, onToggleReadOnly, onToggleTrusted }: McpServerControlsProps) {
   return (
     <>
-      {server.trusted && !server.readOnly && <span className="chip">Trusted</span>}
-      <button type="button" disabled={busy} onClick={onToggleReadOnly}>
-        {server.readOnly ? "Allow writes…" : "Set read-only"}
-      </button>
-      {!server.readOnly && (
-        <button type="button" disabled={busy} onClick={onToggleTrusted}>
-          {server.trusted ? "Revoke trust" : "Trust this server…"}
-        </button>
-      )}
+      <SettingsSwitch title="只读" detail="只能用它查询，不能改动任何东西。" checked={server.readOnly} disabled={busy} onChange={onToggleReadOnly} />
+      {!server.readOnly && <SettingsSwitch title="信任这个工具" detail="打开后，Agent 用它时不再逐次问你。" checked={server.trusted} disabled={busy} onChange={onToggleTrusted} />}
     </>
   )
 }
@@ -104,14 +91,19 @@ export interface ExtensionsPageProps {
 
 export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {}, onAuthorizeOAuth, onChanged }: ExtensionsPageProps) {
   const [tab, setTab] = useState<"skills" | "mcp">("skills")
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const setError = (text: string | null): void => setFeedback(text === null ? null : { tone: "warn", text })
+  const setNotice = (text: string | null): void => setFeedback(text === null ? null : { tone: "ok", text })
 
   // Pending host-written Change awaiting owner decision right in this page.
   const [pendingChange, setPendingChange] = useState<ChangeView | null>(null)
   const [deciding, setDeciding] = useState(false)
 
   // ---- Skills state ----
+  const [addSkillOpen, setAddSkillOpen] = useState(false)
+  /** The skill or tool that is open: one at a time. */
+  const [open, setOpen] = useState<string | null>(null)
+  const toggle = (id: string): void => setOpen((current) => current === id ? null : id)
   const [librarySkills, setLibrarySkills] = useState<LibrarySkillView[] | null>(null)
   const [skillsUnsupported, setSkillsUnsupported] = useState<string | null>(null)
   const [skillFilter, setSkillFilter] = useState("")
@@ -154,8 +146,8 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
   const [mcpBusyId, setMcpBusyId] = useState<string | null>(null)
   const [confirmRemoveMcp, setConfirmRemoveMcp] = useState<string | null>(null)
   const [testResults, setTestResults] = useState<Record<string, { loading?: boolean; result?: McpTestOutcome; error?: string }>>({})
-  const [mountingServerId, setMountingServerId] = useState<string | null>(null)
-  const [mountSelection, setMountSelection] = useState<string[]>([])
+  /** Agents ticked for the open tool but not saved yet. */
+  const [mounts, setMounts] = useState<{ serverId: string; refs: string[] } | null>(null)
 
   // Add MCP form state
   const [addMcpOpen, setAddMcpOpen] = useState(false)
@@ -187,7 +179,6 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const refresh = useCallback(async (): Promise<void> => {
     if (botId === null) return
-    setError(null)
     const [libRes, hostsRes, mcpRes] = await Promise.all([
       window.flybots.librarySkills(botId),
       typeof window.flybots.listSkillSourceHosts === "function" ? window.flybots.listSkillSourceHosts(botId) : Promise.resolve(null),
@@ -266,21 +257,22 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const decidePending = async (decision: "approve" | "reject"): Promise<void> => {
     if (botId === null || pendingChange === null) return
-    setDeciding(true); setError(null); setNotice(null)
+    setDeciding(true); setFeedback(null)
     const res = await window.flybots.decideChange(botId, pendingChange.changeId, { decision, digest: pendingChange.digest })
     setDeciding(false)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (decision === "reject") {
       setPendingChange(null)
-      setNotice("Cancelled — nothing was changed.")
+      setNotice("已取消，什么都没有改。")
       return
     }
     const updated = res.value.change
     if (updated.state === "applied") {
       setPendingChange(null)
-      setNotice(`Applied: ${updated.summary}`)
+      setNotice(`已完成：${updated.summary}`)
       setSourceUrl(""); setGitRef(""); setSubdirectory(""); setInstallForce(false)
-      if (addMcpOpen && tab === "mcp") {
+      setAddSkillOpen(false)
+      if (addMcpOpen) {
         resetMcpForm()
         setAddMcpOpen(false)
       }
@@ -288,14 +280,14 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
       onChanged()
     } else {
       setPendingChange(null)
-      setError(`Change was not applied (state: ${updated.state})${updated.outcome ? `: ${updated.outcome}` : ""}`)
+      setError(`没有完成（${updated.state}）${updated.outcome ? `：${updated.outcome}` : ""}`)
     }
   }
 
   // ---- Skill actions ----
   const handleInstallFromUrl = async (): Promise<void> => {
     if (botId === null || sourceUrl.trim() === "") return
-    setInstalling(true); setError(null); setNotice(null)
+    setInstalling(true); setFeedback(null)
     const res = await window.flybots.installSkill({
       botId,
       target: selectedTargetSpec(),
@@ -308,7 +300,8 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
     setInstalling(false)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "applied") {
-      setNotice(`Installed: ${res.value.change.summary}`)
+      setNotice(`已安装：${res.value.change.summary}`)
+      setAddSkillOpen(false)
       setSourceUrl(""); setGitRef(""); setSubdirectory(""); setInstallForce(false)
       await refresh(); onChanged()
     } else {
@@ -318,13 +311,14 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const handlePickLocalFolder = async (): Promise<void> => {
     if (botId === null) return
-    setInstalling(true); setError(null); setNotice(null)
+    setInstalling(true); setFeedback(null)
     const res = await window.flybots.pickLocalSkillFolder(botId, selectedTargetSpec(), installForce)
     setInstalling(false)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "cancelled") return
     if (res.value.status === "applied") {
-      setNotice(`Installed: ${res.value.change.summary}`)
+      setNotice(`已安装：${res.value.change.summary}`)
+      setAddSkillOpen(false)
       await refresh(); onChanged()
     } else {
       setPendingChange(res.value.change)
@@ -333,7 +327,7 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const handleCopyFromAgent = async (fromRef: string, skillName: string, targetOverride?: SkillInstallTarget): Promise<void> => {
     if (botId === null || fromRef === "" || skillName === "") return
-    setInstalling(true); setError(null); setNotice(null)
+    setInstalling(true); setFeedback(null)
     const res = await window.flybots.installSkill({
       botId,
       target: targetOverride ?? selectedTargetSpec(),
@@ -344,7 +338,8 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
     setInstalling(false)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "applied") {
-      setNotice(`Copied skill “${skillName}”.`)
+      setNotice(`已复制技能“${skillName}”。`)
+      setAddSkillOpen(false)
       await refresh(); onChanged()
     } else {
       setPendingChange(res.value.change)
@@ -363,12 +358,12 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const handleUpdateSkill = async (name: string): Promise<void> => {
     if (botId === null) return
-    setSkillBusy(name); setError(null); setNotice(null)
+    setSkillBusy(name); setFeedback(null)
     const res = await window.flybots.updateLibrarySkill(botId, name)
     setSkillBusy(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "applied") {
-      setNotice(`Updated skill “${name}”.`)
+      setNotice(`技能“${name}”已更新。`)
       await refresh(); onChanged()
     } else {
       setPendingChange(res.value.change)
@@ -377,46 +372,46 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const handleRemoveSkill = async (name: string): Promise<void> => {
     if (botId === null) return
-    setSkillBusy(name); setConfirmRemoveSkill(null); setError(null); setNotice(null)
+    setSkillBusy(name); setConfirmRemoveSkill(null); setFeedback(null)
     const res = await window.flybots.removeLibrarySkill(botId, name)
     setSkillBusy(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
-    setNotice(`Removed “${name}” from the skill library.`)
+    setNotice(`技能“${name}”已删除。`)
     await refresh(); onChanged()
   }
 
   const handleDetachAgentSkill = async (ref: string, name: string): Promise<void> => {
     if (botId === null) return
-    setSkillBusy(`agent:${name}`); setError(null); setNotice(null)
+    setSkillBusy(`agent:${name}`); setFeedback(null)
     const res = await window.flybots.detachAgentSkills(botId, ref, [name])
     setSkillBusy(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
-    setNotice(`Detached “${name}” from Agent.`)
+    setNotice(`这个 Agent 不再使用“${name}”。`)
     await loadAgentSkills(ref, setAgentSkillDetail)
     onChanged()
   }
 
   const handleRemoveAgentSkill = async (ref: string, name: string): Promise<void> => {
     if (botId === null) return
-    setSkillBusy(`agent:${name}`); setConfirmRemoveAgentSkill(null); setError(null); setNotice(null)
+    setSkillBusy(`agent:${name}`); setConfirmRemoveAgentSkill(null); setFeedback(null)
     const res = await window.flybots.removeAgentSkill(botId, ref, name)
     setSkillBusy(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
-    setNotice(`Removed private skill “${name}” from Agent.`)
+    setNotice(`已从这个 Agent 删除“${name}”。`)
     await loadAgentSkills(ref, setAgentSkillDetail)
     onChanged()
   }
 
   const saveSourceHosts = async (nextHosts: string[]): Promise<void> => {
     if (botId === null) return
-    setHostsBusy(true); setError(null); setNotice(null)
+    setHostsBusy(true); setFeedback(null)
     const res = await window.flybots.setSkillSourceHosts(botId, nextHosts)
     setHostsBusy(false)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "unsupported") { setError(res.value.reason); return }
     setSourceHosts(res.value.hosts)
     setNewHostInput("")
-    setNotice("Updated allowed skill source hosts.")
+    setNotice("允许的下载来源已更新。")
   }
 
   // ---- MCP actions ----
@@ -448,18 +443,18 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
       setMcpSecretHeaderNames((draft.secretHeaderNames ?? []).join(", "))
     }
     setMcpJsonNotice(draft.strippedSecrets.length > 0
-      ? `Filled form for “${draft.label}”. Removed secret values (${draft.strippedSecrets.join(", ")}) — you will enter them safely in the secure window after clicking Add.`
-      : `Filled form for “${draft.label}”. Review settings and click Add MCP Server.`)
+      ? `已填好“${draft.label}”。里面的密钥（${draft.strippedSecrets.join("、")}）没有保留，点“添加”后在安全窗口里输入。`
+      : `已填好“${draft.label}”。检查一下，再点“添加”。`)
   }
 
   const handleAddMcp = async (): Promise<void> => {
     if (botId === null) return
     const id = mcpId.trim().toLowerCase()
     const label = mcpLabel.trim() || id
-    if (id === "") { setError("Server ID is required (lowercase letters, digits, hyphens)."); return }
+    if (id === "") { setError("请填写 ID，只能用小写字母、数字和连字符。"); return }
     let payload: McpAddInput
     if (addMcpMode === "stdio") {
-      if (mcpCommand.trim() === "") { setError("Command is required for a stdio MCP server."); return }
+      if (mcpCommand.trim() === "") { setError("请填写要运行的命令。"); return }
       const args = mcpArgsText.split(/\r?\n/u).map(s => s.trim()).filter(Boolean)
       const env = parseLinesToMap(mcpEnvText)
       const secretEnvNames = parseCsvList(mcpSecretEnvNames)
@@ -474,10 +469,10 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
         ...(secretFiles.length > 0 ? { secretFiles } : {}),
       }
     } else {
-      if (mcpUrl.trim() === "") { setError("Server URL is required."); return }
+      if (mcpUrl.trim() === "") { setError("请填写地址。"); return }
       if (mcpAuthKind === "headers") {
         const secretNames = parseCsvList(mcpSecretHeaderNames)
-        if (secretNames.length === 0) { setError("Specify at least one secret header name (e.g. X-API-Key)."); return }
+        if (secretNames.length === 0) { setError("请至少填写一个保密的请求头名称，比如 X-API-Key。"); return }
         const headers = parseLinesToMap(mcpHeadersText)
         payload = {
           botId, serverId: id, label, transport: "streamable-http", url: mcpUrl.trim(),
@@ -500,17 +495,17 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
         }
       }
     }
-    setAddingMcp(true); setError(null); setNotice(null)
+    setAddingMcp(true); setFeedback(null)
     const res = await window.flybots.addMcpServer(payload)
     setAddingMcp(false)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "applied") {
-      setNotice(`Added MCP server “${label}”. Mount it to Agents below to start using its tools.`)
+      setNotice(`已添加“${label}”。打开它，选择哪些 Agent 可以用。`)
       resetMcpForm(); setAddMcpOpen(false)
       await refresh(); onChanged()
     } else if (res.value.status === "needs_secret") {
       if (res.value.secure.status === "busy") setError(res.value.secure.message)
-      else setNotice(`Enter the secret credentials for “${label}” in the secure window to finish setup.`)
+      else setNotice(`请在弹出的安全窗口里输入“${label}”的密钥，完成添加。`)
       resetMcpForm(); setAddMcpOpen(false)
     } else {
       setPendingChange(res.value.change)
@@ -530,12 +525,12 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const handleToggleMcpReadOnly = async (server: McpServerView): Promise<void> => {
     if (botId === null) return
-    setMcpBusyId(server.serverId); setError(null); setNotice(null)
+    setMcpBusyId(server.serverId); setFeedback(null)
     const res = await window.flybots.updateMcpServer({ botId, serverId: server.serverId, readOnly: !server.readOnly })
     setMcpBusyId(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "applied") {
-      setNotice(`Updated “${server.label}” to ${!server.readOnly ? "Read-only" : "Read & Write"}.`)
+      setNotice(!server.readOnly ? `“${server.label}”现在是只读的。` : `“${server.label}”现在可以写入。`)
       await refresh(); onChanged()
     } else {
       setPendingChange(res.value.change)
@@ -544,14 +539,14 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const handleToggleMcpTrusted = async (server: McpServerView): Promise<void> => {
     if (botId === null) return
-    setMcpBusyId(server.serverId); setError(null); setNotice(null)
+    setMcpBusyId(server.serverId); setFeedback(null)
     const res = await window.flybots.updateMcpServer({ botId, serverId: server.serverId, trusted: !server.trusted })
     setMcpBusyId(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "applied") {
       setNotice(!server.trusted
-        ? `Trusted “${server.label}”. Its tools now run without per-call approval.`
-        : `Revoked trust for “${server.label}”. Tool calls need approval again.`)
+        ? `已信任“${server.label}”，Agent 用它时不再逐次问你。`
+        : `不再信任“${server.label}”，Agent 用它时会先问你。`)
       await refresh(); onChanged()
     } else {
       setPendingChange(res.value.change)
@@ -560,703 +555,346 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
 
   const handleRotateMcp = async (server: McpServerView): Promise<void> => {
     if (botId === null) return
-    setMcpBusyId(server.serverId); setError(null); setNotice(null)
+    setMcpBusyId(server.serverId); setFeedback(null)
     const res = await window.flybots.rotateMcpCredentials(botId, server.serverId)
     setMcpBusyId(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.status === "busy") setError(res.value.message)
-    else setNotice(`Enter the new credentials for “${server.label}” in the secure window.`)
+    else setNotice(`请在弹出的安全窗口里输入“${server.label}”的新密钥。`)
   }
 
   const handleRemoveMcp = async (server: McpServerView): Promise<void> => {
     if (botId === null) return
-    setMcpBusyId(server.serverId); setConfirmRemoveMcp(null); setError(null); setNotice(null)
+    setMcpBusyId(server.serverId); setConfirmRemoveMcp(null); setFeedback(null)
     const res = await window.flybots.removeMcpServer(botId, server.serverId)
     setMcpBusyId(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
-    setNotice(`Removed MCP server “${server.label}”.`)
+    setNotice(`“${server.label}”已删除。`)
     await refresh(); onChanged()
   }
 
-  const openMountEditor = (server: McpServerView): void => {
-    if (mountingServerId === server.serverId) { setMountingServerId(null); return }
-    setMountingServerId(server.serverId)
-    setMountSelection([...server.mountedAgents])
-  }
-
-  const saveMounts = async (server: McpServerView): Promise<void> => {
+  const saveMounts = async (server: McpServerView, refs: string[]): Promise<void> => {
     if (botId === null) return
-    setMcpBusyId(server.serverId); setError(null); setNotice(null)
-    const res = await window.flybots.setMcpAgentMounts(botId, server.serverId, mountSelection)
+    setMcpBusyId(server.serverId); setFeedback(null)
+    const res = await window.flybots.setMcpAgentMounts(botId, server.serverId, refs)
     setMcpBusyId(null)
     if (!res.ok) { setError(`${res.error.message} (${res.error.code})`); return }
     if (res.value.failed.length > 0) {
-      setError(`Some Agents could not be updated: ${res.value.failed.map(f => `${f.ref}: ${f.message}`).join("; ")}`)
+      setError(`有些 Agent 没有更新成功：${res.value.failed.map(f => `${f.ref}: ${f.message}`).join("; ")}`)
     } else {
-      setNotice(res.value.updated.length === 0
-        ? "Agent mounts unchanged."
-        : `Updated “${server.label}” mounts on ${res.value.updated.length} Agent${res.value.updated.length === 1 ? "" : "s"}.`)
-      setMountingServerId(null)
+      setNotice(`能使用“${server.label}”的 Agent 已更新。`)
+      setMounts(null)
     }
     await refresh(); onChanged()
   }
 
   if (bot === null || bot.kind !== "voxloom") {
-    return (
-      <div className="page">
-        <h1>技能与工具</h1>
-        <p className="muted">Select a VoxLoom bot in the left panel to manage its Skills and MCP servers.</p>
-      </div>
-    )
+    return <SettingsFrame title="技能与工具" intro="先在左侧选一个 VoxLoom 里的 Agent，再来管理技能和工具。">{null}</SettingsFrame>
   }
 
-  const filteredSkills = (librarySkills ?? []).filter(skill => {
-    const q = skillFilter.trim().toLowerCase()
-    if (q === "") return true
-    return skill.name.toLowerCase().includes(q) || skill.description.toLowerCase().includes(q)
-  })
+  const skills = librarySkills ?? []
+  const servers = mcpServers ?? []
+  const query = skillFilter.trim().toLowerCase()
+  const filteredSkills = skills.filter(skill => query === "" || skill.name.toLowerCase().includes(query) || skill.description.toLowerCase().includes(query))
+  const nameOf = (ref: string): string => ownedLocalAgents.find(agent => agent.ref === ref)?.name ?? ref
+  const hasMarket = typeof window !== "undefined" && typeof window.flybots?.marketplaceSearch === "function" && typeof window.flybots?.marketplaceApply === "function"
+  // What happened is said where the person is looking: in the dialog while one is open, else on the page.
+  const inDialog = pendingChange !== null || addSkillOpen || addMcpOpen || inspectedSkill !== null
+  const replaceToggle = <label className="toggle">
+    <input type="checkbox" checked={installForce} disabled={installing} onChange={e => setInstallForce(e.target.checked)} />
+    <span>已有同名技能时，替换它</span>
+  </label>
+  const closeAddSkill = (): void => { setAddSkillOpen(false); setFeedback(null) }
+  const closeAddMcp = (): void => { resetMcpForm(); setAddMcpOpen(false); setFeedback(null) }
 
   return (
-    <div className="page">
-      <div className="ext-header">
-        <div>
-          <h1>技能与工具</h1>
-          <p className="muted">Manage reusable skills and MCP tool servers natively for {bot.name}.</p>
-        </div>
-        <button type="button" onClick={() => { void refresh() }}>Refresh</button>
-      </div>
+    <SettingsFrame title="技能与工具" intro="技能教 Agent 怎么做一件事，工具让它连上别的服务。" action={tab === "skills"
+      ? skillsUnsupported === null && <button type="button" className="primary" onClick={() => { setFeedback(null); setAddSkillOpen(true) }}>添加技能…</button>
+      : mcpUnsupported === null && <button type="button" className="primary" onClick={() => { setFeedback(null); setAddMcpOpen(true) }}>添加工具…</button>}>
+      <Segments label="技能或工具" value={tab} onChange={(next) => { setTab(next); setFeedback(null) }} options={[
+        { value: "skills", label: librarySkills === null ? "技能" : `技能 ${skills.length}` },
+        { value: "mcp", label: mcpServers === null ? "工具" : `工具 ${servers.length}` },
+      ]} />
+      {!inDialog && <FeedbackLine feedback={feedback} />}
 
-      <div className="ext-tabs" role="tablist" aria-label="Extensions">
-        <button type="button" role="tab" aria-selected={tab === "skills"} className={tab === "skills" ? "primary" : ""} onClick={() => setTab("skills")}>
-          Skills {librarySkills !== null ? `(${librarySkills.length})` : ""}
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "mcp"} className={tab === "mcp" ? "primary" : ""} onClick={() => setTab("mcp")}>
-          MCP Servers {mcpServers !== null ? `(${mcpServers.length})` : ""}
-        </button>
-      </div>
-
-      {error !== null && <p className="note warn" role="alert">{error}</p>}
-      {notice !== null && <p className="note" role="status">{notice}</p>}
-
-      {pendingChange !== null && (
-        <section className="card change change-confirm" role="region" aria-label="Approval required">
-          <p className="card-title">Confirm change: {pendingChange.summary}</p>
-          {pendingChange.items.length > 0 && (
-            <ul className="bot-list ext-change-items">
-              {pendingChange.items.map((item, idx) => (
-                <li key={`${idx}-${item.label}`}>
-                  <strong>{item.label}</strong>
-                  <span className="muted"> {item.before ? `${item.before} → ` : ""}{item.after}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="choices">
-            <button type="button" className="primary" disabled={deciding} onClick={() => { void decidePending("approve") }}>
-              {deciding ? "Applying…" : "Approve & Apply"}
-            </button>
-            <button type="button" className="quiet" disabled={deciding} onClick={() => { void decidePending("reject") }}>
-              Cancel
-            </button>
-          </div>
-        </section>
-      )}
-
-      {tab === "skills" && (
-        <>
-          {skillsUnsupported !== null && <p className="note" role="status">{skillsUnsupported}</p>}
-
-          <section className="card" aria-label="Install skill">
-            <p className="card-title">Install Skill</p>
-            <div className="form">
-              <label className="field">
-                <span>Install to</span>
-                <select value={installTarget} onChange={e => setInstallTarget(e.target.value)}>
-                  <option value="library">All Agents — Account Skill Library (recommended)</option>
-                  {ownedLocalAgents.map(agent => (
-                    <option key={agent.ref} value={agent.ref}>Only Agent: {agent.name}</option>
-                  ))}
-                </select>
-                <span className="muted">
-                  {installTarget === "library"
-                    ? "Skills in your Account Skill Library are automatically active on all of your Agents."
-                    : "Installs and enables a private copy on this specific Agent only."}
+      {tab === "skills" && <>
+        <SettingsGroup title="所有 Agent 都能用" hint="装在这里的技能，你的每个 Agent 都会自动用上。"
+          action={skills.length > 6 ? <input type="search" aria-label="筛选技能" value={skillFilter} placeholder="查找技能" onChange={e => setSkillFilter(e.target.value)} /> : undefined}>
+          {skillsUnsupported !== null && <p className="settings-note" role="status">{skillsUnsupported}</p>}
+          {librarySkills === null && (feedback?.tone === "warn"
+            ? <SettingsRow title="没有读取到技能" control={<button type="button" onClick={() => { setFeedback(null); void refresh() }}>重试</button>} />
+            : <p className="settings-note">正在读取…</p>)}
+          {librarySkills !== null && skillsUnsupported === null && filteredSkills.length === 0 && <p className="settings-note">{skills.length === 0 ? "还没有技能。" : "没有匹配的技能。"}</p>}
+          {filteredSkills.map(skill => {
+            const busy = skillBusy === skill.name
+            const id = `skill:${skill.name}`
+            return <SettingsFold key={skill.name} open={open === id} onToggle={() => toggle(id)} title={<>{skill.name}<LevelPill level={skill.level} /></>} detail={skill.description}>
+              <div className="settings-foot">
+                <span className="settings-actions"><RemoveButton label="删除" confirm="确认删除" asking={confirmRemoveSkill === skill.name} busy={busy} onAsk={(asking) => setConfirmRemoveSkill(asking ? skill.name : null)} onRemove={() => { void handleRemoveSkill(skill.name) }} /></span>
+                <span className="settings-actions">
+                  {bot.capabilities?.skillInspect !== false && <button type="button" disabled={busy} onClick={() => { void handleInspectSkill(skill.name) }}>查看内容</button>}
+                  <button type="button" disabled={busy} onClick={() => { void handleUpdateSkill(skill.name) }}>{busy ? "请稍等…" : "更新"}</button>
                 </span>
-              </label>
-
-              <div className="choices" role="tablist" aria-label="Skill source">
-                <button type="button" className={installMode === "url" ? "primary" : ""} onClick={() => setInstallMode("url")}>Git / URL</button>
-                <button type="button" className={installMode === "local" ? "primary" : ""} onClick={() => setInstallMode("local")}>Local Folder</button>
-                <button type="button" className={installMode === "agent" ? "primary" : ""} onClick={() => setInstallMode("agent")}>From Agent</button>
-                {typeof window !== "undefined" && typeof window.flybots?.marketplaceSearch === "function" && (
-                  <button type="button" className={installMode === "market" ? "primary" : ""} onClick={() => setInstallMode("market")}>Marketplace</button>
-                )}
               </div>
+            </SettingsFold>
+          })}
+        </SettingsGroup>
 
-              {installMode === "url" && (
-                <div className="form">
-                  <label className="field">
-                    <span>Repository, GitHub/GitLab link, archive (.zip/.tar.gz), or raw SKILL.md URL</span>
-                    <input
-                      type="text"
-                      value={sourceUrl}
-                      disabled={installing}
-                      spellCheck={false}
-                      placeholder="https://github.com/org/repo/tree/main/skills or git@host:org/repo"
-                      onChange={e => setSourceUrl(e.target.value)}
-                    />
-                  </label>
-                  <div className="choices">
-                    <label className="field" style={{ flex: 1 }}>
-                      <span>Subdirectory (optional)</span>
-                      <input type="text" value={subdirectory} disabled={installing} spellCheck={false} placeholder="e.g. skills/my-skill or plugins/pack/skills" onChange={e => setSubdirectory(e.target.value)} />
-                    </label>
-                    <label className="field" style={{ flex: 1 }}>
-                      <span>Git branch / tag / commit (optional)</span>
-                      <input type="text" value={gitRef} disabled={installing} spellCheck={false} placeholder="e.g. main" onChange={e => setGitRef(e.target.value)} />
-                    </label>
-                  </div>
-                  <label className="toggle">
-                    <input type="checkbox" checked={installForce} disabled={installing} onChange={e => setInstallForce(e.target.checked)} />
-                    <span>Replace existing skill with the same name (force)</span>
-                  </label>
-                  <div className="choices">
-                    <button type="button" className="primary" disabled={installing || sourceUrl.trim() === ""} onClick={() => { void handleInstallFromUrl() }}>
-                      {installing ? "Scanning skill source…" : "Preview & Install"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {installMode === "local" && (
-                <div className="form">
-                  <p className="muted">
-                    {isHostEnv
-                      ? "Choose a local folder containing SKILL.md (or multiple skill folders). Flybots previews the skills and access levels before installing."
-                      : "Local folder import requires VoxLoom in personal host-env mode. In isolated mode, use Git/URL or Marketplace."}
-                  </p>
-                  <label className="toggle">
-                    <input type="checkbox" checked={installForce} disabled={installing} onChange={e => setInstallForce(e.target.checked)} />
-                    <span>Replace existing skill with the same name (force)</span>
-                  </label>
-                  <div className="choices">
-                    <button type="button" className="primary" disabled={installing} onClick={() => { void handlePickLocalFolder() }}>
-                      {installing ? "Reading folder…" : "Choose Local Folder…"}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {installMode === "agent" && (
-                <div className="form">
-                  <p className="muted">Promote a skill an Agent built or installed locally into your shared Account Skill Library, or copy it to another Agent.</p>
-                  <label className="field">
-                    <span>Source Agent</span>
-                    <select value={copySourceRef} onChange={e => setCopySourceRef(e.target.value)}>
-                      <option value="">Select an owned Agent…</option>
-                      {ownedLocalAgents.map(agent => <option key={agent.ref} value={agent.ref}>{agent.name}</option>)}
-                    </select>
-                  </label>
-                  {copySourceSkills !== null && copySourceSkills.installed.length === 0 && (
-                    <p className="muted">This Agent has no privately installed skills.</p>
-                  )}
-                  {copySourceSkills !== null && copySourceSkills.installed.length > 0 && (
-                    <>
-                      <label className="field">
-                        <span>Skill to copy</span>
-                        <select value={copySkillName} onChange={e => setCopySkillName(e.target.value)}>
-                          {copySourceSkills.installed.map(s => (
-                            <option key={s.name} value={s.name}>{s.name} ({s.level})</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="toggle">
-                        <input type="checkbox" checked={installForce} disabled={installing} onChange={e => setInstallForce(e.target.checked)} />
-                        <span>Replace existing skill with the same name (force)</span>
-                      </label>
-                      <div className="choices">
-                        <button type="button" className="primary" disabled={installing || copySkillName === ""} onClick={() => { void handleCopyFromAgent(copySourceRef, copySkillName) }}>
-                          {installing ? "Preparing…" : "Preview & Copy"}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {installMode === "market" && botId !== null && typeof window !== "undefined" && typeof window.flybots?.marketplaceSearch === "function" && typeof window.flybots?.marketplaceApply === "function" && (
-                <MarketplaceSkills
-                  key={JSON.stringify([botId, installTarget])}
-                  market={{
-                    search: (query, doRefresh) => unwrap(window.flybots.marketplaceSearch({ target: { botId, ref: installTarget }, query, refresh: doRefresh })),
-                    apply: (rev, packageId, entryId, enable) => unwrap(window.flybots.marketplaceApply({ target: { botId, ref: installTarget }, revision: rev, packageId, entryId, enable })),
-                  }}
-                  onChanged={async () => { await refresh(); onChanged() }}
-                />
-              )}
-            </div>
-          </section>
-
-          <section className="card" aria-label="Account skill library">
-            <div className="ext-row-between">
-              <p className="card-title">Account Skill Library ({librarySkills?.length ?? 0})</p>
-              {(librarySkills?.length ?? 0) > 3 && (
-                <input type="search" value={skillFilter} placeholder="Filter skills…" onChange={e => setSkillFilter(e.target.value)} style={{ maxWidth: "200px" }} />
-              )}
-            </div>
-            <p className="muted">Automatically visible to every local Agent you own — no manual per-Agent attachment needed.</p>
-            {librarySkills === null && <p className="muted">Loading skills…</p>}
-            {librarySkills !== null && filteredSkills.length === 0 && (
-              <p className="muted">{librarySkills.length === 0 ? "No skills in your library yet. Install one above." : "No skills match your filter."}</p>
-            )}
-            {filteredSkills.length > 0 && (
-              <ul className="bot-list">
-                {filteredSkills.map(skill => {
-                  const badge = LEVEL_BADGE[skill.level] ?? LEVEL_BADGE.read!
-                  const busy = skillBusy === skill.name
-                  return (
-                    <li className="card" key={skill.name}>
-                      <p className="card-title">
-                        {skill.name}
-                        <span className={`chip${badge.warn ? " chip-bad" : ""}`}>{badge.label}</span>
-                        <span className="chip">Active on all Agents</span>
-                      </p>
-                      {skill.description !== "" && <p className="muted">{skill.description}</p>}
-                      <div className="choices">
-                        {bot.capabilities?.skillInspect !== false && (
-                          <button type="button" disabled={busy} onClick={() => { void handleInspectSkill(skill.name) }}>Inspect</button>
-                        )}
-                        <button type="button" disabled={busy} onClick={() => { void handleUpdateSkill(skill.name) }}>Update</button>
-                        {confirmRemoveSkill === skill.name ? (
-                          <>
-                            <button type="button" className="danger" disabled={busy} onClick={() => { void handleRemoveSkill(skill.name) }}>Confirm remove</button>
-                            <button type="button" disabled={busy} onClick={() => setConfirmRemoveSkill(null)}>Cancel</button>
-                          </>
-                        ) : (
-                          <button type="button" className="quiet" disabled={busy} onClick={() => setConfirmRemoveSkill(skill.name)}>Remove</button>
-                        )}
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </section>
-
-          {ownedLocalAgents.length > 0 && (
-            <section className="card" aria-label="Agent private skills">
-              <p className="card-title">Per-Agent Private Skills</p>
-              <p className="muted">Inspect skills installed privately on an individual Agent, promote them to the shared library, or clear stale private copies shadowing the library.</p>
-              <label className="field">
-                <span>Select Agent</span>
-                <select value={inspectAgentRef} onChange={e => setInspectAgentRef(e.target.value)}>
-                  <option value="">Choose an Agent to inspect…</option>
-                  {ownedLocalAgents.map(agent => <option key={agent.ref} value={agent.ref}>{agent.name}</option>)}
-                </select>
-              </label>
-              {agentSkillLoading && <p className="muted">Loading Agent skills…</p>}
-              {agentSkillDetail !== null && !agentSkillLoading && (
-                agentSkillDetail.installed.length === 0 ? (
-                  <p className="muted">{agentSkillDetail.name} has no private skills (uses {agentSkillDetail.library.length} Account Library skill{agentSkillDetail.library.length === 1 ? "" : "s"} directly).</p>
-                ) : (
-                  <ul className="bot-list">
-                    {agentSkillDetail.installed.map(item => {
-                      const busy = skillBusy === `agent:${item.name}`
-                      return (
-                        <li className="card" key={item.name}>
-                          <p className="card-title">
-                            {item.name}
-                            <span className="chip">{item.level}</span>
-                            <span className="chip">{item.enabled ? "Enabled" : "Installed (not enabled)"}</span>
-                            {item.libraryDigestDiffers && <span className="chip chip-bad">Shadows newer library version</span>}
-                          </p>
-                          {item.description !== "" && <p className="muted">{item.description}</p>}
-                          <p className="muted">Source: {item.source}</p>
-                          <div className="choices">
-                            {!item.shadowsLibrary && (
-                              <button type="button" disabled={busy || installing} onClick={() => { void handleCopyFromAgent(agentSkillDetail.ref, item.name, { scope: "library" }) }}>
-                                Promote to Library
-                              </button>
-                            )}
-                            {item.enabled && (
-                              <button type="button" disabled={busy} onClick={() => { void handleDetachAgentSkill(agentSkillDetail.ref, item.name) }}>Detach</button>
-                            )}
-                            {confirmRemoveAgentSkill === item.name ? (
-                              <>
-                                <button type="button" className="danger" disabled={busy} onClick={() => { void handleRemoveAgentSkill(agentSkillDetail.ref, item.name) }}>Confirm delete private copy</button>
-                                <button type="button" disabled={busy} onClick={() => setConfirmRemoveAgentSkill(null)}>Cancel</button>
-                              </>
-                            ) : (
-                              <button type="button" className="quiet" disabled={busy} onClick={() => setConfirmRemoveAgentSkill(item.name)}>
-                                {item.shadowsLibrary ? "Remove shadow copy" : "Remove"}
-                              </button>
-                            )}
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                )
-              )}
-            </section>
-          )}
-
-          {sourceHosts !== null && (
-            <details className="card">
-              <summary className="card-title" style={{ cursor: "pointer" }}>Allowed Remote Skill Hosts ({sourceHosts.length})</summary>
-              <p className="muted" style={{ marginTop: "6px" }}>Git/HTTPS hostnames allowed when importing skills by URL (e.g. GitHub, GitLab, internal corporate GitLab).</p>
-              <div className="choices">
-                {sourceHosts.map(host => (
-                  <span key={host} className="chip ext-host-chip">
-                    {host}
-                    {canManageHosts && (
-                      <button type="button" className="quiet ext-host-remove" aria-label={`Remove ${host}`} disabled={hostsBusy} onClick={() => { void saveSourceHosts(sourceHosts.filter(h => h !== host)) }}>×</button>
-                    )}
-                  </span>
-                ))}
+        {ownedLocalAgents.length > 0 && <SettingsGroup title="只给一个 Agent 用">
+          <SettingsRow title="Agent" detail="查看单独装在某个 Agent 上的技能。" control={
+            <select aria-label="选择 Agent" value={inspectAgentRef} onChange={e => setInspectAgentRef(e.target.value)}>
+              <option value="">请选择…</option>
+              {ownedLocalAgents.map(agent => <option key={agent.ref} value={agent.ref}>{agent.name}</option>)}
+            </select>} />
+          {agentSkillLoading && <p className="settings-note">正在读取…</p>}
+          {agentSkillDetail !== null && !agentSkillLoading && agentSkillDetail.installed.length === 0 && <p className="settings-note">{agentSkillDetail.name} 没有单独安装的技能。</p>}
+          {agentSkillDetail !== null && !agentSkillLoading && agentSkillDetail.installed.map(item => {
+            const busy = skillBusy === `agent:${item.name}`
+            const id = `agent-skill:${item.name}`
+            return <SettingsFold key={item.name} open={open === id} onToggle={() => toggle(id)}
+              title={<>{item.name}<LevelPill level={item.level} />{!item.enabled && <Pill>没有启用</Pill>}{item.libraryDigestDiffers && <Pill tone="warn">和共用版本不同</Pill>}</>} detail={item.description}>
+              {item.shadowsLibrary && <p className="settings-item-detail">共用技能里也有它，这个 Agent 用的是自己这一份。删除后会改用共用的。</p>}
+              <p className="settings-item-detail">来源：{item.source}</p>
+              <div className="settings-foot">
+                <span className="settings-actions"><RemoveButton label="删除" confirm="确认删除" asking={confirmRemoveAgentSkill === item.name} busy={busy} onAsk={(asking) => setConfirmRemoveAgentSkill(asking ? item.name : null)} onRemove={() => { void handleRemoveAgentSkill(agentSkillDetail.ref, item.name) }} /></span>
+                <span className="settings-actions">
+                  {item.enabled && <button type="button" disabled={busy} onClick={() => { void handleDetachAgentSkill(agentSkillDetail.ref, item.name) }}>停用</button>}
+                  {!item.shadowsLibrary && <button type="button" disabled={busy || installing} onClick={() => { void handleCopyFromAgent(agentSkillDetail.ref, item.name, { scope: "library" }) }}>给所有 Agent 用</button>}
+                </span>
               </div>
-              {canManageHosts && (
-                <div className="choices" style={{ marginTop: "8px" }}>
-                  <input
-                    type="text"
-                    value={newHostInput}
-                    disabled={hostsBusy}
-                    spellCheck={false}
-                    placeholder="e.g. gitlab.internal.company.com"
-                    onChange={e => setNewHostInput(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    disabled={hostsBusy || newHostInput.trim() === ""}
-                    onClick={() => {
-                      const next = newHostInput.trim().toLowerCase()
-                      if (sourceHosts.includes(next)) { setNewHostInput(""); return }
-                      void saveSourceHosts([...sourceHosts, next])
-                    }}
-                  >
-                    {hostsBusy ? "Saving…" : "Add host"}
-                  </button>
-                </div>
-              )}
+            </SettingsFold>
+          })}
+        </SettingsGroup>}
+
+        {sourceHosts !== null && <SettingsGroup title="高级">
+          <SettingsFold title="允许的下载来源" detail={`从网址安装技能时，只能用这 ${sourceHosts.length} 个网站。`} open={open === "hosts"} onToggle={() => toggle("hosts")}>
+            <div className="settings-rows">
+              {sourceHosts.map(host => <SettingsRow key={host} title={host} control={canManageHosts
+                ? <button type="button" aria-label={`移除 ${host}`} disabled={hostsBusy} onClick={() => { void saveSourceHosts(sourceHosts.filter(h => h !== host)) }}>移除</button> : undefined} />)}
+              {canManageHosts && <form className="model-line settings-inline" onSubmit={(event) => {
+                event.preventDefault()
+                const next = newHostInput.trim().toLowerCase()
+                if (sourceHosts.includes(next)) { setNewHostInput(""); return }
+                void saveSourceHosts([...sourceHosts, next])
+              }}>
+                <input type="text" aria-label="网站域名" value={newHostInput} disabled={hostsBusy} spellCheck={false} placeholder="gitlab.example.com" onChange={e => setNewHostInput(e.target.value)} />
+                <button type="submit" disabled={hostsBusy || newHostInput.trim() === ""}>添加</button>
+              </form>}
+            </div>
+          </SettingsFold>
+        </SettingsGroup>}
+      </>}
+
+      {tab === "mcp" && <SettingsGroup title="MCP 工具" hint="工具添加一次，就可以分给多个 Agent。">
+        {mcpUnsupported !== null && <p className="settings-note" role="status">{mcpUnsupported}</p>}
+        {mcpServers === null && mcpUnsupported === null && <p className="settings-note">正在读取…</p>}
+        {mcpServers !== null && servers.length === 0 && <p className="settings-note">还没有工具。可以填写地址添加，也可以直接粘贴 Claude 或 Cursor 的 MCP 配置。</p>}
+        {servers.map(server => {
+          const busy = mcpBusyId === server.serverId
+          const tested = testResults[server.serverId]
+          const oauthEntry = oauthEntries[server.serverId]
+          const oauthConfigured = oauthEntry?.status?.configured ?? server.oauth?.configured ?? false
+          const needsKey = server.authKind === "oauth" ? !oauthConfigured : server.hasCredentials && !server.credentialConfigured
+          const id = `mcp:${server.serverId}`
+          const chosen = mounts?.serverId === server.serverId ? mounts.refs : server.mountedAgents
+          const mountsChanged = chosen.length !== server.mountedAgents.length || chosen.some(ref => !server.mountedAgents.includes(ref))
+          return <SettingsFold key={server.serverId} open={open === id} onToggle={() => toggle(id)}
+            title={<>{server.label}<Pill {...(server.readOnly ? {} : { tone: "warn" as const })}>{server.readOnly ? "只读" : server.trusted ? "可写入 · 已信任" : "可写入"}</Pill>{needsKey && <Pill tone="warn">需要登录</Pill>}</>}
+            detail={server.mountedAgents.length === 0 ? "还没有 Agent 使用它" : `${server.mountedAgents.map(nameOf).join("、")} 在用`}>
+            <div>
+              <h3>谁可以用{ownedLocalAgents.length > 1 && <button type="button" disabled={busy} onClick={() => setMounts({ serverId: server.serverId, refs: chosen.length === ownedLocalAgents.length ? [] : ownedLocalAgents.map(a => a.ref) })}>{chosen.length === ownedLocalAgents.length ? "全不选" : "全选"}</button>}</h3>
+              <div className="settings-rows">
+                {ownedLocalAgents.length === 0 && <p className="settings-note">还没有 Agent。</p>}
+                {ownedLocalAgents.map(agent => <div className="model-line" key={agent.ref}><label>
+                  <input type="checkbox" checked={chosen.includes(agent.ref)} disabled={busy} onChange={() => setMounts({ serverId: server.serverId, refs: chosen.includes(agent.ref) ? chosen.filter(ref => ref !== agent.ref) : [...chosen, agent.ref] })} />
+                  <span>{agent.name}</span>
+                </label></div>)}
+              </div>
+              {mountsChanged && <div className="settings-modal-foot">
+                <button type="button" disabled={busy} onClick={() => setMounts(null)}>放弃更改</button>
+                <button type="button" className="primary" disabled={busy} onClick={() => { void saveMounts(server, chosen) }}>{busy ? "请稍等…" : "保存"}</button>
+              </div>}
+            </div>
+            <div>
+              <h3>权限</h3>
+              <div className="settings-rows">
+                <McpServerControls server={server} busy={busy} onToggleReadOnly={() => { void handleToggleMcpReadOnly(server) }} onToggleTrusted={() => { void handleToggleMcpTrusted(server) }} />
+              </div>
+            </div>
+            <div>
+              <h3>连接</h3>
+              <div className="settings-rows">
+                <SettingsRow title={server.transport === "stdio" ? "在这台电脑上运行" : "网址"} detail={<>
+                  {server.transport === "stdio" ? [server.command, ...(server.args ?? [])].filter(Boolean).join(" ") : `${server.host ?? ""}${server.path ?? ""}`}{server.allowPrivate ? " · 内网地址" : ""} · ID：{server.serverId}
+                </>} control={<button type="button" disabled={busy || tested?.loading === true} onClick={() => { void handleTestMcp(server.serverId) }}>{tested?.loading ? "测试中…" : "测试连接"}</button>} />
+                {server.authKind === "oauth" && <SettingsRow title={AUTH_LABEL.oauth} detail={oauthConfigured ? "已登录" : "还没有登录"} control={onAuthorizeOAuth === undefined ? undefined
+                  : <button type="button" disabled={busy || oauthEntry?.busy === true} onClick={() => onAuthorizeOAuth(server.serverId)}>{oauthConfigured ? "重新登录" : "登录…"}</button>} />}
+                {server.hasCredentials && server.authKind !== "oauth" && <SettingsRow title={server.authKind === "none" ? "密钥" : AUTH_LABEL[server.authKind]} detail={server.credentialConfigured ? "已保存" : "还没有"}
+                  control={<button type="button" disabled={busy} onClick={() => { void handleRotateMcp(server) }}>{server.credentialConfigured ? "更换…" : "填写…"}</button>} />}
+              </div>
+              {tested?.error && <p className="note warn" role="alert">没有连上：{tested.error}</p>}
+            </div>
+            {tested?.result && <div>
+              <h3>连接正常，有 {tested.result.tools.length} 个可用功能</h3>
+              {tested.result.tools.length > 0 && <ul className="settings-rows settings-scroll tool-list">
+                {tested.result.tools.map(tool => <li key={tool.name}><code>{tool.name}</code> <LevelPill level={tool.level} />{tool.description !== "" && <span className="settings-item-detail">{tool.description}</span>}</li>)}
+              </ul>}
+            </div>}
+            <div className="settings-foot"><span className="settings-actions"><RemoveButton label="删除工具" confirm="确认删除" asking={confirmRemoveMcp === server.serverId} busy={busy} onAsk={(asking) => setConfirmRemoveMcp(asking ? server.serverId : null)} onRemove={() => { void handleRemoveMcp(server) }} /></span></div>
+          </SettingsFold>
+        })}
+      </SettingsGroup>}
+
+      {addSkillOpen && pendingChange === null && <Modal title="添加技能" busy={installing} onClose={closeAddSkill}>
+        <div className="settings-form">
+          <label className="field"><span>给谁用</span>
+            <select value={installTarget} disabled={installing} onChange={e => setInstallTarget(e.target.value)}>
+              <option value="library">所有 Agent</option>
+              {ownedLocalAgents.map(agent => <option key={agent.ref} value={agent.ref}>只给 {agent.name}</option>)}
+            </select>
+          </label>
+          <Segments<typeof installMode> label="从哪里添加" value={installMode} onChange={setInstallMode} options={[
+            { value: "url", label: "网址" }, { value: "local", label: "本地文件夹" }, { value: "agent", label: "其他 Agent" },
+            ...(hasMarket ? [{ value: "market" as const, label: "技能市场" }] : []),
+          ]} />
+          <FeedbackLine feedback={feedback} />
+          {installMode === "url" && <>
+            <label className="field"><span>技能的网址</span>
+              <input type="text" value={sourceUrl} disabled={installing} spellCheck={false} placeholder="https://github.com/org/repo/tree/main/skills" onChange={e => setSourceUrl(e.target.value)} />
+              <span className="muted field-hint">可以是 GitHub、GitLab 仓库，.zip 或 .tar.gz 压缩包，也可以是 SKILL.md 文件。</span>
+            </label>
+            <details><summary>子目录和版本</summary>
+              <label className="field"><span>子目录</span><input type="text" value={subdirectory} disabled={installing} spellCheck={false} placeholder="skills/my-skill" onChange={e => setSubdirectory(e.target.value)} /></label>
+              <label className="field"><span>分支、标签或提交</span><input type="text" value={gitRef} disabled={installing} spellCheck={false} placeholder="main" onChange={e => setGitRef(e.target.value)} /></label>
             </details>
-          )}
-        </>
-      )}
+            {replaceToggle}
+          </>}
+          {installMode === "local" && <>
+            <p className="muted">{isHostEnv ? "选一个里面有 SKILL.md 的文件夹。安装前会先让你看清楚里面有什么。" : "现在的运行方式不能读取本地文件夹，请改用网址。"}</p>
+            {replaceToggle}
+          </>}
+          {installMode === "agent" && <>
+            <label className="field"><span>从哪个 Agent 复制</span>
+              <select value={copySourceRef} onChange={e => setCopySourceRef(e.target.value)}>
+                <option value="">请选择…</option>
+                {ownedLocalAgents.map(agent => <option key={agent.ref} value={agent.ref}>{agent.name}</option>)}
+              </select>
+            </label>
+            {copySourceSkills !== null && copySourceSkills.installed.length === 0 && <p className="muted">它没有单独安装的技能。</p>}
+            {copySourceSkills !== null && copySourceSkills.installed.length > 0 && <label className="field"><span>技能</span>
+              <select value={copySkillName} onChange={e => setCopySkillName(e.target.value)}>
+                {copySourceSkills.installed.map(s => <option key={s.name} value={s.name}>{s.name}（{LEVEL_TEXT[s.level]}）</option>)}
+              </select>
+            </label>}
+            {replaceToggle}
+          </>}
+          {installMode === "market" && botId !== null && hasMarket && <MarketplaceSkills
+            key={JSON.stringify([botId, installTarget])}
+            market={{
+              search: (query, doRefresh) => unwrap(window.flybots.marketplaceSearch({ target: { botId, ref: installTarget }, query, refresh: doRefresh })),
+              apply: (rev, packageId, entryId, enable) => unwrap(window.flybots.marketplaceApply({ target: { botId, ref: installTarget }, revision: rev, packageId, entryId, enable })),
+            }}
+            onChanged={async () => { await refresh(); onChanged() }}
+          />}
+        </div>
+        <div className="settings-modal-foot">
+          <button type="button" disabled={installing} onClick={closeAddSkill}>{installMode === "market" ? "完成" : "取消"}</button>
+          {installMode === "url" && <button type="button" className="primary" disabled={installing || sourceUrl.trim() === ""} onClick={() => { void handleInstallFromUrl() }}>{installing ? "正在读取…" : "下一步"}</button>}
+          {installMode === "local" && <button type="button" className="primary" disabled={installing || !isHostEnv} onClick={() => { void handlePickLocalFolder() }}>{installing ? "正在读取…" : "选择文件夹…"}</button>}
+          {installMode === "agent" && <button type="button" className="primary" disabled={installing || copySkillName === ""} onClick={() => { void handleCopyFromAgent(copySourceRef, copySkillName) }}>{installing ? "请稍等…" : "下一步"}</button>}
+        </div>
+      </Modal>}
 
-      {tab === "mcp" && (
-        <>
-          {mcpUnsupported !== null && <p className="note" role="status">{mcpUnsupported}</p>}
+      {addMcpOpen && pendingChange === null && <Modal title="添加工具" busy={addingMcp} onClose={closeAddMcp}>
+        <div className="settings-form">
+          <Segments label="工具类型" value={addMcpMode} onChange={(mode) => { setAddMcpMode(mode); setMcpJsonError(null) }} options={[
+            { value: "http", label: "网址" }, { value: "stdio", label: "本机命令", disabled: !allowStdio, ...(allowStdio ? {} : { title: "现在的运行方式不能在本机运行命令" }) }, { value: "json", label: "粘贴配置" },
+          ]} />
+          <FeedbackLine feedback={feedback} />
+          {mcpJsonNotice !== null && <p className="muted" role="status">{mcpJsonNotice}</p>}
+          {addMcpMode === "json" ? <>
+            <label className="field"><span>Claude、Cursor 或 VS Code 的 <code>mcpServers</code> 配置</span>
+              <textarea rows={8} value={mcpJsonText} spellCheck={false}
+                placeholder={'{\n  "mcpServers": {\n    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"] }\n  }\n}'}
+                onChange={e => setMcpJsonText(e.target.value)} />
+              <span className="muted field-hint">配置里的密钥不会保留，下一步在安全窗口里输入。</span>
+            </label>
+            {mcpJsonError !== null && <p className="note warn" role="alert">{mcpJsonError}</p>}
+            {mcpJsonDrafts !== null && mcpJsonDrafts.length > 1 && <div className="settings-rows">
+              {mcpJsonDrafts.map(draft => <SettingsRow key={draft.serverId} title={draft.label} detail={draft.transport === "stdio" ? "本机命令" : "网址"} control={<button type="button" onClick={() => applyJsonDraft(draft)}>用这个</button>} />)}
+            </div>}
+          </> : <>
+            <label className="field"><span>名称</span><input type="text" value={mcpLabel} disabled={addingMcp} placeholder="GitHub" onChange={e => setMcpLabel(e.target.value)} /></label>
+            <label className="field"><span>ID</span><input type="text" value={mcpId} disabled={addingMcp} spellCheck={false} placeholder="github" onChange={e => setMcpId(e.target.value)} /><span className="muted field-hint">小写字母、数字和连字符，添加后不能改。</span></label>
+            {addMcpMode === "http" ? <>
+              <label className="field"><span>地址</span><input type="text" value={mcpUrl} disabled={addingMcp} spellCheck={false} placeholder="https://mcp.example.com/mcp" onChange={e => setMcpUrl(e.target.value)} /></label>
+              <label className="field"><span>登录方式</span>
+                <select value={mcpAuthKind} disabled={addingMcp} onChange={e => setMcpAuthKind(e.target.value as typeof mcpAuthKind)}>
+                  {(["none", "bearer", "headers", "oauth"] as const).map(kind => <option key={kind} value={kind}>{AUTH_LABEL[kind]}</option>)}
+                </select>
+                {(mcpAuthKind === "bearer" || mcpAuthKind === "headers") && <span className="muted field-hint">密钥在下一步的安全窗口里输入。</span>}
+              </label>
+              {mcpAuthKind === "headers" && <>
+                <label className="field"><span>保密的请求头名称，用逗号分隔</span><input type="text" value={mcpSecretHeaderNames} disabled={addingMcp} spellCheck={false} placeholder="X-API-Key, X-Tenant-Secret" onChange={e => setMcpSecretHeaderNames(e.target.value)} /></label>
+                <label className="field"><span>其他请求头，每行一个（可不填）</span><textarea rows={2} value={mcpHeadersText} disabled={addingMcp} spellCheck={false} placeholder="X-Workspace: default" onChange={e => setMcpHeadersText(e.target.value)} /></label>
+              </>}
+              {mcpAuthKind === "oauth" && <>
+                <label className="field"><span>Client ID（可不填）</span><input type="text" value={mcpOAuthClientId} disabled={addingMcp} spellCheck={false} onChange={e => setMcpOAuthClientId(e.target.value)} /></label>
+                <label className="field"><span>权限范围，用逗号分隔（可不填）</span><input type="text" value={mcpOAuthScopes} disabled={addingMcp} spellCheck={false} onChange={e => setMcpOAuthScopes(e.target.value)} /></label>
+              </>}
+              <label className="toggle"><input type="checkbox" checked={mcpAllowPrivate} disabled={addingMcp} onChange={e => setMcpAllowPrivate(e.target.checked)} /><span>这是本机或内网地址</span></label>
+            </> : <>
+              <label className="field"><span>命令</span><input type="text" value={mcpCommand} disabled={addingMcp} spellCheck={false} placeholder="npx" onChange={e => setMcpCommand(e.target.value)} /></label>
+              <label className="field"><span>参数，每行一个</span><textarea rows={3} value={mcpArgsText} disabled={addingMcp} spellCheck={false} placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/path"} onChange={e => setMcpArgsText(e.target.value)} /></label>
+              <label className="field"><span>密钥的环境变量名，用逗号分隔</span><input type="text" value={mcpSecretEnvNames} disabled={addingMcp} spellCheck={false} placeholder="GITHUB_TOKEN" onChange={e => setMcpSecretEnvNames(e.target.value)} /><span className="muted field-hint">密钥在下一步的安全窗口里输入。</span></label>
+              <details><summary>更多选项</summary>
+                <label className="field"><span>工作目录</span><input type="text" value={mcpCwd} disabled={addingMcp} spellCheck={false} onChange={e => setMcpCwd(e.target.value)} /></label>
+                <label className="field"><span>其他环境变量，每行一个</span><textarea rows={2} value={mcpEnvText} disabled={addingMcp} spellCheck={false} placeholder="LOG_LEVEL=info" onChange={e => setMcpEnvText(e.target.value)} /></label>
+                <label className="field"><span>密钥文件，每行一个</span><textarea rows={2} value={mcpSecretFilesText} disabled={addingMcp} spellCheck={false} placeholder="gcp.json=GOOGLE_APPLICATION_CREDENTIALS" onChange={e => setMcpSecretFilesText(e.target.value)} /><span className="muted field-hint">写成“文件名=环境变量名”，文件在安全窗口里选。</span></label>
+              </details>
+            </>}
+            <label className="toggle"><input type="checkbox" checked={mcpReadOnly} disabled={addingMcp} onChange={e => setMcpReadOnly(e.target.checked)} /><span>只读：只能查询，不能改动任何东西</span></label>
+          </>}
+        </div>
+        <div className="settings-modal-foot">
+          <button type="button" disabled={addingMcp} onClick={closeAddMcp}>取消</button>
+          {addMcpMode === "json"
+            ? <button type="button" className="primary" disabled={mcpJsonText.trim() === ""} onClick={() => {
+              const parsed = parseMcpServersJson(mcpJsonText)
+              if (!parsed.ok) { setMcpJsonError(parsed.error); setMcpJsonDrafts(null); return }
+              setMcpJsonError(null)
+              if (parsed.drafts.length === 1) { applyJsonDraft(parsed.drafts[0]!); setMcpJsonDrafts(null) }
+              else setMcpJsonDrafts(parsed.drafts)
+            }}>下一步</button>
+            : <button type="button" className="primary" disabled={addingMcp} onClick={() => { void handleAddMcp() }}>{addingMcp ? "请稍等…" : "添加"}</button>}
+        </div>
+      </Modal>}
 
-          <section className="card" aria-label="Add MCP server">
-            <div className="ext-row-between">
-              <div>
-                <p className="card-title">MCP Tool Servers ({mcpServers?.length ?? 0})</p>
-                <p className="muted">Configure HTTP or local stdio MCP servers once, test their tools, and mount them onto any Agent.</p>
-              </div>
-              <button type="button" className={addMcpOpen ? "" : "primary"} onClick={() => { setAddMcpOpen(open => !open); setMcpJsonError(null); setMcpJsonNotice(null) }}>
-                {addMcpOpen ? "Close form" : "Add MCP Server…"}
-              </button>
-            </div>
+      {pendingChange !== null && <Modal title="确认更改" busy={deciding} onClose={() => { void decidePending("reject") }}>
+        <FeedbackLine feedback={feedback} />
+        <p>{pendingChange.summary}</p>
+        {pendingChange.items.length > 0 && <div className="settings-rows">
+          {pendingChange.items.map((item, idx) => <SettingsRow key={`${idx}-${item.label}`} title={item.label} detail={`${item.before ? `${item.before} → ` : ""}${item.after}`} />)}
+        </div>}
+        <div className="settings-modal-foot">
+          <button type="button" disabled={deciding} onClick={() => { void decidePending("reject") }}>取消</button>
+          <button type="button" className="primary" disabled={deciding} onClick={() => { void decidePending("approve") }}>{deciding ? "请稍等…" : "确认"}</button>
+        </div>
+      </Modal>}
 
-            {addMcpOpen && (
-              <div className="form" style={{ marginTop: "12px" }}>
-                <div className="choices" role="tablist" aria-label="MCP server type">
-                  <button type="button" className={addMcpMode === "http" ? "primary" : ""} onClick={() => setAddMcpMode("http")}>HTTP Server</button>
-                  <button type="button" className={addMcpMode === "stdio" ? "primary" : ""} disabled={!allowStdio} title={allowStdio ? undefined : "Stdio MCP requires personal host-env mode"} onClick={() => setAddMcpMode("stdio")}>Local Stdio</button>
-                  <button type="button" className={addMcpMode === "json" ? "primary" : ""} onClick={() => setAddMcpMode("json")}>Paste MCP JSON</button>
-                </div>
-
-                {mcpJsonNotice !== null && <p className="note" role="status">{mcpJsonNotice}</p>}
-
-                {addMcpMode === "json" ? (
-                  <div className="form">
-                    <label className="field">
-                      <span>Paste Claude Desktop / Cursor / VS Code <code>mcpServers</code> JSON</span>
-                      <textarea
-                        rows={7}
-                        value={mcpJsonText}
-                        spellCheck={false}
-                        placeholder={'{\n  "mcpServers": {\n    "github": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"], "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "..." } }\n  }\n}'}
-                        onChange={e => setMcpJsonText(e.target.value)}
-                      />
-                    </label>
-                    <p className="muted">Any token/key values in the JSON are automatically stripped here and entered safely in Flybots’ secure window.</p>
-                    {mcpJsonError !== null && <p className="note warn" role="alert">{mcpJsonError}</p>}
-                    <div className="choices">
-                      <button type="button" className="primary" disabled={mcpJsonText.trim() === ""} onClick={() => {
-                        const parsed = parseMcpServersJson(mcpJsonText)
-                        if (!parsed.ok) { setMcpJsonError(parsed.error); setMcpJsonDrafts(null); return }
-                        setMcpJsonError(null)
-                        if (parsed.drafts.length === 1) { applyJsonDraft(parsed.drafts[0]!); setMcpJsonDrafts(null) }
-                        else setMcpJsonDrafts(parsed.drafts)
-                      }}>Parse JSON</button>
-                    </div>
-                    {mcpJsonDrafts !== null && mcpJsonDrafts.length > 1 && (
-                      <ul className="bot-list">
-                        {mcpJsonDrafts.map(draft => (
-                          <li className="card" key={draft.serverId}>
-                            <p className="card-title">{draft.label} <span className="chip">{draft.transport}</span></p>
-                            {draft.strippedSecrets.length > 0 && <p className="muted">Will prompt securely for: {draft.strippedSecrets.join(", ")}</p>}
-                            <button type="button" onClick={() => applyJsonDraft(draft)}>Use this server</button>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                ) : (
-                  <div className="form">
-                    <div className="choices">
-                      <label className="field" style={{ flex: 1 }}>
-                        <span>Server ID (lowercase slug)</span>
-                        <input type="text" value={mcpId} disabled={addingMcp} spellCheck={false} placeholder="e.g. github-mcp" onChange={e => setMcpId(e.target.value)} />
-                      </label>
-                      <label className="field" style={{ flex: 1 }}>
-                        <span>Display label</span>
-                        <input type="text" value={mcpLabel} disabled={addingMcp} placeholder="e.g. GitHub" onChange={e => setMcpLabel(e.target.value)} />
-                      </label>
-                    </div>
-
-                    {addMcpMode === "http" ? (
-                      <>
-                        <label className="field">
-                          <span>Streamable HTTP endpoint URL</span>
-                          <input type="text" value={mcpUrl} disabled={addingMcp} spellCheck={false} placeholder="https://mcp.example.com/mcp" onChange={e => setMcpUrl(e.target.value)} />
-                        </label>
-                        <label className="field">
-                          <span>Authentication</span>
-                          <select value={mcpAuthKind} disabled={addingMcp} onChange={e => setMcpAuthKind(e.target.value as typeof mcpAuthKind)}>
-                            <option value="none">None</option>
-                            <option value="bearer">Bearer Token / API Key (entered in secure window)</option>
-                            <option value="headers">Secret HTTP Headers (entered in secure window)</option>
-                            <option value="oauth">OAuth 2.0 (browser sign-in)</option>
-                          </select>
-                        </label>
-                        {mcpAuthKind === "headers" && (
-                          <>
-                            <label className="field">
-                              <span>Secret header names (comma-separated; values entered in secure window)</span>
-                              <input type="text" value={mcpSecretHeaderNames} disabled={addingMcp} spellCheck={false} placeholder="X-API-Key, X-Tenant-Secret" onChange={e => setMcpSecretHeaderNames(e.target.value)} />
-                            </label>
-                            <label className="field">
-                              <span>Non-secret headers (optional, one per line: Name: Value)</span>
-                              <textarea rows={2} value={mcpHeadersText} disabled={addingMcp} spellCheck={false} placeholder="X-Workspace: default" onChange={e => setMcpHeadersText(e.target.value)} />
-                            </label>
-                          </>
-                        )}
-                        {mcpAuthKind === "oauth" && (
-                          <div className="choices">
-                            <label className="field" style={{ flex: 1 }}>
-                              <span>Client ID (optional)</span>
-                              <input type="text" value={mcpOAuthClientId} disabled={addingMcp} spellCheck={false} onChange={e => setMcpOAuthClientId(e.target.value)} />
-                            </label>
-                            <label className="field" style={{ flex: 1 }}>
-                              <span>Scopes (optional, comma-separated)</span>
-                              <input type="text" value={mcpOAuthScopes} disabled={addingMcp} spellCheck={false} onChange={e => setMcpOAuthScopes(e.target.value)} />
-                            </label>
-                          </div>
-                        )}
-                        <label className="toggle">
-                          <input type="checkbox" checked={mcpAllowPrivate} disabled={addingMcp} onChange={e => setMcpAllowPrivate(e.target.checked)} />
-                          <span>Allow private / loopback address (localhost, LAN)</span>
-                        </label>
-                      </>
-                    ) : (
-                      <>
-                        <label className="field">
-                          <span>Command</span>
-                          <input type="text" value={mcpCommand} disabled={addingMcp} spellCheck={false} placeholder="e.g. npx or uvx" onChange={e => setMcpCommand(e.target.value)} />
-                        </label>
-                        <label className="field">
-                          <span>Arguments (one per line)</span>
-                          <textarea rows={3} value={mcpArgsText} disabled={addingMcp} spellCheck={false} placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/path"} onChange={e => setMcpArgsText(e.target.value)} />
-                        </label>
-                        <label className="field">
-                          <span>Working directory (optional; leave blank for per-server default)</span>
-                          <input type="text" value={mcpCwd} disabled={addingMcp} spellCheck={false} onChange={e => setMcpCwd(e.target.value)} />
-                        </label>
-                        <label className="field">
-                          <span>Secret environment variable names (comma-separated; values entered in secure window)</span>
-                          <input type="text" value={mcpSecretEnvNames} disabled={addingMcp} spellCheck={false} placeholder="GITHUB_TOKEN, OPENAI_API_KEY" onChange={e => setMcpSecretEnvNames(e.target.value)} />
-                        </label>
-                        <label className="field">
-                          <span>Non-secret environment variables (optional, one per line: KEY=VALUE)</span>
-                          <textarea rows={2} value={mcpEnvText} disabled={addingMcp} spellCheck={false} placeholder="LOG_LEVEL=info" onChange={e => setMcpEnvText(e.target.value)} />
-                        </label>
-                        <label className="field">
-                          <span>Credential files (optional, one per line: file.json=ENV_VAR; picked in secure window)</span>
-                          <textarea rows={2} value={mcpSecretFilesText} disabled={addingMcp} spellCheck={false} placeholder="gcp.json=GOOGLE_APPLICATION_CREDENTIALS" onChange={e => setMcpSecretFilesText(e.target.value)} />
-                        </label>
-                      </>
-                    )}
-
-                    <label className="toggle">
-                      <input type="checkbox" checked={mcpReadOnly} disabled={addingMcp} onChange={e => setMcpReadOnly(e.target.checked)} />
-                      <span>Read-only mode (safer; uncheck to allow write tool calls with approval)</span>
-                    </label>
-                    <div className="choices">
-                      <button type="button" className="primary" disabled={addingMcp} onClick={() => { void handleAddMcp() }}>
-                        {addingMcp ? "Adding…" : "Add MCP Server"}
-                      </button>
-                      <button type="button" className="quiet" disabled={addingMcp} onClick={() => { resetMcpForm(); setAddMcpOpen(false) }}>Cancel</button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          {mcpServers !== null && mcpServers.length === 0 && (
-            <section className="card">
-              <p className="muted">No MCP servers configured yet. Click “Add MCP Server…” above or paste a Claude/Cursor MCP JSON config.</p>
-            </section>
-          )}
-
-          {mcpServers !== null && mcpServers.length > 0 && (
-            <ul className="bot-list">
-              {mcpServers.map(server => {
-                const busy = mcpBusyId === server.serverId
-                const tested = testResults[server.serverId]
-                const oauthEntry = oauthEntries[server.serverId]
-                const oauthConfigured = oauthEntry?.status?.configured ?? server.oauth?.configured ?? false
-                const isMounting = mountingServerId === server.serverId
-                return (
-                  <li className="card" key={server.serverId}>
-                    <p className="card-title">
-                      {server.label}
-                      <span className="chip">{server.transport === "stdio" ? "Stdio" : "HTTP"}</span>
-                      <span className="chip">{AUTH_LABEL[server.authKind]}</span>
-                      <span className={`chip${server.readOnly ? "" : " chip-bad"}`}>{server.readOnly ? "Read-only" : "Read & Write"}</span>
-                      {server.authKind === "oauth" && (
-                        <span className={`chip${oauthConfigured ? "" : " chip-bad"}`}>{oauthConfigured ? "OAuth connected" : "OAuth required"}</span>
-                      )}
-                      {server.hasCredentials && server.authKind !== "oauth" && (
-                        <span className={`chip${server.credentialConfigured ? "" : " chip-bad"}`}>{server.credentialConfigured ? "Credentials saved" : "Needs credentials"}</span>
-                      )}
-                    </p>
-                    <p className="muted">
-                      <code>{server.serverId}</code>
-                      {server.transport === "streamable-http" && server.host ? ` · ${server.host}${server.path ?? ""}` : ""}
-                      {server.transport === "stdio" && server.command ? ` · ${server.command}${(server.args?.length ?? 0) > 0 ? ` ${server.args!.join(" ")}` : ""}` : ""}
-                      {server.allowPrivate ? " · private/LAN" : ""}
-                    </p>
-                    <p className="muted">
-                      Mounted on {server.mountedAgents.length} Agent{server.mountedAgents.length === 1 ? "" : "s"}
-                      {server.mountedAgents.length > 0 ? `: ${server.mountedAgents.map(ref => ownedLocalAgents.find(a => a.ref === ref)?.name ?? ref).join(", ")}` : ""}
-                    </p>
-
-                    <div className="choices">
-                      <button type="button" disabled={busy || tested?.loading === true} onClick={() => { void handleTestMcp(server.serverId) }}>
-                        {tested?.loading ? "Testing…" : "Test & Tools"}
-                      </button>
-                      <button type="button" disabled={busy} onClick={() => openMountEditor(server)}>
-                        {isMounting ? "Close mounts" : `Mount to Agents (${server.mountedAgents.length})`}
-                      </button>
-                      {server.authKind === "oauth" && onAuthorizeOAuth !== undefined && (
-                        <button type="button" disabled={busy || oauthEntry?.busy === true} onClick={() => onAuthorizeOAuth(server.serverId)}>
-                          {oauthConfigured ? "Reauthorize OAuth" : "Authorize OAuth…"}
-                        </button>
-                      )}
-                      {server.hasCredentials && server.authKind !== "oauth" && (
-                        <button type="button" disabled={busy} onClick={() => { void handleRotateMcp(server) }}>Rotate credentials…</button>
-                      )}
-                      <McpServerControls
-                        server={server}
-                        busy={busy}
-                        onToggleReadOnly={() => { void handleToggleMcpReadOnly(server) }}
-                        onToggleTrusted={() => { void handleToggleMcpTrusted(server) }}
-                      />
-                      {confirmRemoveMcp === server.serverId ? (
-                        <>
-                          <button type="button" className="danger" disabled={busy} onClick={() => { void handleRemoveMcp(server) }}>Confirm remove</button>
-                          <button type="button" disabled={busy} onClick={() => setConfirmRemoveMcp(null)}>Cancel</button>
-                        </>
-                      ) : (
-                        <button type="button" className="quiet" disabled={busy} onClick={() => setConfirmRemoveMcp(server.serverId)}>Remove</button>
-                      )}
-                    </div>
-
-                    {tested?.error && <p className="note warn" role="alert">Test failed: {tested.error}</p>}
-                    {tested?.result && (
-                      <div className="ext-tool-list">
-                        <p className="muted">Connected — {tested.result.tools.length} tool{tested.result.tools.length === 1 ? "" : "s"} available:</p>
-                        {tested.result.tools.length > 0 && (
-                          <ul>
-                            {tested.result.tools.map(tool => (
-                              <li key={tool.name}>
-                                <code>{tool.name}</code> <span className="chip">{tool.level}</span>
-                                {tool.description !== "" && <span className="muted"> — {tool.description}</span>}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-
-                    {isMounting && (
-                      <div className="form" style={{ marginTop: "8px" }}>
-                        <p className="muted">Choose which Agents can call tools from “{server.label}”:</p>
-                        {ownedLocalAgents.length === 0 ? (
-                          <p className="muted">No local Agents available.</p>
-                        ) : (
-                          <>
-                            <div className="choices">
-                              <button type="button" className="quiet" disabled={busy} onClick={() => setMountSelection(ownedLocalAgents.map(a => a.ref))}>Select all</button>
-                              <button type="button" className="quiet" disabled={busy} onClick={() => setMountSelection([])}>Clear</button>
-                            </div>
-                            <div className="choices">
-                              {ownedLocalAgents.map(agent => {
-                                const checked = mountSelection.includes(agent.ref)
-                                return (
-                                  <label key={agent.ref} className="toggle">
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      disabled={busy}
-                                      onChange={() => setMountSelection(prev => checked ? prev.filter(r => r !== agent.ref) : [...prev, agent.ref])}
-                                    />
-                                    <span>{agent.name}</span>
-                                  </label>
-                                )
-                              })}
-                            </div>
-                            <div className="choices">
-                              <button type="button" className="primary" disabled={busy} onClick={() => { void saveMounts(server) }}>
-                                {busy ? "Saving…" : "Save mounts"}
-                              </button>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </>
-      )}
-
-      {inspectedSkill !== null && (
-        <Modal title={`Skill: ${inspectedSkill.name}`} busy={false} onClose={() => setInspectedSkill(null)}>
-          <p className="muted">{inspectedSkill.description}</p>
-          <p className="muted">
-            Effective level: <strong>{inspectedSkill.level}</strong>
-            {inspectedSkill.declaredLevel ? ` · Declared: ${inspectedSkill.declaredLevel}` : ""}
-            {` · Detected: ${inspectedSkill.detectedLevel}`}
-            {` · Digest: ${inspectedSkill.digest.slice(0, 12)}`}
-          </p>
-          {inspectedSkill.detectedReasons.length > 0 && (
-            <p className="muted">Detection notes: {inspectedSkill.detectedReasons.join("; ")}</p>
-          )}
-          {inspectedSkill.files.length > 0 && (
-            <p className="muted">Files ({inspectedSkill.files.length}): {inspectedSkill.files.join(", ")}</p>
-          )}
-          <pre className="ext-code-preview">{inspectedSkill.skillMarkdown}</pre>
-          <div className="choices">
-            <button type="button" onClick={() => setInspectedSkill(null)}>Close</button>
-          </div>
-        </Modal>
-      )}
-    </div>
+      {inspectedSkill !== null && <Modal title={inspectedSkill.name} busy={false} onClose={() => setInspectedSkill(null)}>
+        <p>{inspectedSkill.description}</p>
+        <p className="muted">
+          权限：{LEVEL_TEXT[inspectedSkill.level]}
+          {inspectedSkill.declaredLevel ? ` · 技能自己声明：${LEVEL_TEXT[inspectedSkill.declaredLevel]}` : ""}
+          {` · 检测结果：${LEVEL_TEXT[inspectedSkill.detectedLevel]}`}
+          {` · 版本 ${inspectedSkill.digest.slice(0, 12)}`}
+        </p>
+        {inspectedSkill.detectedReasons.length > 0 && <p className="muted">检测依据：{inspectedSkill.detectedReasons.join("；")}</p>}
+        {inspectedSkill.files.length > 0 && <p className="muted">{inspectedSkill.files.length} 个文件：{inspectedSkill.files.join("、")}</p>}
+        <pre className="ext-code-preview">{inspectedSkill.skillMarkdown}</pre>
+        <div className="settings-modal-foot"><button type="button" onClick={() => setInspectedSkill(null)}>关闭</button></div>
+      </Modal>}
+    </SettingsFrame>
   )
 }

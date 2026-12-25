@@ -121,7 +121,7 @@ async function caseSettings(): Promise<void> {
     check((await names(".sidebar-menu .row:visible")).replace(",待确认", "") === "会话,联系人,Qoder 云端,设置", "the sidebar names each place once")
     await openPage(page, "通用")
     await panel.getByRole("radio", { name: "跟随系统" }).waitFor()
-    check((await names(".settings-menu section .row")).replace(",模型,技能与工具", "") === "通用,输入与快捷键,隐私与授权,我的电脑,分享与网络,引擎与备份", "the settings menu lists every settings page")
+    check((await names(".settings-menu section .row")).replace(",模型,技能与工具", "") === "通用,输入与快捷键,我的电脑,分享与网络,引擎与备份", "the settings menu lists every settings page")
     check(await entry("通用").getAttribute("aria-current") === "page" && await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "通用 is open and fits at 800×600")
     const [left, right] = [await menu.boundingBox(), await panel.boundingBox()]
     check(left !== null && right !== null && left.x + left.width <= right.x + 1 && right.x + right.width <= 801, "the menu stands left of the page")
@@ -136,9 +136,8 @@ async function caseSettings(): Promise<void> {
     check(await shortcut.inputValue() === "Alt+Shift+F9", "changing a different setting preserves the unsubmitted shortcut")
     await shortcut.press("Escape")
     check(await menu.isVisible() && await shortcut.inputValue() === "Alt+Shift+F9", "Escape in a field does not leave the settings")
-    await entry("隐私与授权").click()
-    await panel.getByRole("region", { name: "自动批准", exact: true }).waitFor()
     await entry("通用").click()
+    await panel.getByRole("region", { name: "自动批准", exact: true }).waitFor()
     check(await panel.getByRole("radio", { name: "Nord", exact: true }).isChecked(), "the saved appearance is retained across pages")
 
     await page.setViewportSize({ width: 520, height: 350 })

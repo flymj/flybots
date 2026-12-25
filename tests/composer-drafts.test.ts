@@ -47,7 +47,7 @@ test("switching back to a slow send cannot submit the draft twice or lose a foll
   reopened.edit("original and a follow-up")
   request.resolve(true)
   expect(await pending).toBe(true)
-  expect(reopened.snapshot()).toEqual({ text: " and a follow-up", sending: false, problem: null })
+  expect(reopened.snapshot()).toEqual({ text: " and a follow-up", sending: false, problem: null, quote: null })
   expect(drafts.get("agent:two").snapshot().text).toBe("unrelated")
 })
 

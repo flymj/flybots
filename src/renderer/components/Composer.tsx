@@ -2,7 +2,9 @@ import { useImperativeHandle, useRef, type Ref } from "react"
 import type { ComposerGate } from "../state/chat.ts"
 import { Icon } from "../../shared/Icon.tsx"
 import type { ComposerDraft } from "../state/composer-drafts.ts"
-import { useComposer } from "../hooks/use-composer.ts"
+import { useComposer, useQuoteFocus } from "../hooks/use-composer.ts"
+import { withQuote } from "../state/quote.ts"
+import { QuoteChip } from "./MessageActions.tsx"
 import { shouldSend } from "../state/composer.ts"
 import type { StagedView } from "../../shared/attachments.ts"
 import type { Staging } from "../hooks/use-staging.ts"
@@ -29,8 +31,9 @@ interface Props {
 
 export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDismissNotice, staging, imagesReason = null, draft }: Props) {
   const enabled = gate.enabled && agentName !== null
-  const { text, setText, send, sending, canSend, hasFiles, problem } = useComposer(draft, enabled, staging, onSend)
+  const { text, setText, quote, setQuote, send, sending, canSend, hasFiles, problem } = useComposer(draft, enabled, staging, onSend)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  useQuoteFocus(quote, textareaRef)
   useImperativeHandle(ref, () => ({
     fill(text) {
       setText(text)
@@ -50,6 +53,7 @@ export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDis
         <div className="note warn attach-problems" role="alert">{staging.problems.map((problem) => <p key={problem}>{problem}</p>)}<button type="button" className="quiet" onClick={staging.dismissProblems}>Dismiss</button></div>
       )}
       {staging !== undefined && <StagedChips staged={staging.staged} progress={staging.progress} locked={sending} onRemove={staging.remove} />}
+      {quote !== null && <QuoteChip quote={quote} disabled={sending} onRemove={() => setQuote(null)} />}
       <div className="composer-row">
         {staging === undefined && imagesReason !== null && <button type="button" className="attach-button" aria-label="Attach files or pictures (not available)" title={imagesReason} disabled>
           <Icon name="paperclip" size={18} />
@@ -57,7 +61,7 @@ export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDis
         {staging !== undefined && <button type="button" className="attach-button" aria-label="Attach files or pictures" title="Attach files or pictures (PDF, documents, PNG/JPEG/WebP/GIF — or drop them here, or paste one)" disabled={!enabled || sending || staging.busy} onClick={() => void staging.choose()}>
           <Icon name="paperclip" size={18} />
         </button>}
-        <textarea ref={textareaRef} rows={2} value={text} disabled={!enabled} aria-label="Message" aria-description="Enter to send, Shift+Enter for a new line" maxLength={64000}
+        <textarea ref={textareaRef} rows={2} value={text} disabled={!enabled} aria-label="Message" aria-description="Enter to send, Shift+Enter for a new line" maxLength={64000 - (quote === null ? 0 : withQuote(quote, "").length + 2)}
           placeholder={agentName === null ? "No Agent selected" : `Message ${agentName}`}
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {

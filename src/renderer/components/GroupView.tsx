@@ -4,7 +4,7 @@ import { LOCAL_ENGINE_ID, livesOnText, sameAgent, type GroupAuthorView, type Gro
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, BotView, IpcError } from "../../shared/model.ts"
 import { composerGate, emptyTimeline, routingWords, agentNamer, streamNote, type GroupTimeline as Timeline } from "../state/groups.ts"
-import { agentMembers, everyoneWords } from "../state/mentions.ts"
+import { agentMembers, everyoneWords, mentionsIn } from "../state/mentions.ts"
 import { GroupFlowControl, GroupFloorBar } from "./GroupFloor.tsx"
 import { canStop, floorOf, stopWords } from "../state/group-flow.ts"
 import type { GroupsApi } from "../hooks/use-groups.ts"
@@ -178,7 +178,13 @@ export function GroupView({ draft, onAttachments, summary, detail, detailError, 
       )}
       {detailError !== null && detail === undefined && <p className="note warn" role="alert">{detailError.message}</p>}
       {note !== null && <p className={`note ${note.tone === "warn" ? "warn" : ""} group-note`} role="status">{note.text}</p>}
-      <GroupTimeline justTwo={justTwo} timeline={tl} detail={detail} everyone={everyone.length > 0} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: api.loadEarlier, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
+      <GroupTimeline onQuote={draft === undefined || !gate.enabled || closed !== null ? undefined : (quote, agent) => {
+        draft.answer(quote)
+        // Answering an Agent addresses it, in words the person sees and can take out.
+        const handle = agent === undefined ? undefined : members.find((member) => sameAgent(member.agent, agent))?.handle
+        const { text } = draft.snapshot()
+        if (handle !== undefined && mentionsIn(text, members).length === 0) draft.edit(`@${handle} ${text}`)
+      }} justTwo={justTwo} timeline={tl} detail={detail} everyone={everyone.length > 0} iconOf={iconOf} actions={{ retry: (id) => { void api.retry(id) }, dismiss: api.dismiss, loadEarlier: api.loadEarlier, withdraw: (id) => { void api.withdraw?.(id) } }} homeName={place?.homeName ?? null} {...(pinActions === undefined ? {} : { pins: pinActions })} files={fileActions} />
       {fileNote !== null && <p className={`note ${fileNote.tone === "warn" ? "warn" : ""} group-note file-note`} role={fileNote.tone === "warn" ? "alert" : "status"}>{fileNote.text} <button type="button" className="quiet" onClick={() => setFileNote(null)}>Dismiss</button></p>}
       {closed !== null && <p className="note warn group-closed-banner" role="status" data-closed={closed}>{LINK_CLOSED_WORDS[closed]} </p>}
       {broughtNone && !justTwo && !showMembers && <p className="note group-note">你的 Agent 还不在这个群里。<button type="button" className="quiet" onClick={() => setShowMembers(true)}>把我的 Agent 加进来</button></p>}

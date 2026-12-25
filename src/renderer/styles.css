@@ -147,6 +147,27 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .agent-message-content > .phase { margin: 7px 0; }
 .bubble.agent { padding: 1px 0; }
 .agent-message-content > * + * { margin-top: 6px; }
+/* Copy and reply: under every message, quiet until the pointer or the keyboard is there. The newest answer always shows them. */
+.message-actions { display: flex; align-items: center; gap: 2px; min-height: 26px; color: var(--muted); font-size: 12px; opacity: 0; transition: opacity .12s; }
+.message-actions button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px; background: none; color: inherit; }
+.message-actions button:hover { color: var(--text); background: var(--panel); }
+.message-actions [role="status"] { padding-inline: 4px; }
+[data-message]:hover .message-actions, .message-actions:focus-within, .message-actions[data-active],
+.turn:nth-last-child(1 of .turn) .agent-answer .message-actions { opacity: 1; }
+@media (hover: none) { .message-actions { opacity: 1; } }
+.agent-answer > .bubble { margin: 0; }
+.agent-answer > * + * { margin-top: 6px; }
+.agent-answer > .message-actions, .agent-message-content > .message-actions { margin: 2px 0 0 -6px; }
+.user-message .bubble.user { margin-bottom: 0; }
+.user-meta { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 26px; }
+.user-meta .user-time { margin: 0 2px 0 0; }
+.bubble-quote { margin: 2px 0 7px; padding: 0 0 0 9px; border-left: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); color: var(--muted); font-size: 13px; line-height: 1.5; max-height: 6em; overflow: hidden; }
+.quote-chip { display: flex; align-items: center; gap: 9px; margin: 0 0 6px; padding: 5px 6px 5px 12px; border-radius: 10px; background: var(--panel); color: var(--muted); font-size: 13px; }
+.quote-chip > svg { flex: none; }
+.quote-chip > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-chip strong { margin-right: 8px; color: var(--text); font-weight: 600; }
+.quote-chip button { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 7px; background: none; }
+.quote-chip button:hover:not(:disabled) { background: var(--user); }
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }
 .exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }
@@ -673,15 +694,6 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 /* Standing approvals (design D5): the scope line on a card, and the dense list in Settings. */
 .standing-scope { font-size: 12.5px; }
 .standing-scope code { font: 12px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }
-.standing-list { list-style: none; margin: 8px 0 0; padding: 0; }
-.standing-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 7px 0; font-size: 13px; }
-.standing-list li + li { border-top: 1px solid var(--line); }
-.standing-list li.standing-revoked { opacity: .55; }
-.standing-list li.standing-revoked code, .standing-list li.standing-revoked .standing-agent { text-decoration: line-through; }
-.standing-list .standing-agent { font-weight: 600; }
-.standing-list code { font: 12px var(--mono); background: var(--panel); padding: 1px 4px; border-radius: 4px; }
-.standing-list .standing-meta { color: var(--muted); font-size: 12.5px; }
-.standing-list select { width: auto; max-width: 190px; padding: 2px 6px; font-size: 12.5px; margin-left: auto; }
 
 /* Qoder setup, shared by chat and the import dialog. */
 .modal:has(.qca-form) { width: min(490px, 100%); padding: 22px 24px 18px; border-radius: 16px; }
@@ -954,8 +966,6 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 }
 
 /* Appearance (Settings): a small preview of each theme. The swatch colours are fixed per theme and do not follow the active one. */
-.theme-choices { display: flex; flex-wrap: wrap; gap: 8px 18px; }
-.theme-choice { display: inline-flex; align-items: center; gap: 8px; }
 .theme-swatch { position: relative; display: inline-block; flex: none; width: 46px; height: 28px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--sw-bg); }
 .theme-swatch > i { position: absolute; display: block; }
 .theme-swatch .sw-panel { left: 0; top: 0; bottom: 0; width: 14px; background: var(--sw-panel); }
@@ -972,12 +982,8 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 
 /* Flybots' own settings: one scrolling page per entry of the settings menu. */
 .app-settings { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
-.app-settings-panel { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 20px max(24px, calc((100% - 720px) / 2)) 28px; }
 .app-settings-panel[hidden] { display: none; }
-.app-settings-panel h1 { margin: 0 0 8px; font-size: 19px; }
 .settings-loading { margin: 18px 20px; }
-.app-settings-panel .settings-row { padding: 13px 0; margin: 0; }
-.app-settings-panel .settings-row + .settings-row { border-top: 1px solid var(--line); }
 .settings-row h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .settings-row p { margin: 5px 0 0; }
 .settings-row .muted { font-size: 12px; }
@@ -1003,25 +1009,12 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .settings-toggle input:checked { background: var(--accent); border-color: var(--accent); }
 .settings-toggle input:checked::before { background: var(--accent-text); transform: translateX(13px); }
 .settings-toggle input:disabled { opacity: .55; cursor: default; }
-.settings-toggle input:focus-visible, .app-settings .theme-choice:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-toggle input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .settings-field { margin: 8px 0; }
 .settings-field input[type="text"] { width: 65%; min-width: 0; }
-.settings-radio-group { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; }
-.settings-radio-group label { display: inline-flex; align-items: center; gap: 4px; }
-.settings-radio-group input { margin: 0; accent-color: var(--accent); }
-.app-settings .theme-choices { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
-.app-settings .theme-choice {
-  position: relative; display: flex; flex-direction: column; justify-content: center; gap: 4px; margin: 0;
-  padding: 6px 2px 4px; text-align: center; font-size: 12px; line-height: 1.25; cursor: pointer;
-  border: 1px solid var(--line); border-radius: 8px;
-}
-.app-settings .theme-choice:has(:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--agent)); }
-.app-settings .theme-choice input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
-.app-settings .theme-choice:hover { border-color: var(--muted); }
 @media (forced-colors: active) {
   .settings-toggle input { appearance: auto; width: 18px; }
   .settings-toggle input::before { content: none; }
-  .app-settings .theme-choice:has(:checked) { outline: 2px solid Highlight; }
 }
 
 /* The desktop Agent inspector's DingTalk bindings. A group and its twin have separate enable switches. */
@@ -1083,21 +1076,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .duty-warning { margin: 0; padding-bottom: 0; color: var(--warn); font-size: 12px; }
 
 /* 设置 → 技能与工具 */
-.ext-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
-.ext-header h1 { margin: 0; }
-.ext-row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.ext-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
-.ext-tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-.ext-change-items { margin: 6px 0 8px; }
-.ext-change-items li { font-size: 12.5px; padding: 2px 0; }
 .ext-code-preview { max-height: 22rem; overflow: auto; }
-.ext-host-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; margin-left: 0; }
-.ext-host-remove { padding: 0 2px; font-size: 13px; text-decoration: none; color: var(--muted); line-height: 1; }
-.ext-host-remove:hover:not(:disabled) { color: var(--bad); }
-.ext-tool-list { margin-top: 6px; font-size: 12.5px; }
-.ext-tool-list summary { cursor: pointer; color: var(--muted); }
-.ext-tool-list ul { margin: 4px 0 0; padding-left: 18px; max-height: 14rem; overflow: auto; }
-.ext-tool-list li { padding: 1px 0; font-family: var(--mono); font-size: 12px; }
 
 /* the person's computers (设置 → 我的电脑) */
 .computers h2 { font-size: 15px; margin: 0 0 4px; }

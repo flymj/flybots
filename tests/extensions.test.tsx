@@ -460,19 +460,18 @@ describe("McpServerControls trust toggle", () => {
     serverId: "gh", label: "GitHub", transport: "streamable-http" as const, authKind: "bearer" as const,
     timeoutMs: 15_000, credentialConfigured: true, hasCredentials: true, mountedAgents: [], createdAt: "2026-12-06T00:00:00Z",
   }
-  test("read-write server exposes the trusted chip and trust toggle", () => {
-    const untrusted = renderToStaticMarkup(<McpServerControls server={{ ...base, readOnly: false, trusted: false }} busy={false} onToggleReadOnly={() => {}} onToggleTrusted={() => {}} />)
-    expect(untrusted).toContain("Trust this server")
-    expect(untrusted).not.toContain("Trusted")
-    const trusted = renderToStaticMarkup(<McpServerControls server={{ ...base, readOnly: false, trusted: true }} busy={false} onToggleReadOnly={() => {}} onToggleTrusted={() => {}} />)
-    expect(trusted).toContain("Trusted")
-    expect(trusted).toContain("Revoke trust")
+  const controls = (readOnly: boolean, trusted: boolean) => renderToStaticMarkup(<McpServerControls server={{ ...base, readOnly, trusted }} busy={false} onToggleReadOnly={() => {}} onToggleTrusted={() => {}} />)
+  const checked = (html: string) => (html.match(/checked=""/gu) ?? []).length
+  test("a tool that can write offers trust, and the switch shows whether it is on", () => {
+    expect(controls(false, false)).toContain("信任这个工具")
+    expect(checked(controls(false, false))).toBe(0)
+    expect(checked(controls(false, true))).toBe(1)
   })
   test("read-only server cannot be trusted: no trust toggle is offered", () => {
-    const html = renderToStaticMarkup(<McpServerControls server={{ ...base, readOnly: true, trusted: false }} busy={false} onToggleReadOnly={() => {}} onToggleTrusted={() => {}} />)
-    expect(html).not.toContain("Trust this server")
-    expect(html).not.toContain("Revoke trust")
-    expect(html).toContain("Allow writes")
+    const html = controls(true, false)
+    expect(html).not.toContain("信任这个工具")
+    expect(html).toContain("只读")
+    expect(checked(html)).toBe(1)
   })
 })
 
@@ -480,7 +479,7 @@ describe("ExtensionsPage SSR smoke test", () => {
   test("renders cleanly for a VoxLoom bot and for no bot", () => {
     const emptyHtml = renderToStaticMarkup(<ExtensionsPage bot={null} agents={[]} onChanged={() => {}} />)
     expect(emptyHtml).toContain("技能与工具")
-    expect(emptyHtml).toContain("Select a VoxLoom bot")
+    expect(emptyHtml).toContain("先在左侧选一个 VoxLoom 里的 Agent")
 
     const bot: BotView = {
       id: "bot-1",
@@ -509,8 +508,8 @@ describe("ExtensionsPage SSR smoke test", () => {
     }
     const html = renderToStaticMarkup(<ExtensionsPage bot={bot} agents={[]} onChanged={() => {}} />)
     expect(html).toContain("技能与工具")
-    expect(html).toContain("Install Skill")
-    expect(html).toContain("Account Skill Library")
-    expect(html).toContain("MCP Servers")
+    expect(html).toContain("添加技能…")
+    expect(html).toContain("所有 Agent 都能用")
+    expect(html).toMatch(/aria-pressed="false"[^>]*>工具</)
   })
 })

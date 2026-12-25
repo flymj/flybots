@@ -5,9 +5,9 @@ import type { AppState, ConversationRow, View } from "./app-state.ts"
 import { unreadShown } from "./groups.ts"
 
 /** The settings pages Flybots itself owns. Models, tools, computers and sharing are views of their own, listed in the same menu. */
-export type SettingsTab = "general" | "input" | "privacy" | "engine"
+export type SettingsTab = "general" | "input" | "engine"
 
-type PageIcon = "message" | "users" | "inbox" | "settings" | "keyboard" | "shield" | "layers" | "puzzle" | "monitor" | "network" | "engine" | "cloud"
+type PageIcon = "message" | "users" | "inbox" | "settings" | "keyboard" | "layers" | "puzzle" | "monitor" | "network" | "engine" | "cloud"
 
 interface Page {
   view: View | "settings"
@@ -25,9 +25,8 @@ const pages: readonly Page[] = [
   { view: "chat", label: "会话", detail: "Chat", icon: "message" },
   { view: "contacts", label: "联系人", detail: "Contacts · 名片", icon: "users" },
   { view: "changes", label: "待确认", detail: "Changes · 审批", icon: "inbox" },
-  { view: "settings", tab: "general", label: "通用", detail: "设置 · General · 外观 · 更新", icon: "settings", group: "应用" },
+  { view: "settings", tab: "general", label: "通用", detail: "设置 · General · 外观 · 更新 · 隐私 · 授权 · 自动批准 · Access", icon: "settings", group: "应用" },
   { view: "settings", tab: "input", label: "输入与快捷键", detail: "设置 · Input · 输入法", icon: "keyboard", group: "应用" },
-  { view: "settings", tab: "privacy", label: "隐私与授权", detail: "设置 · Access · 自动批准", icon: "shield", group: "应用" },
   { view: "models", label: "模型", detail: "设置 · Models", icon: "layers", group: "Agent" },
   { view: "extensions", label: "技能与工具", detail: "设置 · Skills & MCP", icon: "puzzle", group: "Agent" },
   { view: "computers", label: "我的电脑", detail: "设置 · Computers · 账号", icon: "monitor", group: "设备与连接" },
