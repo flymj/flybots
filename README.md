@@ -334,7 +334,9 @@ Flybots. Whoever can sign in to your account can run commands on every computer 
 computer has its own switch. Two programs that come with the package do the work: [agent-desktop](https://github.com/vercel-labs/agent-desktop) reads and
 operates windows through the system's accessibility information, and [playwright-cli](https://github.com/microsoft/playwright-cli) drives an installed Chrome
 or Edge with a profile of its own, so your everyday browser and its sign-ins are not used. An app that gives the system no accessibility information (many
-games, some self-drawn windows) cannot be operated. macOS also asks you to allow Flybots under *系统设置 → 隐私与安全性 → 辅助功能*, and may ask again after an update.
+games, some self-drawn windows) cannot be operated. macOS also asks you to allow Flybots under *系统设置 → 隐私与安全性 → 辅助功能*, and has to be asked
+again after an update, because it ties the permission to one build of an app that is signed ad hoc: its switch may still look on. *重新授权* clears the old entry
+and asks again.
 The switch adds or removes the two commands; it is not a sandbox, and an Agent that may run commands here has your user's rights either way.
 
 The page lists every computer that signed in and greys the ones that are offline. *移除* signs a computer out from any other one. The password is typed in a

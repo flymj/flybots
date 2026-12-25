@@ -48,7 +48,7 @@ export function accessState(view: ComputersView): { tone: Tone; text: string; de
 export function desktopToolsState(view: DesktopToolsView): { tone: Tone; text: string; detail?: string } {
   if (view.state === "missing") return { tone: "off", text: "这个 Flybots 没有附带所需的组件", detail: "请安装完整的 Flybots 安装包后重试。" }
   if (view.state === "off") return { tone: "off", text: "未开启" }
-  return view.needsPermission === true ? { tone: "bad", text: "已开启，还不能操作应用", detail: "请在 macOS 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Flybots，再回来重新检查。更新 Flybots 后可能需要重新允许。浏览器不受影响。" } : { tone: "ok", text: "已开启" }
+  return view.needsPermission === true ? { tone: "bad", text: "已开启，还不能操作应用", detail: "点“重新授权”，再在 macOS 弹出的窗口里打开“系统设置”，在“辅助功能”里允许 Flybots，这里会自动更新。更新 Flybots 后，系统设置里的开关可能显示已打开但不起作用，也要这样重新授权。浏览器不受影响。" } : { tone: "ok", text: "已开启" }
 }
 
 type Attached = ComputersView["computers"][number]
@@ -187,7 +187,7 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
             </div>
             <div className="computer-actions">
               {tools.state === "off" && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>开启…</button>}
-              {tools.needsPermission === true && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>重新检查</button>}
+              {tools.needsPermission === true && <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(true))}>重新授权</button>}
               {tools.state === "on" && <button type="button" disabled={busy} onClick={() => void act(() => window.flybots.setDesktopTools(false))}>关闭</button>}
             </div>
           </li>

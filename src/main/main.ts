@@ -25,7 +25,8 @@ import { createElectronImageCodec } from "./electron-image-codec.ts"
 import { BUNDLE_EXTENSION, readBundleFile, writeBundleFile } from "./bundle-files.ts"
 import type { BundleFiles } from "./bundles.ts"
 import { bundledChecker, readServerEngines } from "./bundled-voxloom.ts"
-import { withDesktopTools } from "./desktop-tools.ts"
+import { macAccessibility, withDesktopTools } from "./desktop-tools.ts"
+import { AGENT_DESKTOP_FILE } from "../shared/desktop-tools.ts"
 import { createCore, type Core } from "./core.ts"
 import type { DesktopHooks } from "./desktop.ts"
 import { linuxUpdateAction, runPackageUpdate } from "./linux-update.ts"
@@ -595,13 +596,15 @@ const desktop: DesktopHooks = {
   },
 }
 
+// From source, what `bun scripts/package.ts` staged last.
+const desktopToolsDir = app.isPackaged ? join(process.resourcesPath, "desktop-tools") : join(app.getAppPath(), ".package", "desktop-tools")
 const core: Core = createCore({
   computerDir: join(userData, "computer"),
   desktopTools: {
-    // From source, what `bun scripts/package.ts` staged last.
-    resources: app.isPackaged ? join(process.resourcesPath, "desktop-tools") : join(app.getAppPath(), ".package", "desktop-tools"),
+    resources: desktopToolsDir,
     binDir: desktopToolsBin, outputDir: join(userData, "desktop-tools", "output"), profileDir: join(userData, "desktop-tools", "browser"), execPath: process.execPath,
-    ...(process.platform === "darwin" ? { accessibility: (ask: boolean) => systemPreferences.isTrustedAccessibilityClient(ask) } : {}),
+    ...(process.platform === "darwin" ? { accessibility: macAccessibility({
+      program: join(desktopToolsDir, AGENT_DESKTOP_FILE), bundleId: app.isPackaged ? "family.fly.flybots" : null, trusted: (ask) => systemPreferences.isTrustedAccessibilityClient(ask) }) } : {}),
   },
   sidecar: { binSetting: settings.voxloomBin, dwsBinSetting: settings.dwsBin, dataDir, ownDataDir: join(userData, "voxloom"), shimDir: join(userData, "bin"), bundled: bundledVoxloom, serverEngines: () => readServerEngines(join(process.resourcesPath, "voxloom")), env: sidecarEnv },
   sidecarDeps: { engineDataGuard: new EngineDataGuard({
@@ -1104,7 +1107,7 @@ if (singleInstance) {
       })
       note.show()
     })
-    app.on("browser-window-focus", (_event, win) => { if (win === mainWindow) wakeNotices.clear() })
+    app.on("browser-window-focus", (_event, win) => { if (win === mainWindow) wakeNotices.clear(); core.recheckDesktopTools() })
     // Unfocused desktop notification when background work finished and the Agent is now telling the conversation about it.
     core.onWakeStarted((notice) => {
       const focused = mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused()
