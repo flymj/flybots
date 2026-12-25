@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream"
 import { join } from "node:path"
 import { readFileSync } from "node:fs"
 import type { ChildProcessWithoutNullStreams } from "node:child_process"
-import { createAcpConnection, connectAcpBackend, testAcpAgent, AcpBot, ACP_PRESETS, type AcpSpawn } from "../src/main/acp.ts"
+import { createAcpConnection, connectAcpBackend, testAcpAgent, AcpBot, ACP_HOST_NOTE, ACP_PRESETS, type AcpSpawn } from "../src/main/acp.ts"
 import { BotsService } from "../src/main/a2a-bots.ts"
 import { BackendRegistry } from "../src/main/backends.ts"
 import { BotKeyStore } from "../src/main/key-store.ts"
@@ -111,7 +111,23 @@ describe("ACP connection", () => {
     expect(done.status).toBe("completed")
     expect(done.result?.text).toBe("Hello world")
     const prompt = clis[0]!.received.find(message => message.method === "session/prompt")!
-    expect(prompt.params).toMatchObject({ sessionId: "sess-1", prompt: [{ type: "text", text: "hi" }] })
+    expect(prompt.params).toMatchObject({ sessionId: "sess-1", prompt: [{ type: "text", text: "hi" }, { type: "text", text: ACP_HOST_NOTE }] })
+    expect(done.input).toBe("hi")
+  })
+
+  test("the host note is sent once per session, after the person's words, and never with a slash command", async () => {
+    const { spawn, clis } = spawnFake()
+    const { backend } = await connectAcpBackend({ preset: "codex", spawn })
+    const agents = await backend.agents()
+    const agent = { ownerAccountId: agents[0]!.ownerAccountId, agentId: agents[0]!.agentId }
+    let conversation: string | undefined
+    for (const input of ["/status", "hi", "again"]) {
+      const run = await backend.startRun({ agent, input, ...(conversation === undefined ? {} : { conversation }) })
+      conversation = run.conversation ?? undefined
+      await collect(backend, run.taskId)
+    }
+    const prompts = clis[0]!.received.filter(message => message.method === "session/prompt").map(message => (message.params as { prompt: { text: string }[] }).prompt.map(block => block.text))
+    expect(prompts).toEqual([["/status"], ["hi", ACP_HOST_NOTE], ["again"]])
   })
 
   test("a permission request waits for the owner and approve picks the agent's allow option", async () => {
