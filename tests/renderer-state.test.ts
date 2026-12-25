@@ -798,7 +798,7 @@ describe("app state", () => {
   test("exchange receipts mark a background Agent unread only for new long-term thread activity", () => {
     const beta = agent({ ref: "o/b", agentId: "b" })
     let s = appReducer(withAgent(), { type: "agents_read", botId: "voxloom", result: { ok: true, value: [agent(), beta] } })
-    const receipt: AgentExchangeView = { id: "receipt", direction: "incoming", conversationId: null, peerRef: "o/a", peerName: "Alpha", firstAt: 1, lastAt: 1, count: 1, state: "completed" }
+    const receipt: AgentExchangeView = { id: "receipt", direction: "incoming", conversationId: null, peerRef: "o/a", peerName: "Alpha", firstAt: 1, lastAt: 1, count: 1, state: "completed", request: null, result: null, question: null, childRunId: null }
     const poll = (exchanges: AgentExchangeView[]) => { s = appReducer(s, { type: "agent_exchanges", botId: loom.id, agent: beta, exchanges }) }
     poll([receipt])
     expect(unreadAgentsOf(s).size).toBe(0)

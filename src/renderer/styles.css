@@ -153,6 +153,13 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 .agent-exchange { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--muted); font-size: 12.5px; margin: 8px 10px 12px; }
 .agent-exchange .agent-avatar { width: 16px; }
 .exchange-status { padding-left: 7px; border-left: 1px solid var(--line); }
+.received-task { margin: 14px 0; padding: 11px 14px 12px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+.received-task > * + * { margin-top: 7px; }
+.received-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; margin: 0; font-size: 13px; }
+.received-head .agent-avatar { width: 18px; }
+.received-state { margin-left: auto; font-size: 12px; color: var(--muted); }
+.received-busy { color: var(--busy); } .received-ok { color: var(--ok); } .received-bad { color: var(--bad); } .received-wait { color: var(--warn); }
+.received-answer { font-size: 14px; line-height: 1.6; }
 .run-inspection { margin: 6px 12px; font-size: 12px; color: var(--muted); }
 .run-inspection > summary { cursor: pointer; width: fit-content; }
 .progress { color: var(--muted); font-size: 12.5px; margin: 4px 12px; white-space: pre-wrap; }
