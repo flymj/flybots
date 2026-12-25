@@ -63,10 +63,11 @@ export function SecureApp() {
   }
   const { request } = state
   const working = state.phase === "submitting"
+  const chinese = request.purpose === "account" || request.purpose === "voice_key"
   return (
     <main className="secure card">
-      <h1>{request.purpose === "account" ? "输入密码" : "Enter a value only you can type"}</h1>
-      <p className="muted">{request.purpose === "qoder_pat" ? "Flybots verifies this token with Qoder and saves it encrypted on this device for future assistants. Only enter it here." : request.purpose === "account" ? "密码只用于这一次，不会出现在对话里，Flybots 也不保存。" : request.purpose === "qca_connection" ? "Flybots sends this credential to the named Qoder Vault. It stays out of chat and Flybots keeps no copy." : "This window is separate from the chat. What you type goes to VoxLoom once, when you approve, and is not kept by Flybots."}</p>
+      <h1>{request.purpose === "account" ? "输入密码" : request.purpose === "voice_key" ? "输入 API 密钥" : "Enter a value only you can type"}</h1>
+      <p className="muted">{request.purpose === "qoder_pat" ? "Flybots verifies this token with Qoder and saves it encrypted on this device for future assistants. Only enter it here." : request.purpose === "voice_key" ? "密钥加密保存在这台电脑上，不会出现在对话里。" : request.purpose === "account" ? "密码只用于这一次，不会出现在对话里，Flybots 也不保存。" : request.purpose === "qca_connection" ? "Flybots sends this credential to the named Qoder Vault. It stays out of chat and Flybots keeps no copy." : "This window is separate from the chat. What you type goes to VoxLoom once, when you approve, and is not kept by Flybots."}</p>
       <p className="card-text" data-testid="secure-summary">{request.summary}</p>
       <ChangeItems items={request.items} />
       {state.phase === "form" && state.notice !== null && <p className="note warn" role="alert">{state.notice}</p>}
@@ -81,8 +82,8 @@ export function SecureApp() {
         {state.phase === "form" && state.error !== null && <p className="note warn" role="alert">{state.error}</p>}
         <p className="muted">{expiryText(request.expiresAt, now)}</p>
         <div className="choices">
-          <button type="submit" className="primary" disabled={working || !canSubmit(state)}>{request.purpose === "account" ? working ? "正在处理…" : "确定" : working ? "Approving…" : "Approve and send"}</button>
-          <button type="button" disabled={working} onClick={cancel}>{request.purpose === "account" ? "取消" : "Cancel"}</button>
+          <button type="submit" className="primary" disabled={working || !canSubmit(state)}>{chinese ? working ? "正在处理…" : "确定" : working ? "Approving…" : "Approve and send"}</button>
+          <button type="button" disabled={working} onClick={cancel}>{chinese ? "取消" : "Cancel"}</button>
         </div>
       </form>
     </main>

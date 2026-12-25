@@ -127,3 +127,51 @@ browserTest("providers stand left of a paged model table, and changes wait while
     expect(await page.locator(".model-pane").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
   })
 })
+
+const voiceModels = models
+  .replace('import { ModelsPage }', 'import { useState } from "react"\n  import { AddVoiceDialog } from "../src/renderer/components/AddVoiceDialog.tsx"\n  import { ModelsPage }')
+  .replace("createRoot(document", `
+  const voiceStart = { providers: [{ id: "v1", label: "阿里云百炼", protocol: "qwen", url: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", models: ["qwen3.5-omni-flash-realtime"], voice: "Tina", hasKey: true }], current: { id: "v1", model: "qwen3.5-omni-flash-realtime" } }
+  Object.assign(window.flybots, {
+    saveVoiceProvider: (input) => { window.updates.push(input); return input.id === undefined ? ok({ status: "awaiting_key", changeId: "k1" }) : ok({ status: "saved", settings: { ...voiceStart, providers: [{ ...voiceStart.providers[0], ...input }] } }) },
+    setDefaultVoice: (current) => { window.updates.push(current); return ok({ ...voiceStart, providers: [{ ...voiceStart.providers[0], models: ["qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime"] }], current }) },
+    onSecureEnded: (listener) => { window.secureEnded = listener; return () => {} },
+  })
+  function Page() {
+    const [voice, setVoice] = useState(voiceStart)
+    const [adding, setAdding] = useState(false)
+    return <div style={{ display: "flex", height: "100vh" }}>
+      <ModelsPage bot={bot} status={{ sidecar: { state: "running" } }} onAddModel={noop} onConnectTOne={noop} onAddImagegen={noop} onModelChanged={noop} voice={voice} onVoice={setVoice} onAddVoice={() => setAdding(true)} />
+      {adding && <AddVoiceDialog onClose={() => setAdding(false)} onAdded={() => setAdding(false)} />}
+    </div>
+  }
+  const unused = () => createRoot(document`) + "\n  createRoot(document.getElementById(\"root\")).render(<Page />)"
+
+browserTest("realtime voice stands beside the chat providers: models, the default, and adding one", async () => {
+  await withPage(voiceModels, async (page) => {
+    await page.setViewportSize({ width: 1000, height: 800 })
+    await page.getByRole("navigation", { name: "服务商" }).getByRole("button", { name: /^阿里云百炼/ }).click()
+    const table = page.getByRole("table", { name: "阿里云百炼 的模型" })
+    await table.getByRole("checkbox", { name: "qwen3.5-omni-plus-realtime" }).check()
+    await page.getByRole("button", { name: "保存", exact: true }).click()
+    await page.waitForFunction(() => (window as any).updates.length === 1)
+    expect(await page.evaluate(() => (window as any).updates[0])).toMatchObject({ id: "v1", protocol: "qwen", models: ["qwen3.5-omni-flash-realtime", "qwen3.5-omni-plus-realtime"], voice: "Tina" })
+    await page.getByRole("combobox", { name: "默认语音模型" }).selectOption({ label: "qwen3.5-omni-plus-realtime" })
+    await page.waitForFunction(() => (window as any).updates.length === 2)
+    await table.getByRole("row", { name: /plus-realtime.*默认/ }).waitFor()
+
+
+    await page.locator(".settings-item", { hasText: "实时语音" }).getByRole("button", { name: "添加…" }).click()
+    const dialog = page.getByRole("dialog", { name: "添加实时语音模型" })
+    await dialog.getByRole("button", { name: "OpenAI" }).click()
+    await dialog.getByRole("button", { name: "下一步：输入密钥" }).click()
+    await dialog.getByText("请在弹出的安全窗口里输入 API 密钥。").waitFor()
+    expect(await page.evaluate(() => (window as any).updates[2])).toMatchObject({ protocol: "openai", url: "wss://api.openai.com/v1/realtime" })
+    await page.evaluate(() => (window as any).secureEnded({ changeId: "k1", status: "cancelled", message: "已取消，没有保存。" }))
+    await dialog.getByRole("alert").getByText("已取消").waitFor()
+    await dialog.getByRole("button", { name: "下一步：输入密钥" }).click()
+    await dialog.getByText("请在弹出的安全窗口里输入 API 密钥。").waitFor()
+    await page.evaluate(() => (window as any).secureEnded({ changeId: "k1", status: "applied", message: "" }))
+    await dialog.waitFor({ state: "detached" })
+  })
+})

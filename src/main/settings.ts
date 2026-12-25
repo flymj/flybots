@@ -16,6 +16,7 @@ import { isTheme, type Theme } from "../shared/theme.ts"
 import { parseRemoteHost } from "../shared/remote-host.ts"
 import { checkA2aHost, checkA2aPort, checkP2pRelayCertPin, checkP2pRelayUrl, checkProxySettings } from "../shared/network-settings.ts"
 import { isAcpPresetId, checkAcpCommand, type AcpPresetId } from "./acp.ts"
+import { checkVoiceUrl, VOICE_ID, VOICE_LIMITS, VOICE_PROTOCOLS, type VoiceDefault, type VoiceProviderView } from "../shared/voice.ts"
 import type { A2aSharingSettings, P2pRelaySettings, ProxySettings, QuickPrefs } from "../shared/model.ts"
 
 /** agentUrl is the original SDK identity. Only old records hold a pin here.
@@ -79,7 +80,11 @@ export interface AccountRecord { id: string; serverId: string; origin: string; n
 /** `accountId`: whose copies these are; absent until the first pass. `away`: Agents here that were used while the account could not be. */
 export interface AccountBackupRecord { botId: string; accountId?: string; off?: true; at?: number; copies: { there: string; here: string; copy: boolean }[]; away: string[] }
 
+/** A realtime voice provider of this computer (src/main/voice.ts); its key is in the key store. */
+export type VoiceProviderRecord = Omit<VoiceProviderView, "hasKey">
+
 export interface Settings {
+  voice?: { providers: VoiceProviderRecord[]; current: VoiceDefault }
   account?: AccountRecord
   /** The same for a server whose teams this person uses, beside their own account. */
   visit?: AccountRecord
@@ -350,6 +355,23 @@ function parseP2pRelay(value: unknown): P2pRelaySettings | undefined {
   }
 }
 
+function parseVoice(value: unknown): Settings["voice"] {
+  if (!isRecord(value) || !Array.isArray(value.providers)) return undefined
+  const line = (item: unknown, max: number): item is string => typeof item === "string" && item.trim() !== "" && item.length <= max
+  const providers = value.providers.flatMap((item): VoiceProviderRecord[] => {
+    const protocol = isRecord(item) ? VOICE_PROTOCOLS.find((name) => name === item.protocol) : undefined
+    if (!isRecord(item) || protocol === undefined || typeof item.id !== "string" || !VOICE_ID.test(item.id) || !line(item.label, VOICE_LIMITS.label) || !line(item.voice, VOICE_LIMITS.voice) || typeof item.url !== "string") return []
+    const checked = checkVoiceUrl(item.url, protocol)
+    const models = Array.isArray(item.models) ? item.models.filter((model): model is string => line(model, VOICE_LIMITS.model)).slice(0, VOICE_LIMITS.models) : []
+    return checked.ok && models.length > 0 ? [{ id: item.id, label: item.label, protocol, url: checked.url, models, voice: item.voice }] : []
+  }).slice(0, VOICE_LIMITS.providers)
+  const first = providers[0]
+  if (first === undefined) return undefined
+  const saved = isRecord(value.current) ? value.current : {}
+  const chosen = providers.find((item) => item.id === saved.id && item.models.some((model) => model === saved.model))
+  return { providers, current: chosen === undefined ? { id: first.id, model: first.models[0]! } : { id: chosen.id, model: saved.model as string } }
+}
+
 function settingsRecord(text: string | null): Record<string, unknown> {
   if (text === null) return {}
   let value: unknown
@@ -422,6 +444,8 @@ export function parseSettings(text: string | null): Settings {
   if (p2pRelay !== undefined) out.p2pRelay = p2pRelay
   if (typeof record.stripImageMetadata === "boolean") out.stripImageMetadata = record.stripImageMetadata
   if (typeof record.appearOffline === "boolean") out.appearOffline = record.appearOffline
+  const voice = parseVoice(record.voice)
+  if (voice !== undefined) out.voice = voice
   if (isTheme(record.theme)) out.theme = record.theme
   if (typeof record.personId === "string" && PERSON_ID.test(record.personId)) out.personId = record.personId
   if (Array.isArray(record.friendAccepts)) {

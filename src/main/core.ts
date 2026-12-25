@@ -39,6 +39,7 @@ import { ServersService } from "./servers.ts"
 import { AccountMerge } from "./account-merge.ts"
 import { AccountBackup, type AccountBackupDeps } from "./account-backup.ts"
 import { AccountService, type AccountDeps } from "./account.ts"
+import { VoiceService, type VoiceTransport } from "./voice.ts"
 import { UpgradeBackups } from "./upgrade-backups.ts"
 import { AccountHost } from "./account-host.ts"
 import { SignInCodes } from "./sign-in-code.ts"
@@ -100,6 +101,8 @@ export interface CoreOptions {
   computerDir?: string
   /** The programs Agents operate this computer with; absent where there is no desktop app. */
   desktopTools?: DesktopToolsOptions
+  /** How a realtime voice call reaches its provider and the microphone; absent where there is no desktop app. */
+  voice?: VoiceTransport
   /** Timings of the computers service (tests). */
   computers?: Pick<ComputersDeps, "pollMs" | "retryMs" | "name">
   /** The account server this build or the environment names, and its timings (tests). */
@@ -130,6 +133,7 @@ export interface CoreOptions {
 }
 
 export interface Core {
+  voice: VoiceService
   sidecar: SidecarManager
   keys: KeyHolder
   registry: BackendRegistry
@@ -287,6 +291,7 @@ export function createCore(options: CoreOptions): Core {
     accepted: { get: () => store.read().friendAccepts ?? [], set: (ids) => { store.update((raw) => { if (ids.length > 0) raw.friendAccepts = [...ids]; else delete raw.friendAccepts }) } },
     onChange: () => { for (const kind of ["friends", "contacts"] as const) hint({ botId: homeBot(), kind }) },
   })
+  const voice = new VoiceService({ store, keys: keyStore, secure, ...(options.voice === undefined ? {} : { transport: options.voice }) })
   const upgradeBackups = new UpgradeBackups({ sidecar, desktop })
   const accountHost = new AccountHost({ sidecar, desktop, secure, restart: options.restartSidecar ?? (async () => { await sidecar.restart() }) })
   const signInCodes = new SignInCodes({ account, host: accountHost })
@@ -438,6 +443,7 @@ export function createCore(options: CoreOptions): Core {
   const deps = {
     refreshPlazaNotices: refreshPlaza,
     botKeys: keyStore,
+    voice,
     ...(desktopTools === undefined ? {} : { desktopTools }),
     ...(options.marketplaceCacheDir === undefined ? {} : { marketplaceCacheDir: options.marketplaceCacheDir }),
     hostEnv: options.sidecar.env ?? {},
@@ -510,7 +516,7 @@ export function createCore(options: CoreOptions): Core {
 
   return {
 
-    sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, contacts, presence, attachments, qcaShell, a2aShell,
+    voice, sidecar, keys, registry, runs, store, bots, servers, bundles, secure, groups, groupPeople, contacts, presence, attachments, qcaShell, a2aShell,
 
     handlers: createHandlers(deps),
     status,
@@ -523,7 +529,7 @@ export function createCore(options: CoreOptions): Core {
     onStatus(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
 
     async start() { desktopTools?.start(); servers.startAll(); account.start(); visit.start(); teamRelay.start(); friends.start(); computers.start(); accountBackup.start(); qcaPeers.sync(); presence.start(); plazaNotices?.start(); plazaRoaming.start(); await sidecar.start() },
-    async stop() { desktopTools?.stop(); computers.stop(); accountBackup.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
+    async stop() { voice.close(); desktopTools?.stop(); computers.stop(); accountBackup.stop(); accountMerge.stop(); account.stop(); teamRelay.stop(); friends.stop(); visit.stop(); plazaRoaming.stop(); plazaNotices?.stop(); qcaPeers.stop(); presence.stop(); clearInterval(linkWatch); clearTimeout(linkTimer); accountEvents.stop(); groups.stop(); cloudOutbound?.stop(); runs.stopAll(); qcaShell.dispose(); a2aShell.dispose(); bundles.dispose(); a2aTransfer.dispose(); groupPeople.dispose(); contacts.dispose(); teams.dispose(); secure.windowClosed(); await Promise.all([sidecar.stop(), servers.stopAll()]) },
 
   }
 }

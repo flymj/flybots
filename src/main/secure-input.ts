@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto"
 import { AgentApiError, type ChangeInfo } from "../../vendor/voxloom-agent-client/src/index.ts"
 import { FILE_VALUE_MAX_BYTES, isFileFieldName, isSafeFieldName, MAX_SECURE_FIELDS, utf8Bytes } from "../shared/ipc.ts"
 import type { ChangeFieldView, LoadedFileView, ModelAddedView, SecureChooseFileOutcome, SecureEndedView, SecureOpenOutcome, SecureRequestView, SecureSubmitOutcome } from "../shared/model.ts"
+import { KeyStoreError } from "./key-store.ts"
 import type { ReadResult } from "./bundle-files.ts"
 import { checkSecretFile, displayFileName, FILE_EMPTY, FILE_NOT_TEXT, FILE_TOO_LARGE, FILE_UNREADABLE } from "./secret-file.ts"
 import { toChangeView, type ItemReading } from "./project.ts"
@@ -75,8 +76,10 @@ interface Open {
 type NativeSecret =
   | { purpose: "qoder_pat"; validate(value: string): Promise<void>; store(value: string): void }
   | { purpose: "qca_connection"; submit(value: string, active: () => boolean): Promise<void> }
+  | { purpose: "voice_key"; store(value: string): void }
   | { purpose: "account"; done: string; submit(values: Readonly<Record<string, string>>, active: () => boolean): Promise<void> }
 
+const VOICE_KEY_UNSAVED = "这台电脑没有可用的安全存储，密钥没有保存。Linux 上需要先运行 GNOME Keyring 或 KWallet，再试一次。"
 const nativeCancelled = "Secure entry closed. Reload the connections in Flybots to check their current state."
 
 export const MESSAGES = {
@@ -180,6 +183,16 @@ export class SecureInput {
     }, "other", {}, { purpose: "account", done: input.done, submit: input.submit })
   }
 
+  /** The key of a realtime voice provider (voice.ts): `store` keeps it in the system keyring. */
+  openVoiceKey(input: { id: string; label: string; host: string; store(value: string): void }): SecureOpenOutcome {
+    const now = this.#clock.now()
+    return this.open("flybots-voice", {
+      changeId: input.id, origin: "app", tool: "voice_provider_key", tier: "confirm", state: "pending", digest: newRequestId(),
+      summary: `${input.label} 的 API 密钥。它只会发给 ${input.host}。`, items: [], fields: [{ name: "apiKey", label: "API 密钥", secret: true }],
+      createdAt: now, expiresAt: now + 600_000, undoable: false, undoneAt: null, outcome: null,
+    }, "other", {}, { purpose: "voice_key", store: input.store })
+  }
+
   /** Resolves when the follow-up of the last applied request is done (tests; the app does not wait on it). */
   whenIdle(): Promise<void> { return this.#idle }
 
@@ -251,6 +264,14 @@ export class SecureInput {
         if (this.#open === open) this.#finish(open, "applied", "Credential saved in the Qoder Vault. Access is unverified.", { close: true })
         return { status: "done" }
       } catch (error) { throw clean(error, secretsOf(open, values)) }
+      finally { open.submitting = false }
+    }
+    if (open.native?.purpose === "voice_key") {
+      try {
+        open.native.store(values.apiKey!)
+        this.#finish(open, "applied", "密钥已保存。", { close: true })
+        return { status: "done" }
+      } catch (error) { throw error instanceof KeyStoreError ? new AgentApiError("unavailable", VOICE_KEY_UNSAVED, 0) : clean(error, secretsOf(open, values)) }
       finally { open.submitting = false }
     }
     if (open.native?.purpose === "account") {
@@ -394,7 +415,7 @@ export class SecureInput {
   }
 }
 
-const cancelledText = (open: Open): string => open.native?.purpose === "qca_connection" ? nativeCancelled : open.native?.purpose === "account" ? "已取消，没有输入密码。" : MESSAGES.cancelled
+const cancelledText = (open: Open): string => open.native?.purpose === "qca_connection" ? nativeCancelled : open.native?.purpose === "account" ? "已取消，没有输入密码。" : open.native?.purpose === "voice_key" ? "已取消，没有保存。" : MESSAGES.cancelled
 
 /** The fields of a Change as the window needs them, or null when any is unreadable or exceeds the bound (never guessed or dropped). */
 function fieldsOf(change: ChangeInfo): ChangeFieldView[] | null {

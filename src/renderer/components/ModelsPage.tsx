@@ -3,6 +3,8 @@ import { MODEL_LOADING_DETAIL, MODEL_LOADING_TEXT, modelsLoading } from "../stat
 import { isChanged, keptCapabilities, modelOf, modelsWithoutProvider, type ProviderDraft } from "../state/model-config.ts"
 import type { AppStatus, BotView, ImagegenDefaultView, ImagegenProviderView, LocalModelChoice, ModelChoiceView, ProviderDiscoveryOutcome, ProviderView } from "../../shared/model.ts"
 import { imagegenChanged, ImagegenProviderPane, type ImagegenDraft } from "./ImagegenProviderPane.tsx"
+import type { VoiceSettingsView } from "../../shared/voice.ts"
+import { voiceChanged, VoiceProviderPane, type VoiceDraft } from "./VoiceProviderPane.tsx"
 import { ModelProviderPane } from "./ModelProviderPane.tsx"
 import { OtherModels } from "./ModelTable.tsx"
 import { FeedbackLine, Pill, SettingsFrame, SettingsGroup, SettingsRow, type Feedback } from "./SettingsKit.tsx"
@@ -17,13 +19,17 @@ interface Props {
   onAddImagegen?: (() => void) | undefined
   onConnectTOne?: (() => void) | undefined
   onModelChanged(): void
+  /** Realtime voice belongs to this computer, not to an engine. Absent or null: not read yet. */
+  voice?: VoiceSettingsView | null
+  onVoice?(settings: VoiceSettingsView): void
+  onAddVoice?: (() => void) | undefined
 }
 
 /**
  * The models of the selected VoxLoom: which one is the default, then the providers on the left and a table of the chosen one's models
  * on the right, for chat and for pictures, and what runs on this computer. A provider and its models are edited in one place.
  */
-export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImagegen, onConnectTOne, onModelChanged }: Props) {
+export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImagegen, onConnectTOne, onModelChanged, voice = null, onVoice, onAddVoice }: Props) {
   const [models, setModels] = useState<ModelChoiceView[] | null>(null)
   const [unsupported, setUnsupported] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
@@ -39,6 +45,8 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
   /** What was changed and not saved, by provider. */
   const [drafts, setDrafts] = useState<Record<string, ProviderDraft | null>>({})
   const [imagegenDrafts, setImagegenDrafts] = useState<Record<string, ImagegenDraft | null>>({})
+  const [voiceDrafts, setVoiceDrafts] = useState<Record<string, VoiceDraft | null>>({})
+  const [voiceBusy, setVoiceBusy] = useState(false)
   /** The engine says its executor has not read the current model configuration yet. */
   const [executorLoading, setExecutorLoading] = useState(false)
   const [providerBusyId, setProviderBusyId] = useState<string | null>(null)
@@ -253,6 +261,26 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
     say("已删除。")
   }
 
+  const changeVoice = async (call: () => ReturnType<typeof window.flybots.setDefaultVoice>, done: string): Promise<void> => {
+    setVoiceBusy(true); setFeedback(null)
+    const r = await call()
+    setVoiceBusy(false)
+    if (!r.ok) { warn(r.error); return }
+    onVoice?.(r.value)
+    say(done)
+  }
+  const saveVoice = async (call: () => ReturnType<typeof window.flybots.saveVoiceProvider>, label: string): Promise<boolean> => {
+    setVoiceBusy(true); setFeedback(null)
+    const r = await call()
+    setVoiceBusy(false)
+    if (!r.ok) { warn(r.error); return false }
+    if (r.value.status === "busy") { setFeedback({ tone: "warn", text: r.value.message }); return false }
+    if (r.value.status === "awaiting_key") { say(`请在弹出的安全窗口里输入“${label}”的密钥，输入后才会保存。`); return false }
+    onVoice?.(r.value.settings)
+    say("已保存，下次通话生效。")
+    return true
+  }
+
   if (bot === null || bot.kind !== "voxloom") {
     return <SettingsFrame title="模型" intro="先在左侧选一个 VoxLoom 里的 Agent，再来设置它的模型。">{null}</SettingsFrame>
   }
@@ -274,7 +302,12 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
   const imageSources = images.map((p) => ({ key: `image:${p.providerId}`, label: p.label, count: p.models.length, changed: imagegenChanged(p, imagegenDrafts[p.providerId] ?? null), pane: <ImagegenProviderPane key={`image:${p.providerId}`} provider={p} current={imagegenDefault} canManage={imagegenCanManage} edited={imagegenDrafts[p.providerId] ?? null} busy={imagegenBusyId === p.providerId}
     onEdit={(draft) => setImagegenDrafts((current) => ({ ...current, [p.providerId]: draft }))} onSave={(draft) => saveImagegenProvider(p, draft)}
     onRotateKey={() => { void rotateImagegenKey(p) }} onRemove={() => { void deleteImagegenProvider(p.providerId) }} /> }))
-  const shown = [...sources, ...imageSources].find((source) => source.key === picked) ?? sources[0] ?? imageSources[0]
+  const voices = voice?.providers ?? []
+  const voiceSources = voices.map((p) => ({ key: `voice:${p.id}`, label: p.label, count: p.models.length, changed: voiceChanged(p, voiceDrafts[p.id] ?? null), pane: <VoiceProviderPane key={`voice:${p.id}`} provider={p} current={voice?.current ?? null} edited={voiceDrafts[p.id] ?? null} busy={voiceBusy}
+    onEdit={(draft) => setVoiceDrafts((current) => ({ ...current, [p.id]: draft }))} onSave={(draft) => saveVoice(() => window.flybots.saveVoiceProvider({ id: p.id, protocol: p.protocol, ...draft }), p.label)}
+    onRotateKey={() => { void saveVoice(() => window.flybots.changeVoiceKey(p.id), p.label) }} onRemove={() => { setPicked(null); void changeVoice(() => window.flybots.removeVoiceProvider(p.id), "已删除。") }} /> }))
+  const everySource = [...sources, ...imageSources, ...voiceSources]
+  const shown = everySource.find((source) => source.key === picked) ?? everySource[0]
   const sourceButtons = (rows: typeof sources) => rows.map((source) => <button key={source.key} type="button" aria-current={source.key === shown?.key ? "true" : undefined} onClick={() => setPicked(source.key)}>
     <span>{source.label}</span>{source.changed ? <Pill tone="warn">未保存</Pill> : <small>{source.count}</small>}
   </button>)
@@ -288,7 +321,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
       {executorLoading && <p className="settings-banner" role="status" data-models-loading="">{MODEL_LOADING_TEXT} {MODEL_LOADING_DETAIL}</p>}
       {unsupported !== null && <p className="settings-banner warn" role="status">{unsupported}</p>}
 
-      {(canPick || images.length > 0) && <SettingsGroup label="默认模型">
+      {(canPick || images.length > 0 || voices.length > 0) && <SettingsGroup label="默认模型">
         {canPick && <SettingsRow title="默认模型" detail={defaultModel === undefined ? "还没有选。选好后，新建的 Agent 会自动用它。" : "新建的 Agent，和没有单独指定模型的 Agent，都用它。"} control={
           <select aria-label="默认模型" value={defaultModel?.id ?? ""} disabled={busyId !== null} onChange={(event) => { void setDefault(event.target.value) }}>
             {defaultModel === undefined && <option value="" disabled>请选择…</option>}
@@ -301,6 +334,11 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
             {imagegenDefault === null && <option value="" disabled>请选择…</option>}
             {images.map((p) => <optgroup key={p.providerId} label={p.label}>{p.models.map((id) => <option key={id} value={JSON.stringify([p.providerId, id])}>{id}</option>)}</optgroup>)}
           </select>} />}
+        {voices.length > 0 && <SettingsRow title="默认语音模型" detail="在对话里打电话时用它。" control={
+          <select aria-label="默认语音模型" value={voice?.current == null ? "" : JSON.stringify([voice.current.id, voice.current.model])} disabled={voiceBusy}
+            onChange={(event) => { const [id, model] = JSON.parse(event.target.value) as [string, string]; void changeVoice(() => window.flybots.setDefaultVoice({ id, model }), `通话默认用 ${model}。`) }}>
+            {voices.map((p) => <optgroup key={p.id} label={p.label}>{p.models.map((id) => <option key={id} value={JSON.stringify([p.id, id])}>{id}</option>)}</optgroup>)}
+          </select>} />}
       </SettingsGroup>}
 
       <SettingsGroup label="服务商和模型">
@@ -309,15 +347,17 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
           : <p className="settings-note">正在读取…</p>)}
         {models !== null && !canPick && unsupported === null && <p className="settings-note">还没有模型。添加一个服务商，它的模型会列在这里。</p>}
         {providersUnsupported !== null && <p className="settings-note" role="status">{providersUnsupported}</p>}
-        {models !== null && shown !== undefined && <div className="model-split">
+        {(models !== null || voiceSources.length > 0) && shown !== undefined && <div className="model-split">
           <nav className="model-sources" aria-label="服务商">
             {sources.length > 0 && <><h3>对话</h3>{sourceButtons(sources)}</>}
             {imageSources.length > 0 && <><h3>生图</h3>{sourceButtons(imageSources)}</>}
+            {voiceSources.length > 0 && <><h3>实时语音</h3>{sourceButtons(voiceSources)}</>}
           </nav>
           <div className="model-pane">{shown.pane}</div>
         </div>}
         {imagegenUnsupported === null && imagegenProviders !== null && (images.length === 0 || (imagegenCanManage && onAddImagegen !== undefined)) && <SettingsRow title="生图服务商" detail="添加 OpenAI、阿里云百炼或 Google Gemini 后，Agent 可以直接在对话里画图。"
           control={imagegenCanManage && onAddImagegen !== undefined ? <button type="button" onClick={onAddImagegen}>添加…</button> : undefined} />}
+        {onAddVoice !== undefined && voice !== null && <SettingsRow title="实时语音" detail={voices.length === 0 ? "添加阿里云百炼或 OpenAI 的实时语音模型后，就能在对话里和 Agent 打电话。" : "只在这台电脑上使用，密钥也保存在这台电脑上。"} control={<button type="button" onClick={onAddVoice}>添加…</button>} />}
         {imagegenUnsupported !== null && <SettingsRow title="生图服务商" detail={<span role="status">{imagegenUnsupported}</span>} />}
       </SettingsGroup>
 

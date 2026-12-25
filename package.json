@@ -30,6 +30,7 @@
     "e2e:code": "node scripts/e2e-code.mts",
     "e2e:merge": "node scripts/e2e-merge.mts",
     "e2e:away": "node scripts/e2e-away.mts",
+    "e2e:voice": "node scripts/e2e-voice.mts",
     "e2e:upgrade": "node scripts/e2e-upgrade.mts",
     "smoke:qca-ui": "node scripts/qca-ui-smoke.mts",
     "smoke:qca-a2a-files": "node scripts/smoke-qca-a2a-files.mts",

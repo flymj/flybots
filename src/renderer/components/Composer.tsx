@@ -27,9 +27,11 @@ interface Props {
   notice: string | null
   onDismissNotice?(): void
   draft?: ComposerDraft
+  /** Starts a voice call. Absent: no realtime voice model is set up. `null`: one is open. */
+  onVoice?: (() => void) | null | undefined
 }
 
-export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDismissNotice, staging, imagesReason = null, draft }: Props) {
+export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDismissNotice, staging, imagesReason = null, draft, onVoice }: Props) {
   const enabled = gate.enabled && agentName !== null
   const { text, setText, quote, setQuote, send, sending, canSend, hasFiles, problem } = useComposer(draft, enabled, staging, onSend)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -70,6 +72,9 @@ export function Composer({ ref, gate, agentName, onSend, onCancel, notice, onDis
             if (Array.from(event.clipboardData.items).some((item) => item.kind === "file" && item.type.startsWith("image/"))) { event.preventDefault(); void staging.paste() }
           }}
           onKeyDown={(event) => { if (shouldSend({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }, text, enabled, hasFiles)) { event.preventDefault(); if (!event.repeat) void send() } }} />
+        {onVoice !== undefined && <button type="button" className="attach-button" aria-label="语音通话" title={onVoice === null ? "正在通话" : `和 ${agentName ?? "Agent"} 语音通话`} disabled={!enabled || onVoice === null} onClick={() => onVoice?.()}>
+          <Icon name="phone" size={18} />
+        </button>}
         {gate.canCancel && <button type="button" className="quiet" aria-label="Stop the run" onClick={onCancel}>Stop</button>}
         {!gate.canCancel && gate.cancelling === true && <button type="button" className="quiet" aria-label="Stopping the run" disabled>Stopping…</button>}
         <button type="button" className="primary" disabled={!canSend} aria-keyshortcuts="Enter" title="Enter to send, Shift+Enter for a new line"
