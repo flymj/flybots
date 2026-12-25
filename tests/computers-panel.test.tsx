@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { renderToStaticMarkup } from "react-dom/server"
-import { AccountHostSection } from "../src/renderer/components/AccountPanel.tsx"
+import { AccountHostSection, SignInCode } from "../src/renderer/components/AccountPanel.tsx"
 import { attachedState, ComputersPanel, computerState } from "../src/renderer/components/ComputersPanel.tsx"
 import { ConversationHeader } from "../src/renderer/components/ConversationHeader.tsx"
 import { computerChoice } from "../src/renderer/state/computer-choice.ts"
@@ -15,9 +15,11 @@ const row = (html: string, id: string): string => html.split("<li").find((part) 
 test("this computer is the main one until another is chosen", () => {
   const html = render(status({ servers: { s1: server({}) } }), [bot("s1", "devbox")])
   expect(row(html, "voxloom")).toContain("主电脑</span>")
-  // A computer added earlier keeps its row, and there are two ways to sign in: an address, or ssh.
+  // A computer added earlier keeps its row. Signing in starts with a code; an address and ssh are the other ways.
   expect(row(html, "s1")).toContain("移除")
-  expect(html.match(/<form [^>]*aria-label="[^"]*"/gu)!.map((form) => form.split('aria-label="')[1])).toEqual(['登录账号"', '用 SSH 登录"'])
+  expect(html.match(/<form [^>]*aria-label="[^"]*"/gu)!.map((form) => form.split('aria-label="')[1])).toEqual(['用登录码登录"', '登录账号"', '用 SSH 登录"'])
+  expect(html.indexOf("其他登录方式")).toBeGreaterThan(html.indexOf('aria-label="登录码"'))
+  expect(html).not.toContain("<details class=\"computer-more\" open")
   expect(html).not.toContain("设为主电脑")
   expect(html).not.toContain("要在另一台电脑上接着用")
 })
@@ -96,9 +98,12 @@ test("signed in, every computer of the account is listed, greyed when it is offl
   expect(listedRow("pc-c")).toContain('aria-label="移除 Home"')
   expect(html).not.toContain('data-attached="pc-a"')
   expect(html).not.toContain('aria-label="登录账号"')
+  // Every signed-in computer can let the next one in.
+  expect(html).toContain("显示登录码")
   // Its address may have changed: signing in again is offered, without signing out first.
   const away = render(status({ homeBotId: id, account: { botId: id, origin: "http://10.0.0.5:47825", serverName: "Studio", username: "ann" }, servers: { [id]: server({ resident: true, collaboration: false, sidecar: { state: "starting", reason: "连不上 10.0.0.5:47825。", remote: "10.0.0.5:47825" } }) } }), [bot(id, "10.0.0.5:47825")])
   expect(away).toContain("服务器换了地址时")
+  expect(away).toMatch(/<details class="computer-more" open="">/u)
   expect(html).not.toContain("让其他电脑登录这台电脑")
   // The main computer lists them too.
   expect(render(status({ computers: view({ self: { state: "main" }, computers: [listed({ id: "pc-b", name: "Office", platform: "darwin", connected: true })] }) }), [])).toContain('data-attached="pc-b"')
@@ -113,13 +118,27 @@ test("without an account there is a form for one, with the server this build nam
   const html = render(status({ defaultAccountServer: "https://bots.example.com" }), [])
   expect(html).toContain('aria-label="登录账号"')
   expect(html).toContain('value="https://bots.example.com"')
+  expect(html).toContain("<details class=\"computer-more\" open")
   expect(html).not.toContain('type="password"')
   const act = async () => true, onProblem = () => undefined
   const closed = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: null, port: 47825, suggested: "http://192.168.1.20:47825" }} />)
   expect(closed).toContain("开放登录…")
   expect(closed).toContain('value="http://192.168.1.20:47825"')
   const open = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "https://bots.example.com", port: 47825, username: "owner", restartNeeded: true, notListening: true }} />)
-  for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它", "登录服务没有启动"]) expect(open).toContain(text)
+  for (const text of ["owner", "设置登录密码…", "停止开放", "请重新启动它", "登录服务没有启动", "显示登录码"]) expect(open).toContain(text)
+  expect(open).not.toContain("网络地址变了")
+  const moved = renderToStaticMarkup(<AccountHostSection busy={false} act={act} onProblem={onProblem} initial={{ origin: "http://192.168.1.20:47825", port: 47825, moved: true, suggested: "http://192.168.1.31:47825" }} />)
+  expect(moved).toContain("换成 http://192.168.1.31:47825…")
+})
+
+test("a sign-in code is shown with what to do on a phone and on a computer, and says who used it", () => {
+  const act = async () => true, view = { code: "R2M0-2501-081G-819F", expiresAt: Date.now() + 600_000, qrPixels: { size: 1, data: new Uint8ClampedArray(4) } }
+  const shown = renderToStaticMarkup(<SignInCode busy={false} act={act} initial={view} />)
+  for (const text of ["R2M0-2501-081G-819F", "<canvas", "Scan code", "只能用一次"]) expect(shown).toContain(text)
+  const used = renderToStaticMarkup(<SignInCode busy={false} act={act} initial={view} initialState={{ state: "used", computer: "我的 iPhone" }} />)
+  expect(used).toContain("“我的 iPhone”已登录。")
+  expect(used).not.toContain("R2M0")
+  expect(renderToStaticMarkup(<SignInCode busy={false} act={act} initial={view} initialState={{ state: "ended" }} />)).toContain("换一个登录码")
 })
 
 test("operating apps and the browser has its own switch, with the missing permission and the missing programs in words", () => {

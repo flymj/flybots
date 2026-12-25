@@ -27,6 +27,7 @@
     "e2e:files": "node scripts/e2e-files.mts",
     "e2e:teams": "node scripts/e2e-teams.mts",
     "e2e:server": "node scripts/e2e-server.mts",
+    "e2e:code": "node scripts/e2e-code.mts",
     "e2e:merge": "node scripts/e2e-merge.mts",
     "e2e:away": "node scripts/e2e-away.mts",
     "e2e:upgrade": "node scripts/e2e-upgrade.mts",

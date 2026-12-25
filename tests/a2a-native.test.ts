@@ -193,7 +193,7 @@ describe("the native import stores secrets and returns a bot view only", () => {
 
   test("camera denial is actionable and points at paste", () => {
     const plugin = read("FlybotsQcaPlugin.swift")
-    const at = plugin.indexOf('"camera_denied"')
+    const at = plugin.indexOf('"camera_denied"', plugin.indexOf("@objc func a2aScan("))
     expect(at).toBeGreaterThan(-1)
     const message = plugin.slice(Math.max(0, at - 300), at)
     expect(message.toLowerCase()).toContain("paste")

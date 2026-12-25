@@ -1,11 +1,11 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { statusFor, type AppStatus, type BotView, type ComputersView, type DesktopToolsView, type Result, type SidecarView } from "../../shared/model.ts"
 import { parseRemoteHost, REMOTE_HOST_HINT } from "../../shared/remote-host.ts"
 import { Icon } from "../../shared/Icon.tsx"
 import { accountLost } from "../../shared/account-away.ts"
 import { AccountBackupSection } from "./AccountAway.tsx"
 import { AccountMergeSection } from "./AccountMerge.tsx"
-import { AccountHostSection, SignInForm } from "./AccountPanel.tsx"
+import { AccountHostSection, CodeSignInForm, SignInCode, SignInForm } from "./AccountPanel.tsx"
 import { PeerConnections } from "./PeerConnections.tsx"
 
 /** The id of the VoxLoom of the computer Flybots runs on. */
@@ -71,6 +71,9 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
   const [confirming, setConfirming] = useState<string | null>(null)
 
   const servers = bots.filter((bot) => bot.server !== undefined)
+  // Letting others sign in starts the engine again. What is shown about that stays meanwhile, a new sign-in code included.
+  const engineSeen = useRef(false)
+  if (status?.sidecar.state === "running" || status?.sidecar.state === "attached") engineSeen.current = true
   const homeId = status?.homeBotId ?? THIS_COMPUTER
   const home = servers.find((bot) => bot.id === homeId)
 
@@ -176,6 +179,25 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
         {home !== undefined && account?.botId !== home.id && <p className="muted">要在另一台电脑上接着用：在那台电脑的 Flybots 里打开这个页面，用 SSH 登录 <code>{home.server}</code>。在 {home.name} 本机上也这样做。</p>}
       </section>
 
+      {message !== null && <p className="note warn" role="alert">{message}</p>}
+      {account !== undefined && account.botId === home?.id && !lost && <section aria-labelledby="sign-in-code-title">
+        <h2 id="sign-in-code-title">登录手机或其他电脑</h2>
+        <p className="muted">在手机或另一台电脑上登录 {account.username} 这个账号，用的是同一份 Agent、对话和记忆。</p>
+        <SignInCode busy={busy} act={act} />
+      </section>}
+      {home === undefined && engineSeen.current && <AccountHostSection busy={busy} act={act} onProblem={setMessage} />}
+      {(home === undefined || lost) && <CodeSignInForm status={status} busy={busy} act={act} />}
+      {(home === undefined || lost) && <details className="computer-more" open={lost || status?.defaultAccountServer !== undefined}><summary>其他登录方式</summary>
+      <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />
+      {home === undefined && <form className="computer-add" data-ime-anchor="" aria-label="用 SSH 登录" onSubmit={(event) => { event.preventDefault(); void add(host, true) }}>
+        <h3>用 SSH 登录自己的主机</h3>
+        <p className="muted">填写你平时 <code>ssh</code> 登录它用的地址，需要免密登录。Flybots 会在那里装好并一直运行服务，你的 Agent 和对话都放在那台主机上。</p>
+        <div className="computer-add-line">
+          <input type="text" aria-label="SSH 地址" value={host} placeholder="devbox 或 me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setHost(event.target.value)} />
+          <button type="submit" className="primary" disabled={busy || host.trim() === ""}>登录…</button>
+        </div>
+      </form>}
+      </details>}
       {tools !== undefined && toolsState !== null && <section aria-labelledby="desktop-tools-title">
         <h2 id="desktop-tools-title">操作应用和浏览器</h2>
         <p className="muted">让 Agent 在这台电脑上点击、输入，并使用一个单独的浏览器。只对这台电脑有效，其他电脑在它自己的 Flybots 里开启。</p>
@@ -194,21 +216,8 @@ export function ComputersPanel({ status, bots, onChanged }: Props) {
         </ul>
       </section>}
 
-      {message !== null && <p className="note warn" role="alert">{message}</p>}
-
       {account !== undefined && status !== null && <AccountBackupSection status={status} busy={busy} act={act} />}
       {account !== undefined && status !== null && <AccountMergeSection status={status} busy={busy} act={act} />}
-      {home === undefined && <h2>登录</h2>}
-      {(home === undefined || lost) && <SignInForm status={status} busy={busy} act={act} onProblem={setMessage} />}
-      {home === undefined && <form className="computer-add" data-ime-anchor="" aria-label="用 SSH 登录" onSubmit={(event) => { event.preventDefault(); void add(host, true) }}>
-        <h3>用 SSH 登录自己的主机</h3>
-        <p className="muted">填写你平时 <code>ssh</code> 登录它用的地址，需要免密登录。Flybots 会在那里装好并一直运行服务，你的 Agent 和对话都放在那台主机上。</p>
-        <div className="computer-add-line">
-          <input type="text" aria-label="SSH 地址" value={host} placeholder="devbox 或 me@devbox.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setHost(event.target.value)} />
-          <button type="submit" className="primary" disabled={busy || host.trim() === ""}>登录…</button>
-        </div>
-      </form>}
-      {home === undefined && (status?.sidecar.state === "running" || status?.sidecar.state === "attached") && <AccountHostSection busy={busy} act={act} onProblem={setMessage} />}
 
       {servers.length > 0 && <PeerConnections bots={bots} />}
     </div>

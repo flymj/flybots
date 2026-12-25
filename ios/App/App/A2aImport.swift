@@ -49,6 +49,9 @@ enum A2aConnection {
     static func parse(_ text: String) throws -> Parsed {
         guard text.count <= maxTextLength else { throw invalid() }
         if let card = qcaForwardCardFailure(text) { throw card }
+        if (try? AccountCode.parse(text)) != nil {
+            throw QcaFailure(code: "invalid_request", message: "This code signs in to your Flybots account. Open Accounts, choose Sign in, then scan it there.", status: 0)
+        }
         guard let data = text.data(using: .utf8),
               let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               value["format"] as? String == "flybots.a2a.v1",
@@ -342,6 +345,7 @@ final class A2aImportService {
 /// nil means the scan was cancelled or the camera could not start.
 final class A2aScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onResult: ((String?) -> Void)?
+    var hintText = "Point the camera at the Agent's connection QR."
 
     private let session = AVCaptureSession()
     /// startRunning/stopRunning block; one serial queue keeps a stop dispatched
@@ -365,7 +369,7 @@ final class A2aScannerViewController: UIViewController, AVCaptureMetadataOutputO
         view.layer.addSublayer(previewLayer)
 
         let hint = UILabel()
-        hint.text = "Point the camera at the Agent's connection QR."
+        hint.text = hintText
         hint.textColor = .white
         hint.textAlignment = .center
         hint.numberOfLines = 0

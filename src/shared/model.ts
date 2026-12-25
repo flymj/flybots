@@ -116,7 +116,11 @@ export interface AccountView { botId: string; origin: string; serverName: string
 export interface UpgradeBackupView { id: string; at: number; reason: "upgrade" | "restore"; bytes: number }
 export interface UpgradeBackupsView { backups: UpgradeBackupView[]; /** The last upgrade had no room for one. */ skipped?: { at: number; neededBytes: number } }
 
-export interface AccountHostView { origin: string | null; port: number; /** While it is not open: this computer's address in the local network. */ suggested?: string; username?: string; /** The engine was not started by Flybots, so the person has to restart it. */ restartNeeded?: true; /** The engine runs without it: another program has the port. */ notListening?: true; /** A team code does not make an account here. */ noNewAccounts?: true }
+/** A code that signs one more computer or phone in: works once, until `expiresAt`. The page shows it and does not keep it. */
+export interface SignInCodeView { code: string; expiresAt: number; qrPixels?: A2aShareQrPixels }
+/** `computer`: the name of the one that signed in with it. */
+export type SignInCodeState = { state: "open" } | { state: "used"; computer: string } | { state: "ended" }
+export interface AccountHostView { origin: string | null; port: number; /** While it is not open, or when `moved`: this computer's address in the local network. */ suggested?: string; /** `origin` is an address this computer does not have any more. */ moved?: true; username?: string; /** The engine was not started by Flybots, so the person has to restart it. */ restartNeeded?: true; /** The engine runs without it: another program has the port. */ notListening?: true; /** A team code does not make an account here. */ noNewAccounts?: true }
 
 /** Choices of {@link ComputersView} that are not a computer's id. */
 export const THIS_COMPUTER_CHOICE = "self"

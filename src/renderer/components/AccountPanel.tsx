@@ -1,8 +1,93 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { ACCOUNT_SERVER_HINT, ACCOUNT_USERNAME, parseAccountServer } from "../../shared/account-server.ts"
-import type { AccountHostView, AppStatus, Result } from "../../shared/model.ts"
+import type { AccountHostView, AppStatus, Result, SignInCodeState, SignInCodeView } from "../../shared/model.ts"
+import { paintShareQr } from "../state/a2a-share-qr.ts"
 
 interface FormProps { status: AppStatus | null; busy: boolean; act(call: () => Promise<Result<unknown>>): Promise<boolean>; onProblem(text: string): void }
+
+/** A refusal is said beside the button that was pressed, not at the page's own place for it. A dialog answered with "cancel" is none. */
+const beside = <T,>(result: Result<T>, say: (text: string | null) => void): Result<unknown> => {
+  say(result.ok || result.error.code === "not_granted" ? null : result.error.message)
+  return result.ok ? result : { ok: true, value: null }
+}
+
+/** Signs this computer in with the code that another computer of the account shows. The code says where, and as whom. */
+export function CodeSignInForm({ status, busy, act }: Omit<FormProps, "onProblem">) {
+  const [code, setCode] = useState("")
+  const [problem, setProblem] = useState<string | null>(null)
+  const signIn = (): void => { void act(async () => beside(await window.flybots.accountSignInWithCode(code), setProblem)) }
+  return (
+    <form className="computer-add" data-ime-anchor="" aria-label="用登录码登录" onSubmit={(event) => { event.preventDefault(); signIn() }}>
+      <h2>{status?.account === undefined ? "在这台电脑上登录已有的账号" : "重新登录"}</h2>
+      <p className="muted">在已经用着的那台电脑上打开 Flybots 的“我的电脑”，点“显示登录码”，把登录码输入到这里。登录后，两台电脑是同一份 Agent、对话和记忆。</p>
+      <div className="computer-add-line">
+        <input type="text" className="sign-in-code-input" data-web-wubi="off" aria-label="登录码" value={code} placeholder="XXXX-XXXX-XXXX-XXXX" autoComplete="off" autoCapitalize="characters" spellCheck={false} maxLength={400} onChange={(event) => { setCode(event.target.value); setProblem(null) }} />
+        <button type="submit" className="primary" disabled={busy || code.trim() === ""}>登录</button>
+      </div>
+      {problem !== null && <p className="note warn" role="alert">{problem}</p>}
+    </form>
+  )
+}
+
+/** Shows a code that signs one more computer or phone in, and says when it was used. */
+export function SignInCode({ busy, act, onShown, initial = null, initialState = { state: "open" } }: Pick<FormProps, "busy" | "act"> & { onShown?: () => void; initial?: SignInCodeView | null; initialState?: SignInCodeState }) {
+  const [view, setView] = useState<SignInCodeView | null>(initial)
+  const [state, setState] = useState<SignInCodeState>(initialState)
+  const [problem, setProblem] = useState<string | null>(null)
+  const qr = useRef<HTMLCanvasElement>(null)
+  const pixels = state.state === "open" ? view?.qrPixels : undefined
+  useLayoutEffect(() => {
+    if (qr.current === null || pixels === undefined) return
+    paintShareQr(qr.current, pixels)
+    qr.current.scrollIntoView({ block: "nearest" })
+  }, [pixels])
+  useEffect(() => {
+    if (view === null || state.state !== "open") return
+    let live = true
+    let timer: number
+    const ask = async (): Promise<void> => {
+      const result = await window.flybots.signInCodeState()
+      if (!live) return
+      if (result.ok && result.value.state !== "open") setState(result.value)
+      else if (Date.now() >= view.expiresAt) setState({ state: "ended" })
+      else timer = window.setTimeout(() => { void ask() }, 2_000)
+    }
+    timer = window.setTimeout(() => { void ask() }, 2_000)
+    return () => { live = false; window.clearTimeout(timer) }
+  }, [view, state])
+  const show = (): void => {
+    void act(async () => {
+      const result = await window.flybots.newSignInCode()
+      if (result.ok) { setView(result.value); setState({ state: "open" }) }
+      onShown?.()
+      return beside(result, setProblem)
+    })
+  }
+  const refused = problem !== null && <p className="note warn" role="alert">{problem}</p>
+  if (view === null) return <><div className="choices"><button type="button" className="primary" disabled={busy} onClick={show}>显示登录码</button></div>{refused}</>
+  if (state.state !== "open") return (
+    <div className="sign-in-done">
+      <p role="status">{state.state === "used" ? `“${state.computer || "新设备"}”已登录。` : "这个登录码已失效。"}</p>
+      <div className="choices">
+        <button type="button" disabled={busy} onClick={show}>{state.state === "used" ? "再登录一台" : "换一个登录码"}</button>
+        <button type="button" onClick={() => setView(null)}>完成</button>
+      </div>
+      {refused}
+    </div>
+  )
+  return (
+    <div className="sign-in-code">
+      {pixels !== undefined && <canvas ref={qr} role="img" aria-label="登录二维码" />}
+      <div>
+        <p><strong>手机</strong>：打开 Flybots，点 Sign in，再点 Scan code 扫这个二维码。</p>
+        <p><strong>电脑</strong>：打开 Flybots 的“我的电脑”，输入登录码：</p>
+        <p><code className="sign-in-code-text">{view.code}</code></p>
+        <p className="muted">{new Date(view.expiresAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 前有效，只能用一次。拿到它的人可以登录你的账号，不要发给别人。</p>
+        <div className="choices"><button type="button" onClick={() => setView(null)}>收起</button></div>
+      </div>
+    </div>
+  )
+}
 
 /** Signs this computer in to the person's account on another one. The password is typed in the secure window that opens. */
 export function SignInForm({ status, busy, act, onProblem }: FormProps) {
@@ -19,7 +104,7 @@ export function SignInForm({ status, busy, act, onProblem }: FormProps) {
   }
   return (
     <form className="computer-add" data-ime-anchor="" aria-label="登录账号" onSubmit={(event) => { event.preventDefault(); signIn() }}>
-      {again ? <h2>重新登录</h2> : <h3>填地址登录</h3>}
+      <h3>填地址登录</h3>
       <p className="muted">{again && "服务器换了地址时，在这里填新地址登录同一个账号，内容都不变。"}在每台电脑上登录同一个账号，看到的就是同一份 Agent、对话和记忆。下一步会打开单独的窗口输入密码。</p>
       <div className="computer-add-line">
         <input type="text" aria-label="服务器地址" value={address} placeholder="192.168.1.20 或 https://bots.example.com" autoComplete="off" spellCheck={false} onChange={(event) => setServer(event.target.value)} />
@@ -39,11 +124,16 @@ export function AccountHostSection({ busy, act, onProblem, initial = null }: Omi
   const [host, setHost] = useState<AccountHostView | null>(initial)
   const [typed, setAddress] = useState<string | null>(null)
   const address = typed ?? host?.suggested ?? ""
-  useEffect(() => {
-    let live = true
-    void window.flybots.accountHost().then((result) => { if (live && result.ok) setHost(result.value) })
-    return () => { live = false }
+  const live = useRef(true)
+  // An engine that is only starting does not answer yet.
+  const read = useCallback(() => {
+    void window.flybots.accountHost().then((result) => {
+      if (!live.current) return
+      if (result.ok) setHost(result.value)
+      else window.setTimeout(() => { if (live.current) read() }, 3_000)
+    })
   }, [])
+  useEffect(() => { live.current = true; read(); return () => { live.current = false } }, [read])
   const change = (call: () => Promise<Result<AccountHostView>>): void => {
     void act(async () => { const result = await call(); if (result.ok) setHost(result.value); return result })
   }
@@ -53,9 +143,18 @@ export function AccountHostSection({ busy, act, onProblem, initial = null }: Omi
     if (origin === null) { onProblem(ACCOUNT_SERVER_HINT); return }
     change(() => window.flybots.openAccountHost(origin))
   }
-  return (
+  return <section aria-labelledby="sign-in-code-title">
+    <h2 id="sign-in-code-title">登录手机或其他电脑</h2>
+    <p className="muted">手机和其他电脑登录后，用的就是这台电脑上的 Agent、对话和记忆。这台电脑的 Flybots 需要保持打开，它们要能连到这台电脑的网络。</p>
+    {host.moved === true && host.suggested !== undefined && <div className="note warn" role="alert">
+      <p>这台电脑的网络地址变了，用旧地址 <code>{host.origin}</code> 登录的设备连不上。换成新地址后，它们要用新的登录码重新登录一次。</p>
+      <div className="choices"><button type="button" disabled={busy} onClick={() => change(() => window.flybots.openAccountHost(host.suggested!))}>换成 {host.suggested}…</button></div>
+    </div>}
+    <SignInCode busy={busy} act={act} onShown={read} />
+    {host.notListening === true && <p className="note warn" role="alert">登录服务没有启动，其他电脑现在登录不了：本机的 {host.port} 端口被别的程序占用了。关掉那个程序，再重新打开 Flybots。</p>}
+    {host.restartNeeded === true && <p className="note warn" role="alert">当前引擎不是由 Flybots 启动的，请重新启动它，设置才会生效。</p>}
+    <details className="computer-more"><summary>地址、密码和停止开放</summary>
     <form className="computer-add" data-ime-anchor="" aria-label="让其他电脑登录这台电脑" onSubmit={(event) => { event.preventDefault(); open() }}>
-      <h2>让其他电脑登录这台电脑</h2>
       {host.origin === null ? <>
         <p className="muted">这台电脑保存账号、Agent 和对话，其他电脑登录后使用。下面填这台电脑在局域网里的地址；有 https 地址时填那个，并把它转到本机的 <code>127.0.0.1:{host.port}</code>。</p>
         <div className="computer-add-line">
@@ -69,8 +168,7 @@ export function AccountHostSection({ busy, act, onProblem, initial = null }: Omi
           <button type="button" disabled={busy} onClick={() => change(() => window.flybots.closeAccountHost())}>停止开放</button>
         </div>
       </>}
-      {host.notListening === true && <p className="note warn" role="alert">登录服务没有启动，其他电脑现在登录不了：本机的 {host.port} 端口被别的程序占用了。关掉那个程序，再重新打开 Flybots。</p>}
-      {host.restartNeeded === true && <p className="note warn" role="alert">当前引擎不是由 Flybots 启动的，请重新启动它，设置才会生效。</p>}
     </form>
-  )
+    </details>
+  </section>
 }
