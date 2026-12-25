@@ -11,6 +11,7 @@ import { FRIEND_ADDRESS_MAX, FRIEND_NOTE_MAX, parseFriendAddress, type FriendAsk
 import { INVITE_EXPIRIES, type InviteExpiry } from "../../shared/group-people.ts"
 import type { AgentTarget } from "../../shared/ipc.ts"
 import type { AgentView, Result } from "../../shared/model.ts"
+import { A2aAccessEditor } from "./A2aAccessEditor.tsx"
 import { AgentAvatar } from "./AgentAvatar.tsx"
 import { Modal } from "./BundleDialogs.tsx"
 
@@ -381,7 +382,8 @@ function PeerAgents({ contact, sessions, turns }: { contact: ContactRowView; ses
   )
 }
 
-function Grants({ contact, agents }: { contact: ContactRowView; agents: readonly AgentView[] }) {
+function Grants({ contact, agents, botId }: { contact: ContactRowView; agents: readonly AgentView[]; botId: string }) {
+  const [accessFor, setAccessFor] = useState<string | null>(null)
   const [saved, setSaved] = useState<ContactGrantsView | null>(null)
   const [allowInvites, setAllowInvites] = useState(false)
   const [join, setJoin] = useState<boolean | undefined>(undefined)
@@ -468,7 +470,11 @@ function Grants({ contact, agents }: { contact: ContactRowView; agents: readonly
                 {grant && <small>今日已用 {grant.usedToday} 次</small>}
                 <label>每日次数 <input value={limit} aria-label={agent.name + " 每日次数"} type="text" inputMode="numeric"
                   placeholder="不限" onChange={(e) => change(agent.agentId, e.target.value)} /></label>
+                {grant && botId !== "" && <button type="button" aria-expanded={accessFor === agent.agentId} onClick={() => setAccessFor(accessFor === agent.agentId ? null : agent.agentId)}>工具权限</button>}
               </div>}
+              {/* Only a saved grant has a caller to open more for. */}
+              {grant && limit !== undefined && botId !== "" && accessFor === agent.agentId &&
+                <A2aAccessEditor botId={botId} agent={{ ownerAccountId: agent.ownerAccountId, agentId: agent.agentId }} caller={`contact:${contact.contactId}`} />}
             </div>
           )
         })}
@@ -520,7 +526,7 @@ function ContactDetail({ row, actions, sessions, turns }: { row: ContactRowView;
             ))}
           </div>
           <div hidden={section !== "对方的 Agent"}><PeerAgents contact={row} sessions={sessions} turns={turns} /></div>
-          {showGrants && <div hidden={section !== "我的授权"}><Grants contact={row} agents={localAgents ?? []} /></div>}
+          {showGrants && <div hidden={section !== "我的授权"}><Grants contact={row} agents={localAgents ?? []} botId={actions.view?.homeBotId ?? ""} /></div>}
           {section === "连接详情" && (
             <div className="ct-stack">
               <strong>核对设备身份（可选）</strong>

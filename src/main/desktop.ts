@@ -67,6 +67,8 @@ export interface DesktopHooks {
   confirmTeam?(input: { title: string; message: string; detail: string; button: string }): Promise<boolean>
   /** The native confirmation before the person leaves a group. */
   confirmLeaveGroup?(input: { group: string }): Promise<boolean>
+  /** The native confirmation before an outside A2A caller may use tools without asking, or gets full access; the page cannot click it. */
+  confirmA2aGrant?(input: { full: boolean; message: string; detail: string }): Promise<boolean>
   confirmCloud?(title: string, detail: string, button: string): Promise<boolean>
   /** The secure-input window (design D4): show it (creating it) and have it read its request; close it; tell the chat window how it ended. */
   showSecureInput(): void

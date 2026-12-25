@@ -40,6 +40,7 @@ import type { QcaGroupTargetView } from "../shared/groups.ts"
 import { AgentCreation } from "./agent-creation.ts"
 import { PlacedAgents, PLACEMENT_ELSEWHERE_MESSAGE } from "./placed-agents.ts"
 import { readConnection } from "./a2a-connection.ts"
+import { A2aGrants } from "./a2a-grants.ts"
 import { A2aTransferService } from "./a2a-transfer.ts"
 import { LOCAL_VOXLOOM_ID, type BackendRegistry, type EngineProcess } from "./backends.ts"
 import { sshReplicasOn } from "./ssh-replicas.ts"
@@ -283,6 +284,7 @@ export function createHandlers(deps: HandlerDeps): Handlers {
   const a2aTransfer = deps.a2aTransfer ?? new A2aTransferService({
     registry, sidecar, keys: deps.keys, bots: deps.bots, clipboard: deps.clipboard, secure: deps.secure, store: deps.store, getSharing: () => desktop.a2aSharing,
   })
+  const a2aGrants = new A2aGrants({ registry, ...(desktop.confirmA2aGrant === undefined ? {} : { confirm: (input) => desktop.confirmA2aGrant!(input) }) })
   const setOnboarding = (conversationId: string, on: boolean): { conversations: string[] } => {
     const settings = deps.store.update((raw) => {
       const current = Array.isArray(raw.onboarding) ? raw.onboarding.filter((id): id is string => typeof id === "string") : []
@@ -835,6 +837,8 @@ export function createHandlers(deps: HandlerDeps): Handlers {
     [CHANNELS.a2aInboundPolicyGet]: handler(CHANNELS.a2aInboundPolicyGet, ({ botId }) => a2aTransfer.getInboundPolicy(botId)),
     [CHANNELS.a2aInboundPolicySet]: handler(CHANNELS.a2aInboundPolicySet, ({ botId, defaultMode, agentId, mode }) => a2aTransfer.setInboundPolicy(botId, { ...(defaultMode === undefined ? {} : { defaultMode }), ...(agentId === undefined ? {} : { agentId, mode: mode ?? null }) })),
     [CHANNELS.a2aMigrateLegacy]: handler(CHANNELS.a2aMigrateLegacy, ({ botId }) => a2aTransfer.migrateLegacyBots(botId)),
+    [CHANNELS.a2aGrantsList]: handler(CHANNELS.a2aGrantsList, ({ botId, agent }) => a2aGrants.list(botId, agent)),
+    [CHANNELS.a2aGrantsSet]: handler(CHANNELS.a2aGrantsSet, ({ botId, agent, caller, grant }) => a2aGrants.set(botId, agent, caller, grant)),
     [CHANNELS.settingsGet]: handler(CHANNELS.settingsGet, async () => await withLiveRelay(deps.settings.view())),
     [CHANNELS.checkForUpdates]: handler(CHANNELS.checkForUpdates, async () => {
       if (!desktop.checkForUpdates) throw new AgentApiError("unsupported", "Shared-directory updates require the packaged Linux x64 app.", 0)

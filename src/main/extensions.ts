@@ -344,6 +344,7 @@ export class ExtensionsService {
           level: String(tool.level),
           levelSource: String(tool.levelSource),
           description: String(tool.description ?? ""),
+          ...(Array.isArray(tool.textArguments) ? { textArguments: tool.textArguments.map(String) } : {}),
         })),
       }
     })

@@ -486,3 +486,24 @@
   .network-split, .network-single, .network-global { flex: none; }
   .network-split { grid-template-rows: auto; }
 }
+
+/* What one outside caller may do: used under an invitation and under a friend's shared Agent. */
+.a2a-access { flex: 1 1 100%; display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; }
+.a2a-access p { margin: 0; }
+.a2a-access fieldset { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.a2a-access legend { padding: 0 0 6px; font-weight: 600; }
+.a2a-access details { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--bg); }
+.a2a-access summary { cursor: pointer; }
+.a2a-access summary .chip { margin-left: 8px; }
+.a2a-access details > :not(summary) { margin-top: 8px; }
+.a2a-access input[type="checkbox"] { margin: 0; accent-color: var(--accent); }
+.a2a-access-tool { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; }
+.a2a-access-tool > label { display: inline-flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.a2a-access details.a2a-access-only { flex: 1 1 100%; margin-top: 2px; }
+.a2a-access-only label { display: flex; align-items: flex-start; gap: 10px; }
+.a2a-access-only label > span { flex: 0 0 110px; padding-top: 5px; overflow-wrap: anywhere; }
+.a2a-access-only textarea { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: var(--bg); resize: vertical; }
+.a2a-access-full { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; }
+.a2a-access-full.is-on { border-color: color-mix(in srgb, var(--bad) 50%, var(--line)); }
+.a2a-access-full input { margin-top: 3px; }
+.a2a-access-full small { display: block; margin-top: 2px; color: var(--muted); }
