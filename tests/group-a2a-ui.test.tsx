@@ -80,7 +80,7 @@ describe("who can be picked", () => {
   test("a standalone A2A bot that exists only in Flybots says what to do, and names a button that is in the rail", () => {
     const peer: BotView = { id: "p", kind: "a2a", name: "Peer", host: "peer.example", capabilities: null, removable: true, hasKey: false }
     expect(agentChoices([], [bot(), peer], "voxloom")[0]).toMatchObject({ target: null, disabled: A2A_BOT_HINT })
-    expect(A2A_BOT_HINT).toBe("Import this Agent into VoxLoom (Import Agent… next to Agents) to add it to a group.")
+    expect(A2A_BOT_HINT).toBe("Import this Agent into VoxLoom (导入… next to Agents) to add it to a group.")
   })
 
   test("Members: your import is addable on the home's machine; another machine's import needs that machine's capability", () => {

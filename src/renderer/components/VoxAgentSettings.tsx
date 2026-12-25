@@ -288,11 +288,11 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
             setRevision(value => value + 1)
             await onRefreshAgents()
           }} />,
-        reason: library.reason ?? (agent.skills === undefined ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine." : undefined),
-        unavailable: agent.skills === undefined && skillNames.length > 0 ? "The engine has not reported this Agent’s skill bindings. Check Settings → Engine."
+        reason: library.reason ?? (agent.skills === undefined ? "The engine has not reported this Agent’s skill bindings. Check 设置 → 引擎与备份." : undefined),
+        unavailable: agent.skills === undefined && skillNames.length > 0 ? "The engine has not reported this Agent’s skill bindings. Check 设置 → 引擎与备份."
           : !canAttach ? "Direct attachment requires the engine’s Changes capability. Ask the Agent to propose the change from chat." : undefined,
         actions: [
-          ...(onOpenExtensions !== undefined ? [{ label: "Manage Skills & MCP…", run: onOpenExtensions }] : []),
+          ...(onOpenExtensions !== undefined ? [{ label: "管理技能与工具…", run: onOpenExtensions }] : []),
           ...(canListLibrary ? [{ label: "Refresh skill library", run: () => setRevision(value => value + 1) }] : []),
           ...ask("Install a skill via chat…", "Install a skill for this Agent: "),
         ],
@@ -301,7 +301,7 @@ export function VoxAgentSettings({ agent, botId, model, effort, modelNote, canAt
         state: agent.mcpServers === undefined && accountMcp === null ? "unreported" : "reported",
         summary: agent.mcpServers && `${mounted.length} mounted${accountMcp !== null && accountMcp.length > mounted.length ? ` · ${accountMcp.length} configured` : ""}`,
         items: mcpItems,
-        reason: "This engine has not reported this Agent’s MCP servers. Check Settings → Engine.",
+        reason: "This engine has not reported this Agent’s MCP servers. Check 设置 → 引擎与备份.",
         actions: [
           ...(onOpenExtensions !== undefined ? [{ label: "Manage MCP Servers…", run: onOpenExtensions }] : []),
           ...ask("Add an MCP server via chat…", "Add an MCP server for this Agent: "),

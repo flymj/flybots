@@ -9,6 +9,7 @@ import { copyFileSync, mkdirSync, readFileSync } from "node:fs"
 import { networkInterfaces } from "node:os"
 import { join, resolve } from "node:path"
 import type { FlybotsApi } from "../src/shared/ipc.ts"
+import { openPage } from "./e2e-local.mts"
 import { base, check, enterPassword, modelUrl, person, play, REPLY, script, type Person } from "./e2e-people.mts"
 
 const engine = process.env.FLYBOTS_E2E_ENGINE
@@ -29,8 +30,7 @@ const install = (origin: string): string => {
 const voxloom = (...args: string[]): string => server(join(folder, "voxloom"), ...args)
 
 const computers = async ({ page }: Person): Promise<void> => {
-  await page.getByRole("button", { name: "连接", exact: true }).click()
-  await page.getByRole("button", { name: /^电脑/ }).first().click()
+  await openPage(page, "我的电脑")
 }
 /** Signs in with the form, as a person does; `code` makes a new account. */
 async function signIn(who: Person, address: string, username: string, code?: string, shot?: string): Promise<void> {
@@ -64,7 +64,7 @@ script.answer = (messages) => {
 }
 /** Tells the person's Agent on the server, or on their own computer, something, says yes to what it wants to do, and waits for what it reports. */
 async function tell(who: Person, where: "server" | "own computer", text: string, report: string, shot: string): Promise<void> {
-  await who.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+  await openPage(who.page, "会话")
   await who.page.locator(".agent-line", where === "server" ? { hasText: "vm" } : { hasNotText: "vm" }).locator("button.agent").first().click({ timeout: 60_000 })
   await send(who, "Assistant", text)
   await who.page.getByRole("button", { name: /^(Approve|批准)$/u }).first().click({ timeout: 60_000, trial: true })
@@ -91,7 +91,7 @@ await play(async () => {
     await ann.shot("2-signed-in")
 
     const chat = ann.page.locator(".agent-line button.agent")
-    await ann.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+    await openPage(ann.page, "会话")
     // The bot of her own computer is there too; the account came with one.
     const there = (await accountOf(ann))!.botId
     const agents = async (): Promise<number> => await ann.page.evaluate(async (bot) => { const listed = await (globalThis as unknown as { flybots: FlybotsApi }).flybots.agents(bot); return listed.ok ? listed.value.length : 0 }, there)
@@ -101,7 +101,7 @@ await play(async () => {
     await ann.page.getByText(REPLY).waitFor({ timeout: 60_000 })
     check(true, "Ann's bot on the server answers")
 
-    const friends = async ({ page }: Person): Promise<void> => { await page.getByLabel("工作区").getByRole("button", { name: "联系人" }).click(); await page.getByRole("button", { name: "好友", exact: true }).click() }
+    const friends = async ({ page }: Person): Promise<void> => { await openPage(page, "联系人"); await page.getByRole("button", { name: "好友", exact: true }).click() }
     await friends(bo)
     await bo.page.getByRole("button", { name: "加好友", exact: true }).first().click()
     await bo.page.getByLabel("对方的用户名").fill("ann")
@@ -171,7 +171,7 @@ await play(async () => {
     check(await cyContact.count() === 1 && await cy.page.locator(".ct-directory .ct-entry").count() === 1, "added again, each has the other once")
     await cy.shot("14-again")
 
-    await ann.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+    await openPage(ann.page, "会话")
     await ann.page.getByRole("button", { name: "新建群聊", exact: true }).click()
     await ann.page.getByText("新建群聊…", { exact: true }).click()
     await ann.page.getByLabel("群名", { exact: true }).fill("周末爬山")
@@ -179,7 +179,7 @@ await play(async () => {
     await ann.page.locator(".group-agent").getByRole("checkbox").first().check()
     await ann.shot("6-new-group")
     await ann.page.getByRole("button", { name: "建群", exact: true }).click()
-    await bo.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+    await openPage(bo.page, "会话")
     await bo.page.getByRole("button", { name: /周末爬山/ }).first().click({ timeout: 30_000 })
     await send(bo, "周末爬山", "我到了")
     await ann.page.locator(".group-msg", { hasText: "我到了" }).waitFor({ timeout: 30_000 })
@@ -189,7 +189,7 @@ await play(async () => {
     await bo.shot("8-group-bo")
 
     // A team of the three, and one group for it. Cy joins with the copied text; every one brings a bot, each on another engine or account.
-    const teams = async ({ page }: Person): Promise<void> => { await page.getByLabel("工作区").getByRole("button", { name: "联系人" }).click(); await page.getByRole("button", { name: "Team", exact: true }).click() }
+    const teams = async ({ page }: Person): Promise<void> => { await openPage(page, "联系人"); await page.getByRole("button", { name: "Team", exact: true }).click() }
     await teams(ann)
     await ann.page.getByRole("button", { name: "新建 team" }).first().click()
     await ann.page.getByLabel("名称", { exact: true }).fill("设计小组")
@@ -220,7 +220,7 @@ await play(async () => {
     await ann.shot("15-team-group")
     await ann.page.getByRole("button", { name: "建群", exact: true }).click()
     for (const who of [bo, cy]) {
-      await who.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+      await openPage(who.page, "会话")
       await who.page.getByRole("button", { name: /设计小组/u }).first().click({ timeout: 40_000 })
       await who.page.getByRole("button", { name: "把我的 Agent 加进来" }).click({ timeout: 30_000 })
       await who.page.getByRole("button", { name: "加入 Assistant" }).first().click()
@@ -247,7 +247,7 @@ await play(async () => {
     await signIn(bo, second, "bobby")
     check((await accountOf(ann))?.origin === second, "after the server got another address, one sign-in is enough")
     for (const who of [ann, bo]) {
-      await who.page.getByLabel("工作区").getByRole("button", { name: "会话" }).click()
+      await openPage(who.page, "会话")
       await who.page.getByRole("button", { name: /周末爬山/ }).first().click({ timeout: 40_000 })
       await who.page.locator(".group-msg", { hasText: "我到了" }).waitFor({ timeout: 30_000 })
     }

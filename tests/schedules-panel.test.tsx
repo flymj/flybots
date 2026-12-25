@@ -250,7 +250,7 @@ browserTest("sidebar shows routine titles with paused/active subtitles, Library 
     expect(await page.getByRole("button", { name: "Pause Watch CI status" }).getAttribute("aria-pressed")).toBe("true")
     expect(await page.getByRole("button", { name: "Resume Watch nightly builds" }).getAttribute("aria-pressed")).toBe("false")
 
-    await page.getByRole("tab", { name: "Library" }).click()
+    await page.getByRole("tab", { name: "技能与工具" }).click()
     await page.getByText("code-review", { exact: true }).waitFor()
     await page.getByText("github", { exact: true }).waitFor()
     await page.getByText("2 folders", { exact: true }).waitFor()

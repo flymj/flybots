@@ -74,7 +74,7 @@ export function approvalStandingOffer(item: ApprovalView): StandingScopeView | n
 
 /** What the card says after the standing rule was created: the scope, and where it is undone. */
 export const standingCreatedText = (scope: StandingScopeView): string =>
-  `From now on, ${scope.toolClass} for ${scope.agentName ?? scope.agentId} is approved automatically. Revoke it any time in Settings → Standing approvals.`
+  `From now on, ${scope.toolClass} for ${scope.agentName ?? scope.agentId} is approved automatically. Revoke it any time in 设置 → 隐私与授权.`
 /** What it says when the rule could not be created: the change itself was approved, and the way out. */
 export const standingFailedText = (message: string): string =>
   `This one was approved, but the always-allow rule was not created: ${message} Approve each one for now, or try again.`

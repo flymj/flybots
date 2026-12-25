@@ -154,7 +154,7 @@ client at the same root using `flybots update --check --family-root PATH`. Both 
 
 An older release without update support needs one manual installation from the new archive. Follow the
 [Linux install example](../README.md#install-linux) and relaunch from the menu or `~/.local/bin/flybots`.
-After that, users can check for updates in **Local agents → Settings → General** or **About Flybots** in the tray,
+After that, users can check for updates in **Local agents → 设置 → 通用** or **About Flybots** in the tray,
 then confirm **Install and restart**. The terminal commands are `flybots update --check` and `flybots update`.
 The latter leaves a running app on its current version until the user quits and reopens it. The installer adds a
 version directory and switches the launcher, menu entry and any existing Flybots autostart entry. It does not open,

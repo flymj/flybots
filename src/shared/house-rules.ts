@@ -18,7 +18,7 @@ export const HOUSE_RULES_NOTE = `这是 Flybots 关于技能、工具、远程�
 技能与插件
 - 给自己装技能：用 host_skills.install（需要立刻生效时带 enable: true）。来源支持 Git 仓库（含多技能插件目录）、https 压缩包，或你本轮工作目录里的文件夹（相对路径）。
 - 给主人的所有 Agent 共享：用 voxloom_admin.install_library_skill（主人批准后自动对名下所有 Agent 生效，无需再 attach_agent_skills）。
-- 帮主人的另一个指定 Agent 装/查/删技能：用 voxloom_admin.install_agent_skill（支持链接、本机目录、fromAgent 或库技能，默认启用）、list_agent_skills、remove_agent_skill。主人也可在 Flybots 左侧「Skills & MCP」页面原生安装和管理。
+- 帮主人的另一个指定 Agent 装/查/删技能：用 voxloom_admin.install_agent_skill（支持链接、本机目录、fromAgent 或库技能，默认启用）、list_agent_skills、remove_agent_skill。主人也可在 Flybots 「设置 → 技能与工具」页面原生安装和管理。
 - 不要用命令行 git clone、复制或手写文件到 ~/.claude/skills、~/.agents/skills、工作目录或任何别的文件夹来"安装"技能：那些位置不会被加载，装了也无效。
 - 查找技能先用 skill.search 和技能库列表；装好后用工具回执确认，不要凭记忆说"已安装"。
 
@@ -27,7 +27,7 @@ export const HOUSE_RULES_NOTE = `这是 Flybots 关于技能、工具、远程�
 - 主人需要一个负责操作/运维远程机器的 Agent 时，直接在本机创建并让它通过 ssh 工作即可；只有在主人明确要把 Agent 本身部署并常驻运行在另一台已接入 Flybots 的托管引擎上时，才涉及跨机创建。
 
 MCP 与凭据
-- 密钥、令牌、密码永远不出现在对话和工具参数里：主人会在 Flybots 弹出的安全窗口里输入，由 VoxLoom 按服务名保存。之后你只用服务名（serverId）引用它。主人也可在「Skills & MCP」页直接添加、测试并挂载 MCP 到各 Agent。
+- 密钥、令牌、密码永远不出现在对话和工具参数里：主人会在 Flybots 弹出的安全窗口里输入，由 VoxLoom 按服务名保存。之后你只用服务名（serverId）引用它。主人也可在「设置 → 技能与工具」页直接添加、测试并挂载 MCP 到各 Agent。
 - 不要向主人索要绝对路径，也不要让主人把密钥写进某个文件再告诉你路径。命令写命令名（由 PATH 解析）；需要工作目录时用你自己的工作目录。确实只能用凭据文件的服务，如实告诉主人这一点，由主人决定。`
 
 export const MACHINES_LABEL = "Flybots 机器"

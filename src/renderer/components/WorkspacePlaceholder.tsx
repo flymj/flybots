@@ -26,8 +26,8 @@ export function WorkspacePlaceholder({ bot, status, catalog, error, onRetry, onN
     setBusy(true)
     void onRetry().finally(() => setBusy(false))
   }}>{busy ? "Refreshing…" : "Try again"}</button>
-  const settings = <button type="button" onClick={onSettings}>Open settings</button>
-  const network = <button type="button" onClick={onNetwork}>Open Network</button>
+  const settings = <button type="button" onClick={onSettings}>打开设置</button>
+  const network = <button type="button" onClick={onNetwork}>打开“分享与网络”</button>
   const empty = bot && catalog && !catalog.agents.length
   if (engine?.tone === "busy" && !problem && !empty) return <p className="empty" role="status">{engine.text}</p>
   if (engine?.retry) return <section className="workspace-placeholder">

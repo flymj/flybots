@@ -36,6 +36,9 @@ const paths = {
   network: "M9 3h6v5H9ZM3 16h6v5H3Zm12 0h6v5h-6ZM6 16v-4h12v4M12 8v4",
   scan: "M3 9V5q0-2 2-2h4m6 0h4q2 0 2 2v4m0 6v4q0 2-2 2h-4m-6 0H5q-2 0-2-2v-4m3-3h12",
   download: "M12 3v12m-5-5 5 5 5-5M4 15v3q0 2 2 2h12q2 0 2-2v-3",
+  keyboard: "M5 6h14q3 0 3 3v6q0 3-3 3H5q-3 0-3-3V9q0-3 3-3Zm1 4h.2m3.7 0h.2m3.8 0h.2m3.7 0h.2M8 14h8",
+  shield: "m12 3 8 3v6q0 6-8 9-8-3-8-9V6Zm-3.5 9 2.5 2.5 4.5-5",
+  engine: "M5 4h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Zm0 9h14q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2ZM7 7.5h.2M7 16.5h.2",
   clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
 } as const
 

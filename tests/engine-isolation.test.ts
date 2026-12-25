@@ -149,13 +149,13 @@ describe("hints in the words of the engine in use", () => {
   })
 })
 
-describe("Settings → Engine", () => {
+describe("设置 → 引擎与备份", () => {
   const versions = { app: "0.1.0", sdk: "1", apiMajor: 1, apiRevision: 4 }
   const caps = { conversations: true, approvals: true, streaming: true, taskGrouping: false, bundles: true, management: true, changes: true, hostApprovals: true, librarySkills: true, changeFields: true, activity: true, models: true, providers: true, schedules: true, a2aImport: true, mcpOAuth: true } as NonNullable<BotView["capabilities"]>
   const bot = (capabilities: BotView["capabilities"]): BotView => ({ id: "voxloom", kind: "voxloom", name: "VoxLoom", capabilities, removable: false, hasKey: false })
   test("the packaged engine says whose it is, where its data is and what was kept from it", () => {
     const view = describeEngine({ sidecar: { state: "running", bundled: { version: "voxloom 1.2.3" } }, login: "ok", dataDir: "/u/flybots/voxloom", shortcut: { accelerator: "", state: "off" }, versions, droppedEnv: ["VOXLOOM_DATA_DIR"], engineCommand: true }, bot(caps))
-    expect(view.summary).toContain("packaged with Flybots (voxloom 1.2.3)")
+    expect(view.summary).toContain("Flybots 自带的 VoxLoom（voxloom 1.2.3）")
     expect(view.lines.join("\n")).toContain("/u/flybots/voxloom")
     expect(view.lines.join("\n")).toContain("VOXLOOM_DATA_DIR")
     expect(view.warnings).toEqual([])
@@ -163,11 +163,11 @@ describe("Settings → Engine", () => {
   })
   test("an attached or older engine explains why the menus differ", () => {
     const view = describeEngine({ sidecar: { state: "attached" }, login: "ok", dataDir: null, shortcut: { accelerator: "", state: "off" }, versions }, bot({ ...caps, schedules: false, mcpOAuth: false }))
-    expect(view.warnings.join(" ")).toContain("not Flybots' own engine")
-    expect(view.features?.filter((feature) => !feature.available).map((feature) => feature.label)).toEqual(["MCP sign-in in the browser (OAuth)", "Routines"])
+    expect(view.warnings.join(" ")).toContain("不是 Flybots 自带的引擎")
+    expect(view.features?.filter((feature) => !feature.available).map((feature) => feature.label)).toEqual(["在浏览器里登录工具（OAuth）", "定时任务"])
   })
   test("pointing the packaged engine at another VoxLoom's directory is warned about", () => {
-    expect(dataDirWarning("/home/u/.voxloom", true)).toContain("Two engines must never run on one directory")
+    expect(dataDirWarning("/home/u/.voxloom", true)).toContain("两个引擎不能同时用一个目录")
     expect(dataDirWarning("/home/u/.voxloom/", true)).not.toBeNull()
     expect(dataDirWarning("/home/u/.voxloom", false)).toBeNull()
     expect(dataDirWarning("/data/flybots", true)).toBeNull()

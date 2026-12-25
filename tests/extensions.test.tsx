@@ -479,7 +479,7 @@ describe("McpServerControls trust toggle", () => {
 describe("ExtensionsPage SSR smoke test", () => {
   test("renders cleanly for a VoxLoom bot and for no bot", () => {
     const emptyHtml = renderToStaticMarkup(<ExtensionsPage bot={null} agents={[]} onChanged={() => {}} />)
-    expect(emptyHtml).toContain("Skills &amp; MCP")
+    expect(emptyHtml).toContain("技能与工具")
     expect(emptyHtml).toContain("Select a VoxLoom bot")
 
     const bot: BotView = {
@@ -508,7 +508,7 @@ describe("ExtensionsPage SSR smoke test", () => {
       },
     }
     const html = renderToStaticMarkup(<ExtensionsPage bot={bot} agents={[]} onChanged={() => {}} />)
-    expect(html).toContain("Skills &amp; MCP")
+    expect(html).toContain("技能与工具")
     expect(html).toContain("Install Skill")
     expect(html).toContain("Account Skill Library")
     expect(html).toContain("MCP Servers")

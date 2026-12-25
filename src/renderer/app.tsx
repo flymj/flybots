@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react"
+import { flushSync } from "react-dom"
 import { builtinAgentIcon } from "../shared/agent-icons.ts"
 import { enginesKey, statusFor, type AgentView, type IpcError, type Result } from "../shared/model.ts"
 import { engineKind, engineWords, setEngineKind } from "../shared/engine-words.ts"
 import { Icon } from "../shared/Icon.tsx"
 import { QuickSwitch } from "./components/QuickSwitch.tsx"
 import { WorkspacePlaceholder } from "./components/WorkspacePlaceholder.tsx"
-import { navigationPages, type Destination } from "./state/navigation.ts"
+import { isSettingsView, navigationPages, type Destination, type SettingsTab } from "./state/navigation.ts"
 import { BotRail } from "./components/BotRail.tsx"
 import { A2aShareDialog, type A2aShareMetadata } from "./components/A2aShareDialog.tsx"
 import { AddModelDialogView } from "./components/AddModelDialog.tsx"
@@ -51,6 +52,7 @@ import { ContactsPanel, ContactThreads } from "./components/ContactsPanel.tsx"
 import { PeopleTabs, TeamsPanel } from "./components/TeamsPanel.tsx"
 import { NetworkPage } from "./components/NetworkPage.tsx"
 import { SetupHintBar, SetupStart } from "./components/SetupPanel.tsx"
+import { SettingsMenu } from "./components/SettingsMenu.tsx"
 import { SettingsPage } from "./components/SettingsPage.tsx"
 import { StatusLine } from "./components/StatusLine.tsx"
 import { BuiltinIme } from "./components/BuiltinIme.tsx"
@@ -115,6 +117,7 @@ export function App() {
   const [teamThreads] = useState(() => new ContactThreads())
   const [showsTeams, setShowsTeams] = useState(false)
   const [networkSettings, setNetworkSettings] = useState(false)
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general")
   const [sharing, setSharing] = useState<{ message: string; error: boolean } | null>(null)
   const [a2aShare, setA2aShare] = useState<A2aShareMetadata | null>(null)
   const [invitesRefreshKey, setInvitesRefreshKey] = useState(0)
@@ -401,8 +404,8 @@ export function App() {
     void unwrap(window.flybots.chooseComputer(choice)).then(async () => { await refreshStatus(); setChoosingComputer(false) })
   } }
   const settingsModelNote = headerModel === undefined
-    ? agentModel.loading ? "Loading the engine’s model catalog…" : "Model changes are unavailable. Check Settings → Engine and the Models page."
-    : headerEffort === undefined ? "This engine did not report the Agent’s thinking effort. Check Settings → Engine."
+    ? agentModel.loading ? "Loading the engine’s model catalog…" : "Model changes are unavailable. Check 设置 → 引擎与备份 and 设置 → 模型."
+    : headerEffort === undefined ? "This engine did not report the Agent’s thinking effort. Check 设置 → 引擎与备份."
     : undefined
   const conversationId = state.selectedConversation
   // ---- what the selected Agent would like to remember from its groups (the Dream report), docked above its composer
@@ -706,7 +709,6 @@ export function App() {
 
   // ---- actions
   const counter = useRef(0)
-  const viewMenu = useRef<HTMLDetailsElement>(null)
 
   const chatDispatch = useCallback((action: ChatAction) => { if (conversationId !== null) dispatch({ type: "chat", conversationId, action }) }, [conversationId])
   const { actions, busyKeys, cancel } = useTurnActions({
@@ -944,14 +946,20 @@ export function App() {
     void unwrap(window.flybots.setOnboarding(conversationId, false)).then((r) => { if (r.ok) dispatch({ type: "onboarding", conversations: r.value.conversations }) })
   }
   const askAgain = { askAgain: () => { void send(ONBOARDING_ASK_AGAIN_INPUT) }, canAskAgain: gate.enabled && activeTurn(chat) === null }
-  const show = (view: View | "settings", settings = false): void => {
-    if (view === "network") setNetworkSettings(settings)
-    if (viewMenu.current !== null) {
-      // The menu item is hidden after selection. The native dialog returns focus to its visible trigger.
-      if (view === "settings") viewMenu.current.querySelector("summary")?.focus()
-      viewMenu.current.open = false
-    }
+  const show = (view: View | "settings", tab: SettingsTab = "general"): void => {
+    if (view === "settings") setSettingsTab(tab)
     dispatch({ type: "show_view", view })
+  }
+  const showNetworkSettings = (): void => { setNetworkSettings(true); show("network") }
+  const inSettings = state.settingsOpen || isSettingsView(state.view)
+  // Where "back" goes: the last page outside the settings menu.
+  const beforeSettings = useRef<View>("chat")
+  const settingsButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => { if (!inSettings) beforeSettings.current = state.view }, [inSettings, state.view])
+  useEffect(() => { if (state.view !== "network") setNetworkSettings(false) }, [state.view])
+  const leaveSettings = (): void => {
+    flushSync(() => show(beforeSettings.current))
+    settingsButton.current?.focus({ preventScroll: true })
   }
   const settingsBot = bot?.kind === "voxloom" ? bot : (state.bots.find((candidate) => candidate.id === "voxloom") ?? state.bots.find((candidate) => candidate.kind === "voxloom") ?? null)
   const unreadByBotWithDrafts = (() => {
@@ -1026,7 +1034,7 @@ export function App() {
       case "agent": return openAgent(target.botId, target.ref)
       case "group": return openGroup(target.botId, target.groupId)
       case "earlier": return openEarlier(target.id)
-      case "page": return show(target.view)
+      case "page": return show(target.view, target.tab)
     }
   }
   const createAgent = (host: BotView) => {
@@ -1079,25 +1087,21 @@ export function App() {
   return (
     <div className="app">
       <aside className="sidebar">
-        <div className="sidebar-navigation">
-          <ExitFullscreen api={window.flybots} />
-          <button type="button" className="qca-back" onClick={() => { void openQca() }} title="Back to the QCA workspace">
-            <Icon name="arrow-left" size={16} /> QCA workspace
-          </button>
-        </div>
+        <div className="sidebar-navigation"><ExitFullscreen api={window.flybots} /></div>
+        {inSettings && <SettingsMenu pages={pages} view={state.settingsOpen ? "settings" : state.view} tab={settingsTab} updateAvailable={updateAvailable} onPick={show} onBack={leaveSettings} />}
+        <div className="sidebar-browse" hidden={inSettings}>
         <QuickSwitch onPick={openDestination} source={{
           bots: state.bots, agents: shownGroups, groups: state.groups.list.rows.map((row) => ({ ...row, name: people.chats.get(row.groupId) ?? row.name })), selectedGroup: visibleGroupId,
           unread: unreadByBotWithDrafts, earlier: rows, pages, agentDraft, groupDraft,
         }} />
-        <nav className="workspace-sections" aria-label="工作区">
-          {(["chat", "contacts", "network"] as const).map(view => (
-            <button key={view} type="button" aria-current={state.view === view ? "page" : undefined}
-              onClick={() => show(view)} title={view === "network" ? "连接与分享" : undefined}>
-              <Icon name={view === "chat" ? "message" : view === "contacts" ? "users" : "network"} size={15} />
-              {view === "chat" ? "会话" : view === "contacts" ? "联系人" : "连接"}
-              {view === "contacts" && people.waiting > 0 && <span className="badge" aria-label={`${people.waiting} 个申请或邀请等你处理`}>{people.waiting}</span>}
+        <nav className="sidebar-menu" aria-label="工作区">
+          {pages.filter((page) => page.group === undefined).map(({ view, label, icon }) => {
+            const waiting = view === "contacts" ? people.waiting : view === "changes" ? totalChangesBadge : 0
+            return <button key={view} type="button" className="row" aria-current={state.view === view ? "page" : undefined} onClick={() => show(view)}>
+              <Icon name={icon} size={17} />{label}
+              {waiting > 0 && <span className="badge" aria-label={view === "contacts" ? `${waiting} 个申请或邀请等你处理` : `${waiting} 项等你确认`}>{waiting}</span>}
             </button>
-          ))}
+          })}
         </nav>
         <BotRail hasDraft={agentDraft} showSelection={showingConversation} bots={state.bots} selectedBotId={botId} groups={shownGroups} selectedRef={state.groups.selected === null ? state.selectedAgentRef : null} status={state.status} unreadByBot={unreadByBotWithDrafts}
           onSelectBot={id => openAgent(id, undefined)} onReadGroup={readAgentGroup} onReadThreads={readConversations}
@@ -1113,23 +1117,18 @@ export function App() {
           onNew={() => openNewGroup(defaultGroupHost(state.bots, accountBotId))} />
         {state.groups.selected === null && <DingTalkChatList robots={dingTalk.robots} agentId={agent?.agentId ?? null} selected={conversationId} onSelect={openEarlier} />}
         {state.groups.selected === null && <ConversationList rows={rows} selected={conversationId} inThread={!earlier} agentName={agent?.name ?? null} sessionOnly={bot !== null && !hasList && bot.kind === "a2a"} onSelect={openEarlier} onThread={() => { dispatch({ type: "open_thread", now: Date.now() }); show("chat") }} />}
-        <details className="views-menu" ref={viewMenu} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus() } }}>
-          <summary aria-label="Navigation"><Icon name="more" /><span>{state.view === "chat" ? "Navigation" : pages.find(item => item.view === state.view)?.label ?? "Navigation"}</span>{totalChangesBadge > 0 && <span className="badge">{totalChangesBadge}</span>}{updateAvailable && <span className="badge" aria-label="Update available">新</span>}</summary>
-          <nav className="views" aria-label="Views">
-          {pages.map(({ view, label, icon }) => {
-            const waiting = view === "changes" ? totalChangesBadge : 0
-            return (
-              <button key={view} className={`row ${state.view === view ? "selected" : ""}`} aria-current={state.view === view ? "page" : undefined} aria-haspopup={view === "settings" ? "dialog" : undefined} onClick={() => show(view)}>
-                <Icon name={icon} size={16} />{label}
-                {waiting > 0 && <span className="badge" aria-label={`${waiting} waiting`}>{waiting}</span>}
-                {view === "settings" && updateAvailable && <span className="badge" aria-label="Update available">新</span>}
-              </button>
-            )
-          })}
-          </nav>
-        </details>
+        <div className="sidebar-menu sidebar-foot">
+          <button type="button" className="row qca-back" onClick={() => { void openQca() }} title="离开本机 Agent，去看 Qoder 云端的 Agent">
+            <Icon name="cloud" size={17} />Qoder 云端
+          </button>
+          <button type="button" className="row" ref={settingsButton} onClick={() => show("settings")}>
+            <Icon name="settings" size={17} />设置
+            {updateAvailable && <span className="badge" aria-label="有新版本">新</span>}
+          </button>
+        </div>
+        </div>
       </aside>
-      <main className={`main${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
+      <main hidden={state.settingsOpen} className={`main${drop.dragging ? " dragging" : ""}`} {...drop.handlers}>
         {drop.dragging && <div className="drop-zone" role="presentation" aria-hidden="true"><span>{canDropAttachments ? "Drop to attach to your message" : "Files cannot be attached here"}</span></div>}
         {!showingComposer && dropNotice}
         {workspaceError && <div role="alert" className="note warn">{workspaceError} <button onClick={() => setWorkspaceError(null)}>Dismiss</button></div>}
@@ -1153,13 +1152,13 @@ export function App() {
         {state.view === "models" && <ModelsPage bot={bot} status={status} refreshKey={modelsRefreshKey} onAddModel={openAddModel === undefined ? undefined : () => openAddModel("status")} onAddImagegen={canEnterSecrets && botId !== null && bot?.capabilities?.imagegen === true ? () => setAddImagegenOpen(true) : undefined} onConnectTOne={canEnterSecrets && botId !== null ? () => addModel.openTOne(botId, "status") : undefined} onModelChanged={reloadAfterModel} />}
         {state.view === "extensions" && <ExtensionsPage bot={bot} agents={state.agents} refreshKey={extensionsRefreshKey} oauthEntries={mcpOAuth.entries} onAuthorizeOAuth={mcpOAuthSupported ? (serverId) => { void mcpOAuth.authorize(serverId) } : undefined} onChanged={() => { void refreshAgents(); setExtensionsRefreshKey(k => k + 1) }} />}
         {state.view === "contacts" && showsTeams && <TeamsPanel threads={teamThreads} onNewGroup={({ botId: homeId, name, friends, agentIds }) => openNewGroup(state.bots.find((candidate) => candidate.id === homeId),
-          (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => show("network", true)}
+          (state.railGroups[homeId]?.agents ?? []).filter((candidate) => candidate.owned && agentIds.includes(candidate.agentId)).map((candidate) => candidate.ref), { name, friends })} onOpenNetwork={() => showNetworkSettings()}
           tabs={<PeopleTabs teams onSwitch={setShowsTeams} />} agentsOf={(id) => state.railGroups[id]?.agents ?? []} />}
         {state.view === "contacts" && !showsTeams && <ContactsPanel agentsOf={(id) => state.railGroups[id]?.agents ?? []} threads={contactThreads}
           tabs={<PeopleTabs teams={false} onSwitch={setShowsTeams} />}
-          onOpenNetwork={() => show("network", true)}
+          onOpenNetwork={() => showNetworkSettings()}
           onOpenGroup={(targetBotId, groupId) => { void groups.readList(); openGroup(targetBotId, groupId) }} />}
-        {state.view === "network" && <NetworkPage initialSection={networkSettings ? "settings" : "mine"}
+        {(state.view === "network" || state.view === "computers") && <NetworkPage key={state.view} computers={state.view === "computers"} initialSection={networkSettings ? "settings" : "mine"}
           status={state.status} bots={state.bots} agents={localAgents}
           invitesRefreshKey={invitesRefreshKey} readBots={readBots}
           onAgentsChanged={() => { void readAgentGroup("voxloom") }}
@@ -1185,7 +1184,7 @@ export function App() {
                   await refreshBots()
                   if (bot && ready) await readAgents(bot.id, true, true)
                 }}
-                onNew={createAgent} onImport={importAgent} onSettings={() => show("settings")} onNetwork={() => show("network")} />
+                onNew={createAgent} onImport={importAgent} onSettings={() => show("settings", "engine")} onNetwork={() => show("network")} />
             </>
           : <div className="conversation-layout" ref={layoutRef}>
             <div className="conversation-chat" inert={floatingDetails}>
@@ -1268,10 +1267,9 @@ export function App() {
             )}
           </div>)}
       </main>
-      {state.settingsOpen &&
-        <AgentSettingsDialog title="Flybots settings" className="app-settings-dialog" onDismiss={() => dispatch({ type: "close_settings" })}>
-          <SettingsPage status={status} bot={settingsBot} update={releaseUpdate} />
-        </AgentSettingsDialog>}
+      {state.settingsOpen && <section className="main" aria-label="设置">
+        <SettingsPage status={status} bot={settingsBot} update={releaseUpdate} tab={settingsTab} />
+      </section>}
       {state.view === "chat" && ownedSettingsTarget !== null && settingsTarget === ownedSettingsTarget && agent !== null && botId !== null &&
         <AgentSettingsDialog key={ownedSettingsTarget} title={`${agent.name} settings`} onDismiss={() => setSettingsTarget(null)}>
           {botId === "voxloom" && agent.enabled && agent.owned && agent.kind === "local" && <PZoneSettings agent={agent} botId={botId} />}

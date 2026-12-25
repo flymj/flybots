@@ -114,9 +114,9 @@ export function A2aInboxDrawer({
   onQuickFill?: ((prompt: string) => void) | undefined
 }) {
   return (
-    <section className="header-capabilities memory-drawer a2a-inbox-drawer card" aria-label="外部动态">
+    <section className="header-capabilities memory-drawer a2a-inbox-drawer card" aria-label="外部消息">
       <div className="memory-drawer-head">
-        <strong>外部动态 · {agentName}</strong>
+        <strong>外部消息 · {agentName}</strong>
         <div className="memory-drawer-head-actions">
           <button type="button" className="quiet" disabled={api.loading} onClick={() => { void api.refresh() }}>
             {api.loading ? "刷新中…" : "刷新"}
@@ -133,9 +133,9 @@ export function A2aInboxDrawer({
         {api.error !== null && <p className="note warn" role="alert">{api.error}</p>}
 
         {api.loading && api.items.length === 0 && api.supported === null ? (
-          <p className="muted">正在读取外部动态…</p>
+          <p className="muted">正在读取外部消息…</p>
         ) : api.supported === false ? (
-          <p className="muted">{api.unsupportedReason ?? "当前引擎暂不支持外部动态记录。"}</p>
+          <p className="muted">{api.unsupportedReason ?? "当前引擎暂不支持外部消息记录。"}</p>
         ) : api.items.length === 0 ? (
           <p className="muted memory-empty">暂无外部 A2A 调用记录。</p>
         ) : (

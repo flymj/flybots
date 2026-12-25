@@ -257,7 +257,7 @@ export const LOCAL_ENGINE_ID = "voxloom"
 /** The disclosure shown wherever an imported A2A Agent is offered for a group, and next to it in the room. */
 export const A2A_LINE = "Answered by its provider: on each of its turns the group's recent messages, including other people's, are sent there."
 /** What a person who has no other way to put a standalone A2A bot (one that exists only in Flybots) in a group is told. */
-export const A2A_BOT_HINT = "Import this Agent into VoxLoom (Import Agent… next to Agents) to add it to a group."
+export const A2A_BOT_HINT = "Import this Agent into VoxLoom (导入… next to Agents) to add it to a group."
 /** The row of an SSH server's Agent that this computer holds as an A2A card: the real Agent is picked on its own machine. */
 export const a2aReplicaReason = (machine: string): string => `This is your Agent on ${machine}: pick it under ${machine} instead.`
 /** An imported A2A Agent cannot be added because a VoxLoom is too old: names the machine and what to do. */
@@ -334,7 +334,7 @@ export interface GroupMachineView {
 export interface GroupLinksView { machines: GroupMachineView[] }
 
 /** Why an Agent of this computer and one of the account cannot be in one group. */
-export const ACCOUNT_APART = "账号里的群只能加入账号里的 Agent。先在“连接 → 电脑”把这个 Agent 并入账号。"
+export const ACCOUNT_APART = "账号里的群只能加入账号里的 Agent。先在“设置 → 我的电脑”把这个 Agent 并入账号。"
 export const NO_LINK_SUPPORT = "This VoxLoom is too old to link machines. Update VoxLoom (voxloom update), then reconnect."
 export const NO_HOST_ADDRESS = "This VoxLoom does not say where other machines can reach it, so it cannot host a group that other machines join. Flybots gives each engine its collaboration address when it starts it: restart Flybots; on a server, check that openssl exists there and that collaboration is connected."
 /** The honest line of the New group dialog (design: "When the home is away"). */

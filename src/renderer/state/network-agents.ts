@@ -10,7 +10,7 @@ export const A2A_INBOUND_MODE_OPTIONS: ReadonlyArray<{
 }> = [
   {
     mode: "inbox_only",
-    label: "仅记录在「外部动态」",
+    label: "仅记录在「外部消息」",
     shortLabel: "仅动态",
     description: "完全隔离，不进入主对话，也不会触发自动唤醒",
   },

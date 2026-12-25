@@ -4,6 +4,7 @@
 import type { Page } from "playwright-core"
 import type { FlybotsApi } from "../src/shared/ipc.ts"
 import type { TurnView } from "../src/shared/model.ts"
+import { openPage } from "./e2e-local.mts"
 import { asks, check, enterPassword, person, play, refs, REPLY } from "./e2e-people.mts"
 
 type Win = { flybots: FlybotsApi }
@@ -43,8 +44,7 @@ await play(async () => {
   const signIn = await page.evaluate(async ([at, name]) => await (globalThis as unknown as Win).flybots.accountSignIn({ origin: at!, username: name! }), [origin, username])
   check(signIn.ok, "the laptop asks for the password")
   await enterPassword(laptop, "studio-password-1")
-  await page.getByRole("button", { name: "连接", exact: true }).click()
-  await page.getByRole("button", { name: /^电脑/ }).first().click()
+  await openPage(page, "我的电脑")
   const merge = page.getByRole("button", { name: "一键并入账号" })
   await merge.waitFor({ timeout: 30_000 })
   await merge.scrollIntoViewIfNeeded()
@@ -68,10 +68,10 @@ await play(async () => {
   await page.getByText("并好了：1 个 Agent，这次搬了 0 轮对话。").waitFor({ timeout: 60_000 })
   check((await turnsOf(page, home, moved.agentId)).length === 2, "a second merge makes nothing twice")
 
-  await page.getByRole("button", { name: "会话", exact: true }).click()
+  await openPage(page, "会话")
   const row = page.locator(".agent-line", { hasText: moved.name })
   await row.waitFor({ timeout: 30_000 })
-  check(await row.getByLabel("New activity").count() === 0, "what was brought over is not shown as news")
+  check(await row.getByLabel("有新动态").count() === 0, "what was brought over is not shown as news")
   await row.locator("button.agent").click()
   await page.getByText("今天的暗号是蓝鲸七十七").waitFor()
   await say(page, "暗号是什么？")

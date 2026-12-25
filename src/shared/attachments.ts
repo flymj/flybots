@@ -175,7 +175,7 @@ export const NO_CLIPBOARD_IMAGE = "The clipboard holds no image. Copy a picture,
 export const GONE_BLOB = "That file is no longer available: it was removed, or the group no longer holds it."
 export const IMAGES_ONLY_NOTE = "Flybots keeps the pictures you attach for this session only; after a reload the history shows “[image: name]”, because the engine does not return them."
 export const REMOVAL_NOTE = "Removed from the group on this computer and the group's home. Other people's computers delete their copy when they next sync; a copy someone already saved stays with them."
-export const STRIP_REFUSED = (name: string): string => `Could not remove location and camera data from ${name}. Send it as it is by turning off “Remove location and camera data from images” in Settings, or choose another picture.`
+export const STRIP_REFUSED = (name: string): string => `Could not remove location and camera data from ${name}. Send it as it is by turning off “发图片前去掉位置和相机信息” in 设置 → 隐私与授权, or choose another picture.`
 
 export interface RefusalSource { code?: string | undefined; message?: string | undefined; toolCode?: string | undefined; details?: Record<string, unknown> | undefined }
 const num = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null)

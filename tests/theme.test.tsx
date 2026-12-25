@@ -20,7 +20,7 @@ const read = (...parts: string[]): string => readFileSync(join(root, ...parts), 
 describe("the theme mapping (pure)", () => {
   test("the five choices, in the order Settings shows them", () => {
     expect([...THEMES]).toEqual(["system", "light", "dark", "dracula", "nord"])
-    expect(THEMES.map((t) => THEME_LABELS[t])).toEqual(["Match system", "Light", "Dark", "Dracula", "Nord"])
+    expect(THEMES.map((t) => THEME_LABELS[t])).toEqual(["跟随系统", "浅色", "深色", "Dracula", "Nord"])
   })
   test("nativeTheme source: system follows the system, light is light, everything else is dark", () => {
     expect(THEMES.map((t) => nativeThemeSource(t))).toEqual(["system", "light", "dark", "dark", "dark"])
@@ -207,10 +207,10 @@ describe("Settings > Appearance", () => {
   const render = (theme: Theme, busy = false): string => renderToStaticMarkup(createElement(AppearanceSection, { theme, busy, onChoose: () => undefined }))
   test("five radios with the labels, the current one checked, each with a swatch drawn by class", () => {
     const html = render("dracula")
-    expect(html).toContain('aria-label="Appearance"')
+    expect(html).toContain('aria-label="外观"')
     expect(html).toContain('role="radiogroup"')
     expect(html.match(/type="radio"/gu)!.length).toBe(5)
-    for (const label of ["Match system", "Light", "Dark", "Dracula", "Nord"]) expect(html).toContain(`<span>${label}</span>`)
+    for (const label of ["跟随系统", "浅色", "深色", "Dracula", "Nord"]) expect(html).toContain(`<span>${label}</span>`)
     expect(html.match(/checked=""/gu)!.length).toBe(1)
     expect(html).toMatch(/value="dracula"[^>]*checked=""|checked=""[^>]*value="dracula"/u)
     for (const t of THEMES) expect(html).toContain(`theme-swatch-${t}`)

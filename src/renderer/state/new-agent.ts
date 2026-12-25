@@ -57,7 +57,7 @@ export function problemOf(error: IpcError, step: "create" | "attach", dataDir: s
   const text = engineWords(problem.text)
   // A terminal command reaches whatever `voxloom` is on PATH: for an engine this app runs (packaged, or on a server) the model is added in the app.
   if (problem.fix !== undefined && currentEngineKind() !== "system") {
-    return problem.fix.kind === "add_model" ? { code: problem.code, text, fix: { kind: "add_model", command: "" } } : { code: problem.code, text: `${text} Add a model provider under Models (⋯ → Models).` }
+    return problem.fix.kind === "add_model" ? { code: problem.code, text, fix: { kind: "add_model", command: "" } } : { code: problem.code, text: `${text} Add a model provider (设置 → 模型).` }
   }
   return { ...problem, text }
 }

@@ -71,7 +71,7 @@ const ACTION_WORD: Record<ChangeItemView["action"], string> = { set: "Set", add:
 export function StandingScopeLine({ scope }: { scope: StandingScopeView }) {
   return (
     <p className="muted standing-scope">
-      Always allow <code>{scope.toolClass}</code> ({scope.label}) for {scope.agentName ?? scope.agentId} only. Revoke any time in Settings → Standing approvals.
+      Always allow <code>{scope.toolClass}</code> ({scope.label}) for {scope.agentName ?? scope.agentId} only. Revoke any time in 设置 → 隐私与授权.
     </p>
   )
 }
@@ -139,7 +139,7 @@ export function ChangeCard({ entry, now, actions, compact = false }: { entry: Ch
             {kind === "confirm" && choice !== null && <PlacementButtons choice={choice} busy={busy !== null} decide={(where) => actions.decide(entry, "approve", where)} />}
             {kind === "needs_input" && actions.openSecure !== undefined && <button className="primary" disabled={busy !== null} onClick={() => actions.openSecure!(entry)}>Enter in secure window…</button>}
             <button disabled={busy !== null} onClick={() => actions.decide(entry, "reject")}>{busy === "reject" ? "Rejecting…" : "Reject"}</button>
-            {standing !== null && <button className="quiet" disabled={busy !== null} title={`批准并以后同类自动批准 · Always allow ${standing.toolClass} (${standing.label}) for ${standing.agentName ?? standing.agentId} only. Revoke any time in Settings → Standing approvals.`} onClick={() => actions.decide(entry, "approve_always")}>{busy === "approve_always" ? "Approving…" : "Always allow"}</button>}
+            {standing !== null && <button className="quiet" disabled={busy !== null} title={`批准并以后同类自动批准 · Always allow ${standing.toolClass} (${standing.label}) for ${standing.agentName ?? standing.agentId} only. Revoke any time in 设置 → 隐私与授权.`} onClick={() => actions.decide(entry, "approve_always")}>{busy === "approve_always" ? "Approving…" : "Always allow"}</button>}
           </span>
         </div>
         {choice !== null && <PlacementLine placement={change.placement} agentName={actions.agentName} />}

@@ -11,7 +11,7 @@ export const DEFAULT_THEME: Theme = "system"
 export const isTheme = (value: unknown): value is Theme => typeof value === "string" && (THEMES as readonly string[]).includes(value)
 
 /** Labels shown in Settings. */
-export const THEME_LABELS: { readonly [theme in Theme]: string } = { system: "Match system", light: "Light", dark: "Dark", dracula: "Dracula", nord: "Nord" }
+export const THEME_LABELS: { readonly [theme in Theme]: string } = { system: "跟随系统", light: "浅色", dark: "深色", dracula: "Dracula", nord: "Nord" }
 
 /** The Electron `nativeTheme.themeSource` that makes every `prefers-color-scheme` rule, scrollbar and form control follow the choice. */
 export type NativeThemeSource = "system" | "light" | "dark"

@@ -604,7 +604,7 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
   if (bot === null || bot.kind !== "voxloom") {
     return (
       <div className="page">
-        <h1>Skills &amp; MCP</h1>
+        <h1>技能与工具</h1>
         <p className="muted">Select a VoxLoom bot in the left panel to manage its Skills and MCP servers.</p>
       </div>
     )
@@ -620,7 +620,7 @@ export function ExtensionsPage({ bot, agents, refreshKey = 0, oauthEntries = {},
     <div className="page">
       <div className="ext-header">
         <div>
-          <h1>Skills &amp; MCP</h1>
+          <h1>技能与工具</h1>
           <p className="muted">Manage reusable skills and MCP tool servers natively for {bot.name}.</p>
         </div>
         <button type="button" onClick={() => { void refresh() }}>Refresh</button>

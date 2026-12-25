@@ -46,9 +46,6 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--panel); border: 1px 
 
 .app { display: grid; grid-template-columns: clamp(228px, 22vw, 276px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: 100%; overflow: hidden; }
 .sidebar { grid-row: 1; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-.sidebar-navigation { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px 12px 2px 14px; }
-.qca-back { flex: 1; min-width: 0; min-height: 30px; display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12.5px; color: var(--muted); background: none; border: 1px solid var(--line); border-radius: 8px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.qca-back:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
 .main { grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .conversation-layout { position: relative; display: flex; flex: 1; min-height: 0; }
 .conversation-chat { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
@@ -273,10 +270,6 @@ button.danger { background: var(--bad); color: var(--bad-text); border-color: va
 .row.bot { font-weight: 600; }
 .row.agent { padding-left: 24px; }
 .note.quiet { font-size: 12px; margin: 0 4px 8px; }
-.views-menu { flex: none; position: relative; margin: auto 8px 8px; align-self: flex-start; }
-.views-menu > summary { cursor: pointer; list-style: none; font-size: 20px; line-height: 28px; min-width: 32px; text-align: center; border-radius: 6px; color: var(--muted); }
-.views-menu > summary:hover, .views-menu[open] > summary { background: var(--user); color: var(--text); }
-.views { position: absolute; z-index: 8; bottom: calc(100% + 4px); min-width: 145px; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .page { flex: 1; min-height: 0; padding: 18px 24px; overflow-y: auto; max-width: 760px; width: 100%; margin: 0 auto; }
 .page h1 { font-size: 20px; margin: 0 0 8px; }
 .form label { display: block; margin: 8px 0; font-size: 13px; }
@@ -548,7 +541,7 @@ span.header-icon { border: 1px solid transparent; }
 .welcome-terminal { margin: 10px 0; }
 .welcome-terminal summary { cursor: pointer; color: var(--muted); }
 
-/* the Agent's unified 军机处 (Model / ACP + Thinking) popover in the conversation header */
+/* the Agent's unified 模型 (model / ACP + Thinking) popover in the conversation header */
 .header-model { display: inline-flex; align-items: center; gap: 6px; margin-left: 12px; font-size: 13px; }
 .header-model select { max-width: 220px; }
 .header-model-error { flex-basis: 100%; }
@@ -648,7 +641,7 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .memory-edit { display: flex; flex-direction: column; gap: 6px; }
 .memory-outcomes summary { cursor: pointer; font-size: 12.5px; margin-bottom: 6px; }
 
-/* A2A inbound activity drawer ("外部动态") & invite controls */
+/* A2A inbound activity drawer ("外部消息") & invite controls */
 .a2a-inbox-drawer { width: min(560px, calc(100vw - 48px), calc(100% - 32px)); }
 .a2a-inbox-preview, .a2a-inbox-full { display: flex; flex-direction: column; gap: 6px; }
 .a2a-inbox-block { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
@@ -736,7 +729,7 @@ button.routine-row-title::after { content: ""; position: absolute; inset: 0 54px
 .agent-public-profile-body p { margin: 6px 0; }
 .agent-public-profile-body section + section { margin-top: 12px; }
 
-/* Settings → Engine: what the engine in use offers. */
+/* 设置 → 引擎与备份: what the engine in use offers. */
 .engine-features { list-style: none; margin: 8px 0 0; padding: 0; columns: 2; font-size: 13px; }
 .engine-features li { padding: 2px 0; break-inside: avoid; }
 .engine-features li.engine-feature-missing { color: var(--warn); }
@@ -924,6 +917,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 
 /* ---- pictures sent with a message in an Agent's own conversation */
 .main { position: relative; }
+.main[hidden] { display: none; }
 .turn-images { align-self: flex-end; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; max-width: 85%; margin-left: auto; }
 .turn-images-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .turn-image { display: block; width: 120px; height: 120px; border-radius: 8px; overflow: hidden; background: var(--user); }
@@ -976,27 +970,11 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .theme-swatch-system .sw-text { background: #1d2738; }
 .theme-swatch-system .sw-accent { background: #90b6ff; left: 25px; top: 15px; }
 
-/* Application preferences keep the category bar in place while long sections scroll. */
-.app-settings-dialog {
-  width: min(520px, calc(100vw - 24px));
-  height: min(504px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px);
-}
-.app-settings-dialog .agent-settings-dialog-body,
-.app-settings { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding: 0; }
-.app-settings-tabs {
-  flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px;
-  margin: 14px 20px 0; padding: 3px; border-radius: 9px; background: var(--panel);
-}
-.app-settings-tabs button {
-  min-width: 0; border: 1px solid transparent; border-radius: 6px; padding: 4px 2px;
-  background: transparent; color: var(--muted); font-size: 13px;
-}
-.app-settings-tabs button[aria-selected="true"] {
-  border-color: var(--line); background: var(--agent); color: var(--text); font-weight: 600;
-  box-shadow: 0 1px 2px #0001;
-}
-.app-settings-panel { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px 20px 12px; }
-.app-settings-panel:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+/* Flybots' own settings: one scrolling page per entry of the settings menu. */
+.app-settings { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.app-settings-panel { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 20px max(24px, calc((100% - 720px) / 2)) 28px; }
+.app-settings-panel[hidden] { display: none; }
+.app-settings-panel h1 { margin: 0 0 8px; font-size: 19px; }
 .settings-loading { margin: 18px 20px; }
 .app-settings-panel .settings-row { padding: 13px 0; margin: 0; }
 .app-settings-panel .settings-row + .settings-row { border-top: 1px solid var(--line); }
@@ -1043,7 +1021,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 @media (forced-colors: active) {
   .settings-toggle input { appearance: auto; width: 18px; }
   .settings-toggle input::before { content: none; }
-  .app-settings .theme-choice:has(:checked), .app-settings-tabs button[aria-selected="true"] { outline: 2px solid Highlight; }
+  .app-settings .theme-choice:has(:checked) { outline: 2px solid Highlight; }
 }
 
 /* The desktop Agent inspector's DingTalk bindings. A group and its twin have separate enable switches. */
@@ -1104,7 +1082,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .duty-authorization { justify-items: start; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
 .duty-warning { margin: 0; padding-bottom: 0; color: var(--warn); font-size: 12px; }
 
-/* App-level Skills & MCP page */
+/* 设置 → 技能与工具 */
 .ext-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .ext-header h1 { margin: 0; }
 .ext-row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1121,7 +1099,7 @@ button.danger-quiet { color: var(--bad); background: none; border-color: transpa
 .ext-tool-list ul { margin: 4px 0 0; padding-left: 18px; max-height: 14rem; overflow: auto; }
 .ext-tool-list li { padding: 1px 0; font-family: var(--mono); font-size: 12px; }
 
-/* the person's computers (连接 → 电脑) */
+/* the person's computers (设置 → 我的电脑) */
 .computers h2 { font-size: 15px; margin: 0 0 4px; }
 .computers h3 { font-size: 13px; margin: 16px 0 0; }
 .computers .muted { margin: 0; font-size: 13px; }

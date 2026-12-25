@@ -348,7 +348,7 @@ describe("New group dialog state", () => {
       ["Qoder helper", A2A_BOT_HINT], ["Peer", A2A_BOT_HINT],
     ])
     expect(choices.find((c) => c.name === "Qoder helper")!.target).toBeNull()
-    expect(A2A_BOT_HINT).toContain("Import Agent…")
+    expect(A2A_BOT_HINT).toContain("导入…")
   })
 
   describe("Qoder Cloud Agents this Flybots manages", () => {

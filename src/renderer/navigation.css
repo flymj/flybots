@@ -1,26 +1,17 @@
-/* Local workspace. The switcher, lists and navigation menu have independent
+/* Local workspace. The switcher, lists and menus have independent
    scroll budgets so folders and long names never displace the controls. */
 .sidebar {
   min-width: 0;
   container-type: inline-size;
   color: var(--text);
 }
-.sidebar-navigation { margin: 0; padding: 12px 12px 2px 14px; }
-.qca-back {
-  gap: 8px;
-  min-height: 30px;
-  padding: 4px;
-  font-size: 13px;
-  font-weight: 550;
-  background: transparent;
-  border: 0;
-}
-.qca-back:hover:not(:disabled) { color: var(--accent); }
+.sidebar-navigation { display: flex; flex: none; align-items: center; min-height: 44px; padding: 12px 12px 2px 14px; }
+.sidebar-navigation:not(:has(*)) { display: none; }
 .quick-switch {
   display: flex;
   flex: none;
   align-items: center;
-  margin: 5px 12px 8px;
+  margin: 12px 12px 8px;
   padding: 6px 8px;
   min-height: 34px;
   gap: 8px;
@@ -83,30 +74,24 @@
 .sidebar .conversations summary { cursor: pointer; }
 .sidebar .rail-groups:has(> .note, > .rail-menu) { overflow-y: auto; }
 .sidebar .rail-groups:has(> .rail-menu) { max-height: 50%; }
-.sidebar .views-menu { margin: auto 9px 8px; align-self: stretch; padding-top: 6px; }
-.sidebar .views-menu > summary {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 5px 9px;
-  border-radius: 9px;
-  color: var(--text);
-  font-size: 13.5px;
-  font-weight: 550;
+.sidebar-browse:not([hidden]) { display: contents; }
+.sidebar-menu { flex: none; padding: 0 9px 6px; border-bottom: 1px solid var(--line); }
+.sidebar-foot { margin-top: auto; padding: 6px 9px 8px; border: 0; border-top: 1px solid var(--line); }
+.sidebar-menu .row, .settings-menu .row { gap: 10px; min-height: 34px; padding: 6px 9px; border-radius: 9px; font-size: 13.5px; }
+.sidebar-menu .row[aria-current], .settings-menu .row[aria-current] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--panel));
+  font-weight: 600;
 }
-.sidebar .views-menu .badge { margin-left: auto; }
-.sidebar .views {
-  inset-inline: 0;
-  min-width: 0;
-  max-height: calc(100dvh - 125px);
-  overflow-y: auto;
-  padding: 5px;
-  background: var(--agent);
-  border-radius: 12px;
-  box-shadow: 0 8px 28px rgb(12 27 49 / 14%);
-}
-.sidebar .views .row { gap: 10px; font-size: 13px; padding: 7px 9px; }
-.sidebar .views .row[aria-current] { color: var(--accent); }
+.sidebar-menu .row > svg, .settings-menu .row > svg { flex: none; color: var(--muted); }
+.sidebar-menu .row[aria-current] > svg, .settings-menu .row[aria-current] > svg { color: inherit; }
+.sidebar-menu .badge, .settings-menu .badge { margin-left: auto; }
+
+/* Settings: the menu stands where the sidebar was, the page on its right. */
+.settings-menu { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 9px; }
+.settings-menu h2 { margin: 10px 9px 4px; font-size: 17px; font-weight: 650; }
+.settings-menu h3 { margin: 12px 9px 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.settings-menu .settings-back { color: var(--muted); }
 @container (max-width: 236px) {
   .sidebar .rail-heading { flex-wrap: wrap; gap: 0; }
   .sidebar .rail-heading > div { flex: 1; justify-content: end; }
@@ -118,7 +103,7 @@
 }
 @media (max-height: 490px) {
   .sidebar .rail { padding-block: 3px; }
-  .sidebar-navigation { padding-bottom: 0; }
+  .sidebar-menu .row { min-height: 28px; padding-block: 3px; }
   .quick-switch { margin-block: 1px; }
 }
 .status { overflow-wrap: anywhere; max-height: 26dvh; overflow-y: auto; }
@@ -215,35 +200,6 @@
 .welcome .quiet { padding-inline: 0; text-decoration: none; }
 .welcome .quiet:hover { text-decoration: underline; }
 .welcome-terminal { margin: 14px 0 0; font-size: 13px; }
-
-.workspace-sections {
-  display: grid;
-  grid-template-columns: 1fr 1.2fr 1fr;
-  flex: none;
-  gap: 2px;
-  padding: 3px;
-  margin: 0 12px 5px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--line) 52%, transparent);
-}
-.workspace-sections button {
-  gap: 4px;
-  padding: 6px 1px;
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 7px;
-  font-size: 12.5px;
-  white-space: nowrap;
-}
-.workspace-sections button:hover:not(:disabled) { color: var(--text); background: var(--user); }
-.workspace-sections button[aria-current] {
-  color: var(--accent);
-  background: var(--bg);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
-}
-@container (width < 216px) { .workspace-sections svg { display: none; } }
 
 /* DingTalk robots: the chats an Agent answers, and what stands above one of them */
 .dingtalk-chats { padding: 8px 15px 0; font-size: 13px; }

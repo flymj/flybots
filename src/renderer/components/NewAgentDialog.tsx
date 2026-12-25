@@ -63,7 +63,7 @@ function ModelField({ dialog, onPick, onAddModel }: { dialog: Dialog; onPick(id:
   const llmChoices = models.choices.filter((choice) => !choice.id.startsWith("acp:"))
   return (
     <label className="field">
-      <span>军机处（模型 / ACP CLI）</span>
+      <span>模型或编程 CLI</span>
       <select value={models.selected ?? ""} disabled={dialog.phase !== "form"} onChange={(event) => onPick(event.target.value)}>
         {acpChoices.length > 0 && llmChoices.length > 0 ? (
           <>

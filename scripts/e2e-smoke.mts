@@ -16,7 +16,7 @@ import { spawnSync } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core"
-import { openLocalAgents } from "./e2e-local.mts"
+import { openLocalAgents, openPage } from "./e2e-local.mts"
 import { startFakeA2a } from "./e2e-fake-a2a.mts"
 import { bridgeProblems, describeBridge } from "./e2e-bridge.mts"
 
@@ -69,7 +69,7 @@ async function until(what: string, test: () => Promise<boolean> | boolean, ms = 
   while (!(await test())) { if (Date.now() > deadline) throw new Error(`FAILED: timed out waiting for ${what}`); await new Promise((resolve) => setTimeout(resolve, 150)) }
 }
 
-/** "Import Agent…" opens a dialog with three tabs (remote A2A, Qoder, a local copy): the bundle import is the "Local .vxagent copy" tab, whose button closes the dialog and runs the native file chooser. */
+/** "导入…" opens a dialog with three tabs (remote A2A, Qoder, a local copy): the bundle import is the "Local .vxagent copy" tab, whose button closes the dialog and runs the native file chooser. */
 async function chooseBundleToImport(page: Page): Promise<void> {
   await page.click("button.rail-import")
   await page.getByRole("tab", { name: "Local .vxagent copy" }).click()
@@ -77,13 +77,6 @@ async function chooseBundleToImport(page: Page): Promise<void> {
 }
 
 // Dialogs are counted by `[role=dialog]:visible`: every Agent row carries its actions menu as a (hidden) popover with role=dialog.
-/** The views ("Chat", "Network", "Settings", ...) are in the "⋯ Navigation" menu, a closed <details>: open it, then pick the view (the menu closes itself on a pick). */
-async function openView(page: Page, label: string): Promise<void> {
-  const menu = page.locator("details.views-menu")
-  if (!(await menu.evaluate((element) => (element as HTMLDetailsElement).open))) await menu.locator("summary").click()
-  await menu.locator("nav.views button", { hasText: label }).click()
-}
-
 /**
  * What a page can load as a picture or fetch, probed from inside it: the CSP must let it draw from `flybots-blob:` and nothing else (no data:, blob:, http, file),
  * and no fetch may reach any origin or file (connect-src 'none'). Returns "allowed" or "blocked" per probe.
@@ -120,49 +113,57 @@ async function caseSettings(): Promise<void> {
   const { app, page, userData } = await launch({ PATH: tmp(), FLYBOTS_VOXLOOM_BIN: "" })
   try {
     await page.setViewportSize({ width: 800, height: 600 })
-    const navigation = page.getByLabel("Navigation", { exact: true })
-    const dialog = page.getByRole("dialog", { name: "Flybots settings", exact: true })
-    const tab = (name: string) => dialog.getByRole("tab", { name, exact: true })
-    const panel = dialog.getByRole("tabpanel")
-    await openView(page, "Settings")
-    await dialog.getByRole("radio", { name: "Match system" }).waitFor()
-    check(await dialog.evaluate(el => el.matches("dialog:modal")), "Flybots settings opens as a native modal")
-    check((await dialog.getByRole("tab").allTextContents()).map(text => text.trim()).join(",") === "General,Input,Engine,Access", "all four settings categories are visible")
-    check(await tab("General").getAttribute("aria-selected") === "true" && await panel.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1), "General fits at 800×600 without scrolling")
-    const popup = await dialog.boundingBox()
-    check(popup !== null && popup.x >= 0 && popup.y >= 0 && popup.x + popup.width <= 801 && popup.y + popup.height <= 601, "the whole settings popup fits the viewport")
+    const menu = page.getByRole("navigation", { name: "设置", exact: true })
+    const entry = (name: string) => menu.getByRole("button", { name, exact: true })
+    // One page shows at a time; the others are mounted and hidden.
+    const panel = page.getByRole("region", { name: "设置", exact: true }).locator(".app-settings-panel:visible")
+    const names = async (rows: string) => (await page.locator(rows).allTextContents()).map(text => text.trim()).join(",")
+    check((await names(".sidebar-menu .row:visible")).replace(",待确认", "") === "会话,联系人,Qoder 云端,设置", "the sidebar names each place once")
+    await openPage(page, "通用")
+    await panel.getByRole("radio", { name: "跟随系统" }).waitFor()
+    check((await names(".settings-menu section .row")).replace(",模型,技能与工具", "") === "通用,输入与快捷键,隐私与授权,我的电脑,分享与网络,引擎与备份", "the settings menu lists every settings page")
+    check(await entry("通用").getAttribute("aria-current") === "page" && await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "通用 is open and fits at 800×600")
+    const [left, right] = [await menu.boundingBox(), await panel.boundingBox()]
+    check(left !== null && right !== null && left.x + left.width <= right.x + 1 && right.x + right.width <= 801, "the menu stands left of the page")
     if (process.env.FLYBOTS_E2E_SETTINGS_SCREENSHOT) await page.screenshot({ path: process.env.FLYBOTS_E2E_SETTINGS_SCREENSHOT })
-    await tab("Input").click()
-    const shortcut = panel.getByRole("textbox", { name: "Shortcut", exact: true })
+    await entry("输入与快捷键").click()
+    const shortcut = panel.getByRole("textbox", { name: "快捷键", exact: true })
     await shortcut.fill("Alt+Shift+F9")
-    await tab("General").click()
+    await entry("通用").click()
     await panel.getByRole("radio", { name: "Nord", exact: true }).click()
     await until("the chosen theme is saved", () => existsSync(join(userData, "settings.json")) && JSON.parse(readFileSync(join(userData, "settings.json"), "utf8")).theme === "nord")
-    await tab("Input").click()
+    await entry("输入与快捷键").click()
     check(await shortcut.inputValue() === "Alt+Shift+F9", "changing a different setting preserves the unsubmitted shortcut")
-    await tab("Access").click()
-    await panel.getByRole("region", { name: "Standing approvals", exact: true }).waitFor()
-    await tab("General").click()
-    check(await panel.getByRole("radio", { name: "Nord", exact: true }).isChecked(), "the saved appearance is retained across categories")
+    await shortcut.press("Escape")
+    check(await menu.isVisible() && await shortcut.inputValue() === "Alt+Shift+F9", "Escape in a field does not leave the settings")
+    await entry("隐私与授权").click()
+    await panel.getByRole("region", { name: "自动批准", exact: true }).waitFor()
+    await entry("通用").click()
+    check(await panel.getByRole("radio", { name: "Nord", exact: true }).isChecked(), "the saved appearance is retained across pages")
 
     await page.setViewportSize({ width: 520, height: 350 })
-    await tab("Engine").click()
-    await panel.locator("summary", { hasText: "Engine details" }).click()
-    await panel.locator("summary", { hasText: "VoxLoom paths" }).click()
-    await panel.getByRole("textbox", { name: "Data directory", exact: true }).waitFor()
+    await entry("引擎与备份").click()
+    await panel.locator("summary", { hasText: "引擎详情" }).click()
+    await panel.locator("summary", { hasText: "自定义路径" }).click()
+    await panel.getByRole("textbox", { name: "数据目录", exact: true }).waitFor()
     await panel.evaluate(el => { el.scrollTop = 0 })
     check(await panel.evaluate(el => el.scrollHeight > el.clientHeight), "advanced engine settings scroll in the constrained viewport")
-    const tabs = dialog.getByRole("tablist")
-    const before = await tabs.boundingBox()
-    const pageScroll = () => page.evaluate(() => [window.scrollY, document.scrollingElement?.scrollTop, ...Array.from(document.querySelectorAll("main, aside"), el => el.scrollTop)])
-    const background = await pageScroll()
+    const menuAt = () => menu.evaluate(el => [el.scrollTop, el.getBoundingClientRect().top])
+    const before = await menuAt()
     await panel.hover()
     await page.mouse.wheel(0, 370)
-    await until("scroll within the selected category", () => panel.evaluate(el => el.scrollTop > 0))
-    check(JSON.stringify(await tabs.boundingBox()) === JSON.stringify(before) && JSON.stringify(await pageScroll()) === JSON.stringify(background), "scrolling engine settings leaves the category tabs and background in place")
+    await until("scroll within the selected page", () => panel.evaluate(el => el.scrollTop > 0))
+    check(JSON.stringify(await menuAt()) === JSON.stringify(before), "scrolling a page leaves the menu in place")
+    await entry("引擎与备份").focus()
     await page.keyboard.press("Escape")
-    await dialog.waitFor({ state: "hidden" })
-    check(await navigation.evaluate(el => document.activeElement === el), "Escape restores focus to Navigation")
+    await menu.waitFor({ state: "detached" })
+    check(await page.locator(".sidebar-foot").getByRole("button", { name: "设置" }).evaluate(el => document.activeElement === el), "Escape goes back and restores focus to 设置")
+    await page.setViewportSize({ width: 800, height: 600 })
+    await openPage(page, "联系人")
+    await openPage(page, "我的电脑")
+    await page.getByRole("heading", { name: "我的电脑", exact: true }).waitFor()
+    await menu.getByRole("button", { name: "返回", exact: true }).click()
+    check(await page.getByRole("navigation", { name: "工作区" }).getByRole("button", { name: "联系人" }).getAttribute("aria-current") === "page", "back returns to the page the settings were opened from")
   } finally { await app.close() }
 }
 
@@ -329,7 +330,7 @@ async function caseReal(): Promise<void> {
     const savedQuick = JSON.parse(readFileSync(join(userData, "settings.json"), "utf8")).quickAsk
     check(JSON.stringify(savedQuick).indexOf("hello") < 0 && Object.keys(savedQuick.conversations ?? {}).length === 0, "quick ask saves no conversation id (the Agent's conversation is derived) and no message text")
     // The chat window shows the same conversation: what quick ask added is there once the window is back in front.
-    await openView(page, "Chat")
+    await openPage(page, "会话")
     await page.evaluate(() => window.dispatchEvent(new Event("focus")))
     await until("the chat window shows the quick-ask turns", async () => (await page.locator(".bubble.user").count()) === 3, 30_000)
     check(true, "the chat window shows the turns sent from quick ask (one conversation per Agent)")
@@ -360,7 +361,7 @@ async function caseReal(): Promise<void> {
     await until("hidden", async () => !(await hook(app, "quickVisible")))
 
     // ---------------------------------------------------------------- F2: the Bots view with an A2A bot
-    await openView(page, "Network")
+    await openPage(page, "分享与网络")
     await page.click(".network-sections button:has-text('已添加')")
     // The old "Bots" view is the Network page now: the address form of an external A2A bot is its folded "advanced" section.
     check((await page.locator("details.advanced > summary").innerText()).includes("独立 A2A"), "the Network page offers connecting an external A2A bot as an advanced section")
@@ -396,15 +397,15 @@ async function caseReal(): Promise<void> {
     check((await page.locator(".bot-list .card:has-text('Fake')").innerText()).includes("whole messages"), "the bot's capabilities are described from its card: whole messages, no approvals")
 
     // Chat with it from the chat window.
-    await openView(page, "Chat")
+    await openPage(page, "会话")
     await page.click(".agents button.agent:has-text('Fake')")
     await page.waitForSelector(".conversation-header:has-text('Fake Agent')", { timeout: 15_000 })
     // The rail's "+" is the engine's New Agent (it creates on the local VoxLoom whatever bot is selected); the A2A bot's own conversation has none.
-    check((await page.locator(".conversation-header button[aria-label='New Agent'], .conversation button[aria-label='New Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot's conversation shows no New Agent, no management switch and no setup hint")
+    check((await page.locator(".conversation-header button[aria-label='新建 Agent'], .conversation button[aria-label='新建 Agent']").count()) === 0 && (await page.locator(".management-switch, .setup-hint").count()) === 0, "an A2A bot's conversation shows no New Agent, no management switch and no setup hint")
     // Groups belong to the person: with an A2A bot selected, the Groups rail is still there, still lists the person's groups and its + is still enabled (it never depended on the selected bot).
     check((await page.locator("section.rail-groups[aria-label='群聊']").count()) === 1 && (await page.locator("section.rail-groups button[aria-label='新建群聊']").isEnabled()), "the Groups rail does not depend on the selected bot: with an A2A bot selected it is still there with New group enabled")
     check((await page.locator("button.primary.new").count()) === 0, "an A2A bot's Agent is one conversation too: no New chat, no conversation list")
-    check((await page.locator(".conversations").innerText()).includes("does not keep conversation history"), "the quiet line says the bot keeps no history")
+    check((await page.locator(".conversations").innerText()).includes("不保存对话历史"), "the quiet line says the bot keeps no history")
     await page.waitForSelector("textarea[aria-label='Message']:not([disabled])", { timeout: 15_000 })
     await page.fill("textarea[aria-label='Message']", "hi bot")
     await page.press("textarea[aria-label='Message']", "Enter")
@@ -434,7 +435,7 @@ async function caseReal(): Promise<void> {
     check(true, "Open in Flybots focuses the chat window on the quick-ask conversation (history read back through ListTasks)")
 
     // Removal needs a confirmation and removes the key and the settings entry.
-    await openView(page, "Network")
+    await openPage(page, "分享与网络")
     await page.click(".network-sections button:has-text('已添加')")
     await page.click(".bot-list .card:has-text('Fake') button:has-text('移除')")
     check((await page.locator(".bot-list .card:has-text('Fake')").count()) === 1, "Remove asks first")
@@ -445,39 +446,38 @@ async function caseReal(): Promise<void> {
     check(listed.some((bot) => bot.kind === "voxloom" && bot.removable === false) && listed.every((bot) => bot.kind !== "a2a" || bot.removable), "the local VoxLoom cannot be removed; an added bot can")
 
     // ---------------------------------------------------------------- F2: the Settings dialog
-    await openView(page, "Settings")
-    const settings = page.getByRole("dialog", { name: "Flybots settings", exact: true })
-    await settings.getByRole("tab", { name: "Engine", exact: true }).click()
-    await settings.locator("summary", { hasText: "Engine details" }).click()
+    await openPage(page, "通用")
+    const settings = page.getByRole("region", { name: "设置", exact: true })
+    await openPage(page, "引擎与备份")
+    await settings.locator("summary", { hasText: "引擎详情" }).click()
     // The Engine card says which VoxLoom this window talks to, where its data is, and what it can do.
-    const engineCard = await settings.getByRole("tabpanel").innerText()
-    check(engineCard.includes("A VoxLoom binary you chose") && engineCard.includes("Data directory:") && engineCard.includes("Agent API") && engineCard.includes("Configuration by conversation (Changes)") && engineCard.includes("Approvals decided in Flybots"), "Settings has the Engine card: whose engine, its data directory, the versions and what it can do")
-    await settings.getByRole("tab", { name: "Input", exact: true }).click()
-    await page.fill("form[aria-label='Quick-ask shortcut'] input", "oops")
-    await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
+    const engineCard = await settings.locator(".app-settings-panel:visible").innerText()
+    check(engineCard.includes("你指定的 VoxLoom") && engineCard.includes("数据目录：") && engineCard.includes("Agent API") && engineCard.includes("通过对话修改配置") && engineCard.includes("在 Flybots 里审批"), "Settings has the Engine card: whose engine, its data directory, the versions and what it can do")
+    await openPage(page, "输入与快捷键")
+    await page.fill("form[aria-label='快速提问快捷键'] input", "oops")
+    await page.click("form[aria-label='快速提问快捷键'] button:has-text('保存快捷键')")
     await settings.getByRole("alert").filter({ hasText: "modifiers and a key" }).waitFor({ timeout: 10_000 })
     check(true, "an invalid shortcut is explained")
-    await page.fill("form[aria-label='Quick-ask shortcut'] input", "Alt+Shift+F9")
-    await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
-    await settings.getByRole("status").filter({ hasText: "The shortcut is active" }).waitFor({ timeout: 10_000 })
+    await page.fill("form[aria-label='快速提问快捷键'] input", "Alt+Shift+F9")
+    await page.click("form[aria-label='快速提问快捷键'] button:has-text('保存快捷键')")
+    await settings.getByRole("status").filter({ hasText: "快捷键已生效" }).waitFor({ timeout: 10_000 })
     check((await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Alt+Shift+F9"))) === true && (await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("CommandOrControl+Shift+Space"))) === false, "the new shortcut replaced the old one")
     // A shortcut that is already taken: the app itself holds one, so the second registration is refused by the system.
     await app.evaluate(({ globalShortcut }) => globalShortcut.register("Alt+Shift+F8", () => undefined))
-    await page.fill("form[aria-label='Quick-ask shortcut'] input", "Alt+Shift+F8")
-    await page.click("form[aria-label='Quick-ask shortcut'] button:has-text('Save shortcut')")
+    await page.fill("form[aria-label='快速提问快捷键'] input", "Alt+Shift+F8")
+    await page.click("form[aria-label='快速提问快捷键'] button:has-text('保存快捷键')")
     await settings.getByRole("alert").filter({ hasText: "Another application already uses" }).first().waitFor({ timeout: 10_000 })
     check((await app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered("Alt+Shift+F9"))) === true, "a refused shortcut leaves the previous one active")
     await page.waitForSelector("footer.status .status-shortcut:has-text('Alt+Shift+F8')", { timeout: 10_000 })
     check(true, "the failure is shown in the status line and in the Settings view")
     check(!readFileSync(join(userData, "settings.json"), "utf8").includes("F8"), "a refused shortcut is not saved")
-    await settings.getByRole("tab", { name: "Engine", exact: true }).click()
-    await settings.locator("summary", { hasText: "VoxLoom paths" }).click()
-    await page.fill("form[aria-label='VoxLoom'] label:has-text('Data directory') input", "relative/path")
-    await page.click("form[aria-label='VoxLoom'] button:has-text('Save')")
+    await openPage(page, "引擎与备份")
+    await settings.locator("summary", { hasText: "自定义路径" }).click()
+    await page.fill("form[aria-label='VoxLoom'] label:has-text('数据目录') input", "relative/path")
+    await page.click("form[aria-label='VoxLoom'] button:has-text('保存')")
     await settings.getByRole("alert").filter({ hasText: /absolute/i }).waitFor({ timeout: 10_000 })
     check(true, "a relative data directory is refused")
-    await settings.getByRole("button", { name: "Close settings" }).click()
-    await openView(page, "Chat")
+    await openPage(page, "会话")
 
     // Navigation is denied in both windows (the chat window last: Playwright keeps waiting for a navigation that never commits).
     await hook(app, "toggleQuick")
@@ -507,13 +507,13 @@ async function caseReal(): Promise<void> {
     }
 
     // ---------------------------------------------------------------- F4b: New Agent without a model (real VoxLoom; no model is configured)
-    await openView(page, "Chat")
+    await openPage(page, "会话")
     await page.click(".agents button.agent:has-text('Assistant')")
     await page.waitForSelector(".agents button:has-text('Assistant')", { timeout: 15_000 })
     check((await page.locator(".rail[aria-label='Agents'] button.rail-add").innerText()).trim() === "+", "New Agent is a small + above the agent list in the left panel")
     // The Groups section sits under Agents with its own + (a VoxLoom with group chat): New group is available and says nothing is wrong.
     check((await page.locator("section.rail-groups[aria-label='群聊'] button[aria-label='新建群聊']").isEnabled()) && (await page.locator("section.rail-groups").count()) === 1, "the Groups rail is under the Agents with a New group +, enabled for this VoxLoom")
-    await page.click("button[aria-label='New Agent']")
+    await page.click("button[aria-label='新建 Agent']")
     await page.waitForSelector("[role=dialog] h2:has-text('New Agent')", { timeout: 10_000 })
     check((await page.locator("[role=dialog] input").count()) === 1 && (await page.locator("[role=dialog] [role=radiogroup][aria-label='Icon'] [role=radio]").count()) >= 8, "the dialog asks for a name and an icon, nothing else")
     check(!(await page.locator("[role=dialog] button.primary:has-text('Create')").isEnabled()), "Create needs a name")
@@ -581,15 +581,15 @@ async function caseReal(): Promise<void> {
       d.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
     }, bundleFile)
     check((await page.locator(".agents .row.agent").count()) === 1, "one Agent before the bundle round trip")
-    check(!(await page.getByRole("button", { name: "Export .vxagent…" }).isVisible()), "Export stays out of the Agent row")
-    const actions = page.getByRole("button", { name: "Actions for Assistant" })
+    check(!(await page.getByRole("button", { name: "导出成文件…" }).isVisible()), "Export stays out of the Agent row")
+    const actions = page.getByRole("button", { name: "Assistant 的操作" })
     await actions.click()
-    const agentMenu = page.getByRole("dialog", { name: "Actions for Assistant" })
-    await agentMenu.getByRole("button", { name: "Share over A2A…" }).waitFor()
+    const agentMenu = page.getByRole("dialog", { name: "Assistant 的操作" })
+    await agentMenu.getByRole("button", { name: "分享给别人…" }).waitFor()
     await page.keyboard.press("Escape")
     await agentMenu.waitFor({ state: "hidden" })
     await actions.click()
-    await agentMenu.getByRole("button", { name: "Export .vxagent…" }).click()
+    await agentMenu.getByRole("button", { name: "导出成文件…" }).click()
     await page.waitForSelector("[role=dialog] h2:has-text('Export')", { timeout: 10_000 })
     const exportText = await page.locator("[role=dialog]:visible").innerText()
     check(exportText.includes("Nothing the Agent remembered leaves this machine.") && exportText.includes("Never in the file: credentials") && exportText.includes("not signed"), "the export dialog says what leaves the machine, what never does and that the file is unsigned")
@@ -622,12 +622,11 @@ async function caseReal(): Promise<void> {
     await page.waitForTimeout(500)
     check((await page.locator("[role=dialog]:visible").count()) === 0, "cancelling the native open dialog leaves nothing open")
 
-    await openView(page, "Settings")
-    const loginBox = page.locator("section[aria-label='Launch at login'] input[type=checkbox]")
+    await openPage(page, "通用")
+    const loginBox = page.locator("section[aria-label='开机启动'] input[type=checkbox]")
     await loginBox.waitFor({ timeout: 10_000 })
-    check(!(await loginBox.isEnabled()) && (await page.locator("section[aria-label='Launch at login']").innerText()).includes("not when Flybots runs from source"), "running from source: launch at login is disabled, with the reason")
-    await page.getByRole("dialog", { name: "Flybots settings" }).getByRole("button", { name: "Close settings" }).click()
-    await openView(page, "Chat")
+    check(!(await loginBox.isEnabled()) && (await page.locator("section[aria-label='开机启动']").innerText()).includes("not when Flybots runs from source"), "running from source: launch at login is disabled, with the reason")
+    await openPage(page, "会话")
 
     // Last, because Playwright keeps waiting for a navigation that the app (correctly) never lets commit.
     const before = page.url()
@@ -676,7 +675,7 @@ async function caseModel(): Promise<void> {
     writeFileSync(join(skill, "SKILL.md"), "---\nname: pdf-reader\ndescription: Reads PDFs\n---\nRead PDFs carefully.\n")
     cli("skill-library", "install", skill, "--account", owner, "--json")
 
-    await page.click("button[aria-label='New Agent']")
+    await page.click("button[aria-label='新建 Agent']")
     check((await page.locator("[role=dialog] label:has-text('pdf-reader')").count()) === 0, "the dialog does not list skills: they are given in conversation")
     await page.fill("[role=dialog] label:has-text('Name') input", "Scout")
     // The built-in input method's hint (on by default on Linux, shown once a text field has focus) covers part of the dialog at this window size and

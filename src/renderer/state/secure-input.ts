@@ -32,7 +32,7 @@ export type SecureAction =
 
 export const SECURE_WORDS = {
   done: "Done. This window closes by itself.",
-  cancelled: "Cancelled. Nothing was entered or sent. The change is still waiting in Changes.",
+  cancelled: "Cancelled. Nothing was entered or sent. The change is still waiting in 待确认.",
   expired: "This request expired before it was finished. Nothing was changed. Start again from Flybots.",
   none: "There is nothing to enter here. Close this window and start again from Flybots.",
   changed: "This change was updated after you opened this window, so nothing was applied. Read what it says now; what you typed is still here. Submit again to approve it.",

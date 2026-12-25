@@ -24,7 +24,7 @@ const modelSetupFailures: Readonly<Record<string, string>> = {
   t_one_key_rejected: "T-One declined this API key. Check the key and try again.",
   t_one_discovery_failed: "Could not read the T-One model list. Check that the T-One gateway is reachable, then try again.",
   t_one_no_models: "T-One returned no chat models for this key. Check the key’s model access, then try again.",
-  model_already_configured: "A default model or T-One is already configured. Review or edit providers in Models settings.",
+  model_already_configured: "A default model or T-One is already configured. Review or edit providers in 设置 → 模型.",
 }
 
 /** What it was for: the Add a model Change gets its follow-up (refresh, restart); anything else is only decided. */
@@ -80,11 +80,11 @@ type NativeSecret =
 const nativeCancelled = "Secure entry closed. Reload the connections in Flybots to check their current state."
 
 export const MESSAGES = {
-  cancelled: "No key was entered. The Change is still waiting in Changes; open it there when you are ready.",
+  cancelled: "No key was entered. The Change is still waiting in 待确认; open it there when you are ready.",
   expired: "This request expired before it was finished. Nothing was changed. Start again.",
   gone: "VoxLoom no longer has this Change (it expired, or VoxLoom restarted). Nothing was changed. Start again.",
   noRequest: "This window has no request open any more. Close it and start again from Flybots.",
-  busy: "Another secure-input window is already open. Finish or cancel it first; this Change waits in Changes.",
+  busy: "Another secure-input window is already open. Finish or cancel it first; this Change waits in 待确认.",
   submitting: "The values are being sent. Wait a moment.",
   needsFields: (names: string[]) => `Fill in: ${names.join(", ")}.`,
   notAFileField: (name: string) => `${name} is not a file field of this Change.`,

@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process"
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { _electron as electron, type ElectronApplication, type Page } from "playwright-core"
+import { openPage } from "./e2e-local.mts"
 
 const root = resolve(import.meta.dirname, "..")
 if (process.env.DISPLAY === undefined && process.env.FLYBOTS_E2E_XVFB !== "1") {
@@ -101,13 +102,12 @@ try {
     check(welcomeText.includes("came with Flybots") && (await providerSetup.count()) === 1, `a fresh install offers model discovery and manual provider setup ("${welcomeText.slice(0, 160)}")`)
     const listed = await first.page.evaluate(async () => await (window as any).flybots.listModels("voxloom"))
     check(listed.ok === true && listed.value.status === "listed" && listed.value.models.length === 0, "the bundled VoxLoom lists its models, and there are none yet")
-    const workspace = first.page.getByRole("navigation", { name: "工作区" })
-    await workspace.getByRole("button", { name: "联系人" }).click()
+    await openPage(first.page, "联系人")
     await first.page.getByRole("heading", { name: "联系人", exact: true }).waitFor()
-    await workspace.getByRole("button", { name: "连接" }).click()
+    await openPage(first.page, "分享与网络")
     await first.page.getByRole("button", { name: "网络设置", exact: true }).click()
     await first.page.getByRole("checkbox", { name: "开启局域网共享" }).waitFor()
-    await workspace.getByRole("button", { name: "会话" }).click()
+    await openPage(first.page, "会话")
     check(await welcome.isVisible(), "contacts and A2A settings open from the installed app and return to the same workspace")
     await providerSetup.click()
     await first.page.waitForSelector("[role=dialog][aria-modal=true] input", { timeout: 30_000 })
@@ -124,14 +124,13 @@ try {
 
     // Launch at login, through the Settings page.
     check((await hook(first.app, "launchAtLogin")).supported === true, "launch at login is available in the installed app")
-    await first.page.getByLabel("Navigation", { exact: true }).click()
-    await first.page.click("nav.views button:has-text('Settings')")
-    const settings = first.page.getByRole("dialog", { name: "Flybots settings" })
-    const box = settings.getByRole("checkbox", { name: "Start Flybots when I log in" })
+    await openPage(first.page, "通用")
+    const settings = first.page.getByRole("region", { name: "设置", exact: true })
+    const box = settings.getByRole("checkbox", { name: "登录电脑后自动启动 Flybots" })
     await box.waitFor({ timeout: 10_000 })
     check(await box.isEnabled() && !(await box.isChecked()), "the launch-at-login switch is enabled and off by default")
     await box.click()
-    await settings.getByRole("status").filter({ hasText: "start in the tray" }).waitFor({ timeout: 10_000 })
+    await settings.getByRole("status").filter({ hasText: "在托盘里启动" }).waitFor({ timeout: 10_000 })
     const entryPath = join(home, ".config", "autostart", "flybots.desktop")
     const entry = readFileSync(entryPath, "utf8")
     check(entry.includes(`Exec="${app}/flybots" --hidden`), "the autostart entry starts the installed launcher with --hidden")
@@ -139,8 +138,7 @@ try {
     rmSync(entryPath)
     check((await hook(first.app, "launchAtLogin")).enabled === false, "deleting the entry outside the app reads back as off (no cached wish)")
     await first.page.reload()
-    await first.page.getByLabel("Navigation", { exact: true }).click()
-    await first.page.click("nav.views button:has-text('Settings')")
+    await openPage(first.page, "通用")
     check(!(await box.isChecked()), "the page shows what the system says after a reload")
   } finally { await first.app.close().catch(() => undefined) }
 

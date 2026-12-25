@@ -272,10 +272,10 @@ describe("describeHostEnvironment", () => {
   }
 
   test("reports states cleanly for unavailable, legacy, isolated, empty host, and detected tools", () => {
-    expect(describeHostEnvironment(null).summary).toContain("once VoxLoom is running")
-    expect(describeHostEnvironment(baseBot).summary).toContain("does not report host environment")
-    expect(describeHostEnvironment({ ...baseBot, hostEnvironment: { mode: "isolated", detectedTools: [] } }).summary).toContain("Isolated CLI mode")
-    expect(describeHostEnvironment({ ...baseBot, hostEnvironment: { mode: "host", detectedTools: [] } }).detail).toContain("no known host CLIs")
+    expect(describeHostEnvironment(null).summary).toContain("VoxLoom 运行后")
+    expect(describeHostEnvironment(baseBot).summary).toContain("不提供命令行工具信息")
+    expect(describeHostEnvironment({ ...baseBot, hostEnvironment: { mode: "isolated", detectedTools: [] } }).summary).toContain("不能使用这台电脑的命令行工具")
+    expect(describeHostEnvironment({ ...baseBot, hostEnvironment: { mode: "host", detectedTools: [] } }).detail).toContain("没有找到 dws")
 
     const withTools = describeHostEnvironment({
       ...baseBot,
@@ -288,8 +288,8 @@ describe("describeHostEnvironment", () => {
         ],
       },
     })
-    expect(withTools.title).toBe("Host environment (devbox)")
-    expect(withTools.summary).toContain("Host CLI sharing is active on devbox")
+    expect(withTools.title).toBe("本机命令行工具（devbox）")
+    expect(withTools.summary).toContain("可以使用这台电脑的命令行工具（devbox）")
     expect(withTools.tools).toHaveLength(2)
   })
 })

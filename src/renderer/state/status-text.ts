@@ -37,12 +37,12 @@ export function describeStatus(status: AppStatus | null, options: { canAddModel?
       const ready = sidecar.ready
       if (ready?.model === "missing") {
         if (options.hasConfiguredModels === true) {
-          return { tone: "warn", text: `${where}, but no default model is set yet.`, detail: "Choose a default model in Models so new Agents use it automatically.", retry: false, chooseDefaultModel: true }
+          return { tone: "warn", text: `${where}, but no default model is set yet.`, detail: "Choose a default model in 设置 → 模型 so new Agents use it automatically.", retry: false, chooseDefaultModel: true }
         }
         if (packaged) {
           return options.canAddModel === true
             ? { tone: "warn", text: `${where}, but it has no shared model yet.`, detail: "Add one here. VoxLoom picks it up within a few seconds.", retry: false, addModel: true }
-            : { tone: "warn", text: `${where}, but it has no shared model yet.`, detail: "Add a model provider under Models.", retry: false }
+            : { tone: "warn", text: `${where}, but it has no shared model yet.`, detail: "Add a model provider in 设置 → 模型.", retry: false }
         }
         if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Add one here, or run this in a terminal. VoxLoom picks it up within a few seconds.", retry: false, addModel: true }
         return { tone: "warn", text: `${where}, but it has no shared model yet.`, command: modelFixCommand(status.dataDir), detail: "Then restart this app so VoxLoom picks the model up.", retry: false }
@@ -74,7 +74,7 @@ function describeServer(status: AppStatus, host: string, options: { canAddModel?
       const ready = sidecar.ready
       if (ready?.model === "missing") {
         if (options.hasConfiguredModels === true) {
-          return { tone: "warn", text: `${where}, but no default model is set yet.`, detail: "Choose a default model in Models so new Agents on this server use it automatically.", retry: false, chooseDefaultModel: true }
+          return { tone: "warn", text: `${where}, but no default model is set yet.`, detail: "Choose a default model in 设置 → 模型 so new Agents on this server use it automatically.", retry: false, chooseDefaultModel: true }
         }
         if (options.canAddModel === true) return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Add one here. Each server keeps its own models.", retry: false, addModel: true }
         return { tone: "warn", text: `${where}, but it has no model yet.`, detail: "Update VoxLoom on that server (`voxloom update`) so Flybots can add a model.", retry: false }

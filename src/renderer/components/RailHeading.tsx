@@ -18,7 +18,7 @@ export function RailHeading({ label, listId, collapsed, onToggle, count, hint, c
   return (
     <div className="rail-heading">
       <span className="rail-title">
-      <button type="button" className="rail-fold" aria-expanded={!collapsed} aria-controls={listId} title={collapsed ? `Show ${label}` : `Hide ${label}`} onClick={onToggle}>
+      <button type="button" className="rail-fold" aria-expanded={!collapsed} aria-controls={listId} title={collapsed ? `展开${label}` : `收起${label}`} onClick={onToggle}>
         <span className="rail-chevron" aria-hidden="true"><Icon name={collapsed ? "chevron-right" : "chevron-down"} size={14} /></span>
         <span>{label}</span>
         {collapsed && <span className="muted rail-count">{count}</span>}

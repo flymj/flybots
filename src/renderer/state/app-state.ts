@@ -10,7 +10,7 @@ import { groupKey, groupsReducer, initialGroups, type GroupsAction, type GroupsS
 /** A conversation that exists only here so far. `remote`: it is known to exist on the peer (opened from quick ask), so its history is worth loading. */
 export interface Draft { id: string; botId: string; agentRef: string; createdAt: number; remote?: boolean }
 
-export type View = "chat" | "changes" | "models" | "extensions" | "contacts" | "network"
+export type View = "chat" | "changes" | "models" | "extensions" | "contacts" | "network" | "computers"
 
 export interface AppState {
   status: AppStatus | null
@@ -65,7 +65,6 @@ export type AppAction =
   | { type: "status"; status: AppStatus }
   | { type: "bots"; bots: BotView[] }
   | { type: "show_view"; view: View | "settings" }
-  | { type: "close_settings" }
   | { type: "select_bot"; id: string }
   | { type: "agents_read"; botId: string; result: Result<AgentView[]> }
   | { type: "open_discovered_agent"; botId: string; ref: string; navigation: number; now: number }
@@ -161,7 +160,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
     case "show_view": return action.view === "settings"
       ? { ...state, settingsOpen: true }
       : clearViewedUnread({ ...state, view: action.view, settingsOpen: false })
-    case "close_settings": return clearViewedUnread({ ...state, settingsOpen: false })
     case "select_bot": return { ...switchBot(state, action.id), view: "chat", settingsOpen: false }
     case "agents_read": {
       const { botId, result } = action

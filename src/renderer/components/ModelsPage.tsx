@@ -346,7 +346,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
   if (bot === null || bot.kind !== "voxloom") {
     return (
       <div className="page">
-        <h1>Models</h1>
+        <h1>模型</h1>
         <p className="muted">Select a VoxLoom bot in the left panel to configure its models.</p>
       </div>
     )
@@ -354,7 +354,7 @@ export function ModelsPage({ bot, status, refreshKey = 0, onAddModel, onAddImage
 
   return (
     <div className="page">
-      <h1>Models</h1>
+      <h1>模型</h1>
       <p className="muted">Models configured in {bot.name}. New Agents and Agents set to Default use the default model.</p>
       {error !== null && <p className="note warn" role="alert">{error}</p>}
       {executorLoading && <p className="note" role="status" data-models-loading="">{MODEL_LOADING_TEXT} {MODEL_LOADING_DETAIL}</p>}
